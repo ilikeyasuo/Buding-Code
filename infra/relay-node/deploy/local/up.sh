@@ -8,6 +8,7 @@ base="$(echo "$ip" | tr . -).sslip.io"
 cat > local/local.env <<ENV
 RELAY_DOMAIN=relay.$base
 AUTH_DOMAIN=auth.$base
+ADMIN_DOMAIN=admin.$base
 TUNNEL_DOMAIN=t.$base
 ACME_EMAIL=
 POSTGRES_PASSWORD=local-test-only
@@ -27,6 +28,6 @@ cat <<INFO
 Relay:   https://relay.$base
 Login:   https://auth.$base
 Tunnels: https://<name>.t.$base
-Logto admin console: http://localhost:13002
+Logto admin console: https://admin.$base
 Root CA to trust:    $(pwd)/local/caddy-root.crt
 INFO

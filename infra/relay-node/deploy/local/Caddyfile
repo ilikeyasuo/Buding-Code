@@ -22,7 +22,7 @@
 	reverse_proxy frps:8080
 }
 
-# The admin console (see docker-compose.local.yml).
-http://:13002 {
+# The admin console; Logto only accepts it at ADMIN_ENDPOINT (see docker-compose.local.yml).
+{$ADMIN_DOMAIN} {
 	reverse_proxy logto:3002
 }

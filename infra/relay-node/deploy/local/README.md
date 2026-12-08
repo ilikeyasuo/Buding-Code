@@ -4,7 +4,7 @@
 
 - 域名用 [sslip.io](https://sslip.io)：`relay.192-168-5-8.sslip.io` 会解析成 `192.168.5.8`，不需要自己配 DNS。同一 Wi-Fi 下的手机也能访问。
 - 证书由 Caddy 自己的本地 CA 签发，所以要先让电脑和手机信任这个 CA（见下文）。
-- Logto 管理后台在 `http://localhost:13002`。
+- Logto 管理后台在 `https://admin.<你的IP>.sslip.io`，电脑和同一 Wi-Fi 下的手机都能打开。
 
 ## 启动
 
@@ -16,14 +16,14 @@ infra/relay-node/deploy/local/up.sh
 
 ## 第一次启动后配置 Logto
 
-打开 `http://localhost:13002`，按正式部署 README 第 4 节操作：
+打开 `https://admin.<你的IP>.sslip.io`，按正式部署 README 第 4 节操作：
 
 1. 注册管理员。
 2. 添加 API 资源，标识符填 `https://relay.<你的IP>.sslip.io`。
 3. 添加 Native 应用，重定向 URI 填 `http://127.0.0.1:34338/callback` 和 `budingcode://oauth/callback`。
 4. 在「用户管理」里建一个测试用户。
 
-管理后台会从 `https://auth.…` 读数据，所以浏览器也要信任本地 CA，否则页面是空白的。
+管理后台用的是 HTTPS，并且会从 `https://auth.…` 读数据，所以打开后台的设备要先信任本地 CA，否则会报证书错误或者页面空白。
 
 管理后台在局域网内也能打开。注册好管理员后，后台需要登录才能用。
 

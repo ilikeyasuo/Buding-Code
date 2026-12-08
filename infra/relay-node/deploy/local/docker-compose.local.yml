@@ -1,11 +1,11 @@
 # Overrides for a local test stack; see README.md in this directory.
 services:
   logto:
-    # OrbStack resets loopback-bound forwards to containers that proxy further, so Caddy
-    # publishes the console on all interfaces; create the admin account right away.
+    # Caddy serves the console under its own name so phones on the LAN can open it too;
+    # create the admin account right away.
     ports: !reset []
     environment:
-      ADMIN_ENDPOINT: http://localhost:13002
+      ADMIN_ENDPOINT: https://${ADMIN_DOMAIN}
 
   relay:
     environment:
@@ -15,7 +15,6 @@ services:
   caddy:
     environment:
       ACME_EMAIL: ""
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN}
     volumes:
       - ./local/Caddyfile:/etc/caddy/Caddyfile:ro
-    ports:
-      - "13002:13002"
