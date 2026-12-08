@@ -1,0 +1,11 @@
+# frpc authenticates through the relay's plugin (tunnel id + per-tunnel secret), so there is
+# no shared auth token: every Login, NewProxy and heartbeat Ping is checked against the relay.
+bindPort = 7000
+vhostHTTPPort = 8080
+subDomainHost = "{{ .Envs.TUNNEL_DOMAIN }}"
+
+[[httpPlugins]]
+name = "t3-relay"
+addr = "relay:8788"
+path = "/frp/handler"
+ops = ["Login", "NewProxy", "Ping", "CloseProxy"]

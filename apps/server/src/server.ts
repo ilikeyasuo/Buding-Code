@@ -228,6 +228,8 @@ import { pendingServiceUpdateExists } from "./cloud/updateHandoff.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as CloudManagedEndpointRuntime from "./cloud/ManagedEndpointRuntime.ts";
 import * as RelayClientLedger from "./cloud/RelayClientLedger.ts";
+import * as FrpcBinary from "./cloud/frp/FrpcBinary.ts";
+import * as ManagedTunnelRuntime from "./cloud/frp/ManagedTunnelRuntime.ts";
 import {
   MANAGED_TUNNEL_FIRST_REGISTRATION_JITTER,
   makeManagedTunnelRecovery,
@@ -640,14 +642,17 @@ const layerAuth = EnvironmentAuth.layer.pipe(
 
 const layerCloudManagedEndpointRuntime = Layer.mergeAll(
   layerRelayClient,
-  CloudManagedEndpointRuntime.layer.pipe(
+  ManagedTunnelRuntime.layer.pipe(
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(layerRelayClient),
     Layer.provide(
       Layer.unwrap(
         Effect.gen(function* () {
           const config = yield* ServerConfig.ServerConfig;
-          return RelayClientLedger.layer({ stateDir: config.stateDir });
+          return Layer.mergeAll(
+            RelayClientLedger.layer({ stateDir: config.stateDir }),
+            FrpcBinary.layer({ baseDir: config.baseDir }),
+          );
         }),
       ),
     ),

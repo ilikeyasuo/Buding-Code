@@ -15,6 +15,8 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import {
   buildTimeClerkCliOAuthClientId,
   buildTimeClerkPublishableKey,
+  buildTimeOidcCliClientId,
+  buildTimeOidcIssuer,
   buildTimeRelayUrl,
   hasCloudPublicConfig,
   readBuildTimeValue,
@@ -153,19 +155,97 @@ function makePublicValueConfig(name: string, fallback: string) {
 export interface CloudCliOAuthConfig {
   readonly tokenEndpoint: string;
   readonly deviceAuthorizationEndpoint: string;
+  /** `null` signs in through the hosted app's `/connect` page, which Clerk needs. */
+  readonly authorizationEndpoint: string | null;
+  /** RFC 8707 resource: the relay, so the identity provider issues a JWT for it. */
+  readonly resource: string | null;
   readonly clientId: string;
   readonly loopbackPort: number;
   readonly redirectUri: string;
   readonly scopes: typeof CLOUD_CLI_OAUTH_SCOPES;
 }
 
+function validateOidcIssuer(value: string) {
+  const issuer = normalizeSecureUrl(value);
+  return issuer === null
+    ? Effect.fail(
+        new Config.ConfigError(
+          new Schema.SchemaError(
+            new SchemaIssue.InvalidValue({ message: "OIDC issuer must be an absolute HTTPS URL." }),
+          ),
+        ),
+      )
+    : Effect.succeed(issuer.replace(/\/+$/u, ""));
+}
+
+/**
+ * A self-hosted relay trusts an OIDC provider instead of Clerk. Endpoint paths follow Logto,
+ * whose issuer is `<origin>/oidc`.
+ */
+function makeOidcCliOAuthConfig(input: {
+  readonly issuerFallback: string;
+  readonly clientIdFallback: string;
+}) {
+  return Config.all({
+    issuer: makePublicValueConfig("T3CODE_OIDC_ISSUER", input.issuerFallback).pipe(
+      Config.mapEffect(validateOidcIssuer),
+    ),
+    clientId: makePublicValueConfig("T3CODE_OIDC_CLI_CLIENT_ID", input.clientIdFallback),
+    relayUrl: relayUrlConfig,
+  }).pipe(
+    Config.map(
+      ({ issuer, clientId, relayUrl }) =>
+        ({
+          tokenEndpoint: `${issuer}/token`,
+          deviceAuthorizationEndpoint: `${issuer}/device/auth`,
+          authorizationEndpoint: `${issuer}/auth`,
+          resource: relayUrl,
+          clientId,
+          loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
+          redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),
+          scopes: CLOUD_CLI_OAUTH_SCOPES,
+        }) satisfies CloudCliOAuthConfig,
+    ),
+  );
+}
+
+/** An OIDC issuer, from the environment or the build, switches sign-in away from Clerk. */
+const oidcIssuerSelected = (fallback: string) =>
+  Config.String("T3CODE_OIDC_ISSUER").pipe(
+    Config.withDefault(fallback),
+    Config.map((issuer) => issuer.trim().length > 0),
+  );
+
 export function makeCloudCliOAuthConfig({
   clerkPublishableKeyFallback = buildTimeClerkPublishableKey,
   clerkCliOAuthClientIdFallback = buildTimeClerkCliOAuthClientId,
+  oidcIssuerFallback = buildTimeOidcIssuer,
+  oidcCliClientIdFallback = buildTimeOidcCliClientId,
 }: {
   readonly clerkPublishableKeyFallback?: string;
   readonly clerkCliOAuthClientIdFallback?: string;
-} = {}) {
+  readonly oidcIssuerFallback?: string;
+  readonly oidcCliClientIdFallback?: string;
+} = {}): Config.Config<CloudCliOAuthConfig> {
+  return oidcIssuerSelected(oidcIssuerFallback).pipe(
+    Config.flatMap((oidc) =>
+      oidc
+        ? makeOidcCliOAuthConfig({
+            issuerFallback: oidcIssuerFallback,
+            clientIdFallback: oidcCliClientIdFallback,
+          })
+        : makeClerkCliOAuthConfig({ clerkPublishableKeyFallback, clerkCliOAuthClientIdFallback }),
+    ),
+  );
+}
+
+function makeClerkCliOAuthConfig({
+  clerkPublishableKeyFallback,
+  clerkCliOAuthClientIdFallback,
+}: {
+  readonly clerkPublishableKeyFallback: string;
+  readonly clerkCliOAuthClientIdFallback: string;
+}): Config.Config<CloudCliOAuthConfig> {
   return Config.all({
     clerkPublishableKey: makePublicValueConfig(
       "T3CODE_CLERK_PUBLISHABLE_KEY",
@@ -192,6 +272,8 @@ export function makeCloudCliOAuthConfig({
             ({
               tokenEndpoint: `${clerkFrontendApiUrl}/oauth/token`,
               deviceAuthorizationEndpoint: `${clerkFrontendApiUrl}/oauth/device_authorization`,
+              authorizationEndpoint: null,
+              resource: null,
               clientId,
               loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
               redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),

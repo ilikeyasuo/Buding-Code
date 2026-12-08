@@ -32,6 +32,7 @@ import * as ManagedTunnelBinding from "./environments/ManagedTunnelBinding.ts";
 import * as HookForwarder from "./hooks/HookForwarder.ts";
 import * as HookInbox from "./hooks/HookInbox.ts";
 import * as HookInboxObject from "./hooks/HookInboxObject.ts";
+import * as RelayHttpApi from "./http/Api.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 import * as Observability from "./observability.ts";
 import { RelayObservability } from "./observability.ts";
@@ -439,6 +440,7 @@ export const layer = Api.make(
           layerMobileTelemetry,
         ),
       ),
+      Layer.provide(RelayHttpApi.layerClerkIdentityVerifier),
       Layer.provide(layerRuntime),
     );
 

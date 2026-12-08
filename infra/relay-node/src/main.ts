@@ -1,0 +1,139 @@
+// @effect-diagnostics nodeBuiltinImport:off - NodeHttpServer takes a node:http server factory.
+import * as NodeHttp from "node:http";
+
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Etag from "effect/http/Etag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
+
+import { RelayApi } from "@t3tools/contracts/relay";
+import * as AgentActivityRows from "t3code-relay/src/agentActivity/AgentActivityRows.ts";
+import * as DeliveryAttempts from "t3code-relay/src/agentActivity/DeliveryAttempts.ts";
+import * as DpopProofs from "t3code-relay/src/auth/DpopProofs.ts";
+import * as HostRequests from "t3code-relay/src/environments/HostRequests.ts";
+import * as ManagedEndpointReaper from "t3code-relay/src/environments/ManagedEndpointReaper.ts";
+import * as RelayHttpApi from "t3code-relay/src/http/Api.ts";
+
+import { loadSettings, type RelayNodeSettings } from "./config.ts";
+import * as RelayNodeDb from "./db.ts";
+import { handlePluginOperation } from "./frp/FrpPlugin.ts";
+import * as FrpTunnels from "./frp/FrpTunnels.ts";
+import { loadOrCreateCloudMintKeyPair } from "./keys.ts";
+import * as RelayLayers from "./relayLayers.ts";
+
+/** Same sweep the hosted relay runs from its five-minute cron. */
+const pruneExpiredState = Effect.gen(function* () {
+  yield* (yield* DpopProofs.DpopProofReplay).pruneExpired;
+  const now = yield* DateTime.now;
+  yield* (yield* AgentActivityRows.AgentActivityRows).pruneTerminal({
+    updatedBefore: DateTime.formatIso(DateTime.subtract(now, { minutes: 30 })),
+  });
+  yield* (yield* DeliveryAttempts.DeliveryAttempts).pruneExpired;
+  yield* (yield* HostRequests.HostRequests).pruneExpired;
+  yield* (yield* ManagedEndpointReaper.ManagedEndpointReaper).sweep;
+}).pipe(
+  Effect.catchCause((cause) =>
+    Cause.hasInterrupts(cause)
+      ? Effect.interrupt
+      : Effect.logWarning("Failed to prune expired relay state", { cause }),
+  ),
+  Effect.withSpan("relay_node.prune_expired_state"),
+);
+
+const layerFrpPluginServer = (settings: RelayNodeSettings) =>
+  HttpRouter.serve(
+    HttpRouter.add(
+      "POST",
+      "/frp/handler",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.originalUrl, "http://frps.invalid");
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => ({})));
+        const content =
+          typeof body === "object" && body !== null && "content" in body ? body.content : null;
+        const decision = yield* handlePluginOperation({
+          op: url.searchParams.get("op") ?? "",
+          content,
+          tunnelDomain: settings.tunnelDomain,
+        });
+        return HttpServerResponse.jsonUnsafe(decision);
+      }),
+    ).pipe(
+      Layer.merge(
+        // Caddy's on-demand TLS asks before it requests a certificate for a tunnel hostname.
+        HttpRouter.add(
+          "GET",
+          "/tls/ask",
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const domain = new URL(request.originalUrl, "http://caddy.invalid").searchParams.get(
+              "domain",
+            );
+            const allowed =
+              domain !== null &&
+              domain.endsWith(`.${settings.tunnelDomain}`) &&
+              (yield* (yield* FrpTunnels.FrpTunnels).servesHostname(domain));
+            return HttpServerResponse.empty({ status: allowed ? 200 : 404 });
+          }),
+        ),
+      ),
+    ),
+    { disableListenLog: true, disableLogger: true },
+  ).pipe(
+    Layer.provide(
+      NodeHttpServer.layer(NodeHttp.createServer, {
+        host: settings.frpPluginHost,
+        port: settings.frpPluginPort,
+      }),
+    ),
+  );
+
+const layerRelayHttpServer = (settings: RelayNodeSettings) =>
+  HttpRouter.serve(
+    Layer.mergeAll(
+      HttpApiBuilder.layer(RelayApi).pipe(Layer.provide(RelayLayers.layerRelayApiGroups)),
+      RelayHttpApi.layerNotFoundRoute,
+    ).pipe(Layer.provide([Etag.layerWeak, RelayHttpApi.layerCors])),
+    { routerConfig: RelayHttpApi.RELAY_HTTP_ROUTER_CONFIG },
+  ).pipe(Layer.provide(NodeHttpServer.layer(NodeHttp.createServer, { port: settings.port })));
+
+const program = Effect.gen(function* () {
+  const settings = yield* loadSettings;
+  const keys = yield* loadOrCreateCloudMintKeyPair(settings.dataDir);
+  const layerDb = RelayNodeDb.layer(settings.databaseUrl);
+  yield* RelayNodeDb.migrate.pipe(Effect.provide(layerDb));
+
+  const layerRuntime = RelayLayers.layerRuntime(settings, keys).pipe(
+    Layer.provideMerge(layerDb),
+    Layer.provideMerge(FetchHttpClient.layer),
+  );
+  const layerApp = Layer.mergeAll(
+    layerRelayHttpServer(settings),
+    layerFrpPluginServer(settings),
+    Layer.effectDiscard(
+      Effect.forkScoped(
+        pruneExpiredState.pipe(Effect.repeat(Schedule.spaced("5 minutes")), Effect.asVoid),
+      ),
+    ),
+  ).pipe(Layer.provide(layerRuntime));
+
+  yield* Effect.logInfo("Self-hosted relay listening", {
+    publicUrl: settings.publicUrl,
+    port: settings.port,
+    frpPlugin: `${settings.frpPluginHost}:${settings.frpPluginPort}`,
+    tunnelDomain: settings.tunnelDomain,
+  });
+  return yield* Layer.launch(layerApp);
+});
+
+program.pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);

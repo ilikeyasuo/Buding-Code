@@ -70,6 +70,7 @@ import * as Devices from "../agentActivity/Devices.ts";
 import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
+import * as RelayIdentityVerifier from "../auth/RelayIdentityVerifier.ts";
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
 import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as HeldHooks from "../hooks/HeldHooks.ts";
@@ -313,12 +314,11 @@ export const withoutCapturedParentSpan = <A, E, R>(
 export const layerClientAuth = Layer.effect(
   RelayClientAuth,
   Effect.gen(function* () {
-    const config = yield* RelayConfiguration.RelayConfiguration;
-    const identityProvider = yield* IdentityProvider.IdentityProvider;
+    const verifier = yield* RelayIdentityVerifier.RelayIdentityVerifier;
     return {
       clientBearer: Effect.fn("relay.auth.client.bearer")(function* (httpEffect, { credential }) {
         const token = readHttpAuthorizationCredential(credential);
-        const verified = yield* verifyRelayClientBearerToken(config, identityProvider, token).pipe(
+        const verified = yield* verifier.verifyClientBearer(token).pipe(
           Effect.tapError((error) =>
             Effect.annotateCurrentSpan(
               "relay.auth.clerk_verification_failure",
@@ -1267,10 +1267,10 @@ export const layerTokenApi = HttpApiBuilder.group(
   "token",
   Effect.fnUntraced(function* (handlers) {
     const config = yield* RelayConfiguration.RelayConfiguration;
-    const identityProvider = yield* IdentityProvider.IdentityProvider;
     const random = yield* SecureRandom.SecureRandom;
     const dpopProofs = yield* DpopProofs.DpopProofReplay;
     const relayTokens = yield* RelayTokens.RelayTokens;
+    const verifier = yield* RelayIdentityVerifier.RelayIdentityVerifier;
     return handlers.handle(
       "exchangeDpopAccessToken",
       Effect.fn("relay.api.token.exchangeDpopAccessToken")(function* (args) {
@@ -1289,13 +1289,9 @@ export const layerTokenApi = HttpApiBuilder.group(
           return yield* new HttpApiError.Unauthorized({});
         }
 
-        const verified = yield* verifyClerkBearerToken(
-          identityProvider,
-          args.payload.subject_token,
-        ).pipe(Effect.catch(() => relayAuthInvalidError("invalid_bearer")));
-        if (!verified.sub || !hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)) {
-          return yield* relayAuthInvalidError("invalid_bearer");
-        }
+        const verified = yield* verifier
+          .verifyExchangeSubject(args.payload.subject_token)
+          .pipe(Effect.catch(() => relayAuthInvalidError("invalid_bearer")));
         const proofKeyThumbprint = yield* requireDpopProof().pipe(
           Effect.provideService(DpopProofs.DpopProofReplay, dpopProofs),
         );
@@ -1982,6 +1978,32 @@ export function verifyRelayClientBearerToken(
     ),
   );
 }
+
+export const layerClerkIdentityVerifier = Layer.effect(
+  RelayIdentityVerifier.RelayIdentityVerifier,
+  Effect.gen(function* () {
+    const config = yield* RelayConfiguration.RelayConfiguration;
+    const failed = (cause: unknown) =>
+      new RelayIdentityVerifier.RelayIdentityVerificationFailed({ cause });
+    return {
+      verifyClientBearer: Effect.fn("relay.auth.clerk.verifyClientBearer")((token: string) =>
+        verifyRelayClientBearerToken(config, token).pipe(
+          Effect.mapError((error) => failed(error.cause)),
+        ),
+      ),
+      verifyExchangeSubject: Effect.fn("relay.auth.clerk.verifyExchangeSubject")((token: string) =>
+        verifyClerkBearerToken(config, token).pipe(
+          Effect.mapError((error) => failed(error.cause)),
+          Effect.flatMap((verified) =>
+            verified.sub && hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)
+              ? Effect.succeed({ sub: verified.sub, mode: "clerk_session_bearer" })
+              : Effect.fail(failed("missing_relay_audience")),
+          ),
+        ),
+      ),
+    };
+  }),
+);
 
 const requireDpopPrincipalScope = Effect.fn("relay.api.require_dpop_principal_scope")(function* (
   scope: RelayDpopAccessTokenScope,
