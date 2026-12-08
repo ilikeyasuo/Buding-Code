@@ -30,6 +30,8 @@ import {
   type ScopedThreadRef,
   type EnvironmentId,
   type ProjectId,
+  type ProjectSpaceId,
+  type ScopedProjectRef,
   type EnvironmentMachineKind,
   type FilesystemBrowseEntry,
   type KeybindingCommand,
@@ -89,8 +91,14 @@ export interface WorkspaceFolderPickerTarget {
   readonly mode: "directory" | "project-directory";
 }
 
+/** Naming a project space; a space created from "Move to space" takes those projects. */
+export type ProjectSpaceNameTarget =
+  | { readonly kind: "create"; readonly assignTo?: ReadonlyArray<ScopedProjectRef> }
+  | { readonly kind: "rename"; readonly id: ProjectSpaceId; readonly name: string };
+
 export type CommandPaletteOpenIntent =
   | { readonly kind: "new-thread-in" | "change-theme" }
+  | { readonly kind: "space-name"; readonly target: ProjectSpaceNameTarget }
   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
   | {
       readonly kind: "add-project";
@@ -124,6 +132,7 @@ export type CommandPaletteUiAction =
     }
   | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
   | { readonly _tag: "OpenNewThreadIn" }
+  | { readonly _tag: "OpenSpaceName"; readonly target: ProjectSpaceNameTarget }
   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
   | { readonly _tag: "OpenChangeTheme" }
   | {
@@ -193,6 +202,8 @@ export function reduceCommandPaletteUiState(
       return openWithIntent({ kind: "new-thread-in" });
     case "OpenChangeTheme":
       return openWithIntent({ kind: "change-theme" });
+    case "OpenSpaceName":
+      return openWithIntent({ kind: "space-name", target: action.target });
   }
 }
 

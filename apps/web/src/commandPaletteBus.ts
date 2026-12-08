@@ -1,5 +1,6 @@
 import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@t3tools/contracts";
 
+import type { ProjectSpaceNameTarget } from "./components/CommandPalette.logic";
 import type { DraftId } from "./composerDraftStore";
 import {
   dispatchCommandPalette,
@@ -40,6 +41,11 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void 
   } else {
     dispatchCommandPalette({ _tag: "SetOpen", open: true });
   }
+}
+
+export function openProjectSpaceNamePalette(target: ProjectSpaceNameTarget): void {
+  if (!isCommandPaletteMounted()) return;
+  dispatchCommandPalette({ _tag: "OpenSpaceName", target });
 }
 
 /** True while the palette popup is on screen, including its closing animation. */

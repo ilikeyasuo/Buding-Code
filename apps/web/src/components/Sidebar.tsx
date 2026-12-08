@@ -197,13 +197,13 @@ import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
-import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   isSpaceItemSelected,
   NEW_SPACE_SCOPE_ITEM_VALUE,
 } from "./sidebar/projectScopeSpaces.logic";
-import { ProjectSpaceButton, SidebarSpaceHeaderRow } from "./sidebar/SidebarSpaceHeaderRow";
+import { ProjectSpaceMenuButton, SidebarSpaceComboboxItem } from "./sidebar/SidebarSpaceHeaderRow";
 import { useProjectSpaceControls } from "./sidebar/useProjectSpaceControls";
+import { UNASSIGNED_SPACE_KEY } from "@t3tools/client-runtime/state/project-spaces";
 import {
   buildDraftActionMenuItems,
   buildThreadActionMenuItems,
@@ -1243,7 +1243,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectScopeMenuState.open,
   );
   const spaceControls = useProjectSpaceControls({
-    onBeforeDialog: () => dispatchProjectScopeMenu({ type: "open-changed", open: false }),
+    onBeforePalette: () => dispatchProjectScopeMenu({ type: "open-changed", open: false }),
   });
   const projectScopeItems = spaceControls.buildItems({
     lookupItems: orderedProjectScopeItems,
@@ -3474,35 +3474,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         if (item.kind === "space") {
                           const spaceSelected = isSpaceItemSelected(item, projectScopeKeys);
                           return (
-                            <ComboboxItem
+                            <SidebarSpaceComboboxItem
                               key={item.value}
-                              hideIndicator
-                              value={item}
-                              aria-selected={spaceSelected}
-                              data-selected={undefined}
-                              onContextMenu={(event) => {
-                                event.preventDefault();
-                                void spaceControls.openSpaceMenu(
-                                  item.spaceKey,
-                                  { x: event.clientX, y: event.clientY },
-                                  contextMenuSourceOf(event),
-                                );
-                              }}
-                            >
-                              <SidebarSpaceHeaderRow
-                                icon={
-                                  <ProjectScopeRowIcon isSelected={spaceSelected}>
-                                    <FoldersIcon className="size-4 shrink-0" />
-                                  </ProjectScopeRowIcon>
-                                }
-                                label={item.label}
-                                projectCount={item.projectKeys.length}
-                                collapsed={item.collapsed}
-                                onToggleCollapsed={() =>
-                                  spaceControls.toggleSpaceCollapsed(item.spaceKey)
-                                }
-                              />
-                            </ComboboxItem>
+                              item={item}
+                              selected={spaceSelected}
+                              icon={
+                                <ProjectScopeRowIcon isSelected={spaceSelected}>
+                                  <FoldersIcon className="size-4 shrink-0" />
+                                </ProjectScopeRowIcon>
+                              }
+                              label={item.label}
+                              projectCount={item.projectKeys.length}
+                              collapsed={item.collapsed}
+                              onToggleCollapsed={() =>
+                                spaceControls.toggleSpaceCollapsed(item.spaceKey)
+                              }
+                              actions={spaceControls.spaceActions(item.spaceKey)}
+                            />
                           );
                         }
                         if (
@@ -3585,14 +3573,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 }
                                 settings={
                                   <>
-                                    <ProjectSpaceButton
+                                    <ProjectSpaceMenuButton
                                       projectName={project.displayName}
-                                      onOpenMenu={(position, source) =>
-                                        void spaceControls.openMoveToSpaceMenu(
+                                      spaces={spaceControls.spaces}
+                                      currentKey={spaceControls.currentSpaceKey(
+                                        project.memberProjectRefs,
+                                      )}
+                                      unassignedKey={UNASSIGNED_SPACE_KEY}
+                                      unassignedLabel={spaceControls.unassignedLabel}
+                                      onChoose={(spaceKey) =>
+                                        spaceControls.moveToSpace(
                                           project.memberProjectRefs,
-                                          position,
-                                          source,
+                                          spaceKey,
                                         )
+                                      }
+                                      onNewSpace={() =>
+                                        spaceControls.openCreateSpace(project.memberProjectRefs)
                                       }
                                     />
                                     <Button
@@ -4147,7 +4143,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
-      {spaceControls.nameDialog}
     </SidebarFolderDrop>
   );
 }

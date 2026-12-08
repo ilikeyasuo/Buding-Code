@@ -8,10 +8,6 @@ import {
 import { useEnvironments } from "../state/environments";
 import { useUpdatePrimarySettings } from "./useSettings";
 
-/**
- * Spaces merged from every connected host. Writes go through the shared-settings path,
- * which sends them to every host, and each host merges them per entry.
- */
 /** Read-only: spaces merged from every connected host. */
 export function useProjectSpaceSettings(): ProjectSpaceSettings {
   const { environments } = useEnvironments();
