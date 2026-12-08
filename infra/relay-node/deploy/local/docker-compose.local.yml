@@ -1,0 +1,21 @@
+# Overrides for a local test stack; see README.md in this directory.
+services:
+  logto:
+    # OrbStack resets loopback-bound forwards to containers that proxy further, so Caddy
+    # publishes the console on all interfaces; create the admin account right away.
+    ports: !reset []
+    environment:
+      ADMIN_ENDPOINT: http://localhost:13002
+
+  relay:
+    environment:
+      # Containers fetch Logto's keys directly instead of through Caddy's local certificate.
+      OIDC_JWKS_URL: http://logto:3001/oidc/jwks
+
+  caddy:
+    environment:
+      ACME_EMAIL: ""
+    volumes:
+      - ./local/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "13002:13002"

@@ -287,4 +287,9 @@ function makeClerkCliOAuthConfig({
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
+/** OIDC sign-in means a self-hosted relay, whose tunnels run on frp instead of cloudflared. */
+export const usesSelfHostedRelay = Boolean(
+  process.env.T3CODE_OIDC_ISSUER?.trim() || buildTimeOidcIssuer,
+);
+
 export { hasCloudPublicConfig };

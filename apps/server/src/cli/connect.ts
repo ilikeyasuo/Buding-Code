@@ -50,7 +50,8 @@ import {
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
-import { relayUrlConfig } from "../cloud/publicConfig.ts";
+import { relayUrlConfig, usesSelfHostedRelay } from "../cloud/publicConfig.ts";
+import * as FrpcBinary from "../cloud/frp/FrpcBinary.ts";
 import * as RelayTracing from "../cloud/relayTracing.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -563,7 +564,9 @@ export const runCloudCommand = Effect.fn("cloud.cli.run_cloud_command")(function
       Layer.provide(ServerSecretStore.layer),
       Layer.provide(ExternalLauncher.layer),
     ),
-    RelayClient.layerCloudflared({ baseDir: config.baseDir }),
+    usesSelfHostedRelay
+      ? FrpcBinary.layerRelayClientStandIn
+      : RelayClient.layerCloudflared({ baseDir: config.baseDir }),
     EnvironmentAuth.layerRuntime,
     CliService.layer(config),
     RelayTracing.layerHeadlessRelayClient.pipe(Layer.provide(ManagedPolicy.layer)),
@@ -585,7 +588,7 @@ export const requireConnectAllowed = Effect.gen(function* () {
 const connectedAs = (identity: string | null): string => (identity ? ` as ${identity}` : "");
 
 function formatRelayClientReady(version: string): string {
-  return `✓ Relay client ready · cloudflared ${version}`;
+  return `✓ Relay client ready · ${usesSelfHostedRelay ? "frpc" : "cloudflared"} ${version}`;
 }
 
 const linkEnvironmentForConnect = Effect.fn("cloud.cli.link_environment")(function* (options: {

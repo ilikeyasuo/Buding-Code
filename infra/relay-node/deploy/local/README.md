@@ -1,0 +1,72 @@
+# 本机模拟服务器
+
+在自己电脑的 Docker 里跑一整套自建中继（Logto、中继、frps、Caddy），用来在买服务器之前测试，或者改完代码后联调。和正式部署用的是同一份 `docker-compose.yml`，区别只有三点：
+
+- 域名用 [sslip.io](https://sslip.io)：`relay.192-168-5-8.sslip.io` 会解析成 `192.168.5.8`，不需要自己配 DNS。同一 Wi-Fi 下的手机也能访问。
+- 证书由 Caddy 自己的本地 CA 签发，所以要先让电脑和手机信任这个 CA（见下文）。
+- Logto 管理后台在 `http://localhost:13002`。
+
+## 启动
+
+```sh
+infra/relay-node/deploy/local/up.sh
+```
+
+脚本会用本机的局域网 IP 生成域名，然后构建并启动容器，最后导出 `caddy-root.crt`。换了 Wi-Fi、IP 变了，就重新跑一次。
+
+## 第一次启动后配置 Logto
+
+打开 `http://localhost:13002`，按正式部署 README 第 4 节操作：
+
+1. 注册管理员。
+2. 添加 API 资源，标识符填 `https://relay.<你的IP>.sslip.io`。
+3. 添加 Native 应用，重定向 URI 填 `http://127.0.0.1:34338/callback` 和 `budingcode://oauth/callback`。
+4. 在「用户管理」里建一个测试用户。
+
+管理后台会从 `https://auth.…` 读数据，所以浏览器也要信任本地 CA，否则页面是空白的。
+
+管理后台在局域网内也能打开。注册好管理员后，后台需要登录才能用。
+
+## 信任本地 CA
+
+**Mac：**
+
+```sh
+security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db infra/relay-node/deploy/local/caddy-root.crt
+```
+
+浏览器和 T3 Code 的界面从此信任它。命令行和桌面端主进程用的是 Node，Node 不读钥匙串，还要设置：
+
+```sh
+export NODE_EXTRA_CA_CERTS="$PWD/infra/relay-node/deploy/local/caddy-root.crt"
+```
+
+桌面端是从访达启动的，拿不到终端里的变量。先执行 `launchctl setenv NODE_EXTRA_CA_CERTS <上面的路径>`，再打开 App。
+
+**iPhone：** 把 `caddy-root.crt` 隔空投送到手机，在「设置」里安装描述文件，再到「设置 → 通用 → 关于本机 → 证书信任设置」里打开它。
+
+## 让 T3 Code 用模拟服务器
+
+```sh
+T3CODE_RELAY_URL=https://relay.<你的IP>.sslip.io
+T3CODE_OIDC_ISSUER=https://auth.<你的IP>.sslip.io/oidc
+T3CODE_OIDC_CLIENT_ID=<Native 应用的 ID>
+```
+
+用法和正式服务器完全一样。不想动真实数据时，命令行可以加 `--base-dir` 指向一个临时目录：
+
+```sh
+t3 connect link --base-dir /tmp/t3-test
+t3 serve --base-dir /tmp/t3-test --port 13773
+t3 connect status --base-dir /tmp/t3-test
+```
+
+## 停止和清理
+
+```sh
+cd infra/relay-node/deploy
+docker compose -p t3relay-local --env-file local/local.env -f docker-compose.yml down      # 停止，数据保留
+docker compose -p t3relay-local --env-file local/local.env -f docker-compose.yml down -v   # 连数据一起删
+```
+
+删掉数据后，Logto 要重新配置，`caddy-root.crt` 也会换新，需要重新信任。

@@ -14,6 +14,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as RelayClient from "@t3tools/shared/relayClient";
 
 const FRPC_VERSION = "0.65.0";
 const FRPC_PATH_ENV_NAME = "T3CODE_FRPC_PATH";
@@ -178,3 +179,26 @@ const make = Effect.fn("FrpcBinary.make")(function* (options: { readonly baseDir
 
 export const layer = (options: { readonly baseDir: string }) =>
   Layer.effect(FrpcBinary, make(options));
+
+const frpcRelayClient = {
+  status: "available",
+  executablePath: "frpc",
+  source: "managed",
+  version: FRPC_VERSION,
+} as const satisfies RelayClient.AvailableRelayClient;
+
+/**
+ * Self-hosted relays tunnel through frpc, which the frp runtime downloads when the tunnel
+ * starts, so linking must not ask for cloudflared. Stands in for it in those builds.
+ */
+export const layerRelayClientStandIn = Layer.succeed(
+  RelayClient.RelayClient,
+  RelayClient.RelayClient.of({
+    resolve: Effect.succeed(frpcRelayClient),
+    install: Effect.succeed(frpcRelayClient),
+    installWithProgress: Effect.fn("FrpcBinary.installRelayClientStandIn")(function* () {
+      return frpcRelayClient;
+    }),
+    pruneManagedVersions: Effect.void,
+  }),
+);
