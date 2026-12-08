@@ -1243,7 +1243,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectScopeMenuState.open,
   );
   const spaceControls = useProjectSpaceControls({
-    onBeforePalette: () => dispatchProjectScopeMenu({ type: "open-changed", open: false }),
+    closePicker: () => dispatchProjectScopeMenu({ type: "open-changed", open: false }),
   });
   const projectScopeItems = spaceControls.buildItems({
     lookupItems: orderedProjectScopeItems,

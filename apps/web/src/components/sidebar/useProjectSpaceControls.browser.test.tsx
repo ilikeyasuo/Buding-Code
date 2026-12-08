@@ -45,7 +45,7 @@ vi.mock(import("~/hooks/useProjectSpaces"), async (original) => ({
 import { useProjectSpaceControls } from "./useProjectSpaceControls";
 
 function DeleteWork() {
-  const controls = useProjectSpaceControls({ onBeforePalette: () => {} });
+  const controls = useProjectSpaceControls({ closePicker: () => {} });
   return (
     <button type="button" onClick={() => void controls.spaceActions("work")?.remove()}>
       Delete Work

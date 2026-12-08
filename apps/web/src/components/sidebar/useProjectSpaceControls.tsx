@@ -19,7 +19,7 @@ import { buildSpacedProjectScopeItems } from "./projectScopeSpaces.logic";
 const nowIso = () => new Date().toISOString();
 
 /** Everything the project picker needs for spaces, so the sidebar only wires it in. */
-export function useProjectSpaceControls(options: { readonly onBeforePalette: () => void }) {
+export function useProjectSpaceControls(options: { readonly closePicker: () => void }) {
   const gt = useGT();
   const { settings, write } = useProjectSpaces();
   const collapsedSpaceKeys = useProjectSpaceUiStore((state) => state.collapsedSpaceKeys);
@@ -49,7 +49,7 @@ export function useProjectSpaceControls(options: { readonly onBeforePalette: () 
     });
 
   const openCreateSpace = (assignTo?: ReadonlyArray<ScopedProjectRef>) => {
-    options.onBeforePalette();
+    options.closePicker();
     openProjectSpaceNamePalette(assignTo ? { kind: "create", assignTo } : { kind: "create" });
   };
 
@@ -61,7 +61,7 @@ export function useProjectSpaceControls(options: { readonly onBeforePalette: () 
       canMoveUp: index > 0,
       canMoveDown: index < spaces.length - 1,
       rename: () => {
-        options.onBeforePalette();
+        options.closePicker();
         openProjectSpaceNamePalette({ kind: "rename", id: space.id, name: space.name });
       },
       move: (direction: "up" | "down") =>
@@ -69,6 +69,8 @@ export function useProjectSpaceControls(options: { readonly onBeforePalette: () 
       remove: async () => {
         const api = readLocalApi();
         if (!api) return;
+        // The confirm dialog would open underneath the picker's popup.
+        options.closePicker();
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
             gt`Delete the space ${{ space: space.name }}? Its projects move to Unassigned.`,
