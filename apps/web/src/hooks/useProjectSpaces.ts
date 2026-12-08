@@ -1,5 +1,9 @@
-import type { ProjectSpaceSettings } from "@t3tools/contracts";
-import { resolveProjectSpaceSettings } from "@t3tools/client-runtime/state/project-spaces";
+import type { ProjectSpaceSettings, ScopedProjectRef } from "@t3tools/contracts";
+import {
+  liveProjectSpaces,
+  resolveGroupSpaceId,
+  resolveProjectSpaceSettings,
+} from "@t3tools/client-runtime/state/project-spaces";
 
 import { useEnvironments } from "../state/environments";
 import { useUpdatePrimarySettings } from "./useSettings";
@@ -16,4 +20,21 @@ export function useProjectSpaces() {
   );
   const write = (next: ProjectSpaceSettings) => updateSettings({ projectSpaces: next });
   return { settings, write };
+}
+
+/** Space names for project lookups keyed the same way as `groups`. */
+export function spaceNamesByKey(
+  groups: ReadonlyMap<string, { readonly memberProjectRefs: ReadonlyArray<ScopedProjectRef> }>,
+  settings: ProjectSpaceSettings,
+): ReadonlyMap<string, string> {
+  const names = new Map(
+    liveProjectSpaces(settings).map((space) => [space.id as string, space.name]),
+  );
+  const result = new Map<string, string>();
+  for (const [key, group] of groups) {
+    const spaceId = resolveGroupSpaceId(group.memberProjectRefs, settings);
+    const name = spaceId === null ? undefined : names.get(spaceId);
+    if (name !== undefined) result.set(key, name);
+  }
+  return result;
 }

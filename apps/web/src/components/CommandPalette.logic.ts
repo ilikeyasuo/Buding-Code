@@ -391,10 +391,11 @@ export function buildCommandPaletteProjectMetadata(
   input: {
     readonly projects: ReadonlyArray<Pick<Project, "environmentId" | "title" | "workspaceRoot">>;
     readonly locationByEnvironmentId: ReadonlyMap<EnvironmentId, { readonly label: string }>;
+    readonly spaceName?: string | null;
   },
   resolve: MessageResolver = m,
 ) {
-  const searchTerms: string[] = [];
+  const searchTerms: string[] = input.spaceName ? [input.spaceName] : [];
   const environmentLabels = new Set<string>();
 
   for (const project of input.projects) {
