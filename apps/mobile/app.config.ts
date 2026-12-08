@@ -240,7 +240,8 @@ const config: ExpoConfig = {
   name: variant.appName,
   slug: "t3-code",
   platforms: ["ios", "android"],
-  scheme: variant.scheme,
+  // Self-built copies installed next to the official app need their own scheme.
+  scheme: repoEnv.T3CODE_MOBILE_SCHEME?.trim() || variant.scheme,
   version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.2",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.

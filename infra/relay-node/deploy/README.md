@@ -51,8 +51,7 @@ ssh -L 3002:127.0.0.1:3002 你的服务器
 3. **添加应用。** 位置是「应用 → 创建应用 → Native app」，名字随便取，比如 T3 Code。命令行、桌面端和手机端共用这一个应用：
    - 重定向 URI 填下面几条（每行一条）：
      - `http://127.0.0.1:34338/callback`：命令行 `t3 connect` 和桌面端
-     - `t3code://oauth/callback`：手机端正式版
-     - `t3code-dev://oauth/callback`、`t3code-preview://oauth/callback`：只在打包开发版或预览版时需要
+     - `budingcode://oauth/callback`：手机端（见下面「手机（iOS）」）
    - 保存后记下**应用 ID**
 4. **开放注册（可选）。** 想让别人也能注册，在「登录体验」里打开注册；只给自己用就关掉。
 
@@ -90,12 +89,13 @@ t3 connect
 cd apps/mobile
 T3CODE_IOS_PERSONAL_TEAM=1 \
 T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.你的名字.t3code \
+T3CODE_MOBILE_SCHEME=budingcode \
 vp run ios:release
 ```
 
 如果构建时提示签名失败，在 Xcode 的「Settings → Accounts」里找到你的个人团队 ID（10 位字母数字），加上 `T3CODE_IOS_PERSONAL_TEAM_ID=你的团队ID` 再运行一次。
 
-这样装上的是不依赖电脑运行的正式版，它的重定向 URI 是 `t3code://oauth/callback`。装好后打开 App，在「设置 → T3 账户」里登录。
+这样装上的是不依赖电脑运行的正式版。它用自己的包名和 `budingcode://` 链接，可以和官方 App 同时安装；登录重定向是 `budingcode://oauth/callback`。装好后打开 App，在「设置 → T3 账户」里登录。
 
 个人团队签名没有推送通知和 Apple 登录，其余功能都能用。
 
