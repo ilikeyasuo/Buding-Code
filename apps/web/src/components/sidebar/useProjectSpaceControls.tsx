@@ -57,6 +57,7 @@ export function useProjectSpaceControls(options: { readonly onBeforeDialog: () =
       settings,
       collapsedSpaceKeys: new Set(collapsedSpaceKeys),
       unassignedLabel,
+      newSpaceLabel: gt`New space`,
       searching: input.searching,
     });
 
@@ -202,6 +203,7 @@ export function useProjectSpaceControls(options: { readonly onBeforeDialog: () =
     toggleSpaceCollapsed,
     openSpaceMenu,
     openMoveToSpaceMenu,
+    openCreateSpace: () => openDialog({ kind: "create" }),
     nameDialog,
   };
 }
