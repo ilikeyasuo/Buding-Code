@@ -12,6 +12,8 @@ import {
   ProviderInstanceId,
   type AuthEnvironmentScope,
   type AuthSessionState,
+  type ProjectSpaceId,
+  type ProjectSpaceSettings,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
@@ -49,6 +51,8 @@ const state = vi.hoisted(() => ({
       }) => Promise<AsyncResult.Success<void>>
     >(),
   confirm: vi.fn<() => Promise<boolean>>(),
+  spaces: { spaces: [], assignments: {} } as ProjectSpaceSettings,
+  writeSpaces: vi.fn<(next: ProjectSpaceSettings) => void>(),
   releaseUploads: vi.fn(),
   clearDraft: vi.fn(),
   toast: vi.fn(),
@@ -103,6 +107,10 @@ vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
   useClientSettings: ((selector?: (settings: typeof DEFAULT_CLIENT_SETTINGS) => unknown) =>
     selector ? selector(DEFAULT_CLIENT_SETTINGS) : DEFAULT_CLIENT_SETTINGS) as never,
+}));
+vi.mock(import("~/hooks/useProjectSpaces"), async (original) => ({
+  ...(await original()),
+  useProjectSpaces: (() => ({ settings: state.spaces, write: state.writeSpaces })) as never,
 }));
 vi.mock(import("~/localApi"), async (original) => ({
   ...(await original()),
@@ -344,6 +352,37 @@ describe("project organization", () => {
     ).toEqual([
       [primaryId, true],
       [remoteId, true],
+    ]);
+  });
+});
+
+describe("project spaces", () => {
+  it("moves a project into a space", async () => {
+    setup();
+    state.spaces = {
+      spaces: [
+        {
+          id: "work" as ProjectSpaceId,
+          name: "Work",
+          order: 0,
+          updatedAt: "2026-12-08T00:00:00.000Z",
+          deletedAt: null,
+        },
+      ],
+      assignments: {},
+    };
+    await using _screen = await mountPanel();
+    await userEvent.click(page.getByRole("combobox", { name: "Space" }));
+    await userEvent.click(page.getByRole("option", { name: "Work" }));
+    await vi.waitFor(() => expect(state.writeSpaces).toHaveBeenCalledOnce());
+    const written = state.writeSpaces.mock.calls[0]![0];
+    expect(Object.keys(written.assignments).toSorted()).toEqual([
+      `${primaryId}:project-${primaryId}`,
+      `${remoteId}:project-${remoteId}`,
+    ]);
+    expect(Object.values(written.assignments).map((entry) => entry.spaceId)).toEqual([
+      "work",
+      "work",
     ]);
   });
 });

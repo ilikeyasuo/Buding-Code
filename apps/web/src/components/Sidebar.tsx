@@ -196,6 +196,10 @@ import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
+import { contextMenuSourceOf } from "../contextMenuSource";
+import { isSpaceItemSelected } from "./sidebar/projectScopeSpaces.logic";
+import { ProjectSpaceButton, SidebarSpaceHeaderRow } from "./sidebar/SidebarSpaceHeaderRow";
+import { useProjectSpaceControls } from "./sidebar/useProjectSpaceControls";
 import {
   buildDraftActionMenuItems,
   buildThreadActionMenuItems,
@@ -1229,11 +1233,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
   // Pinning from a row keeps rows in place while the menu is open.
-  const projectScopeItems = useOrderWhileOpen(
+  const orderedProjectScopeItems = useOrderWhileOpen(
     lookupProjectScopeItems,
     (item) => item.value,
     projectScopeMenuState.open,
   );
+  const spaceControls = useProjectSpaceControls({
+    onBeforeDialog: () => dispatchProjectScopeMenu({ type: "open-changed", open: false }),
+  });
+  const projectScopeItems = spaceControls.buildItems({
+    lookupItems: orderedProjectScopeItems,
+    groupByKey: projectGroupByScopeKey,
+    searching: projectScopeMenuState.query.trim() !== "",
+  });
   const selectedProjectScopeItem =
     projectScopeKeys.length > 1
       ? null
@@ -3320,6 +3332,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       openAddProjectCommandPalette();
                     } else if (item.value === "all") {
                       setProjectScopeKeys([]);
+                    } else if (item.kind === "space") {
+                      if (item.projectKeys.length === 0) return;
+                      if (eventDetails.event instanceof MouseEvent && eventDetails.event.shiftKey) {
+                        eventDetails.cancel();
+                        setProjectScopeKeys([
+                          ...new Set([...projectScopeKeys, ...item.projectKeys]),
+                        ]);
+                      } else {
+                        setProjectScopeKeys(
+                          isSpaceItemSelected(item, projectScopeKeys) ? [] : item.projectKeys,
+                        );
+                      }
                     } else if (
                       eventDetails.event instanceof MouseEvent &&
                       eventDetails.event.shiftKey
@@ -3441,6 +3465,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     </ComboboxEmpty>
                     <ComboboxList aria-multiselectable>
                       {(item: (typeof projectScopeItems)[number]) => {
+                        if (item.kind === "space") {
+                          return (
+                            <ComboboxItem
+                              key={item.value}
+                              hideIndicator
+                              value={item}
+                              data-selected={undefined}
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                void spaceControls.openSpaceMenu(
+                                  item.spaceKey,
+                                  { x: event.clientX, y: event.clientY },
+                                  contextMenuSourceOf(event),
+                                );
+                              }}
+                            >
+                              <SidebarSpaceHeaderRow
+                                label={item.label}
+                                projectCount={item.projectKeys.length}
+                                collapsed={item.collapsed}
+                                selected={isSpaceItemSelected(item, projectScopeKeys)}
+                                onToggleCollapsed={() =>
+                                  spaceControls.toggleSpaceCollapsed(item.spaceKey)
+                                }
+                              />
+                            </ComboboxItem>
+                          );
+                        }
                         if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
                           return (
                             <ComboboxItem key={item.value} hideIndicator value={item}>
@@ -3505,19 +3557,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   ) : null
                                 }
                                 settings={
-                                  <Button
-                                    size="icon-xs"
-                                    variant="ghost-muted"
-                                    tabIndex={-1}
-                                    aria-hidden="true"
-                                    title={gt`Project settings for ${{ project: project.displayName }}`}
-                                    onPointerDown={(event) => event.stopPropagation()}
-                                    onClick={(event) => {
-                                      void handleProjectSettings(event, project);
-                                    }}
-                                  >
-                                    <SettingsIcon className="size-3.5" />
-                                  </Button>
+                                  <>
+                                    <ProjectSpaceButton
+                                      projectName={project.displayName}
+                                      onOpenMenu={(position, source) =>
+                                        void spaceControls.openMoveToSpaceMenu(
+                                          project.memberProjectRefs,
+                                          position,
+                                          source,
+                                        )
+                                      }
+                                    />
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost-muted"
+                                      tabIndex={-1}
+                                      aria-hidden="true"
+                                      title={gt`Project settings for ${{ project: project.displayName }}`}
+                                      onPointerDown={(event) => event.stopPropagation()}
+                                      onClick={(event) => {
+                                        void handleProjectSettings(event, project);
+                                      }}
+                                    >
+                                      <SettingsIcon className="size-3.5" />
+                                    </Button>
+                                  </>
                                 }
                               />
                             ) : (
@@ -4056,6 +4120,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
+      {spaceControls.nameDialog}
     </SidebarFolderDrop>
   );
 }

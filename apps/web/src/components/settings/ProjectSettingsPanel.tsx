@@ -52,6 +52,7 @@ import {
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { ProjectSpaceSettingsRow } from "./ProjectSpaceSettingsRow";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
@@ -640,6 +641,7 @@ function ProjectDetail({
               </div>
             }
           />
+          <ProjectSpaceSettingsRow memberRefs={group.memberProjectRefs} />
           {canOrganize ? (
             <>
               <SettingsRow
