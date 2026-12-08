@@ -30,6 +30,10 @@ import { type ElementType, useState } from "react";
 import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
 import { useDebouncedValue } from "~/state/queries";
 import { type EnvironmentQueryTarget, usePullRequestFilterOptions } from "~/state/pullRequests";
+import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
+import { useProjectSpaceSettings } from "~/hooks/useProjectSpaces";
+import { useProjectSpaceUiStore } from "~/projectSpaceUiStore";
+import { SpaceMenuHeading } from "../SpaceMenuHeading";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Button } from "../ui/button";
@@ -37,6 +41,7 @@ import { Button } from "../ui/button";
 import {
   Menu,
   MenuCheckboxItem,
+  MenuGroup,
   MenuGroupLabel,
   MenuItem,
   MenuPopup,
@@ -73,6 +78,8 @@ export interface PullRequestFilterOption<Value extends string> {
   readonly Icon: ElementType<{ className?: string }>;
   readonly project?: ProjectFaviconProject;
   readonly unavailable?: string | undefined;
+  /** Consecutive options in the same project space sit under its foldable heading. */
+  readonly space?: { readonly key: string; readonly label: string };
 }
 
 export function PullRequestFilterOptionIcon<Value extends string>({
@@ -202,6 +209,19 @@ const CHECKS_OPTIONS = [
   { value: "failing", label: msg({ context: "checks filter" })`Failing`, Icon: CircleXIcon },
 ] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<string>>>;
 
+function optionRuns<Value extends string>(options: ReadonlyArray<PullRequestFilterOption<Value>>) {
+  const runs: Array<{
+    space: PullRequestFilterOption<Value>["space"];
+    options: PullRequestFilterOption<Value>[];
+  }> = [];
+  for (const option of options) {
+    const last = runs.at(-1);
+    if (last !== undefined && last.space?.key === option.space?.key) last.options.push(option);
+    else runs.push({ space: option.space, options: [option] });
+  }
+  return runs;
+}
+
 function PullRequestFilterRadioGroup<Value extends string>({
   label,
   value,
@@ -214,6 +234,29 @@ function PullRequestFilterRadioGroup<Value extends string>({
   onChange: (value: Value) => void;
 }) {
   const gt = useGT();
+  const collapsedSpaceKeys = useProjectSpaceUiStore((store) => store.collapsedSpaceKeys);
+  const toggleSpaceCollapsed = useProjectSpaceUiStore((store) => store.toggleSpaceCollapsed);
+  const renderOption = (option: PullRequestFilterOption<Value>) => {
+    const item = (
+      <MenuRadioItem
+        key={option.value}
+        value={option.value}
+        className={option.unavailable ? "data-disabled:pointer-events-auto" : undefined}
+        disabled={option.unavailable !== undefined}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <PullRequestFilterOptionIcon option={option} />
+          <span className="min-w-0 flex-1 truncate">{option.label}</span>
+          {option.unavailable ? (
+            <span className="shrink-0">· {gt({ context: "filter option" })`Unavailable`}</span>
+          ) : null}
+          <MenuRadioItemIndicator />
+        </span>
+      </MenuRadioItem>
+    );
+    if (!option.unavailable) return item;
+    return <SharedTooltipTrigger key={option.value} render={item} label={option.unavailable} />;
+  };
   return (
     <MenuRadioGroup
       value={value}
@@ -222,26 +265,21 @@ function PullRequestFilterRadioGroup<Value extends string>({
       }}
     >
       <MenuGroupLabel>{label}</MenuGroupLabel>
-      {options.map((option) => {
-        const item = (
-          <MenuRadioItem
-            key={option.value}
-            value={option.value}
-            className={option.unavailable ? "data-disabled:pointer-events-auto" : undefined}
-            disabled={option.unavailable !== undefined}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <PullRequestFilterOptionIcon option={option} />
-              <span className="min-w-0 flex-1 truncate">{option.label}</span>
-              {option.unavailable ? (
-                <span className="shrink-0">· {gt({ context: "filter option" })`Unavailable`}</span>
-              ) : null}
-              <MenuRadioItemIndicator />
-            </span>
-          </MenuRadioItem>
+      {optionRuns(options).map((run) => {
+        const { space } = run;
+        if (space === undefined) return run.options.map(renderOption);
+        const collapsed = collapsedSpaceKeys.includes(space.key);
+        return (
+          <MenuGroup key={`space:${space.key}`} aria-label={space.label}>
+            <SpaceMenuHeading
+              label={space.label}
+              count={run.options.length}
+              collapsed={collapsed}
+              onToggle={() => toggleSpaceCollapsed(space.key)}
+            />
+            {collapsed ? null : run.options.map(renderOption)}
+          </MenuGroup>
         );
-        if (!option.unavailable) return item;
-        return <SharedTooltipTrigger key={option.value} render={item} label={option.unavailable} />;
       })}
     </MenuRadioGroup>
   );
@@ -593,6 +631,8 @@ export function PullRequestFiltersMenu({
 }) {
   const gt = useGT();
   const resolve = useMessages();
+  const spaceSettings = useProjectSpaceSettings();
+  const unassignedLabel = gt({ context: "projects in no space" })`Unassigned`;
   const selectedLabels = (filters.labels ?? []).flatMap((group) => group);
   const filterCount = [
     state !== "open",
@@ -620,23 +660,31 @@ export function PullRequestFiltersMenu({
     projectId === undefined || projectEnvironmentId === undefined
       ? ALL_PROJECTS_VALUE
       : pullRequestProjectKey({ id: projectId, environmentId: projectEnvironmentId });
+  const projectSections = sectionProjectsBySpace(
+    projects.toSorted(
+      (left, right) =>
+        Number(unavailable.has(pullRequestProjectKey(left))) -
+        Number(unavailable.has(pullRequestProjectKey(right))),
+    ),
+    (project) => [{ environmentId: project.environmentId, projectId: project.id }],
+    spaceSettings,
+  );
   const projectOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
     { value: ALL_PROJECTS_VALUE, label: gt`All projects`, Icon: LayersIcon },
-    ...projects
-      .toSorted(
-        (left, right) =>
-          Number(unavailable.has(pullRequestProjectKey(left))) -
-          Number(unavailable.has(pullRequestProjectKey(right))),
-      )
-      .map((project) => ({
+    ...projectSections.sections.flatMap((section) =>
+      section.items.map((project) => ({
         value: pullRequestProjectKey(project),
         label: project.title,
         Icon: FolderGit2Icon,
         project,
+        ...(projectSections.grouped
+          ? { space: { key: section.spaceKey, label: section.spaceName ?? unassignedLabel } }
+          : {}),
         ...(unavailable.has(pullRequestProjectKey(project))
           ? { unavailable: unavailable.get(pullRequestProjectKey(project)) }
           : {}),
       })),
+    ),
   ];
   return (
     <Menu onOpenChange={onOpenChange}>

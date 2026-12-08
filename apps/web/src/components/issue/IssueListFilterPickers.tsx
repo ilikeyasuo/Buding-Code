@@ -15,6 +15,7 @@ import { Button } from "~/components/ui/button";
 import {
   Menu,
   MenuCheckboxItem,
+  MenuGroup,
   MenuItem,
   MenuPopup,
   MenuRadioGroup,
@@ -29,6 +30,10 @@ import {
 import { useIssueFilterCandidates } from "~/state/issues";
 import { useDebouncedValue } from "~/state/queries";
 
+import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
+import { useProjectSpaceSettings } from "~/hooks/useProjectSpaces";
+import { useProjectSpaceUiStore } from "~/projectSpaceUiStore";
+import { SpaceMenuHeading } from "../SpaceMenuHeading";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 
 import {
@@ -183,13 +188,42 @@ function ProjectChoices(props: {
   onChange: (hidden: ReadonlyArray<readonly [EnvironmentId, ProjectId]>) => void;
 }) {
   const gt = useGT();
+  const spaceSettings = useProjectSpaceSettings();
+  const collapsedSpaceKeys = useProjectSpaceUiStore((store) => store.collapsedSpaceKeys);
+  const toggleSpaceCollapsed = useProjectSpaceUiStore((store) => store.toggleSpaceCollapsed);
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const visible = props.projects.filter((project) =>
     matchesIssueFilterQuery(needle, project.title),
   );
+  const sections = sectionProjectsBySpace(
+    visible,
+    (project) => [{ environmentId: project.environmentId, projectId: project.id }],
+    spaceSettings,
+  );
+  const unassignedLabel = gt({ context: "projects in no space" })`Unassigned`;
   const pairsOf = (keys: Iterable<string>) =>
     [...keys].map((key) => JSON.parse(key) as readonly [EnvironmentId, ProjectId]);
+  const renderProject = (project: (typeof visible)[number]) => {
+    const key = pullRequestProjectKey(project);
+    return (
+      <MenuCheckboxItem
+        key={key}
+        checked={!props.hidden.has(key)}
+        onCheckedChange={(shown) => {
+          const next = new Set(props.hidden);
+          if (shown) next.delete(key);
+          else next.add(key);
+          props.onChange(pairsOf(next));
+        }}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <ProjectFavicon project={project} className="size-3.5" />
+          <span className="min-w-0 flex-1 truncate">{project.title}</span>
+        </span>
+      </MenuCheckboxItem>
+    );
+  };
   const allShown = props.hidden.size === 0;
   const choices = (
     <>
@@ -208,26 +242,24 @@ function ProjectChoices(props: {
       </MenuCheckboxItem>
       <MenuSeparator />
       {visible.length === 0 ? <MenuItem disabled>{gt`No matching projects.`}</MenuItem> : null}
-      {visible.map((project) => {
-        const key = pullRequestProjectKey(project);
-        return (
-          <MenuCheckboxItem
-            key={key}
-            checked={!props.hidden.has(key)}
-            onCheckedChange={(shown) => {
-              const next = new Set(props.hidden);
-              if (shown) next.delete(key);
-              else next.add(key);
-              props.onChange(pairsOf(next));
-            }}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <ProjectFavicon project={project} className="size-3.5" />
-              <span className="min-w-0 flex-1 truncate">{project.title}</span>
-            </span>
-          </MenuCheckboxItem>
-        );
-      })}
+      {sections.grouped
+        ? sections.sections.map((section) => {
+            const label = section.spaceName ?? unassignedLabel;
+            // Matches stay visible while searching, as in the sidebar's picker.
+            const collapsed = needle === "" && collapsedSpaceKeys.includes(section.spaceKey);
+            return (
+              <MenuGroup key={section.spaceKey} aria-label={label}>
+                <SpaceMenuHeading
+                  label={label}
+                  count={section.items.length}
+                  collapsed={collapsed}
+                  onToggle={() => toggleSpaceCollapsed(section.spaceKey)}
+                />
+                {collapsed ? null : section.items.map(renderProject)}
+              </MenuGroup>
+            );
+          })
+        : visible.map(renderProject)}
     </>
   );
   if (props.projects.length <= PROJECT_SEARCH_THRESHOLD) return choices;

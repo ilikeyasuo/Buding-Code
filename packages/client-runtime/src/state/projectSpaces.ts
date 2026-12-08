@@ -57,6 +57,43 @@ export function resolveGroupSpaceId(
     : null;
 }
 
+/**
+ * A project list split into its spaces, in space order, then the projects in no space.
+ * Empty sections are dropped. With no live spaces the list stays one ungrouped section.
+ */
+export function sectionProjectsBySpace<Item>(
+  items: ReadonlyArray<Item>,
+  memberRefsOf: (item: Item) => ReadonlyArray<ScopedProjectRef>,
+  settings: ProjectSpaceSettings,
+): {
+  readonly grouped: boolean;
+  readonly sections: ReadonlyArray<{
+    readonly spaceKey: string;
+    readonly spaceName: string | null;
+    readonly items: ReadonlyArray<Item>;
+  }>;
+} {
+  const spaces = liveProjectSpaces(settings);
+  if (spaces.length === 0) {
+    return {
+      grouped: false,
+      sections: [{ spaceKey: UNASSIGNED_SPACE_KEY, spaceName: null, items }],
+    };
+  }
+  const keyed = items.map((item) => ({
+    item,
+    spaceKey: resolveGroupSpaceId(memberRefsOf(item), settings) ?? UNASSIGNED_SPACE_KEY,
+  }));
+  const sections = [
+    ...spaces.map((space) => ({ spaceKey: space.id as string, spaceName: space.name })),
+    { spaceKey: UNASSIGNED_SPACE_KEY, spaceName: null },
+  ].flatMap((section) => {
+    const members = keyed.filter((entry) => entry.spaceKey === section.spaceKey);
+    return members.length === 0 ? [] : [{ ...section, items: members.map((entry) => entry.item) }];
+  });
+  return { grouped: true, sections };
+}
+
 const normalizeName = (name: string) => name.trim();
 
 const updateSpace = (
