@@ -19,7 +19,9 @@ import {
   renameProjectSpace,
   resolveGroupSpaceId,
   resolveProjectSpaceSettings,
+  resolveSpaceHomeProjectScope,
 } from "./projectSpaces.ts";
+import type { HomeProjectScope } from "./homeProjectScopes.ts";
 
 const T1 = "2026-12-08T01:00:00.000Z";
 const T2 = "2026-12-08T02:00:00.000Z";
@@ -139,5 +141,40 @@ describe("space edits", () => {
 
   it("projectSpaceMemberKey joins environment and project", () => {
     expect(projectSpaceMemberKey(ref("env1", "p1"))).toBe("env1:p1");
+  });
+});
+
+describe("resolveSpaceHomeProjectScope", () => {
+  const scope = (key: string, environmentId: string, projectId: string) =>
+    ({
+      key,
+      title: key,
+      representative: { id: projectId } as never,
+      projects: [{ id: projectId } as never],
+      projectRefs: [ref(environmentId, projectId)],
+      pinned: false,
+      archived: false,
+    }) satisfies HomeProjectScope;
+  const state = settings([space("s1", "公司", 0)], {
+    "env1:p1": { spaceId: id("s1"), updatedAt: T1 },
+    "env1:p2": { spaceId: id("s1"), updatedAt: T1 },
+  });
+  const scopes = [scope("a", "env1", "p1"), scope("b", "env1", "p2"), scope("c", "env1", "p3")];
+
+  it("unions the space's projects", () => {
+    const resolved = resolveSpaceHomeProjectScope(scopes, "space:s1", state, "Unassigned");
+    expect(resolved?.key).toBe("space:s1");
+    expect(resolved?.title).toBe("公司");
+    expect(resolved?.projectRefs.map(projectSpaceMemberKey)).toEqual(["env1:p1", "env1:p2"]);
+  });
+
+  it("resolves the unassigned bucket", () => {
+    const resolved = resolveSpaceHomeProjectScope(scopes, "space:none", state, "Unassigned");
+    expect(resolved?.title).toBe("Unassigned");
+    expect(resolved?.projectRefs.map(projectSpaceMemberKey)).toEqual(["env1:p3"]);
+  });
+
+  it("ignores project keys", () => {
+    expect(resolveSpaceHomeProjectScope(scopes, "a", state, "Unassigned")).toBeNull();
   });
 });

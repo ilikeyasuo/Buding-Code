@@ -34,7 +34,11 @@ export function homeListFilterEnvironments(environments: ReadonlyArray<Workspace
 export interface HomeListFilterMenuProject {
   readonly key: string;
   readonly label: string;
+  /** A space id, or `none` for projects in no space. */
+  readonly spaceKey?: string;
 }
+
+const UNASSIGNED_SPACE_KEY = "none";
 
 export function buildHomeListFilterMenuItems(
   props: {
@@ -45,6 +49,7 @@ export function buildHomeListFilterMenuItems(
     readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
     readonly onProjectChange: (projectKey: string | null) => void;
     readonly onSelectThreads?: () => void;
+    readonly spaces?: ReadonlyArray<{ readonly key: string; readonly label: string }>;
   },
   resolve: MessageResolver = m,
 ): AppBarMenuItem[] {
@@ -92,15 +97,57 @@ export function buildHomeListFilterMenuItems(
           selected: props.selectedProjectKey === null,
           onPress: () => props.onProjectChange(null),
         },
-        ...props.projects.map((project) => ({
-          id: `project:${project.key}`,
-          title: project.label,
-          selected: props.selectedProjectKey === project.key,
-          onPress: () => props.onProjectChange(project.key),
-        })),
+        ...projectMenuItems(props, resolve),
       ],
     });
   }
 
   return items;
+}
+
+function projectMenuItems(
+  props: {
+    readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+    readonly selectedProjectKey: string | null;
+    readonly onProjectChange: (projectKey: string | null) => void;
+    readonly spaces?: ReadonlyArray<{ readonly key: string; readonly label: string }>;
+  },
+  resolve: MessageResolver,
+): AppBarMenuItem[] {
+  const projectItem = (project: HomeListFilterMenuProject): AppBarMenuItem => ({
+    id: `project:${project.key}`,
+    title: project.label,
+    selected: props.selectedProjectKey === project.key,
+    onPress: () => props.onProjectChange(project.key),
+  });
+  if (!props.spaces || props.spaces.length === 0) return props.projects.map(projectItem);
+  const sections = [
+    ...props.spaces,
+    {
+      key: UNASSIGNED_SPACE_KEY,
+      label: resolve(msg({ context: "projects in no space" })`Unassigned`),
+    },
+  ];
+  return sections.flatMap((space) => {
+    const projects = props.projects.filter(
+      (project) => (project.spaceKey ?? UNASSIGNED_SPACE_KEY) === space.key,
+    );
+    if (projects.length === 0) return [];
+    const scopeKey = `space:${space.key}`;
+    return [
+      {
+        id: `space-menu:${space.key}`,
+        title: space.label,
+        items: [
+          {
+            id: `project:${scopeKey}`,
+            title: resolve(msg({ context: "filter by every project in a space" })`Whole space`),
+            selected: props.selectedProjectKey === scopeKey,
+            onPress: () => props.onProjectChange(scopeKey),
+          },
+          ...projects.map(projectItem),
+        ],
+      },
+    ];
+  });
 }

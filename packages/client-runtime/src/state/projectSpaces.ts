@@ -7,6 +7,8 @@ import type {
 import { DEFAULT_PROJECT_SPACE_SETTINGS } from "@t3tools/contracts";
 import { mergeProjectSpaceSettings } from "@t3tools/shared/projectSpaces";
 
+import type { HomeProjectScope } from "./homeProjectScopes.ts";
+
 /** The scope key of projects that belong to no space. */
 export const UNASSIGNED_SPACE_KEY = "none";
 
@@ -158,4 +160,43 @@ export function isProjectSpaceNameTaken(
   return liveProjectSpaces(settings).some(
     (space) => space.id !== exceptId && space.name.toLocaleLowerCase() === wanted,
   );
+}
+
+export const SPACE_SCOPE_KEY_PREFIX = "space:";
+
+/**
+ * A filter key `space:<id>` (or `space:none`) stands for every project in that space,
+ * so a single-key filter such as mobile's can scope to a whole space.
+ */
+export function resolveSpaceHomeProjectScope(
+  scopes: ReadonlyArray<HomeProjectScope>,
+  selectedProjectKey: string | null,
+  settings: ProjectSpaceSettings,
+  unassignedTitle: string,
+): HomeProjectScope | null {
+  if (selectedProjectKey === null || !selectedProjectKey.startsWith(SPACE_SCOPE_KEY_PREFIX)) {
+    return null;
+  }
+  const spaceKey = selectedProjectKey.slice(SPACE_SCOPE_KEY_PREFIX.length);
+  const members = scopes.filter(
+    (scope) =>
+      !scope.archived &&
+      (resolveGroupSpaceId(scope.projectRefs, settings) ?? UNASSIGNED_SPACE_KEY) === spaceKey,
+  );
+  const representative = members[0]?.representative;
+  if (representative === undefined) return null;
+  const title =
+    spaceKey === UNASSIGNED_SPACE_KEY
+      ? unassignedTitle
+      : (liveProjectSpaces(settings).find((space) => space.id === spaceKey)?.name ??
+        unassignedTitle);
+  return {
+    key: selectedProjectKey,
+    title,
+    representative,
+    projects: members.flatMap((scope) => scope.projects),
+    projectRefs: members.flatMap((scope) => scope.projectRefs),
+    pinned: false,
+    archived: false,
+  };
 }

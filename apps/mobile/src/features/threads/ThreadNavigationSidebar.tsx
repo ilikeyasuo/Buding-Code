@@ -1,4 +1,10 @@
 import { useGT, useMessages } from "gt-react-native";
+import { resolveSpaceHomeProjectScope } from "@t3tools/client-runtime/state/project-spaces";
+import {
+  projectFilterSpaceKey,
+  projectFilterSpaces,
+  useMobileProjectSpaceSettings,
+} from "../home/projectSpaces";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
@@ -239,6 +245,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       ),
     [projects, options.selectedEnvironmentId, options.projectGroupingMode, messages],
   );
+  const projectSpaceSettings = useMobileProjectSpaceSettings();
   const projectFilterOptions = pickableProjectGroups(
     sortHomeProjectScopes({
       scopes: projectScopes,
@@ -249,6 +256,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   ).map((scope) => ({
     key: scope.key,
     label: scope.title,
+    spaceKey: projectFilterSpaceKey(scope.projectRefs, projectSpaceSettings),
   }));
   const projectIconFallbacksByKey = useMemo(
     () => homeProjectIconFallbacksByKey(projectScopes),
@@ -269,7 +277,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       ),
     [projectScopes],
   );
-  const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, options);
+  const selectedProjectScope =
+    resolveSpaceHomeProjectScope(
+      projectScopes,
+      options.selectedProjectKey,
+      projectSpaceSettings,
+      gt({ context: "projects in no space" })`Unassigned`,
+    ) ?? resolveHomeProjectFilterScope(projectScopes, projects, options);
   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
   // identity; the hook keeps it stable.
   const {
@@ -738,6 +752,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           {
             environments,
             projects: projectFilterOptions,
+            spaces: projectFilterSpaces(projectSpaceSettings),
             selectedEnvironmentId: options.selectedEnvironmentId,
             selectedProjectKey,
             onEnvironmentChange: setSelectedEnvironmentId,
