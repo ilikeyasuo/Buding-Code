@@ -28,7 +28,12 @@ interface ProjectItemsInput {
   readonly locationByEnvironmentId: ReadonlyMap<EnvironmentId, CommandPaletteProjectLocation>;
   readonly runProject: (project: CommandPaletteProject) => Promise<void>;
   readonly pin?: (project: CommandPaletteProject) => CommandPaletteItemPin | null;
+  /** Keyed by `${environmentId}:${projectId}`. */
+  readonly spaceNameByProjectKey?: ReadonlyMap<string, string>;
 }
+
+const spaceNameOf = (input: ProjectItemsInput, project: CommandPaletteProject) =>
+  input.spaceNameByProjectKey?.get(`${project.environmentId}:${project.id}`) ?? null;
 
 /** A grouped project shows a nested checkout's icon when its own has none, as the sidebar does. */
 function projectFaviconIcon(input: ProjectItemsInput) {
@@ -59,6 +64,7 @@ export function buildProjectSearchItems(input: ProjectItemsInput, resolve: Messa
         {
           projects: membersOf(project),
           locationByEnvironmentId: input.locationByEnvironmentId,
+          spaceName: spaceNameOf(input, project),
         },
         resolve,
       ).searchTerms,
@@ -71,13 +77,23 @@ export function buildProjectSearchItems(input: ProjectItemsInput, resolve: Messa
         },
         resolve,
       );
-      return members.length > 1 ? (
-        <span className="truncate">{metadata.environmentLabels.join(" · ")}</span>
+      const spaceName = spaceNameOf(input, project);
+      const location =
+        members.length > 1 ? (
+          <span className="truncate">{metadata.environmentLabels.join(" · ")}</span>
+        ) : (
+          <ProjectLocationDescription
+            location={input.locationByEnvironmentId.get(project.environmentId)}
+            workspaceRoot={project.workspaceRoot}
+          />
+        );
+      return spaceName ? (
+        <span className="flex min-w-0 items-center gap-1">
+          <span className="shrink-0">{spaceName} ·</span>
+          {location}
+        </span>
       ) : (
-        <ProjectLocationDescription
-          location={input.locationByEnvironmentId.get(project.environmentId)}
-          workspaceRoot={project.workspaceRoot}
-        />
+        location
       );
     },
     icon: projectFaviconIcon(input),
@@ -102,6 +118,7 @@ export function buildNewThreadInProjectItems(
           return pathTerm ? [member.title, pathTerm] : [member.title];
         }) ?? []),
         ...(location ? [location.label] : []),
+        ...(spaceNameOf(input, project) ? [spaceNameOf(input, project)!] : []),
       ];
     },
     renderDescription: (project) => (

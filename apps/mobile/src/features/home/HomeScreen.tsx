@@ -1,5 +1,7 @@
 import { useGT, useMessages } from "gt-react-native";
 
+import { resolveSpaceHomeProjectScope } from "@t3tools/client-runtime/state/project-spaces";
+import { useMobileProjectSpaceSettings } from "./projectSpaces";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -386,11 +388,15 @@ export function HomeScreen(props: HomeScreenProps) {
   })();
 
   const v2ProjectScopeKey = props.selectedProjectKey;
+  const projectSpaceSettings = useMobileProjectSpaceSettings();
   // An archived project's filter reads as all projects, matching the filter menu.
-  const v2ScopedProjectGroup = findHomeProjectScope(
-    pickableProjectGroups(projectScopes),
-    v2ProjectScopeKey,
-  );
+  const v2ScopedProjectGroup =
+    resolveSpaceHomeProjectScope(
+      projectScopes,
+      v2ProjectScopeKey,
+      projectSpaceSettings,
+      gt({ context: "projects in no space" })`Unassigned`,
+    ) ?? findHomeProjectScope(pickableProjectGroups(projectScopes), v2ProjectScopeKey);
   const v2ProjectTitleByProjectKey = useMemo(
     () =>
       new Map(

@@ -52,6 +52,12 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
+import { resolveSpaceHomeProjectScope } from "@t3tools/client-runtime/state/project-spaces";
+import {
+  projectFilterSpaceKey,
+  projectFilterSpaces,
+  useMobileProjectSpaceSettings,
+} from "./projectSpaces";
 
 export function HomeRouteScreen() {
   const gt = useGT();
@@ -155,6 +161,7 @@ export function HomeRouteScreen() {
       ),
     [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
   );
+  const projectSpaceSettings = useMobileProjectSpaceSettings();
   const projectFilterOptions = useMemo(
     () =>
       pickableProjectGroups(
@@ -167,11 +174,19 @@ export function HomeRouteScreen() {
       ).map((scope) => ({
         key: scope.key,
         label: scope.title,
+        spaceKey: projectFilterSpaceKey(scope.projectRefs, projectSpaceSettings),
       })),
-    [projectScopes, threads],
+    [projectScopes, threads, projectSpaceSettings],
   );
   const selectedProjectKey =
-    resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
+    (
+      resolveSpaceHomeProjectScope(
+        projectScopes,
+        listOptions.selectedProjectKey,
+        projectSpaceSettings,
+        "",
+      ) ?? resolveHomeProjectFilterScope(projectScopes, projects, listOptions)
+    )?.key ?? null;
   const selectionResetKey = `${selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${searchQuery.trim()}`;
   const [lastSelectionResetKey, setLastSelectionResetKey] = useState(selectionResetKey);
   const resetSelection = lastSelectionResetKey !== selectionResetKey;
@@ -211,6 +226,7 @@ export function HomeRouteScreen() {
             {
               environments,
               projects: projectFilterOptions,
+              spaces: projectFilterSpaces(projectSpaceSettings),
               selectedEnvironmentId,
               selectedProjectKey,
               onEnvironmentChange: setSelectedEnvironmentId,

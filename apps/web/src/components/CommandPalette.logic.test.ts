@@ -3,6 +3,7 @@ import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools
 import type { Thread } from "../types";
 import { makeThreadFixture } from "../test-fixtures";
 import {
+  buildCommandPaletteProjectMetadata,
   buildProjectActionItems,
   buildThreadActionItems,
   filterCommandPaletteGroups,
@@ -12,6 +13,18 @@ import {
   reduceCommandPaletteSearchState,
   type CommandPaletteUiState,
 } from "./CommandPalette.logic";
+
+describe("buildCommandPaletteProjectMetadata", () => {
+  it("project search matches its space name", () => {
+    const environmentId = EnvironmentId.make("env");
+    const metadata = buildCommandPaletteProjectMetadata({
+      projects: [{ environmentId, title: "Site", workspaceRoot: "/work/site" }],
+      locationByEnvironmentId: new Map([[environmentId, { label: "This Mac" }]]),
+      spaceName: "Work",
+    });
+    expect(metadata.searchTerms).toContain("Work");
+  });
+});
 
 describe("reduceCommandPaletteUiState", () => {
   it("starts a new session when a shortcut replaces the active mode", () => {
