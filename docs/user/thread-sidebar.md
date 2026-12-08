@@ -49,6 +49,16 @@ On web and desktop, drag a thread in **Active** to change its position. When a t
 
 Enable **Settings → Labs → Boring sidebar (group by project)** on web, desktop, or mobile (per device) to group active threads into collapsible project folders. Pinned threads stay above; Snoozed and Settled stay below. In this mode, the Working section and active thread reordering are disabled (dragging a thread onto the composer on web/desktop still works).
 
+### Project spaces
+
+Spaces sort projects into sections, such as Work and Personal, in the project picker at the top of the sidebar (web/desktop) and in the mobile thread filter.
+
+- **Create one**: On web or desktop, hover a project in the picker, click its folder button, and choose **New space…**. Right-click a space's header to rename, reorder, or delete it. Deleting a space moves its projects back to **Unassigned**.
+- **Move a project**: Use the same folder button, or choose a space under **Space** in the project's settings.
+- **Show one space**: Click a space's header to show only that space's threads. Click it again to show every project. On mobile, choose **Whole space** in the filter menu.
+
+Spaces are saved on your machines and appear on every device connected to them.
+
 ## Settle, snooze, and archive
 
 | Action      | When to use          | Effect                                                                                                                                         |
