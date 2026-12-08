@@ -3,7 +3,11 @@ import {
   liveProjectSpaces,
   resolveGroupSpaceId,
   resolveProjectSpaceSettings,
+  sectionProjectsBySpace,
 } from "@t3tools/client-runtime/state/project-spaces";
+import { useGT } from "gt-react";
+
+import type { SpaceTag } from "../components/SpaceHeadings";
 
 import { useEnvironments } from "../state/environments";
 import { useUpdatePrimarySettings } from "./useSettings";
@@ -25,6 +29,30 @@ export function useProjectSpaces() {
   const updateSettings = useUpdatePrimarySettings();
   const write = (next: ProjectSpaceSettings) => updateSettings({ projectSpaces: next });
   return { settings, write };
+}
+
+/**
+ * Returns a function that reorders projects into their spaces and tags each with its space.
+ * Without spaces the order is kept and nothing is tagged.
+ */
+export function useTagProjectsBySpace() {
+  const gt = useGT();
+  const settings = useProjectSpaceSettings();
+  const unassignedLabel = gt({ context: "projects in no space" })`Unassigned`;
+  return <Item>(
+    items: ReadonlyArray<Item>,
+    memberRefsOf: (item: Item) => ReadonlyArray<ScopedProjectRef>,
+  ): Array<{ readonly item: Item; readonly space: SpaceTag | undefined }> => {
+    const { grouped, sections } = sectionProjectsBySpace(items, memberRefsOf, settings);
+    return sections.flatMap((section) =>
+      section.items.map((item) => ({
+        item,
+        space: grouped
+          ? { key: section.spaceKey, label: section.spaceName ?? unassignedLabel }
+          : undefined,
+      })),
+    );
+  };
 }
 
 /** Space names for project lookups keyed the same way as `groups`. */

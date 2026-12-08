@@ -57,7 +57,7 @@ Spaces sort projects into sections, such as Work and Personal, in the project pi
 - **Move a project**: Hover the project in the picker and click its folder button, or choose a space under **Space** in the project's settings. The picker stays open, so you can sort several projects in a row.
 - **Show one space**: Click a space's header to show only that space's threads. Click it again to show every project. On mobile, choose **Whole space** in the filter menu.
 
-The project filters on the pull request and issue pages group projects by space too, and fold a space the same way the picker does.
+Other project lists group projects by space too: the pull request and issue filters, the project chooser on a new thread, and Settings → Projects. Folding a space in one folds it everywhere.
 
 Spaces are saved on your machines and appear on every device connected to them.
 

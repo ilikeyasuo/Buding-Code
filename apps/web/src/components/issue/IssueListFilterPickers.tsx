@@ -33,7 +33,7 @@ import { useDebouncedValue } from "~/state/queries";
 import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
 import { useProjectSpaceSettings } from "~/hooks/useProjectSpaces";
 import { useProjectSpaceUiStore } from "~/projectSpaceUiStore";
-import { SpaceMenuHeading } from "../SpaceMenuHeading";
+import { SpaceMenuHeading } from "../SpaceHeadings";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 
 import {

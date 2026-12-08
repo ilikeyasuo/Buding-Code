@@ -1,10 +1,14 @@
 import { resolveEnvironmentMachineKind, type EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { ChevronRightIcon, LayersIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, FoldersIcon, LayersIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useTagProjectsBySpace } from "../../hooks/useProjectSpaces";
 import { cn } from "../../lib/utils";
+import { useProjectSpaceUiStore } from "../../projectSpaceUiStore";
+import type { SpaceTag } from "../SpaceHeadings";
+import { Button } from "../ui/button";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -63,7 +67,25 @@ export function SettingsScopeNotice({
       ? groups.filter((group) => !search.project || group.projectKey === search.project)
       : [null];
   const projectGroups = projectScopeMenuGroups(groups, search);
-  const renderChoices = (group: SidebarProjectSnapshot | null) => {
+  const tagProjectsBySpace = useTagProjectsBySpace();
+  const collapsedSpaceKeys = useProjectSpaceUiStore((store) => store.collapsedSpaceKeys);
+  const toggleSpaceCollapsed = useProjectSpaceUiStore((store) => store.toggleSpaceCollapsed);
+  const spaceRuns: Array<{ space: SpaceTag; projects: SidebarProjectSnapshot[] }> = [];
+  if (target === "project") {
+    for (const { item, space } of tagProjectsBySpace(
+      projectGroups,
+      (group) => group.memberProjectRefs,
+    )) {
+      if (space === undefined) break;
+      const last = spaceRuns.at(-1);
+      if (last?.space.key === space.key) last.projects.push(item);
+      else spaceRuns.push({ space, projects: [item] });
+    }
+  }
+  const renderChoices = (
+    group: SidebarProjectSnapshot | null,
+    shownProjects: readonly SidebarProjectSnapshot[] = projectGroups,
+  ) => {
     const choices: ScopeChoice[] = group
       ? group.memberProjects.map((member) => {
           const environment = environments.find(
@@ -87,7 +109,7 @@ export function SettingsScopeNotice({
           };
         })
       : target === "project"
-        ? projectGroups.map((group) => ({
+        ? shownProjects.map((group) => ({
             label: group.displayName,
             secondary: [
               ...(group.archived ? [gt({ context: "project state" })`Archived`] : []),
@@ -170,15 +192,52 @@ export function SettingsScopeNotice({
         {children}
       </p>
       <div className="space-y-4">
-        {choiceGroups.map((group) =>
-          group?.displayName ? (
-            <SettingsSection key={group.projectKey} title={group.displayName}>
-              {renderChoices(group)}
+        {spaceRuns.map(({ space, projects }) => {
+          const collapsed = collapsedSpaceKeys.includes(space.key);
+          const toggleLabel = collapsed
+            ? gt`Expand ${{ space: space.label }}`
+            : gt`Collapse ${{ space: space.label }}`;
+          return (
+            <SettingsSection
+              key={space.key}
+              title={space.label}
+              icon={<FoldersIcon aria-hidden className="size-4 text-muted-foreground" />}
+              titleAction={
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {projects.length}
+                </span>
+              }
+              headerAction={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={toggleLabel}
+                  aria-expanded={!collapsed}
+                  title={toggleLabel}
+                  onClick={() => toggleSpaceCollapsed(space.key)}
+                >
+                  {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
+                </Button>
+              }
+              collapsed={collapsed}
+            >
+              {renderChoices(null, projects)}
             </SettingsSection>
-          ) : (
-            <SettingsGroup key={group?.projectKey ?? target}>{renderChoices(group)}</SettingsGroup>
-          ),
-        )}
+          );
+        })}
+        {spaceRuns.length > 0
+          ? null
+          : choiceGroups.map((group) =>
+              group?.displayName ? (
+                <SettingsSection key={group.projectKey} title={group.displayName}>
+                  {renderChoices(group)}
+                </SettingsSection>
+              ) : (
+                <SettingsGroup key={group?.projectKey ?? target}>
+                  {renderChoices(group)}
+                </SettingsGroup>
+              ),
+            )}
       </div>
     </div>
   );
