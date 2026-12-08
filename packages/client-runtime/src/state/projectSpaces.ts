@@ -162,7 +162,7 @@ export function isProjectSpaceNameTaken(
   );
 }
 
-export const SPACE_SCOPE_KEY_PREFIX = "space:";
+const SPACE_SCOPE_KEY_PREFIX = "space:";
 
 /**
  * A filter key `space:<id>` (or `space:none`) stands for every project in that space,

@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const MAX_PROJECT_SPACES = 100;
+const MAX_PROJECT_SPACES = 100;
 export const PROJECT_SPACE_NAME_MAX_LENGTH = 40;
 
 export const ProjectSpaceId = TrimmedNonEmptyString.pipe(Schema.brand("ProjectSpaceId"));

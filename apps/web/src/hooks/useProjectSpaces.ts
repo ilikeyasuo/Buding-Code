@@ -12,12 +12,21 @@ import { useUpdatePrimarySettings } from "./useSettings";
  * Spaces merged from every connected host. Writes go through the shared-settings path,
  * which sends them to every host, and each host merges them per entry.
  */
-export function useProjectSpaces() {
+/** Read-only: spaces merged from every connected host. */
+export function useProjectSpaceSettings(): ProjectSpaceSettings {
   const { environments } = useEnvironments();
-  const updateSettings = useUpdatePrimarySettings();
-  const settings = resolveProjectSpaceSettings(
+  return resolveProjectSpaceSettings(
     environments.map((environment) => environment.serverConfig?.settings.projectSpaces),
   );
+}
+
+/**
+ * Spaces plus a writer. Writes go through the shared-settings path, which sends them to
+ * every host, and each host merges them per entry.
+ */
+export function useProjectSpaces() {
+  const settings = useProjectSpaceSettings();
+  const updateSettings = useUpdatePrimarySettings();
   const write = (next: ProjectSpaceSettings) => updateSettings({ projectSpaces: next });
   return { settings, write };
 }

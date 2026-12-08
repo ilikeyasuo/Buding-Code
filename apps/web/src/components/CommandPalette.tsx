@@ -122,7 +122,7 @@ import {
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
 import { useClientSettings } from "../hooks/useSettings";
-import { spaceNamesByKey, useProjectSpaces } from "../hooks/useProjectSpaces";
+import { spaceNamesByKey, useProjectSpaceSettings } from "../hooks/useProjectSpaces";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -717,7 +717,7 @@ function OpenCommandPaletteDialog(props: {
     ...targetProject,
     displayName: group.displayName,
   }));
-  const { settings: projectSpaceSettings } = useProjectSpaces();
+  const projectSpaceSettings = useProjectSpaceSettings();
   const projectGroupByTargetKey = new Map(
     projectPickerEntries.map(({ group, targetProject }) => [
       `${targetProject.environmentId}:${targetProject.id}`,

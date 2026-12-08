@@ -5,7 +5,7 @@ import {
   UNASSIGNED_SPACE_KEY,
 } from "@t3tools/client-runtime/state/project-spaces";
 
-export const SPACE_SCOPE_ITEM_PREFIX = "space:";
+const SPACE_SCOPE_ITEM_PREFIX = "space:";
 
 export type SpacedProjectScopeItem =
   | { readonly kind: "action"; readonly value: string; readonly label: string }
@@ -23,10 +23,6 @@ export type SpacedProjectScopeItem =
       readonly projectKeys: readonly string[];
       readonly collapsed: boolean;
     };
-
-export function isSpaceScopeItemValue(value: string): boolean {
-  return value.startsWith(SPACE_SCOPE_ITEM_PREFIX);
-}
 
 /**
  * Space headers are items in the picker's flat list, so the combobox keeps one keyboard
