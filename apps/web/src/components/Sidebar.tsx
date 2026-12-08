@@ -82,6 +82,7 @@ import {
   ChevronDownIcon,
   FolderIcon,
   FolderPlusIcon,
+  FoldersIcon,
   PlusIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -196,10 +197,13 @@ import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
-import { contextMenuSourceOf } from "../contextMenuSource";
-import { isSpaceItemSelected } from "./sidebar/projectScopeSpaces.logic";
-import { ProjectSpaceButton, SidebarSpaceHeaderRow } from "./sidebar/SidebarSpaceHeaderRow";
+import {
+  isSpaceItemSelected,
+  NEW_SPACE_SCOPE_ITEM_VALUE,
+} from "./sidebar/projectScopeSpaces.logic";
+import { ProjectSpaceMenuButton, SidebarSpaceComboboxItem } from "./sidebar/SidebarSpaceHeaderRow";
 import { useProjectSpaceControls } from "./sidebar/useProjectSpaceControls";
+import { UNASSIGNED_SPACE_KEY } from "@t3tools/client-runtime/state/project-spaces";
 import {
   buildDraftActionMenuItems,
   buildThreadActionMenuItems,
@@ -1239,7 +1243,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectScopeMenuState.open,
   );
   const spaceControls = useProjectSpaceControls({
-    onBeforeDialog: () => dispatchProjectScopeMenu({ type: "open-changed", open: false }),
+    closePicker: () => dispatchProjectScopeMenu({ type: "open-changed", open: false }),
   });
   const projectScopeItems = spaceControls.buildItems({
     lookupItems: orderedProjectScopeItems,
@@ -3330,6 +3334,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
                       dispatchProjectScopeMenu({ type: "open-changed", open: false });
                       openAddProjectCommandPalette();
+                    } else if (item.value === NEW_SPACE_SCOPE_ITEM_VALUE) {
+                      spaceControls.openCreateSpace();
                     } else if (item.value === "all") {
                       setProjectScopeKeys([]);
                     } else if (item.kind === "space") {
@@ -3466,37 +3472,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <ComboboxList aria-multiselectable>
                       {(item: (typeof projectScopeItems)[number]) => {
                         if (item.kind === "space") {
+                          const spaceSelected = isSpaceItemSelected(item, projectScopeKeys);
                           return (
-                            <ComboboxItem
+                            <SidebarSpaceComboboxItem
                               key={item.value}
-                              hideIndicator
-                              value={item}
-                              data-selected={undefined}
-                              onContextMenu={(event) => {
-                                event.preventDefault();
-                                void spaceControls.openSpaceMenu(
-                                  item.spaceKey,
-                                  { x: event.clientX, y: event.clientY },
-                                  contextMenuSourceOf(event),
-                                );
-                              }}
-                            >
-                              <SidebarSpaceHeaderRow
-                                label={item.label}
-                                projectCount={item.projectKeys.length}
-                                collapsed={item.collapsed}
-                                selected={isSpaceItemSelected(item, projectScopeKeys)}
-                                onToggleCollapsed={() =>
-                                  spaceControls.toggleSpaceCollapsed(item.spaceKey)
-                                }
-                              />
-                            </ComboboxItem>
+                              item={item}
+                              selected={spaceSelected}
+                              icon={
+                                <ProjectScopeRowIcon isSelected={spaceSelected}>
+                                  <FoldersIcon className="size-4 shrink-0" />
+                                </ProjectScopeRowIcon>
+                              }
+                              label={item.label}
+                              projectCount={item.projectKeys.length}
+                              collapsed={item.collapsed}
+                              onToggleCollapsed={() =>
+                                spaceControls.toggleSpaceCollapsed(item.spaceKey)
+                              }
+                              actions={spaceControls.spaceActions(item.spaceKey)}
+                            />
                           );
                         }
-                        if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
+                        if (
+                          item.value === ADD_PROJECT_SCOPE_ITEM_VALUE ||
+                          item.value === NEW_SPACE_SCOPE_ITEM_VALUE
+                        ) {
                           return (
                             <ComboboxItem key={item.value} hideIndicator value={item}>
-                              <FolderPlusIcon className="size-4 shrink-0" />
+                              {item.value === ADD_PROJECT_SCOPE_ITEM_VALUE ? (
+                                <FolderPlusIcon className="size-4 shrink-0" />
+                              ) : (
+                                <PlusIcon className="size-4 shrink-0" />
+                              )}
                               <span className="min-w-0 truncate text-sm">{item.label}</span>
                               {/* Keeps "Add project" as tall as the project rows. */}
                               <span className="ml-auto size-7 shrink-0 sm:size-6" />
@@ -3515,6 +3522,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             aria-selected={isSelected}
                             // The icon badge marks selection; Base UI's single value would shade one row.
                             data-selected={undefined}
+                            // Rows under a space header sit one level in.
+                            className={
+                              item.kind === "project" &&
+                              spaceControls.hasSpaces &&
+                              !projectScopeMenuState.query.trim()
+                                ? "ms-6"
+                                : undefined
+                            }
                             onContextMenu={(event) => {
                               if (project) handleProjectSettings(event, project);
                             }}
@@ -3558,14 +3573,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 }
                                 settings={
                                   <>
-                                    <ProjectSpaceButton
+                                    <ProjectSpaceMenuButton
                                       projectName={project.displayName}
-                                      onOpenMenu={(position, source) =>
-                                        void spaceControls.openMoveToSpaceMenu(
+                                      spaces={spaceControls.spaces}
+                                      currentKey={spaceControls.currentSpaceKey(
+                                        project.memberProjectRefs,
+                                      )}
+                                      unassignedKey={UNASSIGNED_SPACE_KEY}
+                                      unassignedLabel={spaceControls.unassignedLabel}
+                                      onChoose={(spaceKey) =>
+                                        spaceControls.moveToSpace(
                                           project.memberProjectRefs,
-                                          position,
-                                          source,
+                                          spaceKey,
                                         )
+                                      }
+                                      onNewSpace={() =>
+                                        spaceControls.openCreateSpace(project.memberProjectRefs)
                                       }
                                     />
                                     <Button
@@ -4120,7 +4143,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
-      {spaceControls.nameDialog}
     </SidebarFolderDrop>
   );
 }

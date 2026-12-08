@@ -215,6 +215,7 @@ export function SettingsSection({
   headerAction,
   description,
   variant = "grouped",
+  collapsed = false,
   children,
   className,
   ...sectionProps
@@ -227,6 +228,8 @@ export function SettingsSection({
   /** A line under the title on what the section is for, when its rows don't say. */
   description?: ReactNode;
   variant?: "grouped" | "plain";
+  /** Shows only the header, for a section the user folded. */
+  collapsed?: boolean;
   children: ReactNode;
 }) {
   const targetRef = useSettingsSearchTarget<HTMLElement>(sectionProps.id);
@@ -260,9 +263,11 @@ export function SettingsSection({
           ) : null}
         </div>
       )}
-      <SettingsGroup data-settings-scroll-target={hideTitle ? "" : undefined} variant={variant}>
-        {children}
-      </SettingsGroup>
+      {collapsed ? null : (
+        <SettingsGroup data-settings-scroll-target={hideTitle ? "" : undefined} variant={variant}>
+          {children}
+        </SettingsGroup>
+      )}
     </section>
   );
 }

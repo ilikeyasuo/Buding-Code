@@ -20,6 +20,7 @@ import {
   resolveGroupSpaceId,
   resolveProjectSpaceSettings,
   resolveSpaceHomeProjectScope,
+  sectionProjectsBySpace,
 } from "./projectSpaces.ts";
 import type { HomeProjectScope } from "./homeProjectScopes.ts";
 
@@ -182,5 +183,36 @@ describe("resolveSpaceHomeProjectScope", () => {
 
   it("ignores project keys", () => {
     expect(resolveSpaceHomeProjectScope(scopes, "a", state, "Unassigned")).toBeNull();
+  });
+});
+
+describe("sectionProjectsBySpace", () => {
+  const items = ["a", "b", "c"];
+  const refsOf = (item: string) => [ref("env", item)];
+
+  it("leaves the list ungrouped with no live spaces", () => {
+    const result = sectionProjectsBySpace(items, refsOf, settings([space("s1", "Work", 0, T2)]));
+    expect(result).toEqual({
+      grouped: false,
+      sections: [{ spaceKey: "none", spaceName: null, items }],
+    });
+  });
+
+  it("orders spaces, keeps item order, drops empty spaces, and ends with unassigned", () => {
+    const state = settings(
+      [space("s2", "Personal", 1), space("s1", "Work", 0), space("s3", "Empty", 2)],
+      {
+        "env:a": { spaceId: id("s2"), updatedAt: T1 },
+        "env:c": { spaceId: id("s1"), updatedAt: T1 },
+      },
+    );
+    expect(sectionProjectsBySpace(items, refsOf, state)).toEqual({
+      grouped: true,
+      sections: [
+        { spaceKey: "s1", spaceName: "Work", items: ["c"] },
+        { spaceKey: "s2", spaceName: "Personal", items: ["a"] },
+        { spaceKey: "none", spaceName: null, items: ["b"] },
+      ],
+    });
   });
 });

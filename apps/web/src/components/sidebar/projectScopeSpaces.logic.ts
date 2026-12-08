@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/project-spaces";
 
 const SPACE_SCOPE_ITEM_PREFIX = "space:";
+export const NEW_SPACE_SCOPE_ITEM_VALUE = "new-space";
 
 export type SpacedProjectScopeItem =
   | { readonly kind: "action"; readonly value: string; readonly label: string }
@@ -38,9 +39,17 @@ export function buildSpacedProjectScopeItems(input: {
   readonly settings: ProjectSpaceSettings;
   readonly collapsedSpaceKeys: ReadonlySet<string>;
   readonly unassignedLabel: string;
+  readonly newSpaceLabel: string;
   readonly searching: boolean;
 }): SpacedProjectScopeItem[] {
-  const actions = input.actions.map((action) => ({ kind: "action" as const, ...action }));
+  const leading = input.actions.map((action) => ({ kind: "action" as const, ...action }));
+  const actions = input.searching
+    ? leading
+    : [
+        ...leading.slice(0, 1),
+        { kind: "action" as const, value: NEW_SPACE_SCOPE_ITEM_VALUE, label: input.newSpaceLabel },
+        ...leading.slice(1),
+      ];
   const spaces = liveProjectSpaces(input.settings);
   const projects = input.projects.map((project) => ({
     kind: "project" as const,

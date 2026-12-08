@@ -32,6 +32,14 @@ import { useProjects } from "~/state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { useTagProjectsBySpace } from "../../hooks/useProjectSpaces";
+import { useProjectSpaceUiStore } from "../../projectSpaceUiStore";
+import {
+  isSpaceHeadingItem,
+  SpaceComboboxHeading,
+  type SpaceTag,
+  withSpaceHeadings,
+} from "../SpaceHeadings";
 import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
 import { useSortedProjectGroups } from "../CommandPaletteLookups";
 import {
@@ -56,6 +64,7 @@ const ADD_PROJECT_VALUE = "add-project";
 interface PickerItem {
   readonly value: string;
   readonly label: string;
+  readonly space?: SpaceTag;
 }
 
 interface DraftHeroHeadlineProps {
@@ -87,6 +96,9 @@ export function DraftHeroHeadline({
   const pickerFilter = useComboboxFilter();
   const highlightedPickerValueRef = useRef<string | null>(null);
   const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
+  const tagProjectsBySpace = useTagProjectsBySpace();
+  const collapsedSpaceKeys = useProjectSpaceUiStore((store) => store.collapsedSpaceKeys);
+  const toggleSpaceCollapsed = useProjectSpaceUiStore((store) => store.toggleSpaceCollapsed);
 
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
@@ -145,16 +157,28 @@ export function DraftHeroHeadline({
   // Pinning from a row keeps rows in place while the picker is open.
   const pickerItems: readonly PickerItem[] = useOrderWhileOpen(
     [
-      ...menuEntries.map(({ group }) => ({ value: group.projectKey, label: group.displayName })),
+      ...tagProjectsBySpace(menuEntries, ({ group }) => group.memberProjectRefs).map(
+        ({ item: { group }, space }) => ({
+          value: group.projectKey,
+          label: group.displayName,
+          ...(space ? { space } : {}),
+        }),
+      ),
       { value: ADD_PROJECT_VALUE, label: gt`Add project` },
     ],
     (item) => item.value,
     pickerOpen,
   );
   const pickerSearch = pickerQuery.trim();
+  const listedPickerItems = withSpaceHeadings(
+    pickerItems,
+    (item) => item.space,
+    collapsedSpaceKeys,
+    pickerSearch.length > 0,
+  );
   const filteredPickerItems =
     pickerSearch.length === 0
-      ? pickerItems
+      ? listedPickerItems
       : pickerItems.filter(
           (item) =>
             item.value !== ADD_PROJECT_VALUE &&
@@ -200,7 +224,7 @@ export function DraftHeroHeadline({
 
   const projectSelector = shouldShowProjectMenu ? (
     <Combobox
-      items={pickerItems}
+      items={listedPickerItems}
       filteredItems={filteredPickerItems}
       autoHighlight
       itemToStringLabel={(item) => item.label}
@@ -214,8 +238,14 @@ export function DraftHeroHeadline({
         setPickerQuery("");
       }}
       value={selectedPickerItem}
-      onValueChange={(item) => {
+      onValueChange={(item, eventDetails) => {
         if (!item) return;
+        if (isSpaceHeadingItem(item)) {
+          // Choosing a heading folds its space; canceling keeps the picker open.
+          eventDetails.cancel();
+          toggleSpaceCollapsed(item.spaceKey);
+          return;
+        }
         setPickerOpen(false);
         if (item.value === ADD_PROJECT_VALUE) {
           openAddProject();
@@ -272,7 +302,10 @@ export function DraftHeroHeadline({
           <T>No matching projects.</T>
         </ComboboxEmpty>
         <ComboboxList>
-          {(item: PickerItem) => {
+          {(item: (typeof listedPickerItems)[number]) => {
+            if (isSpaceHeadingItem(item)) {
+              return <SpaceComboboxHeading key={item.value} item={item} />;
+            }
             const entry = projectEntryByKey.get(item.value);
             return (
               <ComboboxItem key={item.value} hideIndicator value={item}>

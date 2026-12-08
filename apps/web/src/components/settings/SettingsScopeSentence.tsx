@@ -11,6 +11,15 @@ import {
   useSetEnvironmentPinned,
 } from "../../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
+import { useTagProjectsBySpace } from "../../hooks/useProjectSpaces";
+import { useProjectSpaceUiStore } from "../../projectSpaceUiStore";
+import {
+  isSpaceHeadingItem,
+  SpaceComboboxHeading,
+  SpaceMenuHeading,
+  type SpaceTag,
+  withSpaceHeadings,
+} from "../SpaceHeadings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
@@ -162,6 +171,8 @@ interface ScopeOption {
   secondary?: string;
   icon?: ReactNode;
   offline?: boolean;
+  /** Options of one space are consecutive and sit under its foldable heading. */
+  space?: SpaceTag;
   pin?: {
     readonly name: string;
     readonly pinned: boolean;
@@ -228,6 +239,17 @@ function ScopeMenu({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const pinShortcutLabel = shortcutLabelForCommand(keybindings, "thread.pin");
   const orderedOptions = useOrderWhileOpen(options, (option) => option.value, open);
+  const collapsedSpaceKeys = useProjectSpaceUiStore((store) => store.collapsedSpaceKeys);
+  const toggleSpaceCollapsed = useProjectSpaceUiStore((store) => store.toggleSpaceCollapsed);
+  // A pinned break sits only between options of the same space; a heading already separates spaces.
+  const showsPinnedBreak = (optionIndex: number) =>
+    optionIndex > 0 &&
+    orderedOptions[optionIndex - 1]?.space?.key === orderedOptions[optionIndex]?.space?.key &&
+    isPinnedSectionBoundary(
+      orderedOptions,
+      optionIndex,
+      (candidate) => candidate.pin?.pinned === true,
+    );
   const Trigger = orderedOptions.length > 6 ? ComboboxTrigger : MenuTrigger;
   const trigger = (
     <Trigger
@@ -247,15 +269,23 @@ function ScopeMenu({
   const choices = allOption ? [allOption, ...orderedOptions] : orderedOptions;
   if (orderedOptions.length > 6) {
     const needle = query.trim().normalize("NFD").toLowerCase();
-    const filteredItems = choices.filter((option) =>
-      `${option.label} ${option.secondary ?? ""} ${option.value}`
-        .normalize("NFD")
-        .toLowerCase()
-        .includes(needle),
+    const listed = withSpaceHeadings(
+      choices,
+      (option) => option.space,
+      collapsedSpaceKeys,
+      needle.length > 0,
+    );
+    const filteredItems = listed.filter(
+      (option) =>
+        isSpaceHeadingItem(option) ||
+        `${option.label} ${option.secondary ?? ""} ${option.value}`
+          .normalize("NFD")
+          .toLowerCase()
+          .includes(needle),
     );
     return (
       <Combobox
-        items={choices}
+        items={listed}
         filteredItems={filteredItems}
         filter={null}
         autoHighlight
@@ -267,7 +297,13 @@ function ScopeMenu({
           setOpen(nextOpen);
           if (!nextOpen) setQuery("");
         }}
-        onValueChange={(option) => {
+        onValueChange={(option, eventDetails) => {
+          if (option && isSpaceHeadingItem(option)) {
+            // Choosing a heading folds its space; canceling keeps the list open.
+            eventDetails.cancel();
+            toggleSpaceCollapsed(option.spaceKey);
+            return;
+          }
           if (option) onChange(option.value);
         }}
       >
@@ -295,18 +331,15 @@ function ScopeMenu({
             <T>No matches found.</T>
           </ComboboxEmpty>
           <ComboboxList>
-            {(option: ScopeOption) => {
+            {(option: (typeof listed)[number]) => {
+              if (isSpaceHeadingItem(option)) {
+                return <SpaceComboboxHeading key={option.value} item={option} />;
+              }
               const optionIndex =
                 needle.length === 0
                   ? orderedOptions.findIndex((candidate) => candidate.value === option.value)
                   : -1;
-              const showPinnedBreak =
-                optionIndex > 0 &&
-                isPinnedSectionBoundary(
-                  orderedOptions,
-                  optionIndex,
-                  (candidate) => candidate.pin?.pinned === true,
-                );
+              const showPinnedBreak = showsPinnedBreak(optionIndex);
               return (
                 <Fragment key={option.value}>
                   {showPinnedBreak ? (
@@ -351,32 +384,39 @@ function ScopeMenu({
               if (typeof next === "string") onChange(next);
             }}
           >
-            {choices.map((option, index) => {
-              const optionIndex = allOption ? index - 1 : index;
-              const showPinnedBreak =
-                optionIndex > 0 &&
-                isPinnedSectionBoundary(
-                  orderedOptions,
-                  optionIndex,
-                  (candidate) => candidate.pin?.pinned === true,
+            {withSpaceHeadings(choices, (option) => option.space, collapsedSpaceKeys, false).map(
+              (option) => {
+                if (isSpaceHeadingItem(option)) {
+                  return (
+                    <SpaceMenuHeading
+                      key={option.value}
+                      label={option.label}
+                      count={option.count}
+                      collapsed={option.collapsed}
+                      onToggle={() => toggleSpaceCollapsed(option.spaceKey)}
+                    />
+                  );
+                }
+                const optionIndex = orderedOptions.indexOf(option);
+                const showPinnedBreak = showsPinnedBreak(optionIndex);
+                return (
+                  <Fragment key={option.value}>
+                    {showPinnedBreak ? <MenuSeparator /> : null}
+                    <MenuRadioItem
+                      value={option.value}
+                      data-pin-item-id={option.pin ? option.value : undefined}
+                      closeOnClick
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ScopeOptionLabel option={option} pinShortcutLabel={pinShortcutLabel} />
+                        <MenuRadioItemIndicator />
+                      </span>
+                    </MenuRadioItem>
+                    {option === allOption ? <MenuSeparator /> : null}
+                  </Fragment>
                 );
-              return (
-                <Fragment key={option.value}>
-                  {showPinnedBreak ? <MenuSeparator /> : null}
-                  <MenuRadioItem
-                    value={option.value}
-                    data-pin-item-id={option.pin ? option.value : undefined}
-                    closeOnClick
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <ScopeOptionLabel option={option} pinShortcutLabel={pinShortcutLabel} />
-                      <MenuRadioItemIndicator />
-                    </span>
-                  </MenuRadioItem>
-                  {index === 0 && allOption ? <MenuSeparator /> : null}
-                </Fragment>
-              );
-            })}
+              },
+            )}
           </MenuRadioGroup>
         </div>
       </MenuPopup>
@@ -510,8 +550,13 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
   const gt = useGT();
   const selected = groups.find((group) => group.projectKey === value.project);
-  const projects = projectScopeMenuGroups(groups, value).map((group) => ({
+  const tagProjectsBySpace = useTagProjectsBySpace();
+  const projects = tagProjectsBySpace(
+    projectScopeMenuGroups(groups, value),
+    (group) => group.memberProjectRefs,
+  ).map(({ item: group, space }) => ({
     group,
+    space,
     machines: settingsScopeProjectMachines(group, environments, true).join(", "),
   }));
   return (
@@ -523,7 +568,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
       onChange={(next) => onChange(selectProjectAxis(value, next))}
       searchLabel={gt`Search projects`}
       allOption={{ value: ALL_PROJECTS_VALUE, label: gt`All projects` }}
-      options={projects.map(({ group, machines }) => {
+      options={projects.map(({ group, space, machines }) => {
         const sameName = projects.filter(
           (other) =>
             other.group.projectKey !== group.projectKey &&
@@ -544,6 +589,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
             ? [gt({ context: "project state" })`Archived`, location].filter(Boolean).join(" · ")
             : location,
           icon: <ProjectFavicon project={group} className="size-3.5 shrink-0" />,
+          ...(space ? { space } : {}),
         };
       })}
     />

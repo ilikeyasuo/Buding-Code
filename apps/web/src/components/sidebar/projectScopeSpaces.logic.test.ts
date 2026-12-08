@@ -40,19 +40,21 @@ const baseInput = {
   projects: [project("p1"), project("p2"), project("p3")],
   collapsedSpaceKeys: new Set<string>(),
   unassignedLabel: "Unassigned",
+  newSpaceLabel: "New space",
   searching: false,
 };
 const shape = (items: ReturnType<typeof buildSpacedProjectScopeItems>) =>
   items.map((item) => `${item.kind}:${item.value}`);
 
 describe("buildSpacedProjectScopeItems", () => {
-  it("no spaces yields the original flat list", () => {
+  it("no spaces yields the flat list plus the new-space action", () => {
     const items = buildSpacedProjectScopeItems({
       ...baseInput,
       settings: { spaces: [], assignments: {} },
     });
     expect(shape(items)).toEqual([
       "action:add",
+      "action:new-space",
       "action:all",
       "project:p1",
       "project:p2",
@@ -70,6 +72,7 @@ describe("buildSpacedProjectScopeItems", () => {
     });
     expect(shape(items)).toEqual([
       "action:add",
+      "action:new-space",
       "action:all",
       "space:space:a",
       "project:p2",
@@ -118,6 +121,7 @@ describe("buildSpacedProjectScopeItems", () => {
     });
     expect(shape(items)).toEqual([
       "action:add",
+      "action:new-space",
       "action:all",
       "space:space:a",
       "space:space:none",
@@ -127,6 +131,25 @@ describe("buildSpacedProjectScopeItems", () => {
       collapsed: true,
       projectKeys: ["p1", "p2"],
     });
+  });
+});
+
+describe("new space action", () => {
+  it("follows the leading action even before any space exists", () => {
+    const items = buildSpacedProjectScopeItems({
+      ...baseInput,
+      settings: { spaces: [], assignments: {} },
+    });
+    expect(shape(items).slice(0, 3)).toEqual(["action:add", "action:new-space", "action:all"]);
+  });
+
+  it("is hidden while searching", () => {
+    const items = buildSpacedProjectScopeItems({
+      ...baseInput,
+      searching: true,
+      settings: { spaces: [], assignments: {} },
+    });
+    expect(shape(items)).not.toContain("action:new-space");
   });
 });
 

@@ -3,7 +3,10 @@ import type { ReactNode } from "react";
 import { Platform, ScrollView } from "react-native";
 import type { MenuProps } from "../../components/ui/Menu.types";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
+import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
+import { useMobileProjectSpaceSettings } from "../home/projectSpaces";
 import {
   DEFAULT_PR_LIST_CONTROLS,
   distinctIgnoringCase,
@@ -92,6 +95,7 @@ export function usePullRequestListFilters(props: {
   const { value } = props;
   const m = useMessages();
   const projects = useProjectsInSidebarOrder(props.projects);
+  const spaceSettings = useMobileProjectSpaceSettings();
   const selectedLabels = distinctIgnoringCase(value.filters.labels?.flat() ?? []);
   const author = value.filters.author;
   const select = (event: string) => {
@@ -201,6 +205,41 @@ export function usePullRequestListFilters(props: {
     Number(Boolean(value.filters.review)) +
     Number(Boolean(value.filters.checks)) +
     Number(Boolean(value.projectId));
+  const selectedProject = value.projectId
+    ? JSON.stringify([value.projectEnvironmentId, value.projectId])
+    : "";
+  const projectChoices = (sectionProjects: ReadonlyArray<(typeof projects)[number]>) =>
+    choices(
+      "project",
+      Object.fromEntries(
+        sectionProjects.map((project) => [
+          JSON.stringify([project.environmentId, project.id]),
+          project.title,
+        ]),
+      ),
+      selectedProject,
+    );
+  const projectSections = sectionProjectsBySpace(
+    projects,
+    (project) => [
+      {
+        environmentId: project.environmentId as EnvironmentId,
+        projectId: project.id as ProjectId,
+      },
+    ],
+    spaceSettings,
+  );
+  const projectActions: MenuProps["actions"] = [
+    ...choices("project", { "": m(msg("All projects")) }, selectedProject),
+    ...(projectSections.grouped
+      ? projectSections.sections.map((section) => ({
+          // A space only opens its projects; select() ignores this id.
+          id: id("project-space", section.spaceKey),
+          title: section.spaceName ?? m(msg({ context: "projects in no space" })`Unassigned`),
+          subactions: projectChoices(section.items),
+        }))
+      : projectChoices(projects)),
+  ];
   const more: MenuProps["actions"] = [
     {
       id: "drafts",
@@ -230,17 +269,7 @@ export function usePullRequestListFilters(props: {
           (project) =>
             project.id === value.projectId && project.environmentId === value.projectEnvironmentId,
         )?.title ?? m(msg({ context: "filter menu" })`Project`),
-      subactions: choices(
-        "project",
-        Object.fromEntries([
-          ["", m(msg("All projects"))],
-          ...projects.map((project) => [
-            JSON.stringify([project.environmentId, project.id]),
-            project.title,
-          ]),
-        ]),
-        value.projectId ? JSON.stringify([value.projectEnvironmentId, value.projectId]) : "",
-      ),
+      subactions: projectActions,
     },
     {
       id: "sort",
