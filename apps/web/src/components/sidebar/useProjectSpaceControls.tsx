@@ -115,9 +115,18 @@ export function useProjectSpaceControls(options: { readonly onBeforeDialog: () =
             moveProjectSpace(settings, { id: space.id, direction: clicked.value, now: nowIso() }),
           );
         return;
-      case "delete":
-        if (space) write(deleteProjectSpace(settings, { id: space.id, now: nowIso() }));
+      case "delete": {
+        if (!space) return;
+        const confirmed = await settlePromise(() =>
+          api.dialogs.confirm(
+            gt`Delete the space ${{ space: space.name }}? Its projects move to Unassigned.`,
+            { variant: "destructive" },
+          ),
+        );
+        if (confirmed._tag === "Failure" || !confirmed.value) return;
+        write(deleteProjectSpace(settings, { id: space.id, now: nowIso() }));
         return;
+      }
     }
   };
 

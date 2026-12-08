@@ -85,6 +85,12 @@ describe("space edits", () => {
     expect(byId.get(id("c"))).toMatchObject({ order: 2, updatedAt: T1 });
   });
 
+  it("moveProjectSpace reorders spaces whose order ties", () => {
+    const state = settings([space("a", "A", 0), space("b", "B", 0)]);
+    const moved = moveProjectSpace(state, { id: id("b"), direction: "up", now: NOW });
+    expect(liveProjectSpaces(moved).map((entry) => entry.id)).toEqual(["b", "a"]);
+  });
+
   it("moveProjectSpace leaves the first space in place when moved up", () => {
     const state = settings([space("a", "A", 0), space("b", "B", 1)]);
     expect(moveProjectSpace(state, { id: id("a"), direction: "up", now: NOW })).toEqual(state);

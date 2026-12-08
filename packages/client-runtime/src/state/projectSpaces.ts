@@ -119,20 +119,21 @@ export function moveProjectSpace(
     readonly now: string;
   },
 ): ProjectSpaceSettings {
-  const live = liveProjectSpaces(settings);
+  const live = [...liveProjectSpaces(settings)];
   const index = live.findIndex((space) => space.id === input.id);
-  const neighbour = live[input.direction === "up" ? index - 1 : index + 1];
-  const current = live[index];
-  if (current === undefined || neighbour === undefined) return settings;
+  const target = input.direction === "up" ? index - 1 : index + 1;
+  if (index === -1 || target < 0 || target >= live.length) return settings;
+  [live[index], live[target]] = [live[target]!, live[index]!];
+  // Renumbering first lets spaces created offline with the same order be told apart.
+  const orderById = new Map(live.map((space, position) => [space.id, position]));
   return {
     ...settings,
-    spaces: settings.spaces.map((space) =>
-      space.id === current.id
-        ? { ...space, order: neighbour.order, updatedAt: input.now }
-        : space.id === neighbour.id
-          ? { ...space, order: current.order, updatedAt: input.now }
-          : space,
-    ),
+    spaces: settings.spaces.map((space) => {
+      const order = orderById.get(space.id);
+      return order === undefined || order === space.order
+        ? space
+        : { ...space, order, updatedAt: input.now };
+    }),
   };
 }
 

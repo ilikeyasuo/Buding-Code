@@ -23061,5 +23061,6 @@
   "73d28359cd450c43": "Rename…",
   "d01cbbcbbb3545c6": "Move up",
   "020d18c320e5dd3f": "Move down",
-  "3506d651cf1d6ede": "Delete space"
+  "3506d651cf1d6ede": "Delete space",
+  "7d5ba1c680499b09": ["Delete the space ", ["space"], "? Its projects move to Unassigned."]
 }
