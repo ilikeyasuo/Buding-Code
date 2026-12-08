@@ -1,7 +1,10 @@
-import { UserButton, useAuth } from "@clerk/react";
+import { UserButton } from "@clerk/react";
+import { useAuth } from "../../cloud/accountAuth";
 import { T, useMessages } from "gt-react";
 import { LogInIcon, RotateCwIcon } from "lucide-react";
 
+import { OidcAccountButton } from "../../cloud/oidc/OidcAccountButton";
+import { oidcAuthEnabled } from "../../cloud/oidc/oidcSession";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { retryClerkLoad, useClerkLoadFailed } from "./clerkLoadFailure";
@@ -21,6 +24,11 @@ export function T3ConnectSidebarAvatar() {
 }
 
 function ConfiguredT3ConnectSidebarAvatar() {
+  if (oidcAuthEnabled) return <OidcAccountButton />;
+  return <ClerkT3ConnectSidebarAvatar />;
+}
+
+function ClerkT3ConnectSidebarAvatar() {
   const { isLoaded, isSignedIn } = useAuth();
   const m = useMessages();
 

@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useAuth } from "@clerk/react";
+import { useAuth } from "../../cloud/accountAuth";
 import { useAtomValue } from "@effect/atom-react";
 import {
   managedCapabilityDenial,

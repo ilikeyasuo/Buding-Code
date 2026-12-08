@@ -190,7 +190,7 @@ function makeOidcCliOAuthConfig(input: {
     issuer: makePublicValueConfig("T3CODE_OIDC_ISSUER", input.issuerFallback).pipe(
       Config.mapEffect(validateOidcIssuer),
     ),
-    clientId: makePublicValueConfig("T3CODE_OIDC_CLI_CLIENT_ID", input.clientIdFallback),
+    clientId: makePublicValueConfig("T3CODE_OIDC_CLIENT_ID", input.clientIdFallback),
     relayUrl: relayUrlConfig,
   }).pipe(
     Config.map(

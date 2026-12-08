@@ -159,8 +159,8 @@ export default mergeConfig(
           repoEnv.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() ?? "",
         ),
         __T3CODE_BUILD_OIDC_ISSUER__: JSON.stringify(repoEnv.T3CODE_OIDC_ISSUER?.trim() ?? ""),
-        __T3CODE_BUILD_OIDC_CLI_CLIENT_ID__: JSON.stringify(
-          repoEnv.T3CODE_OIDC_CLI_CLIENT_ID?.trim() ?? "",
+        __T3CODE_BUILD_OIDC_CLIENT_ID__: JSON.stringify(
+          repoEnv.T3CODE_OIDC_CLIENT_ID?.trim() ?? "",
         ),
         __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: JSON.stringify(
           repoEnv.T3CODE_RELAY_CLIENT_OTLP_TRACES_URL?.trim() ?? "",

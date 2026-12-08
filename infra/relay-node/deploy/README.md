@@ -60,7 +60,7 @@ ssh -L 3002:127.0.0.1:3002 你的服务器
 ```sh
 T3CODE_RELAY_URL=https://relay.example.com
 T3CODE_OIDC_ISSUER=https://auth.example.com/oidc
-T3CODE_OIDC_CLI_CLIENT_ID=<第 4 步的应用 ID>
+T3CODE_OIDC_CLIENT_ID=<第 4 步的应用 ID>
 ```
 
 两种设置方式：

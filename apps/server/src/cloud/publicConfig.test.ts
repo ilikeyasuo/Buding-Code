@@ -35,7 +35,7 @@ it.effect("signs in against a self-hosted relay's OIDC issuer for that relay", (
     }).pipe(
       provideEnv({
         T3CODE_OIDC_ISSUER: "https://auth.example.test/oidc/",
-        T3CODE_OIDC_CLI_CLIENT_ID: "logto_cli",
+        T3CODE_OIDC_CLIENT_ID: "logto_cli",
         T3CODE_RELAY_URL: "https://relay.example.test",
       }),
     );

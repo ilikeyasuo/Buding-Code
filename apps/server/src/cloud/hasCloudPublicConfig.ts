@@ -4,7 +4,7 @@ declare const __T3CODE_BUILD_RELAY_URL__: string | undefined;
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
 declare const __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
 declare const __T3CODE_BUILD_OIDC_ISSUER__: string | undefined;
-declare const __T3CODE_BUILD_OIDC_CLI_CLIENT_ID__: string | undefined;
+declare const __T3CODE_BUILD_OIDC_CLIENT_ID__: string | undefined;
 
 export function readBuildTimeValue(value: string | undefined): string {
   return typeof value === "undefined" ? "" : value.trim();
@@ -32,15 +32,15 @@ export const buildTimeOidcIssuer = readBuildTimeValue(
 );
 
 export const buildTimeOidcCliClientId = readBuildTimeValue(
-  typeof __T3CODE_BUILD_OIDC_CLI_CLIENT_ID__ === "undefined"
+  typeof __T3CODE_BUILD_OIDC_CLIENT_ID__ === "undefined"
     ? undefined
-    : __T3CODE_BUILD_OIDC_CLI_CLIENT_ID__,
+    : __T3CODE_BUILD_OIDC_CLIENT_ID__,
 );
 
 export const hasCloudPublicConfig = Boolean(
   (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
   (Boolean(process.env.T3CODE_OIDC_ISSUER?.trim() || buildTimeOidcIssuer)
-    ? process.env.T3CODE_OIDC_CLI_CLIENT_ID?.trim() || buildTimeOidcCliClientId
+    ? process.env.T3CODE_OIDC_CLIENT_ID?.trim() || buildTimeOidcCliClientId
     : (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
       (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId)),
 );

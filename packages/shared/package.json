@@ -301,6 +301,10 @@
       "types": "./src/frpConnectorToken.ts",
       "import": "./src/frpConnectorToken.ts"
     },
+    "./oidcClient": {
+      "types": "./src/oidcClient.ts",
+      "import": "./src/oidcClient.ts"
+    },
     "./relayJwt": {
       "types": "./src/relayJwt.ts",
       "import": "./src/relayJwt.ts"
