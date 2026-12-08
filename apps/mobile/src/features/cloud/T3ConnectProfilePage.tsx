@@ -64,7 +64,8 @@ function confirmDeregister(
   });
 }
 
-export function T3ConnectProfilePage() {
+/** `header` is rendered above the servers, inside the same scroll view. */
+export function T3ConnectProfilePage(props: { readonly header?: ReactNode }) {
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
@@ -176,6 +177,7 @@ Trace ID: ${{ traceId }}`
         />
       }
     >
+      {props.header}
       <HostRequestsSection />
       <ClerkSectionHeader>{gt`Registered servers`}</ClerkSectionHeader>
 
@@ -257,7 +259,7 @@ Trace ID: ${{ traceId }}`
   );
 }
 
-function ClerkSectionHeader(props: { readonly children: string }) {
+export function ClerkSectionHeader(props: { readonly children: string }) {
   return (
     <Text className="min-h-4 border-b border-clerk-border px-6 pt-8 pb-4 text-xs font-medium tracking-[0.3px] text-clerk-foreground-muted uppercase">
       {props.children}
@@ -265,7 +267,7 @@ function ClerkSectionHeader(props: { readonly children: string }) {
   );
 }
 
-function ClerkRow(props: {
+export function ClerkRow(props: {
   readonly title: string;
   readonly subtitle: string;
   readonly accessory?: ReactNode;
@@ -288,7 +290,7 @@ function ClerkRow(props: {
   );
 }
 
-function ClerkButtonRow(props: { readonly label: string; readonly onPress: () => void }) {
+export function ClerkButtonRow(props: { readonly label: string; readonly onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"

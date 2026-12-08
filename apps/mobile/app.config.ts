@@ -261,7 +261,10 @@ const config: ExpoConfig = {
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: "ARK85ZXQ4Z",
+    // Personal Team builds sign with the builder's own team; unset lets `expo run:ios` pick it.
+    appleTeamId: isIosPersonalTeamBuild
+      ? repoEnv.T3CODE_IOS_PERSONAL_TEAM_ID?.trim() || undefined
+      : "ARK85ZXQ4Z",
     associatedDomains: [
       `applinks:${variant.relyingParty}`,
       `webcredentials:${variant.relyingParty}`,
@@ -496,6 +499,11 @@ const config: ExpoConfig = {
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
       url: repoEnv.T3CODE_RELAY_URL ?? null,
+    },
+    // Self-hosted relay builds sign in here instead of through Clerk.
+    oidc: {
+      issuer: repoEnv.T3CODE_OIDC_ISSUER ?? null,
+      clientId: repoEnv.T3CODE_OIDC_CLIENT_ID ?? null,
     },
     clerk: {
       publishableKey: repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null,

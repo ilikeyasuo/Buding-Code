@@ -61,11 +61,11 @@ type ClerkListener = (resources: { readonly user: { readonly id: string } | null
 function fakeClerk() {
   const listeners = new Set<ClerkListener>();
   const clerk = {
-    session: null,
     addListener: (listener: ClerkListener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    readRelayToken: async () => null,
   } as unknown as Parameters<typeof cloudAccountService.attach>[0];
   const emit = (userId: string | null) => {
     for (const listener of listeners) listener({ user: userId === null ? null : { id: userId } });

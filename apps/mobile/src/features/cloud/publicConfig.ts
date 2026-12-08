@@ -1,4 +1,5 @@
 import Constants from "expo-constants";
+import { readOidcClientConfig } from "@t3tools/shared/oidcClient";
 import { relayClerkTokenOptions } from "@t3tools/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
@@ -21,6 +22,10 @@ export interface CloudPublicConfig {
   };
   readonly relay: {
     readonly url: string | null;
+  };
+  readonly oidc: {
+    readonly issuer: string | null;
+    readonly clientId: string | null;
   };
   readonly observability: {
     readonly tracesUrl: string | null;
@@ -65,6 +70,10 @@ export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig
     relay: {
       url: normalizeSecureRelayUrl(trimNonEmpty(extra?.relay?.url) ?? ""),
     },
+    oidc: {
+      issuer: trimNonEmpty(extra?.oidc?.issuer),
+      clientId: trimNonEmpty(extra?.oidc?.clientId),
+    },
     observability: {
       tracesUrl: normalizeSecureUrl(extra?.observability?.tracesUrl),
       tracesDataset: trimNonEmpty(extra?.observability?.tracesDataset),
@@ -73,9 +82,27 @@ export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig
   } satisfies CloudPublicConfig;
 }
 
+/**
+ * Self-hosted relay builds sign in through their own OIDC provider instead of Clerk. The
+ * resource is the relay URL exactly as configured, matching desktop and `t3 connect`.
+ */
+export const oidcClientConfig = resolveOidcClientConfig();
+
+function resolveOidcClientConfig(extra: ExpoExtra = Constants.expoConfig?.extra) {
+  const relayUrl = trimNonEmpty(extra?.relay?.url);
+  return readOidcClientConfig({
+    issuer: trimNonEmpty(extra?.oidc?.issuer) ?? "",
+    clientId: trimNonEmpty(extra?.oidc?.clientId) ?? "",
+    resource: relayUrl !== null && normalizeSecureRelayUrl(relayUrl) ? relayUrl : null,
+  });
+}
+
 export function hasCloudPublicConfig(): boolean {
   const config = resolveCloudPublicConfig();
-  return Boolean(config.clerk.publishableKey && config.clerk.jwtTemplate && config.relay.url);
+  return (
+    oidcClientConfig !== null ||
+    Boolean(config.clerk.publishableKey && config.clerk.jwtTemplate && config.relay.url)
+  );
 }
 
 type Configured<T> = {
@@ -97,6 +124,8 @@ export function hasTracingPublicConfig(
 }
 
 export function resolveRelayClerkTokenOptions() {
+  // OIDC access tokens are minted for the relay already; there is no Clerk template.
+  if (oidcClientConfig !== null) return undefined;
   const { jwtTemplate } = resolveCloudPublicConfig().clerk;
   if (!jwtTemplate) {
     throw new CloudPublicConfigMissingError({ key: "T3CODE_CLERK_JWT_TEMPLATE" });

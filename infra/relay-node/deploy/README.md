@@ -48,35 +48,58 @@ ssh -L 3002:127.0.0.1:3002 你的服务器
 
 1. **创建管理员账号。** 第一个注册的人就是管理员，所以部署完立刻去注册。
 2. **添加 API 资源。** 位置是「API 资源 → 创建 API 资源」。标识符必须和中继地址一字不差，例如 `https://relay.example.com`：不带路径，末尾不加斜杠。中继只接受发给这个标识符的令牌。
-3. **添加应用。** 位置是「应用 → 创建应用 → Native app」，名字随便取，比如 T3 CLI：
-   - 重定向 URI 填 `http://127.0.0.1:34338/callback`
+3. **添加应用。** 位置是「应用 → 创建应用 → Native app」，名字随便取，比如 T3 Code。命令行、桌面端和手机端共用这一个应用：
+   - 重定向 URI 填下面几条（每行一条）：
+     - `http://127.0.0.1:34338/callback`：命令行 `t3 connect` 和桌面端
+     - `t3code://oauth/callback`：手机端正式版
+     - `t3code-dev://oauth/callback`、`t3code-preview://oauth/callback`：只在打包开发版或预览版时需要
    - 保存后记下**应用 ID**
 4. **开放注册（可选）。** 想让别人也能注册，在「登录体验」里打开注册；只给自己用就关掉。
 
-## 5. 让电脑上的 T3 Code 用这个中继
+## 5. 让 T3 Code 用这个中继
 
 需要三个变量：
 
 ```sh
 T3CODE_RELAY_URL=https://relay.example.com
 T3CODE_OIDC_ISSUER=https://auth.example.com/oidc
-T3CODE_OIDC_CLIENT_ID=<第 4 步的应用 ID>
+T3CODE_OIDC_CLIENT_ID=<第 4 节第 3 步记下的应用 ID>
 ```
 
-两种设置方式：
+把它们写进仓库根目录的 `.env`。打包桌面端和手机端时会把它们写死进程序；只用命令行时，也可以在终端里临时设置这三个环境变量。
 
-- **自己打包：** 写进仓库根目录的 `.env`，打包时会写死进程序。
-- **临时：** 在终端里设置这三个环境变量。
+### 电脑
 
-然后运行：
+打包好的桌面端：在侧边栏点「登录」，浏览器会打开 Logto 登录页，登录后回到 T3 Code。
+
+只用命令行：
 
 ```sh
 t3 connect
 ```
 
-浏览器会打开 Logto 登录页，登录后这台电脑就绑定到你的账号。电脑会自动下载 frpc，并连到 `relay.example.com:7000`，然后得到一个公网地址 `https://t3-xxxx.t.example.com`。
+登录后这台电脑就绑定到你的账号。电脑会自动下载 frpc，并连到 `relay.example.com:7000`，然后得到一个公网地址 `https://t3-xxxx.t.example.com`。
 
-手机或别的设备用 `t3 pair` 生成的配对链接连接。电脑和手机在同一局域网或 Tailscale 里时会直连，不经过服务器。
+在国内从 GitHub 下载 frpc 可能很慢。可以自己下载 [frp 0.65.0](https://github.com/fatedier/frp/releases/tag/v0.65.0) 的 frpc，然后用 `T3CODE_FRPC_PATH=/path/to/frpc` 指定它。
+
+### 手机（iOS）
+
+用自己的 Apple ID 免费签名（个人团队，每 7 天要重新安装一次）。把 iPhone 用数据线连到 Mac，Xcode 里登录你的 Apple ID，然后在仓库里运行：
+
+```sh
+cd apps/mobile
+T3CODE_IOS_PERSONAL_TEAM=1 \
+T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.你的名字.t3code \
+vp run ios:release
+```
+
+如果构建时提示签名失败，在 Xcode 的「Settings → Accounts」里找到你的个人团队 ID（10 位字母数字），加上 `T3CODE_IOS_PERSONAL_TEAM_ID=你的团队ID` 再运行一次。
+
+这样装上的是不依赖电脑运行的正式版，它的重定向 URI 是 `t3code://oauth/callback`。装好后打开 App，在「设置 → T3 账户」里登录。
+
+个人团队签名没有推送通知和 Apple 登录，其余功能都能用。
+
+手机和电脑在同一局域网或 Tailscale 里时会直连，不经过服务器。也可以不登录，直接用 `t3 pair` 生成的配对链接连接。
 
 ## 安全说明
 
