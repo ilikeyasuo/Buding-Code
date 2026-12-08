@@ -43,7 +43,7 @@ export NODE_EXTRA_CA_CERTS="$PWD/infra/relay-node/deploy/local/caddy-root.crt"
 
 桌面端是从访达启动的，拿不到终端里的变量。先执行 `launchctl setenv NODE_EXTRA_CA_CERTS <上面的路径>`，再打开 App。
 
-**iPhone：** 把 `caddy-root.crt` 隔空投送到手机，在「设置」里安装描述文件，再到「设置 → 通用 → 关于本机 → 证书信任设置」里打开它。
+**iPhone：** 用 Safari 打开 `http://ca.<你的IP>.sslip.io`（必须是 Safari），允许下载描述文件。然后在「设置」顶部点「已下载描述文件」安装，再到「设置 → 通用 → 关于本机 → 证书信任设置」里打开它。
 
 ## 让 T3 Code 用模拟服务器
 

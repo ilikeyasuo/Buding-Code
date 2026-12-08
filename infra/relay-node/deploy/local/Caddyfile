@@ -26,3 +26,12 @@
 {$ADMIN_DOMAIN} {
 	reverse_proxy logto:3002
 }
+
+# Plain HTTP so a phone can fetch the root certificate before it trusts anything.
+http://{$CA_DOMAIN} {
+	root * /data/caddy/pki/authorities/local
+	rewrite * /root.crt
+	header Content-Type application/x-x509-ca-cert
+	header Content-Disposition "attachment; filename=t3-local-ca.crt"
+	file_server
+}

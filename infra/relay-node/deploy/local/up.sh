@@ -9,6 +9,7 @@ cat > local/local.env <<ENV
 RELAY_DOMAIN=relay.$base
 AUTH_DOMAIN=auth.$base
 ADMIN_DOMAIN=admin.$base
+CA_DOMAIN=ca.$base
 TUNNEL_DOMAIN=t.$base
 ACME_EMAIL=
 POSTGRES_PASSWORD=local-test-only
@@ -30,4 +31,5 @@ Login:   https://auth.$base
 Tunnels: https://<name>.t.$base
 Logto admin console: https://admin.$base
 Root CA to trust:    $(pwd)/local/caddy-root.crt
+                     (phones: open http://ca.$base in Safari)
 INFO

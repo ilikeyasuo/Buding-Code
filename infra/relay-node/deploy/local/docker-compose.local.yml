@@ -16,5 +16,6 @@ services:
     environment:
       ACME_EMAIL: ""
       ADMIN_DOMAIN: ${ADMIN_DOMAIN}
+      CA_DOMAIN: ${CA_DOMAIN}
     volumes:
       - ./local/Caddyfile:/etc/caddy/Caddyfile:ro
