@@ -13883,5 +13883,17 @@
     "% used by now"
   ],
   "35b0f785c6ab3c1e": "Unassigned",
-  "92b0c0b570b9310a": "Whole space"
+  "92b0c0b570b9310a": "Whole space",
+  "7b4e4f1f7fe04710": "Space name",
+  "288464f1165ce745": "A space with this name already exists.",
+  "d71c2b75fac58ad0": "New space",
+  "b57643a0332816a2": "Create",
+  "3ff0ea9c88b12a55": "Rename space",
+  "175358280389c9d8": "Rename",
+  "7d5ba1c680499b09": ["Delete the space ", ["space"], "? Its projects move to Unassigned."],
+  "4852cc4c4dd4c3a0": "Delete",
+  "fe97ca72d9613fd8": "Move to space",
+  "23782e76626b2695": "New space…",
+  "3506d651cf1d6ede": "Delete space",
+  "dd34446418c82522": "Space actions"
 }
