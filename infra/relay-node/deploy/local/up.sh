@@ -23,6 +23,8 @@ until docker compose -p t3relay-local --env-file local/local.env -f docker-compo
   cp caddy:/data/caddy/pki/authorities/local/root.crt local/caddy-root.crt 2>/dev/null; do
   sleep 2
 done
+docker compose -p t3relay-local --env-file local/local.env \
+  -f docker-compose.yml -f local/docker-compose.local.yml restart relay
 
 cat <<INFO
 
