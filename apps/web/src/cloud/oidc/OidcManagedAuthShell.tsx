@@ -6,6 +6,7 @@ import {
   cleanUpManagedRelayAccount,
   deactivateManagedRelayAuthentication,
 } from "../managedAuth";
+import { I18nProvider } from "../../i18n/I18nProvider";
 import { OidcAccountDialog } from "./OidcAccountDialog";
 import { getOidcSession } from "./oidcSession";
 
@@ -29,7 +30,10 @@ export default function OidcManagedAuthShell({
   return (
     <>
       {children}
-      <OidcAccountDialog />
+      {/* Mounted beside the app root, outside its GTProvider. */}
+      <I18nProvider>
+        <OidcAccountDialog />
+      </I18nProvider>
     </>
   );
 }
