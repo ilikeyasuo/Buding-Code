@@ -67,6 +67,9 @@ export function renderFrpcConfig(token: FrpConnectorToken): string {
     `subdomain = ${tomlString(token.subdomain)}`,
     `localIP = ${tomlString(token.localHost)}`,
     `localPort = ${token.localPort}`,
+    // The relay's HTTPS front end terminates TLS and frps resets X-Forwarded-Proto to http;
+    // DPoP proofs, OAuth and cookies need the public https URL.
+    `requestHeaders.set.x-forwarded-proto = "https"`,
     "",
   ].join("\n");
 }

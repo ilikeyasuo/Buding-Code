@@ -41,5 +41,6 @@ describe("renderFrpcConfig", () => {
     expect(config).toContain('metadatas.t3_secret = "evil\\"\\nauth.token = \\"x"');
     expect(config).not.toMatch(/^auth\.token/mu);
     expect(config).toContain("transport.heartbeatInterval = 30");
+    expect(config).toContain('requestHeaders.set.x-forwarded-proto = "https"');
   });
 });
