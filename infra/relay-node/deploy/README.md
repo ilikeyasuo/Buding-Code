@@ -83,17 +83,34 @@ t3 connect
 
 ### 手机（iOS）
 
-用自己的 Apple ID 免费签名（个人团队，每 7 天要重新安装一次）。把 iPhone 用数据线连到 Mac，Xcode 里登录你的 Apple ID，然后在仓库里运行：
+用自己的 Apple ID 免费签名（个人团队，每 7 天要重新安装一次）。Xcode 的版本要能支持手机的 iOS 版本，太旧会提示开发者磁盘镜像挂载失败。
+
+准备工作只做一次：
+
+1. 在 Xcode 的「Settings → Accounts」里登录 Apple ID。选中你的 Personal Team，点「Manage Certificates…」，再点「+ → Apple Development」生成证书。
+2. 查出团队 ID（10 位字母数字），就是下面这条命令输出里 `OU=` 后面那一串：
+   ```sh
+   security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject
+   ```
+3. 连接 iPhone，打开它的开发者模式。用数据线连一次即可；iOS 17 以上也可以在 Xcode 的「Window → Devices and Simulators」里无线配对。然后用 `xcrun devicectl list devices` 查出手机的标识符。
+
+然后在仓库里运行。第 5 节的三个变量也要已经写在 `.env` 里：
 
 ```sh
 cd apps/mobile
-T3CODE_IOS_PERSONAL_TEAM=1 \
-T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.你的名字.t3code \
-T3CODE_MOBILE_SCHEME=budingcode \
-vp run ios:release
+export APP_VARIANT=production \
+  T3CODE_IOS_PERSONAL_TEAM=1 \
+  T3CODE_IOS_PERSONAL_TEAM_ID=你的团队ID \
+  T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.你的名字.t3code \
+  T3CODE_MOBILE_SCHEME=budingcode
+npx expo prebuild --clean --platform ios
+xcodebuild -workspace ios/T3Code.xcworkspace -scheme T3Code -configuration Release \
+  -destination id=手机标识符 -derivedDataPath ios/build \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+xcrun devicectl device install app --device 手机标识符 ios/build/Build/Products/Release-iphoneos/T3Code.app
 ```
 
-如果构建时提示签名失败，在 Xcode 的「Settings → Accounts」里找到你的个人团队 ID（10 位字母数字），加上 `T3CODE_IOS_PERSONAL_TEAM_ID=你的团队ID` 再运行一次。
+这里不用 `vp run ios:release`。原因是工程里一旦写了团队 ID，`expo run:ios` 就不再让 Xcode 自动生成描述文件，签名会失败。
 
 这样装上的是不依赖电脑运行的正式版。它用自己的包名和 `budingcode://` 链接，可以和官方 App 同时安装；登录重定向是 `budingcode://oauth/callback`。装好后打开 App，在「设置 → T3 账户」里登录。
 
