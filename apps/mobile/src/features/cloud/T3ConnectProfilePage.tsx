@@ -259,7 +259,7 @@ Trace ID: ${{ traceId }}`
   );
 }
 
-export function ClerkSectionHeader(props: { readonly children: string }) {
+function ClerkSectionHeader(props: { readonly children: string }) {
   return (
     <Text className="min-h-4 border-b border-clerk-border px-6 pt-8 pb-4 text-xs font-medium tracking-[0.3px] text-clerk-foreground-muted uppercase">
       {props.children}
