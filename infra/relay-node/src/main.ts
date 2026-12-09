@@ -104,7 +104,14 @@ const layerRelayHttpServer = (settings: RelayNodeSettings) =>
       HttpApiBuilder.layer(RelayApi).pipe(Layer.provide(RelayLayers.layerRelayApiGroups)),
       RelayHttpApi.layerNotFoundRoute,
     ).pipe(Layer.provide([Etag.layerWeak, RelayHttpApi.layerCors])),
-    { routerConfig: RelayHttpApi.RELAY_HTTP_ROUTER_CONFIG },
+    {
+      routerConfig: RelayHttpApi.RELAY_HTTP_ROUTER_CONFIG,
+      // Caddy terminates TLS (RELAY_PUBLIC_URL is always https), and DPoP proofs sign that URL.
+      middleware: (app) =>
+        Effect.updateService(app, HttpServerRequest.HttpServerRequest, (request) =>
+          request.modify({ protocol: "https" }),
+        ),
+    },
   ).pipe(Layer.provide(NodeHttpServer.layer(NodeHttp.createServer, { port: settings.port })));
 
 const program = Effect.gen(function* () {
