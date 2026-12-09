@@ -18,7 +18,10 @@ import {
   groupIconFallbacks,
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
+import {
+  sectionProjectsBySpace,
+  UNASSIGNED_SPACE_KEY,
+} from "@t3tools/client-runtime/state/project-spaces";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { HomeProjectScope } from "@t3tools/client-runtime/state/home-project-scopes";
 import {
@@ -46,7 +49,7 @@ import type { WorkspaceState } from "../../state/workspaceModel";
 import type { MessageResolver } from "../../i18n/messages";
 import { useWorkspaceState } from "../../state/workspace";
 
-import { useProjectSpaceActions } from "../home/useProjectSpaceActions";
+import { useCollapsedProjectSpaces, useProjectSpaceActions } from "../home/useProjectSpaceActions";
 import { useIncomingShare } from "../sharing/IncomingShareProvider";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
@@ -235,11 +238,29 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   );
   const visibleScopes = filterProjectScopes(listScopes, searchText);
   const spaceActions = useProjectSpaceActions();
-  const { grouped, sections } = sectionProjectsBySpace(
+  const collapsedSpaces = useCollapsedProjectSpaces();
+  const searching = searchText.trim().length > 0;
+  const sectioned = sectionProjectsBySpace(
     visibleScopes,
     (scope) => scope.projectRefs,
     spaceActions.settings,
   );
+  const grouped = sectioned.grouped;
+  // Empty spaces stay visible outside search, or a new space could not be found to fill it.
+  const sections =
+    grouped && !searching
+      ? [
+          ...spaceActions.spaces.map(
+            (space) =>
+              sectioned.sections.find((section) => section.spaceKey === space.id) ?? {
+                spaceKey: space.id as string,
+                spaceName: space.name,
+                items: [],
+              },
+          ),
+          ...sectioned.sections.filter((section) => section.spaceKey === UNASSIGNED_SPACE_KEY),
+        ]
+      : sectioned.sections;
   const withProjectMenu = (scope: HomeProjectScope, row: ReactElement) =>
     spaceActions.canWrite && reservedDestinationProject === null ? (
       <Menu
@@ -580,83 +601,62 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       spaceActions.spaces.find((space) => space.id === section.spaceKey) ?? null
                     }
                     canWrite={spaceActions.canWrite}
+                    collapsed={!searching && collapsedSpaces.collapsed.has(section.spaceKey)}
+                    onToggle={() => collapsedSpaces.toggle(section.spaceKey)}
                     onRename={spaceActions.renameSpace}
                     onDelete={spaceActions.deleteSpace}
                   />
                 ) : null}
-                <View
-                  collapsable={false}
-                  className={
-                    Platform.OS === "android"
-                      ? "overflow-hidden rounded-[28px] bg-grouped-card"
-                      : "overflow-hidden rounded-[24px] bg-grouped-card"
-                  }
-                >
-                  {section.items.map((scope, scopeIndex) => {
-                    const hasMultipleProjects = scope.projects.length > 1;
-                    const selectionTarget = getProjectScopeSelectionTarget(
-                      scope,
-                      selectedEnvironmentId,
-                      connectedEnvironmentIds,
-                    );
-                    if (Platform.OS === "android") {
-                      return withProjectMenu(
-                        scope,
-                        <NavigationRow
-                          className="bg-grouped-card"
-                          key={scope.key}
-                          title={scope.title}
-                          subtitle={
-                            hasMultipleProjects
-                              ? gt`${plural(
-                                  { count: scope.projects.length },
-                                  {
-                                    other: part`${{ count: scope.projects.length }} workspaces`,
-                                  },
-                                )}`
-                              : selectionTarget.workspaceRoot
-                          }
-                          subtitleNumberOfLines={1}
-                          subtitleEllipsizeMode="middle"
-                          disabled={reservedDestinationProject !== null}
-                          onPress={() => chooseProject(selectionTarget)}
-                          leading={
-                            <ProjectFavicon
-                              environmentId={scope.representative.environmentId}
-                              faviconPath={scope.representative.faviconPath}
-                              projectIcon={scope.representative.projectIcon}
-                              size={24}
-                              projectTitle={scope.representative.title}
-                              workspaceRoot={scope.representative.workspaceRoot}
-                              fallbackProjects={groupIconFallbacks(
-                                scope.projects,
-                                scope.representative,
-                              )}
-                            />
-                          }
-                        />,
-                      );
+                {grouped &&
+                !searching &&
+                collapsedSpaces.collapsed.has(section.spaceKey) ? null : section.items.length ===
+                  0 ? (
+                  <Text className="px-4 text-xs text-foreground-muted">
+                    <T>No projects yet. Long-press a project to move it here.</T>
+                  </Text>
+                ) : (
+                  <View
+                    collapsable={false}
+                    className={
+                      Platform.OS === "android"
+                        ? "overflow-hidden rounded-[28px] bg-grouped-card"
+                        : "overflow-hidden rounded-[24px] bg-grouped-card"
                     }
-                    return (
-                      <View
-                        key={scope.key}
-                        className={cn(scopeIndex > 0 && "border-t border-border-subtle")}
-                      >
-                        {withProjectMenu(
+                  >
+                    {section.items.map((scope, scopeIndex) => {
+                      const hasMultipleProjects = scope.projects.length > 1;
+                      const selectionTarget = getProjectScopeSelectionTarget(
+                        scope,
+                        selectedEnvironmentId,
+                        connectedEnvironmentIds,
+                      );
+                      if (Platform.OS === "android") {
+                        return withProjectMenu(
                           scope,
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={scope.title}
+                          <NavigationRow
+                            className="bg-grouped-card"
+                            key={scope.key}
+                            title={scope.title}
+                            subtitle={
+                              hasMultipleProjects
+                                ? gt`${plural(
+                                    { count: scope.projects.length },
+                                    {
+                                      other: part`${{ count: scope.projects.length }} workspaces`,
+                                    },
+                                  )}`
+                                : selectionTarget.workspaceRoot
+                            }
+                            subtitleNumberOfLines={1}
+                            subtitleEllipsizeMode="middle"
                             disabled={reservedDestinationProject !== null}
                             onPress={() => chooseProject(selectionTarget)}
-                            className="flex-row items-center gap-3 bg-grouped-card px-4 py-3.5"
-                          >
-                            <View className="h-7 w-7 items-center justify-center">
+                            leading={
                               <ProjectFavicon
                                 environmentId={scope.representative.environmentId}
                                 faviconPath={scope.representative.faviconPath}
                                 projectIcon={scope.representative.projectIcon}
-                                size={20}
+                                size={24}
                                 projectTitle={scope.representative.title}
                                 workspaceRoot={scope.representative.workspaceRoot}
                                 fallbackProjects={groupIconFallbacks(
@@ -664,38 +664,70 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                                   scope.representative,
                                 )}
                               />
-                            </View>
-                            <View className="min-w-0 flex-1">
-                              <Text className={cn("text-base leading-snug", "font-t3-bold")}>
-                                {scope.title}
-                              </Text>
-                              <Text
-                                className="text-xs leading-snug text-foreground-muted"
-                                ellipsizeMode="middle"
-                                numberOfLines={1}
-                              >
-                                {hasMultipleProjects
-                                  ? gt`${plural(
-                                      { count: scope.projects.length },
-                                      {
-                                        other: part`${{ count: scope.projects.length }} workspaces`,
-                                      },
-                                    )}`
-                                  : selectionTarget.workspaceRoot}
-                              </Text>
-                            </View>
-                            <SymbolView
-                              name="chevron.right"
-                              size={14}
-                              tintColorClassName="accent-chevron"
-                              type="monochrome"
-                            />
-                          </Pressable>,
-                        )}
-                      </View>
-                    );
-                  })}
-                </View>
+                            }
+                          />,
+                        );
+                      }
+                      return (
+                        <View
+                          key={scope.key}
+                          className={cn(scopeIndex > 0 && "border-t border-border-subtle")}
+                        >
+                          {withProjectMenu(
+                            scope,
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={scope.title}
+                              disabled={reservedDestinationProject !== null}
+                              onPress={() => chooseProject(selectionTarget)}
+                              className="flex-row items-center gap-3 bg-grouped-card px-4 py-3.5"
+                            >
+                              <View className="h-7 w-7 items-center justify-center">
+                                <ProjectFavicon
+                                  environmentId={scope.representative.environmentId}
+                                  faviconPath={scope.representative.faviconPath}
+                                  projectIcon={scope.representative.projectIcon}
+                                  size={20}
+                                  projectTitle={scope.representative.title}
+                                  workspaceRoot={scope.representative.workspaceRoot}
+                                  fallbackProjects={groupIconFallbacks(
+                                    scope.projects,
+                                    scope.representative,
+                                  )}
+                                />
+                              </View>
+                              <View className="min-w-0 flex-1">
+                                <Text className={cn("text-base leading-snug", "font-t3-bold")}>
+                                  {scope.title}
+                                </Text>
+                                <Text
+                                  className="text-xs leading-snug text-foreground-muted"
+                                  ellipsizeMode="middle"
+                                  numberOfLines={1}
+                                >
+                                  {hasMultipleProjects
+                                    ? gt`${plural(
+                                        { count: scope.projects.length },
+                                        {
+                                          other: part`${{ count: scope.projects.length }} workspaces`,
+                                        },
+                                      )}`
+                                    : selectionTarget.workspaceRoot}
+                                </Text>
+                              </View>
+                              <SymbolView
+                                name="chevron.right"
+                                size={14}
+                                tintColorClassName="accent-chevron"
+                                type="monochrome"
+                              />
+                            </Pressable>,
+                          )}
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
               </View>
             ))
           )}
@@ -710,6 +742,8 @@ function SpaceSectionHeader(props: {
   /** Null for the unassigned section, which has nothing to rename or delete. */
   readonly space: ProjectSpace | null;
   readonly canWrite: boolean;
+  readonly collapsed: boolean;
+  readonly onToggle: () => void;
   readonly onRename: (space: ProjectSpace) => void;
   readonly onDelete: (space: ProjectSpace) => void;
 }) {
@@ -717,12 +751,27 @@ function SpaceSectionHeader(props: {
   const { space } = props;
   return (
     <View className="min-h-7 flex-row items-center justify-between px-4">
-      <Text
-        className="flex-1 text-xs font-t3-bold uppercase text-foreground-muted"
-        numberOfLines={1}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={props.title}
+        accessibilityState={{ expanded: !props.collapsed }}
+        hitSlop={6}
+        onPress={props.onToggle}
+        className="min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-65"
       >
-        {props.title}
-      </Text>
+        <SymbolView
+          name={props.collapsed ? "chevron.right" : "chevron.down"}
+          size={11}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+        <Text
+          className="flex-1 text-xs font-t3-bold uppercase text-foreground-muted"
+          numberOfLines={1}
+        >
+          {props.title}
+        </Text>
+      </Pressable>
       {space !== null && props.canWrite ? (
         <Menu
           title={space.name}

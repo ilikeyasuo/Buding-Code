@@ -17,12 +17,15 @@ import {
   UNASSIGNED_SPACE_KEY,
 } from "@t3tools/client-runtime/state/project-spaces";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import type { MenuProps } from "../../components/ui/Menu.types";
 import { uuidv4 } from "../../lib/uuid";
 import { useEnvironments } from "../../state/environments";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -168,4 +171,24 @@ export function useProjectSpaceActions() {
     projectMenuActions,
     onProjectMenuAction,
   };
+}
+
+/** Collapsed spaces in the project picker, per device like the thread list's folders. */
+export function useCollapsedProjectSpaces() {
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const loaded = AsyncResult.isSuccess(preferencesResult);
+  const collapsed = new Set(loaded ? (preferencesResult.value.collapsedProjectSpaces ?? []) : []);
+  const toggle = (spaceKey: string) => {
+    if (!loaded) return;
+    // Transforms read optimistic state so same-frame presses toggle twice.
+    void savePreferences({
+      transform: (current) => {
+        const next = new Set(current.collapsedProjectSpaces ?? []);
+        if (!next.delete(spaceKey)) next.add(spaceKey);
+        return { collapsedProjectSpaces: [...next] };
+      },
+    });
+  };
+  return { collapsed, toggle };
 }

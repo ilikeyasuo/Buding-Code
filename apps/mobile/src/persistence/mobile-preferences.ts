@@ -189,6 +189,8 @@ export interface Preferences {
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
+  /** Space keys collapsed in the new task project picker. */
+  readonly collapsedProjectSpaces?: readonly string[];
   readonly threadListFilters?: ThreadListFilters;
   readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
@@ -291,6 +293,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
+    collapsedProjectSpaces?: readonly string[];
     threadListFilters?: ThreadListFilters;
     threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
@@ -496,6 +499,15 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.threadListCollapsedProjectFolders = [
       ...new Set(
         parsed.threadListCollapsedProjectFolders.filter(
+          (key): key is string => typeof key === "string" && key.length > 0,
+        ),
+      ),
+    ];
+  }
+  if (Array.isArray(parsed.collapsedProjectSpaces)) {
+    preferences.collapsedProjectSpaces = [
+      ...new Set(
+        parsed.collapsedProjectSpaces.filter(
           (key): key is string => typeof key === "string" && key.length > 0,
         ),
       ),
