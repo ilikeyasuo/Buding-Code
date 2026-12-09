@@ -12,7 +12,11 @@
 infra/relay-node/deploy/local/up.sh
 ```
 
-脚本会用本机的局域网 IP 生成域名，然后构建并启动容器，最后导出 `caddy-root.crt`。换了 Wi-Fi、IP 变了，就重新跑一次。
+脚本会用本机的局域网 IP 生成域名，然后构建并启动容器，最后导出 `caddy-root.crt`。
+
+换了 Wi-Fi、IP 变了，就重新跑一次。Logto 的用户和应用都会保留，本地 CA 也不变，不用重新信任。但 API 资源的标识符不能修改，要在后台新建一个，标识符填新的 `https://relay.<新IP>.sslip.io`，再删掉旧的。下面 T3 Code 用的三个变量也要换成新地址。
+
+开着代理软件（Shadowrocket、Clash 等）时，要给 `sslip.io` 加一条直连规则（如 `DOMAIN-SUFFIX,sslip.io,DIRECT`）。否则请求会被送到远端代理节点，访问不到你的局域网，表现为连接被重置或证书握手失败。
 
 ## 第一次启动后配置 Logto
 
