@@ -1,7 +1,9 @@
+import { UNASSIGNED_SPACE_KEY } from "@t3tools/client-runtime/state/project-spaces";
 import { useGT } from "gt-react-native";
 import { Pressable, ScrollView } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
+import type { MenuProps } from "../../components/ui/Menu.types";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -13,6 +15,7 @@ import type {
 export function ThreadListFilters(props: {
   readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
   readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+  readonly spaces: ReadonlyArray<{ readonly key: string; readonly label: string }>;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
@@ -30,6 +33,44 @@ export function ThreadListFilters(props: {
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKey,
   );
+  const spaceSections =
+    props.spaces.length === 0
+      ? []
+      : [
+          ...props.spaces,
+          { key: UNASSIGNED_SPACE_KEY, label: gt({ context: "projects in no space" })`Unassigned` },
+        ];
+  const selectedSpace = spaceSections.find(
+    (space) => `space:${space.key}` === props.selectedProjectKey,
+  );
+  const projectAction = (key: string, title: string) => ({
+    id: JSON.stringify(key),
+    title,
+    state: key === props.selectedProjectKey ? ("on" as const) : ("off" as const),
+  });
+  const projectActions: MenuProps["actions"] =
+    spaceSections.length === 0
+      ? props.projects.map((project) => projectAction(project.key, project.label))
+      : spaceSections.flatMap((space) => {
+          const projects = props.projects.filter(
+            (project) => (project.spaceKey ?? UNASSIGNED_SPACE_KEY) === space.key,
+          );
+          if (projects.length === 0) return [];
+          return [
+            {
+              // A space only opens its projects; onSelect ignores this id.
+              id: `space-menu:${space.key}`,
+              title: space.label,
+              subactions: [
+                projectAction(
+                  `space:${space.key}`,
+                  gt({ context: "filter by every project in a space" })`Whole space`,
+                ),
+                ...projects.map((project) => projectAction(project.key, project.label)),
+              ],
+            },
+          ];
+        });
   return (
     <ScrollView
       horizontal
@@ -67,29 +108,24 @@ export function ThreadListFilters(props: {
         }}
       />
       <ListFilterMenu
-        label={selectedProject?.label ?? gt`All projects`}
+        label={selectedProject?.label ?? selectedSpace?.label ?? gt`All projects`}
         accessibilityLabel={gt`Filter threads by project`}
-        active={selectedProject !== undefined}
+        active={selectedProject !== undefined || selectedSpace !== undefined}
         actions={[
           {
             id: "all",
             title: gt`All projects`,
             state: props.selectedProjectKey === null ? "on" : "off",
           },
-          ...props.projects.map((project) => ({
-            id: JSON.stringify(project.key),
-            title: project.label,
-            state: project.key === props.selectedProjectKey ? ("on" as const) : ("off" as const),
-          })),
+          ...projectActions,
         ]}
         onSelect={(id) => {
-          if (id === "all") props.onProjectChange(null);
-          else {
-            const project = props.projects.find(
-              (candidate) => JSON.stringify(candidate.key) === id,
-            );
-            if (project) props.onProjectChange(project.key);
-          }
+          if (id === "all") return props.onProjectChange(null);
+          const key = [
+            ...props.projects.map((project) => project.key),
+            ...spaceSections.map((space) => `space:${space.key}`),
+          ].find((candidate) => JSON.stringify(candidate) === id);
+          if (key) props.onProjectChange(key);
         }}
       />
       {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null ? (

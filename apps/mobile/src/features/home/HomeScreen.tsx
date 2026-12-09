@@ -1,7 +1,11 @@
 import { useGT, useMessages } from "gt-react-native";
 
 import { resolveSpaceHomeProjectScope } from "@t3tools/client-runtime/state/project-spaces";
-import { useMobileProjectSpaceSettings } from "./projectSpaces";
+import {
+  projectFilterSpaceKey,
+  projectFilterSpaces,
+  useMobileProjectSpaceSettings,
+} from "./projectSpaces";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -960,7 +964,9 @@ export function HomeScreen(props: HomeScreenProps) {
           ).map((scope) => ({
             key: scope.key,
             label: scope.title,
+            spaceKey: projectFilterSpaceKey(scope.projectRefs, projectSpaceSettings),
           }))}
+          spaces={projectFilterSpaces(projectSpaceSettings)}
           selectedEnvironmentId={props.selectedEnvironmentId}
           selectedProjectKey={props.selectedProjectKey}
           onEnvironmentChange={props.onEnvironmentChange}
