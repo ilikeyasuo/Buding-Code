@@ -1,7 +1,10 @@
 import { useGT, plural, part } from "gt-react-native";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 
-import type { AppBarMenu } from "../../../components/ui/AppBar.types";
+import { sectionProjectsBySpace } from "@t3tools/client-runtime/state/project-spaces";
+
+import type { AppBarMenu, AppBarMenuItem } from "../../../components/ui/AppBar.types";
+import { useMobileProjectSpaceSettings } from "../../home/projectSpaces";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
 
@@ -18,6 +21,29 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     selectedProjectKey,
     selectProject,
   } = useSettingsEnvironmentFilter();
+  const spaceSettings = useMobileProjectSpaceSettings();
+  const projectItem = (group: (typeof selectableProjectGroups)[number]): AppBarMenuItem => ({
+    id: `project:${group.key}`,
+    title: group.archived ? gt`${{ project: group.label }} · Archived` : group.label,
+    selected: selectedProjectKey === group.key,
+    onPress: () => selectProject(group.key),
+  });
+  const projectSections = sectionProjectsBySpace(
+    selectableProjectGroups,
+    (group) =>
+      group.members.map((member) => ({
+        environmentId: member.project.environmentId,
+        projectId: member.project.id,
+      })),
+    spaceSettings,
+  );
+  const projectItems: AppBarMenuItem[] = projectSections.grouped
+    ? projectSections.sections.map((section) => ({
+        id: `space-menu:${section.spaceKey}`,
+        title: section.spaceName ?? gt({ context: "projects in no space" })`Unassigned`,
+        items: section.items.map(projectItem),
+      }))
+    : selectableProjectGroups.map(projectItem);
   return {
     title: gt`Filter settings environments and projects`,
     icon:
@@ -66,12 +92,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
             selected: selectedProjectKey === null,
             onPress: () => selectProject(null),
           },
-          ...selectableProjectGroups.map((group) => ({
-            id: `project:${group.key}`,
-            title: group.archived ? gt`${{ project: group.label }} · Archived` : group.label,
-            selected: selectedProjectKey === group.key,
-            onPress: () => selectProject(group.key),
-          })),
+          ...projectItems,
         ],
       },
     ],

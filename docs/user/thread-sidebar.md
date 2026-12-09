@@ -68,10 +68,10 @@ Enable **Settings → Labs → Boring sidebar (group by project)** on web, deskt
 
 ### Project spaces
 
-Spaces sort projects into sections, such as Work and Personal, in the project picker at the top of the sidebar (web/desktop) and in the mobile thread filter.
+Spaces sort projects into sections, such as Work and Personal, in the project picker at the top of the sidebar (web/desktop), the mobile project picker for a new thread, and the mobile thread filter.
 
-- **Create one**: On web or desktop, choose **New space** in the picker. Use a space header's **…** button, or right-click the header, to rename, reorder, or delete it. Deleting a space moves its projects back to **Unassigned**.
-- **Move a project**: Hover the project in the picker and click its folder button, or choose a space under **Space** in the project's settings. The picker stays open, so you can sort several projects in a row.
+- **Create one**: On web or desktop, choose **New space** in the picker. Use a space header's **…** button, or right-click the header, to rename, reorder, or delete it. On mobile, tap the folder button in **Choose project**, and use a space's **…** button there. Deleting a space moves its projects back to **Unassigned**.
+- **Move a project**: Hover the project in the picker and click its folder button, or choose a space under **Space** in the project's settings. On mobile, long-press the project in **Choose project**. The picker stays open, so you can sort several projects in a row.
 - **Show one space**: Click a space's header to show only that space's threads. Click it again to show every project. On mobile, choose **Whole space** in the filter menu.
 
 Other project lists group projects by space too: the pull request and issue filters, the project chooser on a new thread, and Settings → Projects. Folding a space in one folds it everywhere.

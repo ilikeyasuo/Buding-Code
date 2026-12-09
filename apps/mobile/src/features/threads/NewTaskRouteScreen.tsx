@@ -605,6 +605,9 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                     onToggle={() => collapsedSpaces.toggle(section.spaceKey)}
                     onRename={spaceActions.renameSpace}
                     onDelete={spaceActions.deleteSpace}
+                    onMove={spaceActions.moveSpace}
+                    canMoveUp={spaceActions.spaces[0]?.id !== section.spaceKey}
+                    canMoveDown={spaceActions.spaces.at(-1)?.id !== section.spaceKey}
                   />
                 ) : null}
                 {grouped &&
@@ -746,6 +749,9 @@ function SpaceSectionHeader(props: {
   readonly onToggle: () => void;
   readonly onRename: (space: ProjectSpace) => void;
   readonly onDelete: (space: ProjectSpace) => void;
+  readonly onMove: (space: ProjectSpace, direction: "up" | "down") => void;
+  readonly canMoveUp: boolean;
+  readonly canMoveDown: boolean;
 }) {
   const gt = useGT();
   const { space } = props;
@@ -777,6 +783,10 @@ function SpaceSectionHeader(props: {
           title={space.name}
           actions={[
             { id: "rename", title: gt`Rename space`, image: "pencil" },
+            ...(props.canMoveUp ? [{ id: "up", title: gt`Move up`, image: "arrow.up" }] : []),
+            ...(props.canMoveDown
+              ? [{ id: "down", title: gt`Move down`, image: "arrow.down" }]
+              : []),
             {
               id: "delete",
               title: gt`Delete space`,
@@ -784,9 +794,12 @@ function SpaceSectionHeader(props: {
               attributes: { destructive: true },
             },
           ]}
-          onPressAction={({ nativeEvent }) =>
-            nativeEvent.event === "rename" ? props.onRename(space) : props.onDelete(space)
-          }
+          onPressAction={({ nativeEvent }) => {
+            const action = nativeEvent.event;
+            if (action === "rename") props.onRename(space);
+            else if (action === "up" || action === "down") props.onMove(space, action);
+            else if (action === "delete") props.onDelete(space);
+          }}
         >
           <Pressable
             accessibilityRole="button"

@@ -40,6 +40,9 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import { Menu } from "../../components/ui/Menu";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { useProjectSpaceActions } from "../home/useProjectSpaceActions";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
@@ -401,6 +404,13 @@ function ProjectOverviewContent(props: {
         </SettingsSection>
       ) : null}
 
+      <ProjectSpaceSection
+        memberRefs={props.group.members.map((member) => ({
+          environmentId: member.project.environmentId,
+          projectId: member.project.id,
+        }))}
+      />
+
       <SettingsSection title={gt`Checkouts`}>
         {props.members.map((member, index) => {
           const environment = props.environments.find(
@@ -506,5 +516,51 @@ function RemoveCheckoutAction(props: {
         <T>Remove checkout</T>
       </Text>
     </Pressable>
+  );
+}
+
+function ProjectSpaceSection(props: {
+  readonly memberRefs: ReadonlyArray<{
+    readonly environmentId: EnvironmentProject["environmentId"];
+    readonly projectId: EnvironmentProject["id"];
+  }>;
+}) {
+  const gt = useGT();
+  const spaceActions = useProjectSpaceActions();
+  if (!spaceActions.canWrite) return null;
+  const label = gt({ context: "project space setting" })`Space`;
+  const value = spaceActions.spaceName(props.memberRefs);
+  return (
+    <SettingsSection title={label} footer={gt`Groups this project in the project picker.`}>
+      <Menu
+        actions={spaceActions.spaceChoiceActions(props.memberRefs)}
+        onPressAction={({ nativeEvent }) =>
+          spaceActions.onProjectMenuAction(props.memberRefs, nativeEvent.event)
+        }
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`${{ label }}, ${{ value }}`}
+          className="min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70"
+        >
+          <Text textRole="body" className="text-foreground">
+            {label}
+          </Text>
+          <Text
+            textRole="footnote"
+            className="min-w-0 flex-1 text-right text-foreground-muted"
+            numberOfLines={1}
+          >
+            {value}
+          </Text>
+          <SymbolView
+            name="chevron.down"
+            size={14}
+            tintColorClassName="accent-chevron"
+            type="monochrome"
+          />
+        </Pressable>
+      </Menu>
+    </SettingsSection>
   );
 }

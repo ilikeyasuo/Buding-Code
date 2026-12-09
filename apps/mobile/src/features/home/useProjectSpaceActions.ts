@@ -12,6 +12,7 @@ import {
   deleteProjectSpace,
   isProjectSpaceNameTaken,
   liveProjectSpaces,
+  moveProjectSpace,
   renameProjectSpace,
   resolveGroupSpaceId,
   UNASSIGNED_SPACE_KEY,
@@ -122,8 +123,8 @@ export function useProjectSpaceActions() {
   const currentSpaceKey = (memberRefs: ReadonlyArray<ScopedProjectRef>) =>
     resolveGroupSpaceId(memberRefs, settings) ?? UNASSIGNED_SPACE_KEY;
 
-  /** Long-press actions for a project row; pass the event to `onProjectMenuAction`. */
-  const projectMenuActions = (
+  /** Each space, Unassigned and New space; pass the chosen id to `onProjectMenuAction`. */
+  const spaceChoiceActions = (
     memberRefs: ReadonlyArray<ScopedProjectRef>,
   ): MenuProps["actions"] => {
     const current = currentSpaceKey(memberRefs);
@@ -133,18 +134,31 @@ export function useProjectSpaceActions() {
       state: key === current ? ("on" as const) : ("off" as const),
     });
     return [
-      {
-        id: "move-to-space",
-        title: gt`Move to space`,
-        image: "folder",
-        subactions: [
-          ...spaces.map((space) => choice(space.id, space.name)),
-          ...(spaces.length > 0 ? [choice(UNASSIGNED_SPACE_KEY, unassignedLabel)] : []),
-          { id: NEW_SPACE_ACTION, title: gt`New space…`, image: "plus" },
-        ],
-      },
+      ...spaces.map((space) => choice(space.id, space.name)),
+      ...(spaces.length > 0 ? [choice(UNASSIGNED_SPACE_KEY, unassignedLabel)] : []),
+      { id: NEW_SPACE_ACTION, title: gt`New space…`, image: "plus" },
     ];
   };
+
+  /** Long-press actions for a project row; pass the event to `onProjectMenuAction`. */
+  const projectMenuActions = (
+    memberRefs: ReadonlyArray<ScopedProjectRef>,
+  ): MenuProps["actions"] => [
+    {
+      id: "move-to-space",
+      title: gt`Move to space`,
+      image: "folder",
+      subactions: spaceChoiceActions(memberRefs),
+    },
+  ];
+
+  const spaceName = (memberRefs: ReadonlyArray<ScopedProjectRef>) => {
+    const key = currentSpaceKey(memberRefs);
+    return spaces.find((space) => space.id === key)?.name ?? unassignedLabel;
+  };
+
+  const moveSpace = (space: ProjectSpace, direction: "up" | "down") =>
+    void write(moveProjectSpace(settings, { id: space.id, direction, now: nowIso() }));
 
   const onProjectMenuAction = (memberRefs: ReadonlyArray<ScopedProjectRef>, actionId: string) => {
     if (actionId === NEW_SPACE_ACTION) return createSpace(memberRefs);
@@ -168,6 +182,9 @@ export function useProjectSpaceActions() {
     createSpace,
     renameSpace,
     deleteSpace,
+    moveSpace,
+    spaceName,
+    spaceChoiceActions,
     projectMenuActions,
     onProjectMenuAction,
   };

@@ -83,6 +83,11 @@ import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
+import { useMobileProjectSpaceSettings } from "../home/projectSpaces";
+import {
+  liveProjectSpaces,
+  resolveGroupSpaceId,
+} from "@t3tools/client-runtime/state/project-spaces";
 
 const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -245,6 +250,7 @@ export function CommandPalette(props: {
   const runCommand = props.onCommand;
   const projects = useProjects();
   const sidebarOrderedProjects = useProjectsInSidebarOrder(projects);
+  const projectSpaceSettings = useMobileProjectSpaceSettings();
   const threads = useVisibleThreadShells();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useThreadShell(activeThreadRef);
@@ -496,13 +502,27 @@ export function CommandPalette(props: {
       .filter((project) => project.archivedAt == null)
       .map((project) => {
         const pathTerm = projectSearchPathTerm(project.workspaceRoot);
+        const spaceId = resolveGroupSpaceId(
+          [{ environmentId: project.environmentId, projectId: project.id }],
+          projectSpaceSettings,
+        );
+        const spaceName =
+          spaceId === null
+            ? undefined
+            : liveProjectSpaces(projectSpaceSettings).find((space) => space.id === spaceId)?.name;
+        const newThreadDetail = gt`New thread · ${{ environment: savedConnectionsById[project.environmentId]?.environmentLabel ?? project.environmentId }}`;
         return {
           key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
           kind: "project",
           project,
           title: project.title,
-          detail: gt`New thread · ${{ environment: savedConnectionsById[project.environmentId]?.environmentLabel ?? project.environmentId }}`,
-          searchTerms: [...(pathTerm ? [pathTerm] : []), "new thread", "project"],
+          detail: spaceName ? `${spaceName} · ${newThreadDetail}` : newThreadDetail,
+          searchTerms: [
+            ...(pathTerm ? [pathTerm] : []),
+            ...(spaceName ? [spaceName] : []),
+            "new thread",
+            "project",
+          ],
           run: () =>
             selectDetail({
               name: "Thread",
@@ -562,6 +582,7 @@ export function CommandPalette(props: {
     navigation,
     projects,
     sidebarOrderedProjects,
+    projectSpaceSettings,
     runCommand,
     savedConnectionsById,
     selectDetail,
