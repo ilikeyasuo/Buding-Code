@@ -11,6 +11,12 @@ services:
     environment:
       # Containers fetch Logto's keys directly instead of through Caddy's local certificate.
       OIDC_JWKS_URL: http://logto:3001/oidc/jwks
+      FRPS_PUBLIC_PORT: 7100
+
+  # macOS's AirPlay Receiver listens on 7000.
+  frps:
+    ports: !override
+      - "7100:7000"
 
   caddy:
     environment:
