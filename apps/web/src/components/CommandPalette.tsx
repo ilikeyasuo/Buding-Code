@@ -293,6 +293,7 @@ import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog"
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
+import { CommandPaletteBotName } from "./CommandPaletteBotName";
 import { CommandPaletteSpaceName } from "./CommandPaletteSpaceName";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
@@ -341,6 +342,7 @@ function openIntentView(
     case "search":
     case "change-workspace-folder":
     case "space-name":
+    case "bot-name":
     case undefined:
       return null;
   }
@@ -444,6 +446,12 @@ function CommandPaletteDialog(props: {
         <ProjectContentSearchDialog onOpenChange={props.setOpen} />
       ) : props.openIntent?.kind === "space-name" ? (
         <CommandPaletteSpaceName
+          key={props.session}
+          target={props.openIntent.target}
+          setOpen={props.setOpen}
+        />
+      ) : props.openIntent?.kind === "bot-name" ? (
+        <CommandPaletteBotName
           key={props.session}
           target={props.openIntent.target}
           setOpen={props.setOpen}

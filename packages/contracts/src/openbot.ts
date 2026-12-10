@@ -4,10 +4,10 @@ import { ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 
-const OPENBOT_BOT_NAME_MAX_LENGTH = 80;
-const OPENBOT_BOT_TITLE_MAX_LENGTH = 120;
+export const OPENBOT_BOT_NAME_MAX_LENGTH = 80;
+export const OPENBOT_BOT_TITLE_MAX_LENGTH = 120;
 /** OpenBot's limit on a bot's instruction file, in characters. */
-const OPENBOT_INSTRUCTIONS_MAX_LENGTH = 32_000;
+export const OPENBOT_INSTRUCTIONS_MAX_LENGTH = 32_000;
 
 const BotName = TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_BOT_NAME_MAX_LENGTH));
 const BotTitle = Schema.String.check(Schema.isMaxLength(OPENBOT_BOT_TITLE_MAX_LENGTH));

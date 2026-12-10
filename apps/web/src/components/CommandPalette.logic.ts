@@ -96,9 +96,21 @@ export type ProjectSpaceNameTarget =
   | { readonly kind: "create"; readonly assignTo?: ReadonlyArray<ScopedProjectRef> }
   | { readonly kind: "rename"; readonly id: ProjectSpaceId; readonly name: string };
 
+/** Naming a new bot, or changing an existing bot's name or title. */
+export type BotNameTarget =
+  | { readonly kind: "create"; readonly environmentId: EnvironmentId }
+  | {
+      readonly kind: "name" | "title";
+      readonly environmentId: EnvironmentId;
+      readonly botId: string;
+      readonly botName: string;
+      readonly value: string;
+    };
+
 export type CommandPaletteOpenIntent =
   | { readonly kind: "new-thread-in" | "change-theme" }
   | { readonly kind: "space-name"; readonly target: ProjectSpaceNameTarget }
+  | { readonly kind: "bot-name"; readonly target: BotNameTarget }
   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
   | {
       readonly kind: "add-project";
@@ -133,6 +145,7 @@ export type CommandPaletteUiAction =
   | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
   | { readonly _tag: "OpenNewThreadIn" }
   | { readonly _tag: "OpenSpaceName"; readonly target: ProjectSpaceNameTarget }
+  | { readonly _tag: "OpenBotName"; readonly target: BotNameTarget }
   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
   | { readonly _tag: "OpenChangeTheme" }
   | {
@@ -204,6 +217,8 @@ export function reduceCommandPaletteUiState(
       return openWithIntent({ kind: "change-theme" });
     case "OpenSpaceName":
       return openWithIntent({ kind: "space-name", target: action.target });
+    case "OpenBotName":
+      return openWithIntent({ kind: "bot-name", target: action.target });
   }
 }
 
