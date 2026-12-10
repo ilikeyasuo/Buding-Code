@@ -24920,5 +24920,188 @@
   "10ec9eaaeafc2235": "No provider is ready on this environment. Add one first, or create the bot now and pick its model later.",
   "a39b3e2b6f397738": "Open provider settings",
   "cf8339d8af03bd3a": "A bot has its own name, duties, model, permissions and project.",
-  "912db05bd543a913": "Edit"
+  "912db05bd543a913": "Edit",
+  "dd01bbc535f0b6b5": "Message the channel",
+  "b763f81fa822549e": ["Message ", ["name"], ", or @ a member"],
+  "19eebdbf2d04de85": "Mention a member",
+  "3c1b66a2c683daa3": "Send",
+  "9968793ef4ec7fac": [
+    "Replying to",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "da81805383cfdb2e": "Lead",
+  "a8dbd2df416b4f3c": "Everyone",
+  "5ca392122b48c63c": "The channel request failed.",
+  "1e9fba25fb10aa6c": ["Delete ", ["channel"], "?"],
+  "09ad1c1b48f4751e": "It moves to Deleted channels, where you can restore it.",
+  "a52658edefa0ef00": "Could not delete the channel.",
+  "0d71df2d961315dc": "Could not restore the channel.",
+  "bea9a45c257fabb8": ["Delete ", ["channel"], " for good?"],
+  "a854436f4b1218a1": "Its messages and files are removed. This cannot be undone.",
+  "698df94cfb830a1c": "Search bots",
+  "c5820a8cd7fc036d": ["Make ", ["bot"], " the channel lead"],
+  "6abf72bd727cb146": ["Remove unavailable member ", ["id"]],
+  "ed21facd2c9b0c79": ["Could not create ", ["channel"]],
+  "a67cadaec621e851": "Such as Project Falcon",
+  "0b869980710bb1a4": "What this channel does",
+  "588ae24f67093691": "What work is this channel responsible for?",
+  "176be416c92fe762": "Create a bot first, then add it to this channel.",
+  "f90519fa51a7a99c": "No bots match.",
+  "d0c6c080016dc88e": "Make lead",
+  "1c1c333811535500": [
+    "Unavailable member ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d1f464f65b44eb94": "A channel needs at least one member to hand out work.",
+  "2e6c75d9a13ca039": "New channel",
+  "b1e16a7e702f63d1": "A channel puts several bots in one room. The lead takes every request that names nobody and hands work to the others.",
+  "8f1f7654d0d546fc": "Channel name",
+  "77778bad196b035f": "Members",
+  "5b2ce8a5baca51ff": "Instructions (optional)",
+  "b0a9f248e9fa4e00": "A member",
+  "0f2b30ac22430332": "Could not load older messages.",
+  "cd95fa8d448cef0a": "Could not send the message.",
+  "94dc4dac6881e65d": "The channel action failed.",
+  "0fe1cfb96a11ca50": "Could not delete the message.",
+  "86a54b5fcb1e78e9": [["count"], " members"],
+  "b410518d98128241": "Channel settings",
+  "6443dfe78733c390": [["name"], "'s task stopped"],
+  "54f14768c27e41f0": "Could not load the channel.",
+  "9c4056242f9cb897": "Loading channel…",
+  "abf2207709db9748": [
+    "Load ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " older messages"
+  ],
+  "3974a1c8d27fb8b9": "Load older messages",
+  "91f0bd918e28360c": "Add bots in the channel settings to start working.",
+  "30f8d4198f202a88": [
+    "Send a message to start. ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " leads and hands work to the others; @ a member to ask them directly."
+  ],
+  "efd755ce5a8c002e": "Send a message to start; @ a member to ask them directly.",
+  "874fde7243fa745e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is working"
+  ],
+  "28ae7351e3a6bc63": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " are working"
+  ],
+  "766923ff627e34ea": "Cancel task",
+  "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
+  "a2e519e640f1b4eb": "Restore channel",
+  "3f22cfb1c73188f2": "Reassign",
+  "d9cd3022b421be8e": [
+    "Waiting - ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " starts when a running task ends"
+  ],
+  "39af0ce50a4b42f6": [
+    "Waiting - ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " uses the browser before",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "3a73b88df333f4cd": [
+    "Waiting - ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " uses the folder",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " before ",
+    {
+      "i": 3,
+      "v": "v"
+    }
+  ],
+  "5fd74940cc3e043d": [
+    "Waiting - ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " starts after its current work"
+  ],
+  "f30aa29a5c15b59f": [
+    "Waiting - ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " finishes another task first"
+  ],
+  "055397924b82a7fb": "Could not update the channel.",
+  "a80f74a7d7b1c09d": "Who may use the browser",
+  "3574d9bb808c0b57": "Every member",
+  "1e73afc36187f37c": "Nobody",
+  "4c5b185110955a4e": "Channel settings",
+  "3ac8ed47fe50bd34": "Title",
+  "d4b3fe97dd0501a8": "Instructions",
+  "96d8520d795d14e8": "Keep memories in this channel",
+  "f6d24a2fefdab6dd": "What bots learn here is saved as channel memories, which their other chats cannot see.",
+  "7f293b2001d3c37d": "Browser",
+  "f9cc69a4ec2fed7d": "Every member",
+  "970868ea06b106b3": "Nobody",
+  "533ff8a6e3ee0bee": "Delete channel",
+  "9a726dafca1759f6": "Reply",
+  "cd3d828e22d25ca4": "Delete message",
+  "bf902cf99215e348": "Assigned to",
+  "9719d634380ae7b9": "Continuing with",
+  "0ae6282b8624e9c1": "New conversation",
+  "c38aa24f9076a41a": "New messages",
+  "0eb5358cf6e3e45c": "Failed",
+  "f7db1a834687e48f": "Stopped",
+  "8dc600b820d672ed": "New channel",
+  "b543bb2c9d4234c2": "Restore channel",
+  "1830bfecd6cb4f82": "Delete for good",
+  "14cc2ee03832b07a": "Edit channel",
+  "730eb9c92d704c80": "Delete channel",
+  "cc694b0d1e54b3ba": "No messages yet",
+  "992909497e0fbd71": ["Working · ", ["preview"]],
+  "0e0f4e8e9e031451": "Channels",
+  "1403e42572ffafb7": "Loading channels…",
+  "cf286efcbd7be4da": "No channels yet. A channel puts several bots in one room.",
+  "e53c3514438be254": "Deleted channels",
+  "87fb195e15f974ef": "Unread messages:"
 }

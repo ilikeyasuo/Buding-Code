@@ -13,14 +13,17 @@ const runsOpenBot = (presentation: EnvironmentPresentation) =>
 
 type BotsResult =
   ReturnType<typeof serverEnvironment.openbotBotsLive> extends Atom.Atom<infer R> ? R : never;
+type ChannelsResult =
+  ReturnType<typeof serverEnvironment.openbotChannelsLive> extends Atom.Atom<infer R> ? R : never;
 
 export interface OpenBotEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly bots: BotsResult;
+  readonly channels: ChannelsResult;
 }
 
-/** Connected environments whose server runs OpenBot, in catalog order, with their live bot list. */
+/** Connected environments whose server runs OpenBot, in catalog order, with their live bots and channels. */
 const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnvironment> => {
   const next: OpenBotEnvironment[] = [];
   for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
@@ -29,6 +32,7 @@ const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnvironmen
       environmentId,
       label: presentation.entry.target.label,
       bots: get(serverEnvironment.openbotBotsLive({ environmentId, input: {} })),
+      channels: get(serverEnvironment.openbotChannelsLive({ environmentId, input: {} })),
     });
   }
   // Connection pushes recompute this; an unchanged list keeps its identity so the sidebar holds.
@@ -39,7 +43,8 @@ const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnvironmen
       (entry, index) =>
         entry.environmentId === next[index]!.environmentId &&
         entry.label === next[index]!.label &&
-        entry.bots === next[index]!.bots,
+        entry.bots === next[index]!.bots &&
+        entry.channels === next[index]!.channels,
     )
     ? previous
     : next;

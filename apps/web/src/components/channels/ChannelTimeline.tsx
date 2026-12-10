@@ -1,0 +1,276 @@
+import type { OpenBotBot, OpenBotChannelMessage } from "@t3tools/contracts";
+import { T, useGT, useLocale } from "gt-react";
+import { ChevronRightIcon, CornerUpLeftIcon, PaperclipIcon, Trash2Icon } from "lucide-react";
+import { useState } from "react";
+
+import { useClientSettings } from "../../hooks/useSettings";
+import { cn } from "../../lib/utils";
+import { formatShortTimestamp } from "../../timestampFormat";
+import ChatMarkdown from "../ChatMarkdown";
+import { MessageCopyButton } from "../chat/MessageCopyButton";
+import { Button } from "../ui/button";
+import { MemberAvatar } from "./ChannelAvatar";
+import { type ChannelRow, memberHue } from "./channelPresentation";
+
+export interface ChannelTimelineActions {
+  readonly onReply: (entry: OpenBotChannelMessage) => void;
+  readonly onDelete: (entry: OpenBotChannelMessage) => void;
+}
+
+const nameTint = (id: string) => ({ color: `oklch(0.55 0.14 ${memberHue(id)})` });
+
+export function ChannelTimeline(props: {
+  readonly rows: ReadonlyArray<ChannelRow>;
+  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly unreadFromId: string | null;
+  readonly archived: boolean;
+  readonly actions: ChannelTimelineActions;
+}) {
+  const { rows, bots } = props;
+  const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
+  return (
+    <ol className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-4 py-4">
+      {rows.map((row) => (
+        <li key={row.key}>
+          {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
+          {row.kind === "day" ? (
+            <DaySeparator at={row.at} />
+          ) : row.kind === "routing" ? (
+            <p className="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
+              {row.routing.action === "assigned" ? (
+                <T context="a channel request went to this bot">Assigned to</T>
+              ) : (
+                <T context="this bot keeps working on the channel request">Continuing with</T>
+              )}
+              <MemberAvatar
+                id={row.routing.agentId}
+                name={botName(row.routing.agentId)}
+                className="size-4 text-3xs"
+              />
+              <span className="font-medium text-foreground">{botName(row.routing.agentId)}</span>
+            </p>
+          ) : row.kind === "reset" ? (
+            <div className="flex items-center gap-3 py-2 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
+              <T context="divider: members forgot the messages above">New conversation</T>
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          ) : row.kind === "notice" ? (
+            <p
+              dir="auto"
+              className="mx-auto max-w-xl py-1 text-center text-xs whitespace-pre-wrap text-muted-foreground"
+            >
+              {row.entry.message.text}
+            </p>
+          ) : row.kind === "commentary" ? (
+            <Commentary entry={row.entry} />
+          ) : (
+            <MessageRow
+              entry={row.entry}
+              continued={row.continued}
+              messages={props.messages}
+              bots={bots}
+              archived={props.archived}
+              actions={props.actions}
+            />
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function UnreadDivider() {
+  return (
+    <div className="flex items-center gap-3 py-2 text-xs font-medium text-primary">
+      <span className="h-px flex-1 bg-primary/40" />
+      <T>New messages</T>
+      <span className="h-px flex-1 bg-primary/40" />
+    </div>
+  );
+}
+
+function DaySeparator({ at }: { readonly at: string }) {
+  const locale = useLocale();
+  const label = new Date(at).toLocaleDateString(locale, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+  return (
+    <div className="flex justify-center py-3">
+      <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs text-muted-foreground">
+        {label}
+      </span>
+    </div>
+  );
+}
+
+/** A bot's working notes between replies, folded to one line. */
+function Commentary({ entry }: { readonly entry: OpenBotChannelMessage }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="ps-10">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex max-w-full items-center gap-1 rounded-md py-0.5 text-start text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <ChevronRightIcon
+          aria-hidden
+          className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
+        />
+        <span className="font-medium" style={nameTint(entry.author.id)}>
+          {entry.author.name}
+        </span>
+        {open ? null : <span className="min-w-0 truncate">{entry.message.text}</span>}
+      </button>
+      {open ? (
+        <p dir="auto" className="ps-4 text-xs whitespace-pre-wrap text-muted-foreground">
+          {entry.message.text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function MessageRow(props: {
+  readonly entry: OpenBotChannelMessage;
+  readonly continued: boolean;
+  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly archived: boolean;
+  readonly actions: ChannelTimelineActions;
+}) {
+  const gt = useGT();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const { entry, continued } = props;
+  const message = entry.message;
+  const own = entry.author.kind === "member";
+  const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
+  const quoted =
+    message.replyToMessageId != null
+      ? props.messages.find((candidate) => candidate.message.id == message.replyToMessageId)
+      : undefined;
+  const time = formatShortTimestamp(message.createdAt, timestampFormat);
+  const streaming = message.status === "streaming";
+  const tools = props.archived ? null : (
+    <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={gt`Reply`}
+        onClick={() => props.actions.onReply(entry)}
+      >
+        <CornerUpLeftIcon aria-hidden />
+      </Button>
+      {message.text.length > 0 ? (
+        <MessageCopyButton text={message.text} size="icon-xs" variant="ghost" />
+      ) : null}
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={gt`Delete message`}
+        onClick={() => props.actions.onDelete(entry)}
+      >
+        <Trash2Icon aria-hidden />
+      </Button>
+    </div>
+  );
+  const status =
+    message.status === "failed" ? (
+      <span className="text-xs text-destructive">
+        <T context="a channel message did not finish">Failed</T>
+      </span>
+    ) : message.status === "interrupted" ? (
+      <span className="text-xs text-muted-foreground">
+        <T context="a channel message was cut short">Stopped</T>
+      </span>
+    ) : null;
+  const quote = quoted ? (
+    <div className="mb-1 max-w-full border-s-2 border-border ps-2 text-xs text-muted-foreground">
+      <span className="font-medium">{quoted.author.name}</span>{" "}
+      <span className="line-clamp-2">{quoted.message.text}</span>
+    </div>
+  ) : null;
+  const attachments =
+    message.attachments && message.attachments.length > 0 ? (
+      <ul className="mt-1.5 flex flex-wrap gap-1.5">
+        {message.attachments.map((attachment) => (
+          <li
+            key={attachment.id}
+            className="flex max-w-56 items-center gap-1.5 rounded-lg border bg-background px-2 py-1 text-xs"
+          >
+            <PaperclipIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+            <span className="truncate">{attachment.name}</span>
+          </li>
+        ))}
+      </ul>
+    ) : null;
+
+  if (own) {
+    return (
+      <div className={cn("group/message flex flex-col items-end gap-1", !continued && "mt-2")}>
+        {quote}
+        <div className="max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
+          <ChatMarkdown
+            text={message.text}
+            cwd={undefined}
+            className="text-message-foreground user-message-markdown"
+            lineBreaks
+            parseRawHtml={false}
+          />
+          {attachments}
+        </div>
+        <div className="flex items-center gap-2 pe-1 text-xs text-muted-foreground tabular-nums">
+          {status}
+          {tools}
+          <time dateTime={message.createdAt}>{time}</time>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn("group/message flex gap-2.5", !continued && "mt-3")}>
+      <div className="w-7.5 shrink-0">
+        {continued ? null : (
+          <MemberAvatar
+            id={entry.author.id}
+            name={entry.author.name}
+            className="size-7.5 text-sm"
+          />
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        {continued ? null : (
+          <div className="flex items-baseline gap-2">
+            <span className="text-sm font-semibold" style={nameTint(entry.author.id)}>
+              {entry.author.name}
+            </span>
+            {bot && bot.title.length > 0 ? (
+              <span className="text-xs text-muted-foreground">{bot.title}</span>
+            ) : null}
+            <time dateTime={message.createdAt} className="text-xs text-muted-foreground">
+              {time}
+            </time>
+          </div>
+        )}
+        {quote}
+        <ChatMarkdown
+          text={message.text}
+          cwd={bot?.workspacePath}
+          isStreaming={streaming}
+          streamingId={message.id}
+        />
+        {attachments}
+        <div className="flex min-h-6 items-center gap-2">
+          {status}
+          {tools}
+        </div>
+      </div>
+    </div>
+  );
+}

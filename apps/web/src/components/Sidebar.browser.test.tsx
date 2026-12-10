@@ -1357,6 +1357,7 @@ describe("sidebar code tab", () => {
         environmentId: app.environmentId,
         label: "Local",
         bots: AsyncResult.success({ bots: [], removed: [] }),
+        channels: AsyncResult.success({ channels: [] }),
       },
     ]);
     stack.defer(() => vi.mocked(useOpenBotEnvironments).mockRestore());

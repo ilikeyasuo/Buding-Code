@@ -1,5 +1,11 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, type OpenBotBot, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type OpenBotBot,
+  type OpenBotChannelSummary,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -33,10 +39,32 @@ const environment = (
   environmentId: EnvironmentId,
   label: string,
   bots: ReadonlyArray<OpenBotBot>,
+  channels: ReadonlyArray<OpenBotChannelSummary> = [],
 ): OpenBotEnvironment => ({
   environmentId,
   label,
   bots: AsyncResult.success({ bots, removed: [] }),
+  channels: AsyncResult.success({ channels }),
+});
+const channel = (
+  id: string,
+  name: string,
+  at: string,
+  extra: Partial<OpenBotChannelSummary> = {},
+): OpenBotChannelSummary => ({
+  id,
+  name,
+  title: "",
+  instructions: "",
+  members: [{ agentId: dana.id }, { agentId: otto.id }],
+  leadAgentId: dana.id,
+  archived: false,
+  revision: 1,
+  createdAt: "2026-12-01T00:00:00.000Z",
+  unreadCount: 0,
+  activeTasks: 0,
+  lastMessage: { authorName: "Dana", text: `last in ${name}`, at },
+  ...extra,
 });
 const dm = (id: string, projectId: ProjectId, title: string, updatedAt: string) =>
   makeThreadFixture({
@@ -153,5 +181,40 @@ describe("BotsSidebar", () => {
       "settings",
       "remove",
     ]);
+  });
+
+  it("lists channels by latest activity and folds deleted ones away", async () => {
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([
+      environment(
+        laptop,
+        "Laptop",
+        [dana, otto],
+        [
+          channel("launch", "Launch", "2026-12-08T00:00:00.000Z"),
+          channel("support", "Support", "2026-12-09T00:00:00.000Z", {
+            unreadCount: 3,
+            activeTasks: 1,
+          }),
+          channel("old", "Old plans", "2026-12-02T00:00:00.000Z", { archived: true }),
+        ],
+      ),
+    ]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    await using screen = await renderSidebar();
+
+    const rows = screen.getByRole("button", { name: /^(Launch|Support)/ });
+    await expect.element(rows.first()).toHaveAccessibleName(/^Support/);
+    await expect.element(screen.getByText("Working · Dana: last in Support")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /Channels\s*2/ })).toBeVisible();
+    expect(screen.getByText("Old plans").query()).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: /Deleted channels\s*1/ }));
+    await expect.element(screen.getByText("Old plans")).toBeVisible();
+
+    await userEvent.click(rows.first());
+    await expect
+      .poll(() => screen.router?.state.location.pathname)
+      .toBe("/channels/laptop/support");
   });
 });

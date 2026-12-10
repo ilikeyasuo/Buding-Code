@@ -1,0 +1,169 @@
+import {
+  EnvironmentId,
+  type OpenBotBot,
+  type OpenBotChannelMessage,
+  type OpenBotChannelPage,
+  ProjectId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page as browserPage, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+import { useOpenBotEnvironments } from "../../state/botProjects";
+import { ChannelPage } from "./ChannelPage";
+
+const laptop = EnvironmentId.make("laptop");
+const bot = (id: string, name: string): OpenBotBot => ({
+  id,
+  name,
+  title: "",
+  projectId: ProjectId.make(`project-${id}`),
+  workspacePath: `/state/bots/${id}`,
+  modelSelection: null,
+  runtimeMode: "full-access",
+});
+const dana = bot("dana", "Dana");
+const otto = bot("otto", "Otto");
+let sequence = 0;
+const entry = (
+  id: string,
+  author: OpenBotChannelMessage["author"],
+  message: Partial<OpenBotChannelMessage["message"]>,
+): OpenBotChannelMessage => ({
+  id: `entry-${id}`,
+  channelId: "launch",
+  sequence: ++sequence,
+  author,
+  taskId: null,
+  superseded: false,
+  message: {
+    id,
+    author: author.kind === "member" ? "user" : "assistant",
+    text: "",
+    createdAt: "2026-12-10T09:00:00.000Z",
+    status: "completed",
+    ...message,
+  },
+});
+const you = { kind: "member" as const, id: "local", name: "You" };
+const channelPage: OpenBotChannelPage = {
+  channel: {
+    id: "launch",
+    name: "Launch",
+    title: "Ship the release",
+    instructions: "",
+    members: [{ agentId: dana.id }, { agentId: otto.id }],
+    leadAgentId: dana.id,
+    archived: false,
+    revision: 1,
+    createdAt: "2026-12-01T00:00:00.000Z",
+  },
+  messages: [
+    entry("m-1", you, { text: "Plan the launch" }),
+    entry(
+      "m-route",
+      { kind: "coordinator", id: "coordinator", name: "OpenBot" },
+      {
+        author: "system",
+        itemType: "channel-routing-event:assigned:dana",
+      },
+    ),
+    entry("m-2", { kind: "agent", id: dana.id, name: "Dana" }, { text: "Here is the plan." }),
+  ],
+  tasks: [],
+  olderCursor: null,
+  throughSequence: 3,
+};
+
+const state = vi.hoisted(() => ({
+  send: vi.fn(),
+  read: vi.fn(),
+  page: null as OpenBotChannelPage | null,
+}));
+state.page = channelPage;
+
+vi.mock("../../state/botProjects", { spy: true });
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const live = Atom.make(() => AsyncResult.success(state.page!));
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      openbotChannelLive: (() => live) as never,
+      sendOpenBotChannelMessage: {
+        ...actual.serverEnvironment.sendOpenBotChannelMessage,
+        run: state.send,
+      },
+      markOpenBotChannelRead: {
+        ...actual.serverEnvironment.markOpenBotChannelRead,
+        run: state.read,
+      },
+    },
+  };
+});
+
+const mockEnvironment = (unreadCount: number) =>
+  vi.mocked(useOpenBotEnvironments).mockReturnValue([
+    {
+      environmentId: laptop,
+      label: "Laptop",
+      bots: AsyncResult.success({ bots: [dana, otto], removed: [] }),
+      channels: AsyncResult.success({
+        channels: [{ ...channelPage.channel, unreadCount, activeTasks: 0, lastMessage: null }],
+      }),
+    },
+  ]);
+
+describe("ChannelPage", () => {
+  it("shows who a request went to and marks the channel read", async () => {
+    mockEnvironment(1);
+    state.read.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await expect.element(screen.getByText("Plan the launch")).toBeVisible();
+    await expect.element(screen.getByText("Here is the plan.")).toBeVisible();
+    await expect.element(screen.getByText(/^Assigned to/)).toBeVisible();
+    await expect.element(screen.getByText("New messages")).toBeVisible();
+    await vi.waitFor(() =>
+      expect(state.read).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: { channelId: "launch", throughSequence: 3 },
+      }),
+    );
+  });
+
+  it("sends a reply to a member picked with @", async () => {
+    mockEnvironment(0);
+    state.read.mockReset();
+    state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Reply" }).last());
+    await expect.element(screen.getByText(/Replying to/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Mention a member" }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: /Otto/ }));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Message the channel" }),
+      "check the dates{Enter}",
+    );
+
+    await vi.waitFor(() =>
+      expect(state.send).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          channelId: "launch",
+          text: "@Otto check the dates",
+          recipientAgentId: null,
+          replyToMessageId: "m-2",
+          attachmentDraftIds: [],
+        },
+      }),
+    );
+    await expect.element(screen.getByText(/Replying to/)).not.toBeInTheDocument();
+    expect(state.read).not.toHaveBeenCalled();
+  });
+});

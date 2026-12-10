@@ -31,6 +31,7 @@ import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { Button } from "../ui/button";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
+import { SidebarChannels } from "./SidebarChannels";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
 const SidebarSection = Schema.Literals(["code", "bots"]);
@@ -82,7 +83,7 @@ export function SidebarSectionTabs(props: {
 
 type ThreadShell = ReturnType<typeof useQuietThreadShells>[number];
 
-/** Bots and, later, channels: everything OpenBot adds, apart from the code projects. */
+/** Bots and channels: everything OpenBot adds, apart from the code projects. */
 export function BotsSidebar() {
   const messages = useMessages();
   const environments = useOpenBotEnvironments();
@@ -206,6 +207,7 @@ export function BotsSidebar() {
             </>
           ) : null}
         </SidebarGroup>
+        <SidebarChannels shown={shown} createIn={createIn} />
       </SidebarContent>
     </>
   );
