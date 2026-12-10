@@ -1,10 +1,12 @@
 // What the person does with bots: each is a T3 project in the Bots space whose root holds its
 // AGENTS.md, running on that project's model and permissions. Its DMs are the project's threads.
 import {
+  type ApplicationStoredEvent,
   CommandId,
   type ModelSelection,
   type OpenBotBot,
   OpenBotBotError,
+  type OpenBotBotList,
   type OpenBotBotErrorReason,
   ProjectId,
   ProjectSpaceId,
@@ -24,10 +26,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import type { Bot, BotProfile } from "./BotRegistry.ts";
@@ -42,6 +46,11 @@ const failure = (reason: OpenBotBotErrorReason, message: string) =>
 const failed = (message: string) => (cause: unknown) =>
   failure("failed", `${message}: ${cause instanceof Error ? cause.message : String(cause)}`);
 
+/** A project change made outside the bot, which the bot follows. */
+export type ProjectChange =
+  | { readonly type: "renamed"; readonly projectId: ProjectId; readonly title: string }
+  | { readonly type: "deleted"; readonly projectId: ProjectId };
+
 /** T3 projects, as far as bots use them. */
 export class BotProjects extends Context.Service<
   BotProjects,
@@ -51,13 +60,29 @@ export class BotProjects extends Context.Service<
       readonly title: string;
     }) => Effect.Effect<ProjectId, OpenBotBotError>;
     readonly rename: (projectId: ProjectId, title: string) => Effect.Effect<void, OpenBotBotError>;
+    /** Undoes a create whose later steps failed. */
+    readonly remove: (projectId: ProjectId) => Effect.Effect<void, OpenBotBotError>;
+    /** Renames and deletes from now on. */
+    readonly changes: Stream.Stream<ProjectChange>;
   }
 >()("t3/openbot/OpenBotBots/BotProjects") {}
+
+const projectChangeOf = (stored: ApplicationStoredEvent): ProjectChange | null => {
+  if (!("aggregateKind" in stored) || stored.aggregateKind != "project") return null;
+  if (stored.type == "project.deleted") {
+    return { type: "deleted", projectId: stored.payload.projectId };
+  }
+  if (stored.type == "project.meta-updated" && stored.payload.title !== undefined) {
+    return { type: "renamed", projectId: stored.payload.projectId, title: stored.payload.title };
+  }
+  return null;
+};
 
 export const botProjectsLayer = Layer.effect(
   BotProjects,
   Effect.gen(function* () {
     const projects = yield* ProjectService;
+    const events = yield* OrchestrationEventStore;
     const random = yield* SecureRandom.SecureRandom;
     const commandId = Effect.suspend(() => random.uuidV4()).pipe(
       Effect.map((id) => CommandId.make(`openbot:${id}`)),
@@ -80,6 +105,24 @@ export const botProjectsLayer = Layer.effect(
           .update({ commandId: yield* commandId, projectId, title })
           .pipe(Effect.mapError(failed("Could not rename the bot's project")));
       }),
+      remove: Effect.fn("BotProjects.remove")(function* (projectId) {
+        yield* projects
+          .delete({ commandId: yield* commandId, projectId, force: true })
+          .pipe(Effect.mapError(failed("Could not delete the bot's project")));
+      }),
+      // Read the cursor first so a change made while subscribing is replayed, not missed.
+      changes: Stream.unwrap(
+        events.latestApplicationSequence.pipe(
+          Effect.map((afterSequence) => events.streamApplicationEvents({ afterSequence })),
+        ),
+      ).pipe(
+        Stream.map(projectChangeOf),
+        Stream.filter((change): change is ProjectChange => change !== null),
+        Stream.tapCause((cause) => Effect.logWarning("bot project changes failed", { cause })),
+        // The schedule never ends, so no failure gets past it.
+        Stream.retry(Schedule.spaced("5 seconds")),
+        Stream.orDie,
+      ),
     });
   }),
 ).pipe(Layer.provide(SecureRandom.layerWebCrypto));
@@ -87,9 +130,9 @@ export const botProjectsLayer = Layer.effect(
 export class OpenBotBots extends Context.Service<
   OpenBotBots,
   {
-    readonly list: () => ReadonlyArray<OpenBotBot>;
+    readonly list: () => OpenBotBotList;
     /** The list now, then again whenever a bot or the settings it runs on change. */
-    readonly changes: Stream.Stream<ReadonlyArray<OpenBotBot>>;
+    readonly changes: Stream.Stream<OpenBotBotList>;
     readonly create: (input: {
       readonly name: string;
       readonly title?: string | undefined;
@@ -101,8 +144,9 @@ export class OpenBotBots extends Context.Service<
       readonly name?: string | undefined;
       readonly title?: string | undefined;
     }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
-    /** Forgets the bot. Its project, threads and files stay, as an ordinary project. */
+    /** Sets the bot aside until restored. Its project, threads and files stay. */
     readonly remove: (botId: string) => Effect.Effect<void, OpenBotBotError>;
+    readonly restore: (botId: string) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     readonly readInstructions: (
       botId: string,
     ) => Effect.Effect<
@@ -124,7 +168,7 @@ const slug = (name: string) =>
   name
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-|-$/gu, "") || "bot";
 
 const instructionsFailure = (error: AgentInstructionsFileRefused | AgentInstructionsFileFailed) =>
@@ -164,7 +208,15 @@ const make = Effect.gen(function* () {
     modelSelection: bot.modelSelection,
     runtimeMode: bot.runtimeMode,
   });
-  const list = () => bots.profiles().map(view);
+  const list = (): OpenBotBotList => ({
+    bots: bots.profiles().map(view),
+    removed: bots.removed().map((bot) => ({
+      id: bot.id,
+      name: bot.name,
+      title: bot.title,
+      projectId: ProjectId.make(bot.projectId),
+    })),
+  });
   const changed = PubSub.publish(channels.events, { type: "bots" }).pipe(Effect.asVoid);
   const known = (botId: string) => {
     const bot = bots.get(botId);
@@ -184,7 +236,7 @@ const make = Effect.gen(function* () {
     for (let suffix = 1; ; suffix += 1) {
       const id = suffix == 1 ? base : `${base}-${suffix}`;
       const taken =
-        bots.get(id) !== undefined ||
+        bots.has(id) ||
         (yield* fs
           .exists(path.join(config.stateDir, "bots", id))
           .pipe(Effect.mapError(failed("Could not check the bot's workspace"))));
@@ -239,6 +291,22 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const ownerOf = (projectId: ProjectId) =>
+    [...bots.all(), ...bots.removed()].find((bot) => bot.projectId == projectId);
+  yield* Effect.forkScoped(
+    Stream.runForEach(projects.changes, (change) => {
+      const bot = ownerOf(change.projectId);
+      if (bot === undefined) return Effect.void;
+      if (change.type == "deleted") {
+        bots.forget(bot.id);
+        return changed;
+      }
+      if (change.title == bot.name) return Effect.void;
+      bots.rename(bot.id, change.title);
+      return changed;
+    }),
+  );
+
   return OpenBotBots.of({
     list,
     changes: Stream.unwrap(
@@ -258,17 +326,33 @@ const make = Effect.gen(function* () {
       const title = input.title?.trim() ?? "";
       const id = yield* freeId(name);
       const workspacePath = path.join(config.stateDir, "bots", id);
-      yield* seedBotWorkspace(workspacePath, { name, title }).pipe(
-        Effect.mapError(failed("Could not prepare the bot's workspace")),
-        Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.provideService(Path.Path, path),
-      );
-      const projectId = yield* projects.create({ workspaceRoot: workspacePath, title: name });
-      yield* placeProject(projectId, input).pipe(
-        Effect.mapError(failed("Could not save the bot's settings")),
-      );
-      yield* channels.refreshSettings.pipe(
-        Effect.mapError(failed("Could not read the bot's settings")),
+      // A failed create takes back what it made, so a retry starts clean.
+      const undo = <E>(what: string, cleanup: Effect.Effect<void, E>) =>
+        cleanup.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(`could not undo the bot's ${what}`, { botId: id, cause }),
+          ),
+        );
+      const removeWorkspace = undo("workspace", fs.remove(workspacePath, { recursive: true }));
+      const projectId = yield* Effect.gen(function* () {
+        yield* seedBotWorkspace(workspacePath, { name, title }).pipe(
+          Effect.mapError(failed("Could not prepare the bot's workspace")),
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+        return yield* projects.create({ workspaceRoot: workspacePath, title: name });
+      }).pipe(Effect.onError(() => removeWorkspace));
+      yield* Effect.gen(function* () {
+        yield* placeProject(projectId, input).pipe(
+          Effect.mapError(failed("Could not save the bot's settings")),
+        );
+        yield* channels.refreshSettings.pipe(
+          Effect.mapError(failed("Could not read the bot's settings")),
+        );
+      }).pipe(
+        Effect.onError(() =>
+          Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace),
+        ),
       );
       bots.upsert({ id, name, title, avatar: null, projectId, workspacePath });
       yield* changed;
@@ -285,8 +369,16 @@ const make = Effect.gen(function* () {
     }),
     remove: Effect.fn("OpenBotBots.remove")(function* (botId) {
       yield* known(botId);
-      bots.remove(botId);
+      bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
       yield* changed;
+    }),
+    restore: Effect.fn("OpenBotBots.restore")(function* (botId) {
+      if (bots.getRemoved(botId) === undefined) {
+        return yield* failure("not-found", `No removed bot ${botId}.`);
+      }
+      bots.restore(botId);
+      yield* changed;
+      return yield* viewOf(botId);
     }),
     readInstructions: Effect.fn("OpenBotBots.readInstructions")(function* (botId) {
       const bot = yield* known(botId);

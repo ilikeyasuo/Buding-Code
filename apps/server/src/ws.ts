@@ -3210,12 +3210,13 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
         [WS_METHODS.openbotBotsSubscribe]: (_input) =>
           Option.isSome(openbotBots)
-            ? openbotBots.value.changes.pipe(Stream.map((bots) => ({ bots })))
+            ? openbotBots.value.changes
             : Stream.fail(openbotUnavailable()),
         [WS_METHODS.openbotBotsCreate]: (input) => withBots((bots) => bots.create(input)),
         [WS_METHODS.openbotBotsUpdate]: (input) => withBots((bots) => bots.update(input)),
         [WS_METHODS.openbotBotsRemove]: (input) =>
           withBots((bots) => bots.remove(input.botId)).pipe(Effect.as({ botId: input.botId })),
+        [WS_METHODS.openbotBotsRestore]: (input) => withBots((bots) => bots.restore(input.botId)),
         [WS_METHODS.openbotBotsReadInstructions]: (input) =>
           withBots((bots) => bots.readInstructions(input.botId)),
         [WS_METHODS.openbotBotsSaveInstructions]: (input) =>

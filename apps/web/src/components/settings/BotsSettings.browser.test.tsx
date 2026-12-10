@@ -29,6 +29,8 @@ const rules = (text: string) => ({ fileName: "AGENTS.md" as const, exists: true,
 const state = vi.hoisted(() => ({
   read: vi.fn(),
   save: vi.fn(),
+  restore: vi.fn(),
+  removed: [] as Array<{ id: string; name: string; title: string; projectId: string }>,
 }));
 
 vi.mock(import("../../state/session"), async (original) => ({
@@ -52,7 +54,7 @@ vi.mock(import("./useSettingsProjectGroups"), () => ({
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: (() => ({
-    data: { bots: [dana] },
+    data: { bots: [dana], removed: state.removed },
     error: null,
     isPending: false,
     refresh: vi.fn(),
@@ -77,6 +79,10 @@ vi.mock(import("../../state/server"), async (original) => {
       saveOpenBotInstructions: {
         ...actual.serverEnvironment.saveOpenBotInstructions,
         run: state.save,
+      },
+      restoreOpenBotBot: {
+        ...actual.serverEnvironment.restoreOpenBotBot,
+        run: state.restore,
       },
     },
   };
@@ -122,5 +128,22 @@ describe("BotsSettings", () => {
     await userEvent.click(screen.getByRole("button", { name: "Reload" }));
     await expect.element(editor).toHaveValue("# Dana\nEdited elsewhere.\n");
     await expect.element(screen.getByText(/changed on disk/)).not.toBeInTheDocument();
+  });
+
+  it("lists removed bots apart and restores one", async () => {
+    state.removed = [{ id: "bot-eli", name: "Eli", title: "Writer", projectId: "project-eli" }];
+    state.restore.mockReset().mockReturnValue(Effect.succeed({ ...dana, id: "bot-eli" }));
+    await using screen = await render(<BotsSettingsPanel />);
+    await expect.element(screen.getByText("Eli", { exact: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Actions for Eli" }).query()).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Restore Eli" }));
+    await vi.waitFor(() =>
+      expect(state.restore).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: { botId: "bot-eli" },
+      }),
+    );
+    state.removed = [];
   });
 });

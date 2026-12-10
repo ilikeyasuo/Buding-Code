@@ -23238,7 +23238,6 @@
   "512e55768de83302": "A bot has its own name, rules and project. Its model and permissions are its project's settings.",
   "fd804a63e5536930": "No model set",
   "130ed540cf3bcd33": ["Remove ", ["bot"], "?"],
-  "dc88dacac7f83dd3": "Its project, rules file and threads stay.",
   "9a352db60da88a7e": ["Actions for ", ["bot"]],
   "6a8c1498526bbbf1": ["Could not save the rules of ", ["bot"]],
   "89e12ba0109b9250": ["Rules of ", ["bot"]],
@@ -23261,5 +23260,9 @@
   "c15a3127deb32270": "The rules changed on disk after you opened them. Reload to see the new version; your edits here will be replaced.",
   "51395da40e750498": "Save rules",
   "03027d58fe8e299a": "Bots",
-  "973cb4633402b897": "openbot persistent agent rules identity memory direct message new bot"
+  "973cb4633402b897": "openbot persistent agent rules identity memory direct message new bot",
+  "0bc07b024a1af1e1": "Removed. Its project, rules file and threads are kept.",
+  "efb1d72b28564ab5": ["Restore ", ["bot"]],
+  "fdc30aebe26df7b6": "Its project, rules file and threads stay, and you can restore it here.",
+  "605df65894530311": "Restore"
 }

@@ -712,6 +712,7 @@ export const WS_METHODS = {
   openbotBotsCreate: "openbot.bots.create",
   openbotBotsUpdate: "openbot.bots.update",
   openbotBotsRemove: "openbot.bots.remove",
+  openbotBotsRestore: "openbot.bots.restore",
   openbotBotsReadInstructions: "openbot.bots.readInstructions",
   openbotBotsSaveInstructions: "openbot.bots.saveInstructions",
   secretsAnswerRequest: "secrets.answerRequest",
@@ -2701,6 +2702,12 @@ const WsOpenBotBotsRemoveRpc = Rpc.make(WS_METHODS.openbotBotsRemove, {
   error: OpenBotBotRpcError,
 });
 
+const WsOpenBotBotsRestoreRpc = Rpc.make(WS_METHODS.openbotBotsRestore, {
+  payload: OpenBotBotRef,
+  success: OpenBotBot,
+  error: OpenBotBotRpcError,
+});
+
 const WsOpenBotBotsReadInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsReadInstructions, {
   payload: OpenBotBotRef,
   success: OpenBotInstructions,
@@ -2859,6 +2866,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotBotsCreateRpc,
   WsOpenBotBotsUpdateRpc,
   WsOpenBotBotsRemoveRpc,
+  WsOpenBotBotsRestoreRpc,
   WsOpenBotBotsReadInstructionsRpc,
   WsOpenBotBotsSaveInstructionsRpc,
   WsSecretsAnswerRequestRpc,

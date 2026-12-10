@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  OpenBotBotError,
   ProjectId,
   ProviderInstanceId,
   type ServerSettings,
@@ -9,6 +10,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
@@ -17,7 +19,7 @@ import * as ServerSettingsModule from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { ChannelThreadError, ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
-import { BotProjects, layer as openBotBotsLayer } from "./OpenBotBots.ts";
+import { BotProjects, layer as openBotBotsLayer, type ProjectChange } from "./OpenBotBots.ts";
 import { OpenBotChannels, layer as openBotChannelsLayer } from "./OpenBotChannels.ts";
 
 const actor = { id: "local", name: "Me" };
@@ -141,21 +143,32 @@ export const channelsAt = (baseDir: string) =>
   );
 
 /** T3's projects, as far as bots use them. */
-export const fakeProjects = () => {
+export const fakeProjects = (options?: { readonly failCreate?: boolean }) => {
   const created: Array<{ readonly workspaceRoot: string; readonly title: string }> = [];
   const renamed: Array<readonly [string, string]> = [];
+  const deleted: Array<string> = [];
+  const changes = Effect.runSync(Queue.unbounded<ProjectChange>());
   const service = BotProjects.of({
     create: (input) =>
-      Effect.sync(() => {
-        created.push(input);
-        return ProjectId.make(`project-${created.length}`);
-      }),
+      options?.failCreate
+        ? Effect.fail(new OpenBotBotError({ reason: "failed", message: "No projects today." }))
+        : Effect.sync(() => {
+            created.push(input);
+            return ProjectId.make(`project-${created.length}`);
+          }),
     rename: (projectId, title) =>
       Effect.sync(() => {
         renamed.push([projectId, title]);
       }),
+    remove: (projectId) =>
+      Effect.sync(() => {
+        deleted.push(projectId);
+      }),
+    changes: Stream.fromQueue(changes),
   });
-  return { service, created, renamed };
+  /** What T3 reports when someone renames or deletes a project outside the bot. */
+  const emit = (change: ProjectChange) => Queue.offer(changes, change);
+  return { service, created, renamed, deleted, emit };
 };
 
 export const botsAt = (baseDir: string, projects: ReturnType<typeof fakeProjects>) =>

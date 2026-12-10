@@ -24,7 +24,19 @@ export const OpenBotBot = Schema.Struct({
 });
 export type OpenBotBot = typeof OpenBotBot.Type;
 
-export const OpenBotBotList = Schema.Struct({ bots: Schema.Array(OpenBotBot) });
+/** A bot set aside by Remove. Its project and rules file stay, so Restore brings it back. */
+export const OpenBotRemovedBot = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  title: Schema.String,
+  projectId: ProjectId,
+});
+export type OpenBotRemovedBot = typeof OpenBotRemovedBot.Type;
+
+export const OpenBotBotList = Schema.Struct({
+  bots: Schema.Array(OpenBotBot),
+  removed: Schema.Array(OpenBotRemovedBot),
+});
 export type OpenBotBotList = typeof OpenBotBotList.Type;
 
 export const OpenBotBotCreateInput = Schema.Struct({

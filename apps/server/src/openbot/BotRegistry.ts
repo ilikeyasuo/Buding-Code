@@ -55,8 +55,9 @@ const agentSummaryOf = (bot: BotProfile): AgentSummary => ({
   avatarUrl: null,
 });
 
-const botOf = (json: string): Bot => {
-  const stored = JSON.parse(json) as Partial<Bot> & Omit<Bot, "workspacePath">;
+type StoredBot = Partial<Bot> & Omit<Bot, "workspacePath"> & { readonly removedAt?: string };
+
+const botOf = (stored: StoredBot): Bot => {
   return {
     id: stored.id,
     name: stored.name,
@@ -78,16 +79,32 @@ export class BotRegistry {
     this.#settings = settings;
   }
 
+  /** The bots channels can address; removed bots wait apart until restored or forgotten. */
   all(): Bot[] {
-    return this.#connection
-      .prepare("SELECT bot_json FROM t3_bots ORDER BY rowid")
-      .all()
-      .map((row) => botOf(String(row.bot_json)));
+    return this.#stored()
+      .filter((stored) => stored.removedAt === undefined)
+      .map(botOf);
+  }
+
+  removed(): Bot[] {
+    return this.#stored()
+      .filter((stored) => stored.removedAt !== undefined)
+      .map(botOf);
   }
 
   get(id: string): Bot | undefined {
-    const row = this.#connection.prepare("SELECT bot_json FROM t3_bots WHERE id = ?").get(id);
-    return row ? botOf(String(row.bot_json)) : undefined;
+    const stored = this.#find(id);
+    return stored && stored.removedAt === undefined ? botOf(stored) : undefined;
+  }
+
+  getRemoved(id: string): Bot | undefined {
+    const stored = this.#find(id);
+    return stored?.removedAt === undefined ? undefined : botOf(stored);
+  }
+
+  /** True for any id in use, removed bots included, so a new bot never takes a removed one's id. */
+  has(id: string): boolean {
+    return this.#find(id) !== undefined;
   }
 
   profiles(): BotProfile[] {
@@ -105,15 +122,48 @@ export class BotRegistry {
   }
 
   upsert(bot: Bot): void {
+    this.#write(bot.id, bot);
+  }
+
+  /** Sets the bot aside: channels no longer see it, and `restore` brings it back as it was. */
+  remove(id: string, removedAt: string): void {
+    const bot = this.get(id);
+    if (bot) this.#write(bot.id, { ...bot, removedAt });
+  }
+
+  restore(id: string): void {
+    const bot = this.getRemoved(id);
+    if (bot) this.upsert(bot);
+  }
+
+  /** Renames the bot whether it is active or removed. */
+  rename(id: string, name: string): void {
+    const stored = this.#find(id);
+    if (stored) this.#write(id, { ...stored, name });
+  }
+
+  forget(id: string): void {
+    this.#connection.prepare("DELETE FROM t3_bots WHERE id = ?").run(id);
+  }
+
+  #stored(): StoredBot[] {
+    return this.#connection
+      .prepare("SELECT bot_json FROM t3_bots ORDER BY rowid")
+      .all()
+      .map((row) => JSON.parse(String(row.bot_json)) as StoredBot);
+  }
+
+  #find(id: string): StoredBot | undefined {
+    const row = this.#connection.prepare("SELECT bot_json FROM t3_bots WHERE id = ?").get(id);
+    return row ? (JSON.parse(String(row.bot_json)) as StoredBot) : undefined;
+  }
+
+  #write(id: string, stored: StoredBot): void {
     this.#connection
       .prepare(
         "INSERT INTO t3_bots (id, bot_json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET bot_json = excluded.bot_json",
       )
-      .run(bot.id, JSON.stringify(bot));
-  }
-
-  remove(id: string): void {
-    this.#connection.prepare("DELETE FROM t3_bots WHERE id = ?").run(id);
+      .run(id, JSON.stringify(stored));
   }
 
   #resolve(bot: Bot, settings: ServerSettings): BotProfile {

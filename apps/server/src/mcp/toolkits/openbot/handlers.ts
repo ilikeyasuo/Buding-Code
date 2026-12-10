@@ -110,7 +110,13 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
       Effect.gen(function* () {
         const channels = yield* openbotChannels;
         {
-          if (input.action === "bots") return { bots: (yield* openbotBots).list().map(botView) };
+          if (input.action === "bots") {
+            const listed = (yield* openbotBots).list();
+            return {
+              bots: listed.bots.map(botView),
+              removed: listed.removed.map((bot) => ({ id: bot.id, name: bot.name })),
+            };
+          }
           if (input.action === "channels") {
             const { store } = channels.service;
             return { channels: store.ids().map((id) => ({ id, name: store.get(id).name })) };
@@ -152,7 +158,13 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
             yield* bots
               .remove(yield* required(input.botId, "botId"))
               .pipe(Effect.mapError((failure) => invalid(failure.message)));
-            return { bots: bots.list().map(botView) };
+            return { bots: bots.list().bots.map(botView) };
+          }
+          if (input.action === "bot_restore") {
+            const bot = yield* (yield* openbotBots)
+              .restore(yield* required(input.botId, "botId"))
+              .pipe(Effect.mapError((failure) => invalid(failure.message)));
+            return { bot: botView(bot) };
           }
           if (input.action === "channel_create") {
             const channel = yield* createChannel(channels, {

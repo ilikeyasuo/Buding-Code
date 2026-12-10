@@ -37,6 +37,10 @@ const View = Schema.Struct({
 });
 const BotResult = Schema.Struct({ bot: Bot });
 const BotsResult = Schema.Struct({ bots: Schema.Array(Bot) });
+const BotListResult = Schema.Struct({
+  bots: Schema.Array(Bot),
+  removed: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+});
 const ChannelResult = Schema.Struct({ channel: ChannelSummary });
 const ChannelsResult = Schema.Struct({ channels: Schema.Array(ChannelSummary) });
 const ViewResult = Schema.Struct({ view: View });
@@ -100,9 +104,10 @@ const botListCommand = Command.make("list", { ...projectLocationFlags, json: jso
     withThreadTools(
       flags,
       Effect.fn("cli.openbot.bot.list")(function* (tools) {
-        const { bots } = yield* tools.call("t3_openbot", { action: "bots" }, BotsResult);
-        if (flags.json) return yield* printJson(bots);
-        for (const bot of bots) yield* Console.log(botLine(bot));
+        const listed = yield* tools.call("t3_openbot", { action: "bots" }, BotListResult);
+        if (flags.json) return yield* printJson(listed);
+        for (const bot of listed.bots) yield* Console.log(botLine(bot));
+        for (const bot of listed.removed) yield* Console.log(`${bot.id}  ${bot.name}  (removed)`);
       }),
     ).pipe(reportThreadErrors),
   ),
@@ -125,6 +130,28 @@ const botRemoveCommand = Command.make("remove", {
         );
         if (flags.json) return yield* printJson(bots);
         yield* Console.log(`Removed ${flags.botId}.`);
+      }),
+    ).pipe(reportThreadErrors),
+  ),
+);
+
+const botRestoreCommand = Command.make("restore", {
+  ...projectLocationFlags,
+  botId: Argument.String("bot").pipe(Argument.withDescription("The removed bot's id.")),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Bring back a removed bot."),
+  Command.withHandler((flags) =>
+    withThreadTools(
+      flags,
+      Effect.fn("cli.openbot.bot.restore")(function* (tools) {
+        const { bot } = yield* tools.call(
+          "t3_openbot",
+          { action: "bot_restore", botId: flags.botId },
+          BotResult,
+        );
+        if (flags.json) return yield* printJson(bot);
+        yield* Console.log(botLine(bot));
       }),
     ).pipe(reportThreadErrors),
   ),
@@ -229,7 +256,7 @@ export const openbotCommand = Command.make("openbot").pipe(
   Command.withSubcommands([
     Command.make("bot").pipe(
       Command.withDescription("Add and list bots."),
-      Command.withSubcommands([botAddCommand, botListCommand, botRemoveCommand]),
+      Command.withSubcommands([botAddCommand, botListCommand, botRemoveCommand, botRestoreCommand]),
     ),
     Command.make("channel").pipe(
       Command.withDescription("Create and list channels."),

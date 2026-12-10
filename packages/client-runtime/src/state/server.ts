@@ -2583,6 +2583,12 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    restoreOpenBotBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:restore",
+      tag: WS_METHODS.openbotBotsRestore,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     readOpenBotInstructions: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-bot:read-instructions",
       tag: WS_METHODS.openbotBotsReadInstructions,

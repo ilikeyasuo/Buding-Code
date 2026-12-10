@@ -139,6 +139,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openbotBotsCreate]: "openbot",
   [WS_METHODS.openbotBotsUpdate]: "openbot",
   [WS_METHODS.openbotBotsRemove]: "openbot",
+  [WS_METHODS.openbotBotsRestore]: "openbot",
   [WS_METHODS.openbotBotsReadInstructions]: "openbot",
   [WS_METHODS.openbotBotsSaveInstructions]: "openbot",
   [WS_METHODS.secretsAnswerRequest]: "secrets",

@@ -59,12 +59,13 @@ export const OPENBOT_READ_ACTIONS = ["bots", "channels", "show"] as const;
 
 const OpenBotAdminTool = Tool.make("t3_openbot", {
   description:
-    "OpenBot channels on this server, for the person who runs them. bot_add: `name`, optional `title`, `provider` (a provider instance id) with `model`, and `permission`; it makes the bot's project and rules file. bots: list them. bot_remove: `botId`; its project stays. channel_create: `name`, `members` (bot ids), `lead` (a member). channels: list them. send: `text` to `channelId` as the person; mention a bot with @Name. show: `channelId`'s messages and open tasks.",
+    "OpenBot channels on this server, for the person who runs them. bot_add: `name`, optional `title`, `provider` (a provider instance id) with `model`, and `permission`; it makes the bot's project and rules file. bots: list them, and the removed ones. bot_remove: `botId`; its project stays. bot_restore: `botId` of a removed bot. channel_create: `name`, `members` (bot ids), `lead` (a member). channels: list them. send: `text` to `channelId` as the person; mention a bot with @Name. show: `channelId`'s messages and open tasks.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...OPENBOT_READ_ACTIONS,
       "bot_add",
       "bot_remove",
+      "bot_restore",
       "channel_create",
       "send",
     ]),
@@ -82,6 +83,9 @@ const OpenBotAdminTool = Tool.make("t3_openbot", {
   success: Schema.Struct({
     bot: Schema.optional(BotView),
     bots: Schema.optional(Schema.Array(BotView)),
+    removed: Schema.optional(
+      Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+    ),
     channel: Schema.optional(ChannelSummary),
     channels: Schema.optional(Schema.Array(ChannelSummary)),
     view: Schema.optional(ChannelView),

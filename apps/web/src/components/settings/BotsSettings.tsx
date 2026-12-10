@@ -12,6 +12,7 @@ import {
   type OpenBotBot,
   OpenBotBotError,
   type OpenBotInstructions,
+  type ProjectId,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
@@ -21,6 +22,7 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
+  RotateCcwIcon,
   TagIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -90,7 +92,26 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
     messages,
   );
   const canOperate = useAtomValue(serverEnvironment.createOpenBotBot.permissionAtom(environmentId));
+  const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
+  const projectGroups = useSettingsProjectGroups();
   const bots = query.data?.bots ?? [];
+  const removed = query.data?.removed ?? [];
+  // The project settings scope that edits a bot's model and permissions.
+  const projectSettingsOf = (projectId: ProjectId) => {
+    for (const group of projectGroups) {
+      const member = group.memberProjects.find(
+        (candidate) => candidate.environmentId === environmentId && candidate.id === projectId,
+      );
+      if (member) {
+        return {
+          project: group.projectKey,
+          machine: environmentId,
+          checkout: member.physicalProjectKey,
+        };
+      }
+    }
+    return null;
+  };
   return (
     <SettingsSection
       {...setting("bots")}
@@ -116,9 +137,42 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
         />
       ) : (
         bots.map((bot) => (
-          <BotRow key={bot.id} environmentId={environmentId} bot={bot} canOperate={canOperate} />
+          <BotRow
+            key={bot.id}
+            environmentId={environmentId}
+            bot={bot}
+            canOperate={canOperate}
+            projectSettings={projectSettingsOf(bot.projectId)}
+          />
         ))
       )}
+      {removed.map((bot) => (
+        <SettingsRow
+          key={bot.id}
+          title={
+            <span className="flex min-w-0 items-baseline gap-2 text-muted-foreground">
+              <span className="min-w-0 wrap-anywhere">{bot.name}</span>
+              {bot.title.length > 0 ? (
+                <span className="min-w-0 truncate text-xs font-normal">{bot.title}</span>
+              ) : null}
+            </span>
+          }
+          description={gt`Removed. Its project, rules file and threads are kept.`}
+          control={
+            canOperate ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={gt`Restore ${{ bot: bot.name }}`}
+                onClick={() => void restoreBot({ environmentId, input: { botId: bot.id } })}
+              >
+                <RotateCcwIcon className="size-3" aria-hidden />
+                <T context="bring back a removed bot">Restore</T>
+              </Button>
+            ) : null
+          }
+        />
+      ))}
     </SettingsSection>
   );
 }
@@ -127,10 +181,16 @@ function BotRow({
   environmentId,
   bot,
   canOperate,
+  projectSettings,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: OpenBotBot;
   readonly canOperate: boolean;
+  readonly projectSettings: {
+    readonly project: string;
+    readonly machine: EnvironmentId;
+    readonly checkout: string;
+  } | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -138,7 +198,6 @@ function BotRow({
   const removeBot = useAtomCommand(serverEnvironment.removeOpenBotBot);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const projectGroups = useSettingsProjectGroups();
   const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions);
   const [rules, setRules] = useState<OpenBotInstructions | "loading" | null>(null);
   const selection = bot.modelSelection;
@@ -153,14 +212,6 @@ function BotRow({
       ? getTriggerDisplayModelName(model, provider?.driver)
       : selection.model
     : gt`No model set`;
-  const projectGroup = projectGroups.find((group) =>
-    group.memberProjects.some(
-      (member) => member.environmentId === environmentId && member.id === bot.projectId,
-    ),
-  );
-  const projectMember = projectGroup?.memberProjects.find(
-    (member) => member.environmentId === environmentId && member.id === bot.projectId,
-  );
 
   const toggleRules = async () => {
     if (rules !== null) {
@@ -173,7 +224,7 @@ function BotRow({
   };
 
   const remove = async () => {
-    const message = `${gt`Remove ${{ bot: bot.name }}?`}\n${gt`Its project, rules file and threads stay.`}`;
+    const message = `${gt`Remove ${{ bot: bot.name }}?`}\n${gt`Its project, rules file and threads stay, and you can restore it here.`}`;
     const confirmed =
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (!confirmed) return;
@@ -212,20 +263,11 @@ function BotRow({
           >
             <T>Rules</T>
           </Button>
-          {projectGroup && projectMember ? (
+          {projectSettings ? (
             <Button
               size="xs"
               variant="ghost"
-              render={
-                <Link
-                  to="/settings/threads"
-                  search={{
-                    project: projectGroup.projectKey,
-                    machine: environmentId,
-                    checkout: projectMember.physicalProjectKey,
-                  }}
-                />
-              }
+              render={<Link to="/settings/threads" search={projectSettings} />}
             >
               <T>Model & permissions</T>
             </Button>
