@@ -1,6 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as PubSub from "effect/PubSub";
@@ -66,6 +71,63 @@ describe("OpenBotChannels", () => {
         expect(models.before).toEqual([["claude", "claude-haiku-5-5"]]);
         expect(models.after).toEqual([["codex", "gpt-6.1-sol"]]);
         expect(models.profile?.modelSelection?.model).toBe("gpt-6.1-sol");
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a bot whose project names no model runs on the first ready provider's default", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-" });
+        const provider = (instanceId: string, status: ServerProvider["status"]) =>
+          ({
+            instanceId: ProviderInstanceId.make(instanceId),
+            driver: ProviderDriverKind.make(instanceId),
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-11T00:00:00.000Z",
+            models: [
+              { slug: `${instanceId}-custom`, name: "Custom", isCustom: true, capabilities: null },
+              { slug: `${instanceId}-small`, name: "Small", isCustom: false, capabilities: null },
+              {
+                slug: `${instanceId}-default`,
+                name: "Default",
+                isCustom: false,
+                isDefault: true,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          }) satisfies ServerProvider;
+
+        const resolved = yield* Effect.gen(function* () {
+          const { service, bots } = yield* OpenBotChannels;
+          bots.upsert(designBot);
+          return {
+            profile: bots.profile(designBot.id)?.modelSelection,
+            agents: service.hooks.agents().map((agent) => [agent.provider, agent.model]),
+          };
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            channelsAt(
+              baseDir,
+              { projectSettingsOverrides: { [ProjectId.make(designBot.projectId)]: null } },
+              [provider("codex", "error"), provider("claudeAgent", "ready")],
+            ),
+          ),
+        );
+
+        expect(resolved.profile).toEqual({
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claudeAgent-default",
+        });
+        expect(resolved.agents).toEqual([["claude", "claudeAgent-default"]]);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );

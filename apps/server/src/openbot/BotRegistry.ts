@@ -1,9 +1,12 @@
 import type * as NodeSqlite from "node:sqlite";
 import {
+  isProviderAvailable,
   type ModelSelection,
   type OpenBotBackupModels,
   ProjectId,
+  resolveProjectProviderInstanceEnabled,
   type RuntimeMode,
+  type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -23,7 +26,7 @@ export interface Bot {
 }
 
 export interface BotProfile extends Bot {
-  /** Null until the project or the environment names a default model. */
+  /** Null only while no provider is ready and neither the project nor the environment names one. */
   readonly modelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
 }
@@ -72,15 +75,43 @@ const botOf = (stored: StoredBot): Bot => {
   };
 };
 
+/** What a new thread's composer offers a project that names no model: a ready provider's default. */
+const composerDefault = (
+  providers: ReadonlyArray<ServerProvider>,
+  settings: ServerSettings,
+  projectId: ProjectId,
+): ModelSelection | null => {
+  const usable = providers.filter(
+    (provider) =>
+      provider.enabled &&
+      isProviderAvailable(provider) &&
+      resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId),
+  );
+  const provider =
+    usable.find((candidate) => candidate.status === "ready") ??
+    usable.find((candidate) => candidate.status !== "error");
+  const model =
+    provider?.models.find((candidate) => candidate.isDefault && !candidate.isCustom) ??
+    provider?.models.find((candidate) => !candidate.isCustom) ??
+    provider?.models[0];
+  return provider && model ? { instanceId: provider.instanceId, model: model.slug } : null;
+};
+
 /** The bots channels can address, kept beside the channel tables in `openbot.db`. */
 export class BotRegistry {
   readonly #connection: NodeSqlite.DatabaseSync;
   readonly #settings: () => ServerSettings;
+  readonly #providers: () => ReadonlyArray<ServerProvider>;
 
-  constructor(connection: NodeSqlite.DatabaseSync, settings: () => ServerSettings) {
+  constructor(
+    connection: NodeSqlite.DatabaseSync,
+    settings: () => ServerSettings,
+    providers: () => ReadonlyArray<ServerProvider>,
+  ) {
     connection.exec(SCHEMA);
     this.#connection = connection;
     this.#settings = settings;
+    this.#providers = providers;
   }
 
   /** The bots channels can address; removed bots wait apart until restored or forgotten. */
@@ -171,10 +202,12 @@ export class BotRegistry {
   }
 
   #resolve(bot: Bot, settings: ServerSettings): BotProfile {
-    const resolved = resolveProjectSettings(settings, ProjectId.make(bot.projectId)).settings;
+    const projectId = ProjectId.make(bot.projectId);
+    const resolved = resolveProjectSettings(settings, projectId).settings;
     return {
       ...bot,
-      modelSelection: resolved.defaultModelSelection,
+      modelSelection:
+        resolved.defaultModelSelection ?? composerDefault(this.#providers(), settings, projectId),
       runtimeMode: resolved.defaultRuntimeMode,
     };
   }

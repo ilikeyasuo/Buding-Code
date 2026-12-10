@@ -7,6 +7,7 @@ import {
   ProjectId,
   type ProjectTrackedFolder,
   ProviderInstanceId,
+  type ServerProvider,
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
@@ -19,6 +20,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import {
@@ -223,9 +225,19 @@ export const fakeThreads = () => {
   };
 };
 
-export const channelsAt = (baseDir: string, initial?: ServerSettingsPatch) =>
+export const channelsAt = (
+  baseDir: string,
+  initial?: ServerSettingsPatch,
+  providers: ReadonlyArray<ServerProvider> = [],
+) =>
   openBotChannelsLayer.pipe(
     Layer.provide(Layer.mock(TextGeneration)({})),
+    Layer.provide(
+      Layer.mock(ProviderRegistry)({
+        getProviders: Effect.succeed(providers),
+        streamChanges: Stream.empty,
+      }),
+    ),
     Layer.provideMerge(settingsLayer(initial)),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
     Layer.provideMerge(NodeServices.layer),

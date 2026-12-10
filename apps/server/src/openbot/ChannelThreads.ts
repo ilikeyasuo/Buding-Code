@@ -192,7 +192,7 @@ const make = Effect.gen(function* () {
       const modelSelection = input.modelSelection;
       if (modelSelection === null) {
         return yield* new ChannelThreadError({
-          reason: `${input.bot.name} has no model. Choose one in its project settings.`,
+          reason: `${input.bot.name} has no model. Choose one in its settings.`,
         });
       }
       const launched = yield* launches

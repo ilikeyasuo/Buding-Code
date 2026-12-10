@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import type { ServerSettingsError } from "@t3tools/contracts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
@@ -80,7 +81,22 @@ const make = Effect.gen(function* () {
     ),
     Effect.forkScoped,
   );
-  const bots = new BotRegistry(database.connection, () => settings);
+  // A bot whose project names no model runs on a ready provider's default, so it follows them too.
+  const providerRegistry = yield* ProviderRegistry;
+  let providers = yield* providerRegistry.getProviders;
+  yield* providerRegistry.streamChanges.pipe(
+    Stream.runForEach((next) =>
+      Effect.sync(() => {
+        providers = next;
+      }).pipe(Effect.andThen(PubSub.publish(events, { type: "bots" }))),
+    ),
+    Effect.forkScoped,
+  );
+  const bots = new BotRegistry(
+    database.connection,
+    () => settings,
+    () => providers,
+  );
   const botMemories = new BotMemoryStore(database);
   const links = new ThreadLinks(database.connection);
   const limits = new BotUsageLimits(() => runSync(Clock.currentTimeMillis));

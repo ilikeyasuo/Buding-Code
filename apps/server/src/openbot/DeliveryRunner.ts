@@ -226,9 +226,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (agentBot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
     const choice = limits.choose(agentBot);
     if (choice._tag === "none") {
-      return yield* channelFailure(
-        `${agentBot.name} has no model. Choose one in its project settings.`,
-      );
+      return yield* channelFailure(`${agentBot.name} has no model. Choose one in its settings.`);
     }
     if (choice._tag === "held") {
       if (yield* holdForLimit(context, {})) return;
