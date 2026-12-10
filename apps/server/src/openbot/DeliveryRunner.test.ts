@@ -4,7 +4,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
+import { OpenBotChannels } from "./OpenBotChannels.ts";
 import {
+  actor,
   channelsAt,
   fakeThreads,
   listen,
@@ -115,6 +117,41 @@ describe("DeliveryRunner", () => {
         expect(replies.map((entry) => entry.message.text)).toEqual([
           "Settings page draft after the restart.",
         ]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a correction while the bot works goes into its running turn", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-runner-" });
+        const threads = fakeThreads();
+
+        const steer = yield* Effect.gen(function* () {
+          yield* startRunner(threads);
+          const { turnRunning } = yield* listen();
+          yield* openChannel();
+          yield* turnRunning;
+          const { service } = yield* OpenBotChannels;
+          yield* service.command(
+            {
+              type: "send",
+              operationId: "send-correction",
+              channelId: "channel-1",
+              text: "@Dana make it three columns instead",
+              recipientAgentId: null,
+              replyToMessageId: null,
+              attachmentDraftIds: [],
+            },
+            actor,
+          );
+          return yield* Deferred.await(threads.steered);
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+        expect(steer.threadId).toBe("t3-thread-1");
+        expect(steer.text).toContain("three columns");
+        expect(threads.startCalls()).toBe(1);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );

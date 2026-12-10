@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
+import { BOT_CHANNEL_TURN_LIMIT } from "./channelHooks.ts";
 import {
   type ChannelThreadError,
   ChannelThreads,
@@ -208,13 +209,28 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     schedule: () => {
       runFork(scan);
     },
-    busy: (agentId, channelId) => lanes.has(laneOf(agentId, channelId)),
+    busy: (agentId, channelId) =>
+      lanes.has(laneOf(agentId, channelId)) ||
+      [...lanes].filter((lane) => lane.startsWith(`${agentId}\u0000`)).length >=
+        BOT_CHANNEL_TURN_LIMIT,
     interrupt: (_agentId, turnId, threadId) => {
       const link = links.get(threadId);
       return link === undefined
         ? Effect.void
         : threads
             .interrupt({ threadId: link.t3ThreadId, turnId })
+            .pipe(Effect.mapError(channelFailure));
+    },
+    steer: (threadId, turnId, messageId, text) => {
+      const link = links.get(threadId);
+      return link === undefined
+        ? Effect.succeed("rejected" as const)
+        : threads
+            .steer({
+              key: `openbot-steer:${turnId}:${messageId}:${text}`,
+              threadId: link.t3ThreadId,
+              text,
+            })
             .pipe(Effect.mapError(channelFailure));
     },
   });

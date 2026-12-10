@@ -30,13 +30,24 @@ export interface DeliveryPort {
     turnId: string,
     threadId: string,
   ): Effect.Effect<void, ChannelOperationError>;
+  /** Corrects a running channel turn in place; `rejected` when the turn already ended. */
+  steer(
+    threadId: string,
+    turnId: string,
+    messageId: string,
+    text: string,
+  ): Effect.Effect<"accepted" | "rejected" | "uncertain", ChannelOperationError>;
 }
 
 export const idleDeliveryPort: DeliveryPort = {
   schedule: () => {},
   busy: () => false,
   interrupt: () => Effect.void,
+  steer: () => Effect.succeed("rejected"),
 };
+
+/** How many channels one bot works in at once, as OpenBot's default per-agent task limit. */
+export const BOT_CHANNEL_TURN_LIMIT = 4;
 
 const ANSWER_FRAME =
   "Answer the request below. Put your whole answer, exactly as the request asks for it, in the `transcription` field.\n\n";
@@ -86,14 +97,15 @@ export const makeChannelHooks = ({
     schedule: (agentId) => delivery().schedule(agentId),
     busy: (agentId, channelId) => delivery().busy(agentId, channelId),
     interrupt: (agentId, turnId, threadId) => delivery().interrupt(agentId, turnId, threadId),
-    // P0 runs one turn per bot at a time through `busy`; per-channel limits come with P3.
-    channelTurnLimit: () => 1,
+    channelTurnLimit: () => BOT_CHANNEL_TURN_LIMIT,
     // P3: T3's usage-limit state and backup models. Until then a limited turn fails like any other.
     usageLimited: () => false,
     usageLimitBackup: () => false,
     failedOver: () => false,
-    // P3: steering maps to sending into the running T3 turn. Until then messages queue.
-    steersWhenBusy: () => false,
+    // A follow-up to a running task goes into the bot's turn as a T3 steer instead of waiting.
+    steersWhenBusy: () => true,
+    steer: (_agentId, threadId, turnId, messageId, text) =>
+      delivery().steer(threadId, turnId, messageId, text),
     // P3: token usage and compaction events from the T3 thread.
     reportsCompactions: () => false,
     changed: (channelId, revision, messagesOnly) =>

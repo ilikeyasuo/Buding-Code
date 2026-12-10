@@ -23,7 +23,7 @@ import { makeDeliveryRunner } from "./DeliveryRunner.ts";
 import { BotProjects, layer as openBotBotsLayer, type ProjectChange } from "./OpenBotBots.ts";
 import { OpenBotChannels, layer as openBotChannelsLayer } from "./OpenBotChannels.ts";
 
-const actor = { id: "local", name: "Me" };
+export const actor = { id: "local", name: "Me" };
 
 export const designBot = {
   id: "bot-design",
@@ -70,6 +70,7 @@ export const fakeThreads = () => {
   const ends = new Map<string, Deferred.Deferred<TurnEnd, ChannelThreadError>>();
   const replies = new Map<string, TurnEnd["messages"]>();
   const started = Deferred.makeUnsafe<{ threadId: string; turnId: string }>();
+  const steered = Deferred.makeUnsafe<{ threadId: string; text: string }>();
   const entered = Deferred.makeUnsafe<void>();
   const gate = Deferred.makeUnsafe<void>();
   Deferred.doneUnsafe(gate, Effect.void);
@@ -103,6 +104,11 @@ export const fakeThreads = () => {
           .flatMap((turn) => replies.get(turn.turnId) ?? []),
       ),
     interrupt: () => Effect.void,
+    steer: ({ threadId, text }) =>
+      Effect.sync(() => {
+        Deferred.doneUnsafe(steered, Effect.succeed({ threadId, text }));
+        return "accepted" as const;
+      }),
   });
   const finish = (turnId: string, text: string) => {
     const messages = [
@@ -130,6 +136,7 @@ export const fakeThreads = () => {
     service,
     turns,
     started,
+    steered,
     entered,
     finish,
     lose,

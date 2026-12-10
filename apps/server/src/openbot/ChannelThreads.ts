@@ -61,6 +61,12 @@ export class ChannelThreads extends Context.Service<
       threadId: string,
     ) => Effect.Effect<ReadonlyArray<TurnMessage>, ChannelThreadError>;
     readonly interrupt: (turn: ChannelTurn) => Effect.Effect<void, ChannelThreadError>;
+    /** Send a correction into the thread's running turn; `rejected` when no turn runs. */
+    readonly steer: (input: {
+      readonly key: string;
+      readonly threadId: string;
+      readonly text: string;
+    }) => Effect.Effect<"accepted" | "rejected" | "uncertain", ChannelThreadError>;
   }
 >()("t3/openbot/ChannelThreads") {}
 
@@ -213,6 +219,31 @@ const make = Effect.gen(function* () {
           followRestart: true,
         })
         .pipe(Effect.mapError(failed("Could not stop the bot's turn")));
+    }),
+    steer: Effect.fn("ChannelThreads.steer")(function* (input) {
+      const id = yield* idOf(input.key);
+      const shell = yield* shellOf(input.threadId);
+      return yield* threads
+        .sendToThread({
+          projectId: shell.projectId,
+          commandId: CommandId.make(id),
+          threadId: shell.id,
+          messageId: MessageId.make(id),
+          text: input.text,
+          attachments: [],
+          mode: "steer",
+          createdBy: "system",
+          creationSource: "server",
+        })
+        .pipe(
+          Effect.map((sent): "accepted" | "uncertain" =>
+            sent.delivery == "steered" ? "accepted" : "uncertain",
+          ),
+          Effect.catchTags({
+            ThreadManagementNoSteerableRunError: () => Effect.succeed("rejected" as const),
+          }),
+          Effect.mapError(failed("Could not steer the bot's turn")),
+        );
     }),
   });
 });

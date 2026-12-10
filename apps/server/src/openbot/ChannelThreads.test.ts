@@ -59,4 +59,51 @@ describe("ChannelThreads", () => {
       ),
     ),
   );
+
+  it.effect("a correction steers the running turn, and says so when nothing runs", () =>
+    Effect.gen(function* () {
+      const threads = yield* ChannelThreads;
+      const steered = yield* threads.steer({
+        key: "steer-1",
+        threadId: "thread-1",
+        text: "Use the blue logo.",
+      });
+      const missed = yield* threads.steer({
+        key: "steer-2",
+        threadId: "thread-idle",
+        text: "Use the blue logo.",
+      });
+      expect([steered, missed]).toEqual(["accepted", "rejected"]);
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(ThreadManagement.ThreadManagementService)({
+                getThreadShell: (threadId) =>
+                  Effect.succeed({
+                    id: threadId,
+                    projectId: ProjectId.make("project-1"),
+                    deletedAt: null,
+                  } as never),
+                sendToThread: (input) =>
+                  input.mode !== "steer"
+                    ? Effect.die("a correction must steer, never queue a new turn")
+                    : input.threadId === ThreadId.make("thread-idle")
+                      ? Effect.fail(
+                          new ThreadManagement.ThreadManagementNoSteerableRunError({
+                            threadId: input.threadId,
+                            mode: "steer",
+                          }),
+                        )
+                      : Effect.succeed({ delivery: "steered" } as never),
+              }),
+              Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+              NodeCrypto.layerDigest,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 });
