@@ -1,15 +1,6 @@
 // Channel turns as threads, the way `WorkflowAgentThreads` runs workflow steps: ids derive from a
 // key, so a start asked for again after a crash finds the turn it already started.
-import {
-  CommandId,
-  MessageId,
-  type ModelSelection,
-  ProjectId,
-  ProviderInstanceId,
-  type RunId,
-  type RuntimeMode,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, type RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -20,7 +11,7 @@ import * as Schema from "effect/Schema";
 
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import type { Bot } from "./BotRegistry.ts";
+import type { BotProfile } from "./BotRegistry.ts";
 
 export class ChannelThreadError extends Schema.TaggedError<ChannelThreadError>()(
   "ChannelThreadError",
@@ -60,7 +51,7 @@ export class ChannelThreads extends Context.Service<
       readonly thread: string | undefined;
       /** Names the thread a first turn creates, so a retried first start finds it. */
       readonly threadKey: string;
-      readonly bot: Bot;
+      readonly bot: BotProfile;
       readonly title: string;
       readonly prompt: string;
     }) => Effect.Effect<ChannelTurn, ChannelThreadError>;
@@ -149,11 +140,12 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(failed("Could not send to the bot's thread")));
         return { threadId: shell.id, turnId: sent.run.id };
       }
-      const modelSelection = {
-        instanceId: ProviderInstanceId.make(input.bot.providerInstanceId),
-        model: input.bot.model,
-        ...(input.bot.options ? { options: input.bot.options } : {}),
-      } as ModelSelection;
+      const modelSelection = input.bot.modelSelection;
+      if (modelSelection === null) {
+        return yield* new ChannelThreadError({
+          reason: `${input.bot.name} has no model. Choose one in its project settings.`,
+        });
+      }
       const launched = yield* launches
         .launch({
           commandId,
@@ -162,7 +154,7 @@ const make = Effect.gen(function* () {
           title: input.title,
           titleRenamed: true,
           modelSelection,
-          runtimeMode: input.bot.runtimeMode as RuntimeMode,
+          runtimeMode: input.bot.runtimeMode,
           interactionMode: "default",
           workspaceStrategy: { type: "root" },
           initialMessage: { messageId, text: input.prompt, attachments: [] },

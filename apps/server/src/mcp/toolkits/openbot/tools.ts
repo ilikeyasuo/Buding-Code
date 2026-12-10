@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 // P6 gives channels routines through T3 scheduled tasks; until then their tools stay hidden.
@@ -82,6 +83,7 @@ const OpenBotAdminTool = Tool.make("t3_openbot", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
+    ServerSettingsService,
   ],
 })
   .annotate(Tool.Title, "OpenBot channels")

@@ -119,7 +119,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       });
       return;
     }
-    const bot = bots.get(agentId);
+    const bot = bots.profile(agentId);
     if (bot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
     const channel = context.channelId ? service.store.get(context.channelId) : null;
     const turn = yield* threads.start({

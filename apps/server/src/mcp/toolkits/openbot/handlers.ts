@@ -1,9 +1,10 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, ProviderInstanceId } from "@t3tools/contracts";
 import { parseChannelToolArguments } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import type { BotProfile } from "../../../openbot/BotRegistry.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -86,21 +87,14 @@ const openbotChannels = Effect.serviceOption(OpenBotChannels).pipe(
   Effect.mapError(() => unavailable),
 );
 
-const botView = ({
+const botView = ({ id, name, title, projectId, modelSelection }: BotProfile) => ({
   id,
   name,
   title,
   projectId,
-  providerInstanceId,
-  model,
-}: {
-  readonly id: string;
-  readonly name: string;
-  readonly title: string;
-  readonly projectId: string;
-  readonly providerInstanceId: string;
-  readonly model: string;
-}) => ({ id, name, title, projectId, providerInstanceId, model });
+  providerInstanceId: modelSelection?.instanceId ?? "",
+  model: modelSelection?.model ?? "",
+});
 
 const knownChannel = (channels: OpenBotChannels["Service"], channelId: string) =>
   channels.service.store.exists(channelId)
@@ -114,7 +108,7 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
       Effect.gen(function* () {
         const channels = yield* openbotChannels;
         {
-          if (input.action === "bots") return { bots: channels.bots.all().map(botView) };
+          if (input.action === "bots") return { bots: channels.bots.profiles().map(botView) };
           if (input.action === "channels") {
             const { store } = channels.service;
             return { channels: store.ids().map((id) => ({ id, name: store.get(id).name })) };
@@ -136,9 +130,11 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
               name: yield* required(input.name, "name"),
               title: input.title,
               projectId: yield* required(input.project, "project"),
-              providerInstanceId: yield* required(input.provider, "provider"),
-              model: yield* required(input.model, "model"),
-            });
+              modelSelection: {
+                instanceId: ProviderInstanceId.make(yield* required(input.provider, "provider")),
+                model: yield* required(input.model, "model"),
+              },
+            }).pipe(Effect.mapError((failure) => invalid(failure.message)));
             return { bot: botView(bot) };
           }
           if (input.action === "channel_create") {

@@ -9,8 +9,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import type { ServerSettingsError } from "@t3tools/contracts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { ThreadLinks } from "./ThreadLinks.ts";
@@ -30,6 +33,8 @@ export class OpenBotChannels extends Context.Service<
     readonly database: OpenBotDatabase;
     readonly bots: BotRegistry;
     readonly links: ThreadLinks;
+    /** Reads settings now, for a caller that just changed them and reads its bots next. */
+    readonly refreshSettings: Effect.Effect<void, ServerSettingsError>;
     readonly events: PubSub.PubSub<ChannelEvent>;
     /** Installs what runs deliveries; channels hold them in the mailbox until one is set. */
     readonly runWith: (port: DeliveryPort) => void;
@@ -39,6 +44,7 @@ export class OpenBotChannels extends Context.Service<
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const textGeneration = yield* TextGeneration;
+  const serverSettings = yield* ServerSettingsService;
   const path = yield* Path.Path;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
 
@@ -48,9 +54,21 @@ const make = Effect.gen(function* () {
   );
   yield* database.initialize();
   const mailbox = new MailboxStore(database);
-  const bots = new BotRegistry(database.connection);
-  const links = new ThreadLinks(database.connection);
   const events = yield* PubSub.unbounded<ChannelEvent>();
+  // Bots read their model and permissions from their projects' settings, synchronously, as
+  // channels ask for them; this snapshot follows the settings so a change applies at once.
+  const settingsChanges = yield* serverSettings.subscribeChanges;
+  let settings = yield* serverSettings.getSettings;
+  yield* settingsChanges.pipe(
+    Stream.runForEach((next) =>
+      Effect.sync(() => {
+        settings = next;
+      }).pipe(Effect.andThen(PubSub.publish(events, { type: "bots" }))),
+    ),
+    Effect.forkScoped,
+  );
+  const bots = new BotRegistry(database.connection, () => settings);
+  const links = new ThreadLinks(database.connection);
   let delivery = idleDeliveryPort;
 
   const hooks = makeChannelHooks({
@@ -73,6 +91,11 @@ const make = Effect.gen(function* () {
     database,
     bots,
     links,
+    refreshSettings: serverSettings.getSettings.pipe(
+      Effect.map((next) => {
+        settings = next;
+      }),
+    ),
     events,
     runWith: (port) => {
       delivery = port;

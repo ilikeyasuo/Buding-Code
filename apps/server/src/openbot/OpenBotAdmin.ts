@@ -1,8 +1,11 @@
 // What the person does with channels, as service calls the CLI and, later, clients reach over
 // T3's tools. Single user: the person is always the local owner.
+import { type ModelSelection, ProjectId, type RuntimeMode } from "@t3tools/contracts";
+import { channelFailure } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import type { Bot } from "./BotRegistry.ts";
 import type { OpenBotChannels } from "./OpenBotChannels.ts";
 
@@ -23,9 +26,8 @@ export const addBot = Effect.fn("OpenBotAdmin.addBot")(function* (
     readonly name: string;
     readonly title?: string | undefined;
     readonly projectId: string;
-    readonly providerInstanceId: string;
-    readonly model: string;
-    readonly runtimeMode?: string | undefined;
+    readonly modelSelection?: ModelSelection | undefined;
+    readonly runtimeMode?: RuntimeMode | undefined;
   },
 ) {
   const bot: Bot = {
@@ -33,14 +35,40 @@ export const addBot = Effect.fn("OpenBotAdmin.addBot")(function* (
     name: input.name.trim(),
     title: input.title?.trim() ?? "",
     avatar: null,
-    providerInstanceId: input.providerInstanceId,
-    model: input.model,
-    options: null,
     projectId: input.projectId,
-    runtimeMode: input.runtimeMode ?? "full-access",
   };
+  yield* setProjectDefaults(input.projectId, input);
+  yield* channels.refreshSettings;
   yield* Effect.sync(() => channels.bots.upsert(bot));
-  return bot;
+  const profile = channels.bots.profile(bot.id);
+  if (profile === undefined) return yield* channelFailure(`Bot ${bot.id} was not saved.`);
+  return profile;
+});
+
+/** A bot runs on its project's default model and permissions; set only what is given. */
+const setProjectDefaults = Effect.fn("OpenBotAdmin.setProjectDefaults")(function* (
+  projectId: string,
+  defaults: {
+    readonly modelSelection?: ModelSelection | undefined;
+    readonly runtimeMode?: RuntimeMode | undefined;
+  },
+) {
+  if (defaults.modelSelection === undefined && defaults.runtimeMode === undefined) return;
+  const service = yield* ServerSettingsService;
+  const id = ProjectId.make(projectId);
+  // A patch replaces the project's whole override set, so keep what is there.
+  const settings = yield* service.getSettings;
+  yield* service.updateSettings({
+    projectSettingsOverrides: {
+      [id]: {
+        ...settings.projectSettingsOverrides[id],
+        ...(defaults.modelSelection === undefined
+          ? {}
+          : { defaultModelSelection: defaults.modelSelection }),
+        ...(defaults.runtimeMode === undefined ? {} : { defaultRuntimeMode: defaults.runtimeMode }),
+      },
+    },
+  });
 });
 
 export const createChannel = Effect.fn("OpenBotAdmin.createChannel")(function* (

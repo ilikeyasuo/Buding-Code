@@ -1,10 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ProjectId, ProviderInstanceId, type ServerSettings } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSettingsModule from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { ChannelThreadError, ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
@@ -17,12 +20,35 @@ export const designBot = {
   name: "Dana",
   title: "Designer",
   avatar: null,
-  providerInstanceId: "claudeAgent",
-  model: "claude-haiku-5-5",
-  options: null,
   projectId: "project-dana",
-  runtimeMode: "full-access",
 } as const;
+
+/** Test settings that tell subscribers about changes, as the real service does. */
+const settingsLayer = Layer.effect(
+  ServerSettingsModule.ServerSettingsService,
+  Effect.gen(function* () {
+    const base = yield* ServerSettingsModule.ServerSettingsService;
+    const changes = yield* PubSub.unbounded<ServerSettings>();
+    yield* base.updateSettings({
+      projectSettingsOverrides: {
+        [ProjectId.make(designBot.projectId)]: {
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-haiku-5-5",
+          },
+          defaultRuntimeMode: "full-access",
+        },
+      },
+    });
+    return ServerSettingsModule.ServerSettingsService.of({
+      ...base,
+      updateSettings: (patch) =>
+        base.updateSettings(patch).pipe(Effect.tap((next) => PubSub.publish(changes, next))),
+      streamChanges: Stream.fromPubSub(changes),
+      subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map(Stream.fromSubscription)),
+    });
+  }),
+).pipe(Layer.provide(ServerSettingsModule.layerTest()));
 
 /** T3's side of a channel turn: threads and runs that outlive any one runner. */
 export const fakeThreads = () => {
@@ -101,6 +127,7 @@ export const fakeThreads = () => {
 export const channelsAt = (baseDir: string) =>
   openBotChannelsLayer.pipe(
     Layer.provide(Layer.mock(TextGeneration)({})),
+    Layer.provideMerge(settingsLayer),
     Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
     Layer.provide(NodeServices.layer),
   );

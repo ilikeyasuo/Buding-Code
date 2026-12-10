@@ -1,4 +1,3 @@
-import type { ModelSelection } from "@t3tools/contracts";
 import {
   type AgentSummary,
   type ChannelHooks,
@@ -8,7 +7,7 @@ import {
 import * as Effect from "effect/Effect";
 
 import type { TextGeneration } from "../textGeneration/TextGeneration.ts";
-import type { Bot, BotRegistry } from "./BotRegistry.ts";
+import type { BotRegistry } from "./BotRegistry.ts";
 
 export type ChannelEvent =
   | {
@@ -18,7 +17,9 @@ export type ChannelEvent =
       readonly messagesOnly: boolean;
     }
   | { readonly type: "memories"; readonly channelId: string }
-  | { readonly type: "queue" };
+  | { readonly type: "queue" }
+  /** A bot was added, changed or removed, or the settings it runs on changed. */
+  | { readonly type: "bots" };
 
 /** What runs deliveries as thread turns. `DeliveryRunner` replaces the idle one at startup. */
 export interface DeliveryPort {
@@ -40,9 +41,6 @@ export const idleDeliveryPort: DeliveryPort = {
 const ANSWER_FRAME =
   "Answer the request below. Put your whole answer, exactly as the request asks for it, in the `transcription` field.\n\n";
 
-const modelSelectionOf = (bot: Bot): ModelSelection =>
-  ({ instanceId: bot.providerInstanceId, model: bot.model }) as ModelSelection;
-
 export interface ChannelHookInputs {
   readonly bots: BotRegistry;
   readonly textGeneration: TextGeneration["Service"];
@@ -63,19 +61,19 @@ export const makeChannelHooks = ({
   // Lead routing and summaries run without tools. T3 has no generic text call, so the one that
   // takes a free prompt carries it; it already falls back when the chosen model cannot run.
   const generateWith = (agent: AgentSummary, prompt: string) => {
-    const bot = bots.get(agent.id);
-    return bot
+    const modelSelection = bots.profile(agent.id)?.modelSelection;
+    return modelSelection
       ? textGeneration
           .generateTranscriptionPostProcessing({
             cwd,
             prompt: ANSWER_FRAME + prompt,
-            modelSelection: modelSelectionOf(bot),
+            modelSelection,
           })
           .pipe(
             Effect.map((result) => result.transcription),
             Effect.mapError(channelFailure),
           )
-      : Effect.fail(channelFailure(`Bot ${agent.id} is not registered.`));
+      : Effect.fail(channelFailure(`Bot ${agent.id} has no model to run on.`));
   };
 
   return {

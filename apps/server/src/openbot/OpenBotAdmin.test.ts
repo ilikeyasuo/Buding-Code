@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -24,8 +25,10 @@ describe("OpenBotAdmin", () => {
           name: "Dana",
           title: "Designer",
           projectId: "project-dana",
-          providerInstanceId: "claudeAgent",
-          model: "claude-haiku-5-5",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-haiku-5-5",
+          },
         });
         const channel = yield* createChannel(channels, {
           name: "new-page",
