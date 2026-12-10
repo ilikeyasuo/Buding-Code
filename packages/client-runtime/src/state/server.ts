@@ -2213,6 +2213,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-channel:folders",
       tag: WS_METHODS.openbotChannelFolders,
     }),
+    openbotChannelRoutinesLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-channel:routines",
+      tag: WS_METHODS.openbotChannelRoutines,
+    }),
+    openbotChannelRoutineRuns: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:openbot-channel:routine-runs",
+      tag: WS_METHODS.openbotChannelRoutineRuns,
+    }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
@@ -2666,6 +2674,10 @@ export function createServerEnvironmentAtoms<R, E>(
     changeOpenBotChannelFolder: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:folder",
       tag: WS_METHODS.openbotChannelFolder,
+    }),
+    changeOpenBotChannelRoutine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:routine",
+      tag: WS_METHODS.openbotChannelRoutine,
     }),
     markOpenBotChannelRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:read",

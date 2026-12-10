@@ -30,6 +30,7 @@ import { ChannelContextActions } from "./ChannelContextActions";
 import { ChannelFolders } from "./ChannelFolders";
 import { ChannelMemories } from "./ChannelMemories";
 import { ChannelPictureEditor } from "./ChannelPictureEditor";
+import { ChannelRoutines } from "./ChannelRoutines";
 import { closeChannelSettings } from "./channelSettingsStore";
 
 const browserKey = (browser: OpenBotChannelBrowser | undefined) =>
@@ -198,6 +199,7 @@ function ChannelSettingsForm(props: {
         </div>
         <ChannelFolders environmentId={environmentId} channel={channel} />
         <ChannelMemories environmentId={environmentId} channel={channel} />
+        <ChannelRoutines environmentId={environmentId} channel={channel} />
         <div className="flex items-center justify-between gap-4">
           <span className="text-sm font-medium">
             <T>Browser</T>

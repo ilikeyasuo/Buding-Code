@@ -1,17 +1,21 @@
 import { ChannelService, MailboxStore, OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import type { ServerSettingsError } from "@t3tools/contracts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
+import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ThreadLinks } from "./ThreadLinks.ts";
 import {
   type ChannelEvent,
@@ -25,6 +29,7 @@ export class OpenBotChannels extends Context.Service<
   OpenBotChannels,
   {
     readonly service: ChannelService;
+    readonly routines: ChannelRoutines;
     readonly mailbox: MailboxStore;
     readonly database: OpenBotDatabase;
     readonly bots: BotRegistry;
@@ -42,6 +47,7 @@ const make = Effect.gen(function* () {
   const textGeneration = yield* TextGeneration;
   const serverSettings = yield* ServerSettingsService;
   const path = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
 
   const database = yield* Effect.acquireRelease(
@@ -66,26 +72,67 @@ const make = Effect.gen(function* () {
   const bots = new BotRegistry(database.connection, () => settings);
   const links = new ThreadLinks(database.connection);
   let delivery = idleDeliveryPort;
+  let channelService!: ChannelService;
+  const logError = (message: string, error: unknown) => runSync(Effect.logError(message, error));
+  const routines = new ChannelRoutines(database, {
+    service: () => channelService,
+    changed: (channelId) => runSync(PubSub.publish(events, { type: "routines", channelId })),
+    logError,
+    randomUuid: () => runSync(random.uuidV4()),
+  });
 
   const hooks = makeChannelHooks({
     bots,
     textGeneration,
     cwd: config.stateDir,
     delivery: () => delivery,
+    routines: routines.toolPort,
+    quietRoutineRequest: (requestMessageId) => routines.quietRun(requestMessageId),
     emit: (event) => runSync(PubSub.publish(events, event)),
-    logError: (message, error) => runSync(Effect.logError(message, error)),
+    logError,
   });
   const images = new ChannelPictures(
     config.attachmentsDir,
     path.join(config.stateDir, "openbot-channel-images"),
   );
   const service = yield* Effect.acquireRelease(
-    Effect.sync(() => new ChannelService(database, mailbox, images, hooks)),
+    Effect.sync(() => {
+      channelService = new ChannelService(database, mailbox, images, hooks);
+      return channelService;
+    }),
     (channels) => channels.stop().pipe(Effect.ignore),
   );
 
+  // Reconcile open routine runs whenever a channel's tasks or assignments change.
+  const channelChanges = yield* PubSub.subscribe(events);
+  yield* Stream.fromSubscription(channelChanges).pipe(
+    Stream.runForEach((event) =>
+      event.type == "changed"
+        ? Effect.sync(() => routines.reconcile(event.channelId))
+        : Effect.void,
+    ),
+    Effect.forkScoped,
+  );
+
+  const scheduler = yield* Effect.serviceOption(Scheduler.Scheduler);
+  if (Option.isSome(scheduler)) {
+    let recovered = false;
+    yield* scheduler.value.register(
+      "openbot-channel-routines",
+      Effect.gen(function* () {
+        if (!recovered) {
+          recovered = true;
+          yield* routines.resumePendingRuns();
+          routines.reconcileAll();
+        }
+        yield* routines.processDue();
+      }),
+    );
+  }
+
   return OpenBotChannels.of({
     service,
+    routines,
     mailbox,
     database,
     bots,
@@ -102,4 +149,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(OpenBotChannels, make);
+export const layer = Layer.effect(OpenBotChannels, make).pipe(
+  Layer.provide(SecureRandom.layerWebCrypto),
+);

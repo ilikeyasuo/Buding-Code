@@ -17,6 +17,10 @@ import {
   type OpenBotChannelFolderList,
   type OpenBotChannelFolderInput,
   type OpenBotChannelFolderChange,
+  type OpenBotChannelRoutineList,
+  type OpenBotChannelRoutineInput,
+  type OpenBotChannelRoutineRunsInput,
+  type OpenBotChannelRoutineRuns,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -24,6 +28,7 @@ import {
   CHANNEL_FOLDER_LIMIT,
   type ChannelCommand,
   type ChannelDraft,
+  type RoutineSchedule,
   channelFailure,
   channelFolderCoverage,
   folderInside,
@@ -102,6 +107,15 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly folder: (
       input: OpenBotChannelFolderInput,
     ) => Effect.Effect<OpenBotChannelFolderChange, OpenBotChannelError>;
+    readonly routines: (
+      channelId: string,
+    ) => Stream.Stream<OpenBotChannelRoutineList, OpenBotChannelError>;
+    readonly routine: (
+      input: OpenBotChannelRoutineInput,
+    ) => Effect.Effect<void, OpenBotChannelError>;
+    readonly routineRuns: (
+      input: OpenBotChannelRoutineRunsInput,
+    ) => Effect.Effect<OpenBotChannelRoutineRuns, OpenBotChannelError>;
     readonly setImage: (
       input: OpenBotChannelImageInput,
     ) => Effect.Effect<void, OpenBotChannelError>;
@@ -460,6 +474,61 @@ const make = Effect.gen(function* () {
           };
         }),
       );
+    }),
+    routines: (channelId) =>
+      changes(
+        (event) => event.type == "routines" && event.channelId == channelId,
+        known(channelId).pipe(
+          Effect.andThen(
+            attempt(() => ({
+              routines: channels.routines.list(channelId),
+              timezone: channels.routines.timezone(),
+            })),
+          ),
+        ),
+      ),
+    routine: Effect.fn("OpenBotChannelsApi.routine")(function* ({ channelId, change }) {
+      yield* known(channelId);
+      if (change._tag == "test") {
+        yield* channels.routines.test(channelId, change.routineId).pipe(Effect.mapError(failed));
+        return;
+      }
+      yield* attempt(() => {
+        if (change._tag == "create") {
+          channels.routines.create({
+            channelId,
+            name: change.name,
+            instruction: change.instruction,
+            active: change.active,
+            timezone: change.timezone ?? channels.routines.timezone(),
+            schedule: change.schedule as RoutineSchedule,
+            ...(change.limitPolicy === undefined ? {} : { limitPolicy: change.limitPolicy }),
+            ...(change.missedPolicy === undefined ? {} : { missedPolicy: change.missedPolicy }),
+          });
+        } else if (change._tag == "update") {
+          channels.routines.update({
+            channelId,
+            routineId: change.routineId,
+            ...(change.name === undefined ? {} : { name: change.name }),
+            ...(change.instruction === undefined ? {} : { instruction: change.instruction }),
+            ...(change.active === undefined ? {} : { active: change.active }),
+            ...(change.schedule === undefined
+              ? {}
+              : { schedule: change.schedule as RoutineSchedule }),
+            ...(change.limitPolicy === undefined ? {} : { limitPolicy: change.limitPolicy }),
+            ...(change.missedPolicy === undefined ? {} : { missedPolicy: change.missedPolicy }),
+          });
+        } else {
+          channels.routines.delete(channelId, change.routineId);
+        }
+      });
+    }),
+    routineRuns: Effect.fn("OpenBotChannelsApi.routineRuns")(function* (input) {
+      yield* known(input.channelId);
+      const runs = yield* attempt(() =>
+        channels.routines.listRuns(input.channelId, input.routineId, input.limit),
+      );
+      return { runs };
     }),
     setImage: Effect.fn("OpenBotChannelsApi.setImage")(function* (input) {
       const channelId = yield* known(input.channelId);

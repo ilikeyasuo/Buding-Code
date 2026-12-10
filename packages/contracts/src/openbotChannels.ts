@@ -307,6 +307,167 @@ export const OpenBotChannelFolderInput = Schema.Struct({
 });
 export type OpenBotChannelFolderInput = typeof OpenBotChannelFolderInput.Type;
 
+export const OPENBOT_ROUTINE_NAME_MAX_LENGTH = 120;
+export const OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH = 4000;
+export const OPENBOT_ROUTINE_CRON_MAX_LENGTH = 120;
+
+export const OpenBotRoutineIntervalUnit = Schema.Literals(["minutes", "hours", "days"]);
+export type OpenBotRoutineIntervalUnit = typeof OpenBotRoutineIntervalUnit.Type;
+
+export const OpenBotRoutineDaySelection = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("every-day") }),
+  Schema.Struct({ kind: Schema.Literal("days-of-week"), days: Schema.Array(Schema.Number) }),
+  Schema.Struct({ kind: Schema.Literal("days-of-month"), days: Schema.Array(Schema.Number) }),
+]);
+export type OpenBotRoutineDaySelection = typeof OpenBotRoutineDaySelection.Type;
+
+export const OpenBotRoutineTimeSelection = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("at-time"), time: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("every"),
+    amount: Schema.Number,
+    unit: Schema.Literals(["minutes", "hours"]),
+  }),
+]);
+export type OpenBotRoutineTimeSelection = typeof OpenBotRoutineTimeSelection.Type;
+
+export const OpenBotRoutineSchedule = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("hourly"), minute: Schema.Number }),
+  Schema.Struct({ kind: Schema.Literal("daily"), time: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("weekdays"), time: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("weekly"), weekday: Schema.Number, time: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("monthly"), day: Schema.Number, time: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("interval"),
+    amount: Schema.Number,
+    unit: OpenBotRoutineIntervalUnit,
+    anchorAt: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("advanced"),
+    months: Schema.Array(Schema.Number),
+    days: OpenBotRoutineDaySelection,
+    time: OpenBotRoutineTimeSelection,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("custom"),
+    expression: TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_ROUTINE_CRON_MAX_LENGTH)),
+  }),
+  Schema.Struct({ kind: Schema.Literal("once"), date: Schema.String, time: Schema.String }),
+]);
+export type OpenBotRoutineSchedule = typeof OpenBotRoutineSchedule.Type;
+
+export const OpenBotRoutineLimitPolicy = Schema.Literals(["wait", "skip"]);
+export type OpenBotRoutineLimitPolicy = typeof OpenBotRoutineLimitPolicy.Type;
+
+export const OpenBotRoutineMissedPolicy = Schema.Literals(["skip", "run-once"]);
+export type OpenBotRoutineMissedPolicy = typeof OpenBotRoutineMissedPolicy.Type;
+
+export const OpenBotRoutineTrigger = Schema.Struct({
+  id: Schema.String,
+  routineId: Schema.String,
+  schedule: OpenBotRoutineSchedule,
+  nextRunAt: Schema.String,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type OpenBotRoutineTrigger = typeof OpenBotRoutineTrigger.Type;
+
+export const OpenBotChannelRoutine = Schema.Struct({
+  id: Schema.String,
+  channelId: Schema.String,
+  name: Schema.String,
+  instruction: Schema.String,
+  active: Schema.Boolean,
+  timezone: Schema.String,
+  trigger: OpenBotRoutineTrigger,
+  limitPolicy: Schema.optional(OpenBotRoutineLimitPolicy),
+  missedPolicy: Schema.optional(OpenBotRoutineMissedPolicy),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type OpenBotChannelRoutine = typeof OpenBotChannelRoutine.Type;
+
+export const OpenBotChannelRoutineList = Schema.Struct({
+  routines: Schema.Array(OpenBotChannelRoutine),
+  timezone: Schema.String,
+});
+export type OpenBotChannelRoutineList = typeof OpenBotChannelRoutineList.Type;
+
+export const OpenBotChannelRoutineRunStatus = Schema.Literals([
+  "queued",
+  "running",
+  "needs-attention",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
+export type OpenBotChannelRoutineRunStatus = typeof OpenBotChannelRoutineRunStatus.Type;
+
+export const OpenBotChannelRoutineRun = Schema.Struct({
+  id: Schema.String,
+  routineId: Schema.String,
+  channelId: Schema.String,
+  triggerId: Schema.NullOr(Schema.String),
+  kind: Schema.Literals(["scheduled", "manual"]),
+  source: Schema.optional(Schema.Literals(["test", "script", "webhook"])),
+  scheduledFor: Schema.String,
+  routineName: Schema.String,
+  instruction: Schema.String,
+  requestMessageId: Schema.NullOr(Schema.String),
+  status: OpenBotChannelRoutineRunStatus,
+  error: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type OpenBotChannelRoutineRun = typeof OpenBotChannelRoutineRun.Type;
+
+export const OpenBotChannelRoutineRunsInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  routineId: TrimmedNonEmptyString,
+  limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+});
+export type OpenBotChannelRoutineRunsInput = typeof OpenBotChannelRoutineRunsInput.Type;
+
+export const OpenBotChannelRoutineRuns = Schema.Struct({
+  runs: Schema.Array(OpenBotChannelRoutineRun),
+});
+export type OpenBotChannelRoutineRuns = typeof OpenBotChannelRoutineRuns.Type;
+
+const RoutineName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(OPENBOT_ROUTINE_NAME_MAX_LENGTH),
+);
+const RoutineInstruction = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH),
+);
+
+export const OpenBotChannelRoutineInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  change: Schema.Union([
+    Schema.TaggedStruct("create", {
+      name: RoutineName,
+      instruction: RoutineInstruction,
+      active: Schema.Boolean,
+      timezone: Schema.optional(TrimmedNonEmptyString),
+      schedule: OpenBotRoutineSchedule,
+      limitPolicy: Schema.optional(OpenBotRoutineLimitPolicy),
+      missedPolicy: Schema.optional(OpenBotRoutineMissedPolicy),
+    }),
+    Schema.TaggedStruct("update", {
+      routineId: TrimmedNonEmptyString,
+      name: Schema.optional(RoutineName),
+      instruction: Schema.optional(RoutineInstruction),
+      active: Schema.optional(Schema.Boolean),
+      schedule: Schema.optional(OpenBotRoutineSchedule),
+      limitPolicy: Schema.optional(OpenBotRoutineLimitPolicy),
+      missedPolicy: Schema.optional(OpenBotRoutineMissedPolicy),
+    }),
+    Schema.TaggedStruct("delete", { routineId: TrimmedNonEmptyString }),
+    Schema.TaggedStruct("test", { routineId: TrimmedNonEmptyString }),
+  ]),
+});
+export type OpenBotChannelRoutineInput = typeof OpenBotChannelRoutineInput.Type;
+
 /** A channel picture is stored as a T3 attachment; its `imageUrl` names it with this prefix. */
 export const OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX = "t3-attachment:";
 /** Clients shrink a picture before sending it; this bounds the encoded bytes. */

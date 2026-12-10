@@ -2,6 +2,7 @@ import {
   type AgentSummary,
   type ChannelHooks,
   type ChannelOperationError,
+  type ChannelRoutineToolPort,
   channelFailure,
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
@@ -17,6 +18,7 @@ export type ChannelEvent =
       readonly messagesOnly: boolean;
     }
   | { readonly type: "memories"; readonly channelId: string }
+  | { readonly type: "routines"; readonly channelId: string }
   | { readonly type: "memberFolders"; readonly agentIds: ReadonlyArray<string> }
   | { readonly type: "queue" }
   /** A bot was added, changed or removed, or the settings it runs on changed. */
@@ -58,6 +60,8 @@ export interface ChannelHookInputs {
   readonly textGeneration: TextGeneration["Service"];
   readonly cwd: string;
   readonly delivery: () => DeliveryPort;
+  readonly routines?: ChannelRoutineToolPort;
+  readonly quietRoutineRequest?: (requestMessageId: string) => boolean;
   readonly emit: (event: ChannelEvent) => void;
   readonly logError: (message: string, error: unknown) => void;
 }
@@ -67,6 +71,8 @@ export const makeChannelHooks = ({
   textGeneration,
   cwd,
   delivery,
+  routines,
+  quietRoutineRequest,
   emit,
   logError,
 }: ChannelHookInputs): ChannelHooks => {
@@ -119,7 +125,8 @@ export const makeChannelHooks = ({
     // Single user: the local person is the owner with full access to every bot.
     personAgentLevel: () => "manage",
     remotePerson: () => false,
-    // P6 maps channel routines to T3 scheduled tasks; without the port the routine tools are hidden.
+    ...(routines ? { routines } : {}),
+    ...(quietRoutineRequest ? { quietRoutineRequest } : {}),
     error: (error) => logError("An OpenBot channel could not coordinate its members.", error),
     routingFailed: ({ channelId, taskId, error }) =>
       logError(`Channel ${channelId} could not route task ${taskId}.`, error),

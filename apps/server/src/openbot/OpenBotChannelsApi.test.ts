@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -412,6 +413,96 @@ describe("OpenBotChannelsApi", () => {
         });
         expect(seen.removed).toMatchObject({ _tag: "removed", path: dirs[7] });
         expect(seen.removed.list.folders).toHaveLength(7);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "channel routines can be created, updated, run now, processed when due, and deleted",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+        const threads = fakeThreads();
+
+        const seen = yield* Effect.gen(function* () {
+          yield* startRunner(threads);
+          const { bots, routines } = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          bots.upsert(designBot);
+          const channel = yield* api.save({ draft });
+          const readRoutines = Stream.runHead(api.routines(channel.id)).pipe(
+            Effect.map((list) => Option.getOrThrow(list).routines),
+          );
+
+          yield* api.routine({
+            channelId: channel.id,
+            change: {
+              _tag: "create",
+              name: "Daily standup",
+              instruction: "Summarize yesterday's progress.",
+              active: true,
+              timezone: "UTC",
+              schedule: { kind: "daily", time: "09:00" },
+            },
+          });
+          const created = yield* readRoutines;
+          const routine = created[0]!;
+
+          yield* api.routine({
+            channelId: channel.id,
+            change: {
+              _tag: "update",
+              routineId: routine.id,
+              name: "Morning standup",
+              schedule: { kind: "weekdays", time: "09:30" },
+            },
+          });
+          const updated = yield* readRoutines;
+
+          yield* api.routine({
+            channelId: channel.id,
+            change: { _tag: "test", routineId: routine.id },
+          });
+          const afterTestRuns = (yield* api.routineRuns({
+            channelId: channel.id,
+            routineId: routine.id,
+          })).runs;
+          const page = Option.getOrThrow(yield* Stream.runHead(api.page(channel.id)));
+
+          const dueInstant = DateTime.toDateUtc(
+            DateTime.makeUnsafe(Date.parse(updated[0]!.trigger.nextRunAt) + 1_000),
+          );
+          yield* routines.processDue(dueInstant);
+          const afterDueRuns = (yield* api.routineRuns({
+            channelId: channel.id,
+            routineId: routine.id,
+          })).runs;
+
+          yield* api.routine({
+            channelId: channel.id,
+            change: { _tag: "delete", routineId: routine.id },
+          });
+          const afterDelete = yield* readRoutines;
+
+          return { created, updated, afterTestRuns, page, afterDueRuns, afterDelete };
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
+
+        expect(seen.created).toHaveLength(1);
+        expect(seen.updated[0]).toMatchObject({
+          name: "Morning standup",
+          trigger: { schedule: { kind: "weekdays", time: "09:30" } },
+        });
+        expect(seen.afterTestRuns).toHaveLength(1);
+        expect(seen.afterTestRuns[0]).toMatchObject({
+          kind: "manual",
+          source: "test",
+          routineName: "Morning standup",
+        });
+        expect(
+          seen.page.messages.some((msg) => msg.message.text == "Summarize yesterday's progress."),
+        ).toBe(true);
+        expect(seen.afterDueRuns.length).toBeGreaterThanOrEqual(1);
+        expect(seen.afterDelete).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

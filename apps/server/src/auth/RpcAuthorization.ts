@@ -152,6 +152,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotChannelOlder]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotChannelMemories]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotChannelFolders]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotChannelRoutines]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotChannelRoutineRuns]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,

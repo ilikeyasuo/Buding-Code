@@ -20,6 +20,17 @@ export {
   ChannelRequestReturns,
   type ChannelRequestReturnHooks,
 } from "./src/backend/channel-request-returns";
+export { type ChannelRoutineToolPort } from "./src/backend/channel-management";
+export {
+  RoutineStore,
+  type DueRoutine,
+  type OwnedRoutine,
+  type OwnedRoutineRun,
+} from "./src/backend/routine-store";
+export { ROUTINE_TABLES } from "./src/backend/routine-tables";
+export { quietRoutineRun } from "./src/backend/agent/routine-quiet-runs";
+export { collapseMissedOccurrences } from "./packages/team-client/src/routine-schedule";
+export { channelRunStatusForTasks } from "./packages/contracts/src/ipc-channel-routines";
 export { MailboxStore, type DeliveryContext } from "./src/backend/mailbox-store";
 export {
   OpenBotDatabase,
@@ -44,9 +55,17 @@ export type {
   ChannelDraft,
   ChannelMessage,
   ChannelPage,
+  ChannelRoutine,
+  ChannelRoutineRun,
+  ChannelRoutineRunStatus,
   ChannelTask,
   ConversationMessage,
   ConversationSnapshot,
+  CreateChannelRoutineInput,
   QueueDelivery,
   QueueDeliveryStatus,
+  RoutineLimitPolicy,
+  RoutineMissedPolicy,
+  RoutineSchedule,
+  UpdateChannelRoutineInput,
 } from "./packages/contracts/src/ipc";

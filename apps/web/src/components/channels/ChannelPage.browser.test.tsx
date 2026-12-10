@@ -127,6 +127,7 @@ const state = vi.hoisted(() => ({
   save: vi.fn(),
   memory: vi.fn(),
   folder: vi.fn(),
+  routine: vi.fn(),
   page: null as OpenBotChannelPage | null,
 }));
 state.page = channelPage;
@@ -167,6 +168,32 @@ vi.mock(import("../../state/server"), async (original) => {
       folders: [{ path: "/work/design-system", found: true }],
     }),
   );
+  const routines = Atom.make(() =>
+    AsyncResult.success({
+      timezone: "UTC",
+      routines: [
+        {
+          id: "routine-1",
+          channelId: "launch",
+          name: "Daily standup",
+          instruction: "Summarize blockers.",
+          active: true,
+          timezone: "UTC",
+          trigger: {
+            id: "trigger-1",
+            routineId: "routine-1",
+            schedule: { kind: "daily" as const, time: "09:00" },
+            nextRunAt: "2026-12-11T09:00:00.000Z",
+            createdAt: "2026-12-09T09:00:00.000Z",
+            updatedAt: "2026-12-09T09:00:00.000Z",
+          },
+          createdAt: "2026-12-09T09:00:00.000Z",
+          updatedAt: "2026-12-09T09:00:00.000Z",
+        },
+      ],
+    }),
+  );
+  const routineRuns = Atom.make(() => AsyncResult.success({ runs: [] }));
   return {
     ...actual,
     serverEnvironment: {
@@ -174,6 +201,8 @@ vi.mock(import("../../state/server"), async (original) => {
       openbotChannelLive: (() => live) as never,
       openbotChannelMemoriesLive: (() => memories) as never,
       openbotChannelFolders: (() => folders) as never,
+      openbotChannelRoutinesLive: (() => routines) as never,
+      openbotChannelRoutineRuns: (() => routineRuns) as never,
       changeOpenBotChannelMemory: {
         ...actual.serverEnvironment.changeOpenBotChannelMemory,
         run: state.memory,
@@ -181,6 +210,10 @@ vi.mock(import("../../state/server"), async (original) => {
       changeOpenBotChannelFolder: {
         ...actual.serverEnvironment.changeOpenBotChannelFolder,
         run: state.folder,
+      },
+      changeOpenBotChannelRoutine: {
+        ...actual.serverEnvironment.changeOpenBotChannelRoutine,
+        run: state.routine,
       },
       sendOpenBotChannelMessage: {
         ...actual.serverEnvironment.sendOpenBotChannelMessage,
@@ -477,6 +510,51 @@ describe("ChannelPage", () => {
       expect(state.folder).toHaveBeenCalledWith(expect.anything(), {
         environmentId: laptop,
         input: { channelId: "launch", change: { _tag: "remove", path: "/work/design-system" } },
+      }),
+    );
+  });
+
+  it("shows the channel's routines, runs one now, and creates a new routine", async () => {
+    mockEnvironment(0);
+    state.routine.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    using _settings = { [Symbol.dispose]: closeChannelSettings };
+    await userEvent.click(screen.getByRole("button", { name: "Channel settings" }));
+    await userEvent.click(browserPage.getByRole("button", { name: /Routines/ }));
+    await expect.element(browserPage.getByText("Daily standup")).toBeVisible();
+    await userEvent.click(browserPage.getByRole("button", { name: "Run Daily standup now" }));
+    await vi.waitFor(() =>
+      expect(state.routine).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { channelId: "launch", change: { _tag: "test", routineId: "routine-1" } },
+      }),
+    );
+
+    await userEvent.click(browserPage.getByRole("button", { name: "New routine" }));
+    await userEvent.type(
+      browserPage.getByRole("textbox", { name: "Routine name" }),
+      "Weekly retro",
+    );
+    await userEvent.type(
+      browserPage.getByRole("textbox", { name: "Instruction" }),
+      "Review the week's releases.",
+    );
+    await userEvent.click(browserPage.getByRole("button", { name: "Create routine" }));
+
+    await vi.waitFor(() =>
+      expect(state.routine).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          channelId: "launch",
+          change: {
+            _tag: "create",
+            name: "Weekly retro",
+            instruction: "Review the week's releases.",
+            active: true,
+            schedule: { kind: "daily", time: "09:00" },
+          },
+        },
       }),
     );
   });

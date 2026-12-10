@@ -3255,6 +3255,16 @@ export const layerWsRpc = (
           withChannels((channels) => channels.folders(input.channelId)),
         [WS_METHODS.openbotChannelFolder]: (input) =>
           withChannels((channels) => channels.folder(input)),
+        [WS_METHODS.openbotChannelRoutines]: (input) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.routines(input.channelId)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotChannelRoutine]: (input) =>
+          withChannels((channels) => channels.routine(input)).pipe(
+            Effect.as({ channelId: input.channelId }),
+          ),
+        [WS_METHODS.openbotChannelRoutineRuns]: (input) =>
+          withChannels((channels) => channels.routineRuns(input)),
         [WS_METHODS.openbotChannelOlder]: (input) =>
           withChannels((channels) => channels.older(input.channelId, input.beforeSequence)),
         [WS_METHODS.openbotChannelSave]: (input) =>

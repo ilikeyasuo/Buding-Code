@@ -515,6 +515,10 @@ import {
   OpenBotChannelFolderList,
   OpenBotChannelFolderInput,
   OpenBotChannelFolderChange,
+  OpenBotChannelRoutineList,
+  OpenBotChannelRoutineInput,
+  OpenBotChannelRoutineRunsInput,
+  OpenBotChannelRoutineRuns,
 } from "./openbotChannels.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
@@ -750,6 +754,9 @@ export const WS_METHODS = {
   openbotChannelMemory: "openbot.channel.memory",
   openbotChannelFolders: "openbot.channel.folders",
   openbotChannelFolder: "openbot.channel.folder",
+  openbotChannelRoutines: "openbot.channel.routines",
+  openbotChannelRoutine: "openbot.channel.routine",
+  openbotChannelRoutineRuns: "openbot.channel.routineRuns",
   openbotChannelRead: "openbot.channel.read",
   openbotChannelDeleteMessage: "openbot.channel.deleteMessage",
   secretsAnswerRequest: "secrets.answerRequest",
@@ -2852,6 +2859,25 @@ const WsOpenBotChannelFolderRpc = Rpc.make(WS_METHODS.openbotChannelFolder, {
   error: OpenBotChannelRpcError,
 });
 
+const WsOpenBotChannelRoutinesRpc = Rpc.make(WS_METHODS.openbotChannelRoutines, {
+  payload: OpenBotChannelRef,
+  success: OpenBotChannelRoutineList,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+
+const WsOpenBotChannelRoutineRpc = Rpc.make(WS_METHODS.openbotChannelRoutine, {
+  payload: OpenBotChannelRoutineInput,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelRoutineRunsRpc = Rpc.make(WS_METHODS.openbotChannelRoutineRuns, {
+  payload: OpenBotChannelRoutineRunsInput,
+  success: OpenBotChannelRoutineRuns,
+  error: OpenBotChannelRpcError,
+});
+
 const WsOpenBotChannelReadRpc = Rpc.make(WS_METHODS.openbotChannelRead, {
   payload: OpenBotChannelReadInput,
   success: OpenBotChannelRef,
@@ -3028,6 +3054,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotChannelMemoryRpc,
   WsOpenBotChannelFoldersRpc,
   WsOpenBotChannelFolderRpc,
+  WsOpenBotChannelRoutinesRpc,
+  WsOpenBotChannelRoutineRpc,
+  WsOpenBotChannelRoutineRunsRpc,
   WsOpenBotChannelReadRpc,
   WsOpenBotChannelDeleteMessageRpc,
   WsSecretsAnswerRequestRpc,
