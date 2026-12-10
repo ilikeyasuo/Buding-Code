@@ -94,9 +94,27 @@ export function SpaceMenuHeading(props: {
 }
 
 /** A space heading inside a combobox; the combobox's change handler folds it on choose. */
-export function SpaceComboboxHeading(props: { readonly item: SpaceHeadingItem }) {
+export function SpaceComboboxHeading(props: {
+  readonly item: SpaceHeadingItem;
+  /** A keyed list's value for the heading, instead of the item itself. */
+  readonly value?: string;
+  /** Position in a virtualized list, which renders only some rows. */
+  readonly index?: number;
+  readonly setSize?: number;
+}) {
   return (
-    <ComboboxItem hideIndicator value={props.item} aria-expanded={!props.item.collapsed}>
+    <ComboboxItem
+      hideIndicator
+      value={props.value ?? props.item}
+      {...(props.index === undefined
+        ? {}
+        : {
+            index: props.index,
+            "aria-posinset": props.index + 1,
+            "aria-setsize": props.setSize,
+          })}
+      aria-expanded={!props.item.collapsed}
+    >
       <SpaceHeadingContent
         label={props.item.label}
         count={props.item.count}

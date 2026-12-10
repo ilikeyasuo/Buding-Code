@@ -113,6 +113,9 @@ export function SidebarSpaceComboboxItem<Item>(props: {
   readonly collapsed: boolean;
   readonly onToggleCollapsed: () => void;
   readonly actions: SpaceHeaderActions | null;
+  /** Position in a virtualized list, which renders only some rows. */
+  readonly index?: number;
+  readonly setSize?: number;
 }) {
   const gt = useGT();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -124,6 +127,13 @@ export function SidebarSpaceComboboxItem<Item>(props: {
     <ComboboxItem
       hideIndicator
       value={props.item}
+      {...(props.index === undefined
+        ? {}
+        : {
+            index: props.index,
+            "aria-posinset": props.index + 1,
+            "aria-setsize": props.setSize,
+          })}
       aria-selected={props.selected}
       // The icon badge marks selection; Base UI's single value would shade one row.
       data-selected={undefined}
