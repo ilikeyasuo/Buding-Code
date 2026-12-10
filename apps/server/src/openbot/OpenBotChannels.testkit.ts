@@ -6,7 +6,7 @@ import * as PubSub from "effect/PubSub";
 
 import * as ServerConfig from "../config.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
-import { ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
+import { ChannelThreadError, ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
 import { OpenBotChannels, layer as openBotChannelsLayer } from "./OpenBotChannels.ts";
 
@@ -27,7 +27,7 @@ export const designBot = {
 /** T3's side of a channel turn: threads and runs that outlive any one runner. */
 export const fakeThreads = () => {
   const turns = new Map<string, { threadId: string; turnId: string; prompt: string }>();
-  const ends = new Map<string, Deferred.Deferred<TurnEnd>>();
+  const ends = new Map<string, Deferred.Deferred<TurnEnd, ChannelThreadError>>();
   const replies = new Map<string, TurnEnd["messages"]>();
   const started = Deferred.makeUnsafe<{ threadId: string; turnId: string }>();
   const entered = Deferred.makeUnsafe<void>();
@@ -50,7 +50,7 @@ export const fakeThreads = () => {
             prompt,
           };
           turns.set(key, turn);
-          ends.set(turn.turnId, Deferred.makeUnsafe<TurnEnd>());
+          ends.set(turn.turnId, Deferred.makeUnsafe<TurnEnd, ChannelThreadError>());
           Deferred.doneUnsafe(started, Effect.succeed(turn));
           return turn;
         });
@@ -77,13 +77,25 @@ export const fakeThreads = () => {
     replies.set(turnId, messages);
     Deferred.doneUnsafe(ends.get(turnId)!, Effect.succeed({ status: "completed", messages }));
   };
+  /** The T3 side loses the turn, e.g. its thread was deleted mid-turn. */
+  const lose = (turnId: string, reason: string) =>
+    Deferred.doneUnsafe(ends.get(turnId)!, Effect.fail(new ChannelThreadError({ reason })));
   /** Holds every start until the returned effect runs. */
   const holdStarts = () => {
     gated = Deferred.makeUnsafe<void>();
     const held = gated;
     return Effect.sync(() => Deferred.doneUnsafe(held, Effect.void));
   };
-  return { service, turns, started, entered, finish, holdStarts, startCalls: () => startCalls };
+  return {
+    service,
+    turns,
+    started,
+    entered,
+    finish,
+    lose,
+    holdStarts,
+    startCalls: () => startCalls,
+  };
 };
 
 export const channelsAt = (baseDir: string) =>
@@ -155,5 +167,8 @@ export const listen = (channelId = "channel-1", botId: string = designBot.id) =>
     const turnRunning = until(() =>
       service.store.assignments(channelId).some((assignment) => assignment.state === "running"),
     );
-    return { replyLanded, turnRunning };
+    const taskFailed = until(() =>
+      service.store.tasks(channelId).some((task) => task.state === "failed"),
+    );
+    return { replyLanded, turnRunning, taskFailed };
   });

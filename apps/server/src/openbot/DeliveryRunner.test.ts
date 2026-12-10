@@ -67,6 +67,28 @@ describe("DeliveryRunner", () => {
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("a turn T3 loses fails its channel task instead of running forever", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-runner-" });
+        const threads = fakeThreads();
+
+        const tasks = yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { taskFailed } = yield* listen();
+          yield* openChannel();
+          const turn = yield* Deferred.await(threads.started);
+          threads.lose(turn.turnId, "The thread was deleted.");
+          yield* taskFailed;
+          return channels.mailbox.unfinished();
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+        expect(tasks).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("restart mid-turn does not repeat work", () =>
     Effect.scoped(
       Effect.gen(function* () {

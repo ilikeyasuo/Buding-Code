@@ -158,10 +158,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     );
     return (resumed ? Effect.succeed(resumed) : started).pipe(
       Effect.flatMap((started) =>
-        started ? follow(context, started.openbotThreadId, started.turn) : Effect.void,
+        started
+          ? follow(context, started.openbotThreadId, started.turn).pipe(
+              Effect.catch((failure) => failDelivery(context, reasonOf(failure))),
+            )
+          : Effect.void,
       ),
       Effect.catch((failure) =>
-        Effect.logError("A channel delivery's turn could not be followed.", failure),
+        Effect.logError("A channel delivery's failure could not be recorded.", failure),
       ),
       Effect.ensuring(
         Effect.sync(() => {

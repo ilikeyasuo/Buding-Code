@@ -116,11 +116,11 @@ const make = Effect.gen(function* () {
     return shell;
   });
 
-  const assistantMessages = (threadId: string, runId: string | undefined) =>
+  const assistantMessages = (threadId: string, runIds: ReadonlyArray<string> | undefined) =>
     threads
       .getThreadRecords(ThreadId.make(threadId), ["messages"], {
         messageRoles: ["assistant"],
-        ...(runId === undefined ? {} : { messageRunIds: [runId as RunId] }),
+        ...(runIds === undefined ? {} : { messageRunIds: runIds as ReadonlyArray<RunId> }),
       })
       .pipe(
         Effect.map((records) => records.messages.map(turnMessage)),
@@ -193,6 +193,8 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(failed("Could not wait for the turn")));
         if (waited.timedOut || waited.run === null) continue;
         const status = waited.run.status;
+        // A restart or a steer answers the turn from another run; the channel still sees one turn.
+        const replies = yield* assistantMessages(turn.threadId, [turn.turnId, waited.run.id]);
         return {
           status:
             status == "completed"
@@ -200,7 +202,7 @@ const make = Effect.gen(function* () {
               : status == "failed"
                 ? ("failed" as const)
                 : ("interrupted" as const),
-          messages: yield* assistantMessages(turn.threadId, turn.turnId),
+          messages: replies.map((message) => ({ ...message, turnId: turn.turnId })),
         };
       }
     }),
