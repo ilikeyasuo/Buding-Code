@@ -1,0 +1,29 @@
+{
+  "entries": [
+    "src/backend/channel-service.ts",
+    "src/backend/channel-tools.ts",
+    "src/backend/channel-request-returns.ts",
+    "src/backend/agent/openbot-personality.ts",
+    "src/backend/memory-store.ts",
+    "src/backend/message-delete.ts",
+    "src/backend/agent/routine-tools.ts",
+    "src/backend/agent/routine-quiet-runs.ts"
+  ],
+  "cuts": [
+    "src/backend/mailbox-store.ts",
+    "src/backend/openbot-database.ts",
+    "src/backend/agent/workspace-sandbox.ts",
+    "src/backend/agent/handoff-tool-steps.ts",
+    "src/backend/webhook-route-store.ts",
+    "packages/i18n/src/source-catalogs.ts"
+  ],
+  "packages": {
+    "@openbot/contracts": "packages/contracts",
+    "@openbot/i18n": "packages/i18n",
+    "@openbot/logging": "packages/logging",
+    "@openbot/telemetry": "packages/telemetry",
+    "@openbot/team-client": "packages/team-client",
+    "@openbot/user-errors": "packages/user-errors"
+  },
+  "files": {}
+}
