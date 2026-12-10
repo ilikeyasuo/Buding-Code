@@ -3,6 +3,7 @@
 import {
   type ChatAttachment,
   CommandId,
+  IDLE_COMPACTION_TEXT,
   MessageId,
   ProjectId,
   type RunId,
@@ -70,6 +71,15 @@ export class ChannelThreads extends Context.Service<
       threadId: string,
     ) => Effect.Effect<ReadonlyArray<TurnMessage>, ChannelThreadError>;
     readonly interrupt: (turn: ChannelTurn) => Effect.Effect<void, ChannelThreadError>;
+    /** Whether the thread runs a turn now, channel turn or not. */
+    readonly busy: (threadId: string) => Effect.Effect<boolean, ChannelThreadError>;
+    /** Ask the thread's provider to compact its context, after anything queued. */
+    readonly compact: (input: {
+      readonly key: string;
+      readonly threadId: string;
+    }) => Effect.Effect<void, ChannelThreadError>;
+    /** Delete the thread with its history; a thread already gone is fine. */
+    readonly remove: (threadId: string) => Effect.Effect<void, ChannelThreadError>;
     /** Send a correction into the thread's running turn; `rejected` when no turn runs. */
     readonly steer: (input: {
       readonly key: string;
@@ -228,6 +238,42 @@ const make = Effect.gen(function* () {
           followRestart: true,
         })
         .pipe(Effect.mapError(failed("Could not stop the bot's turn")));
+    }),
+    busy: Effect.fn("ChannelThreads.busy")(function* (threadId) {
+      const shell = yield* threads
+        .getThreadShell(ThreadId.make(threadId))
+        .pipe(Effect.mapError(failed("Could not read the thread")));
+      return shell !== null && shell.deletedAt === null && shell.activeRunId !== null;
+    }),
+    compact: Effect.fn("ChannelThreads.compact")(function* (input) {
+      const id = yield* idOf(input.key);
+      const shell = yield* shellOf(input.threadId);
+      yield* threads
+        .sendToThread({
+          projectId: shell.projectId,
+          commandId: CommandId.make(id),
+          threadId: shell.id,
+          messageId: MessageId.make(id),
+          text: IDLE_COMPACTION_TEXT,
+          attachments: [],
+          mode: "queue",
+          createdBy: "system",
+          creationSource: "server",
+        })
+        .pipe(Effect.mapError(failed("Could not compact the bot's thread")));
+    }),
+    remove: Effect.fn("ChannelThreads.remove")(function* (threadId) {
+      const shell = yield* threads
+        .getThreadShell(ThreadId.make(threadId))
+        .pipe(Effect.mapError(failed("Could not read the thread")));
+      if (shell === null || shell.deletedAt !== null) return;
+      yield* threads
+        .dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`openbot:delete:${threadId}`),
+          threadId: shell.id,
+        })
+        .pipe(Effect.mapError(failed("Could not delete the bot's thread")));
     }),
     steer: Effect.fn("ChannelThreads.steer")(function* (input) {
       const id = yield* idOf(input.key);

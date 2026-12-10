@@ -3261,6 +3261,10 @@ export const layerWsRpc = (
           withChannels((channels) => channels.task(input)).pipe(
             Effect.as({ channelId: input.channelId }),
           ),
+        [WS_METHODS.openbotChannelContext]: (input) =>
+          withChannels((channels) => channels.context(input)).pipe(
+            Effect.as({ channelId: input.channelId }),
+          ),
         [WS_METHODS.openbotChannelRead]: (input) =>
           withChannels((channels) => channels.read(input.channelId, input.throughSequence)).pipe(
             Effect.as({ channelId: input.channelId }),

@@ -72,6 +72,7 @@ export const fakeThreads = () => {
     {
       threadId: string;
       turnId: string;
+      threadKey: string;
       prompt: string;
       attachments: ReadonlyArray<ChatAttachment>;
     }
@@ -85,8 +86,11 @@ export const fakeThreads = () => {
   Deferred.doneUnsafe(gate, Effect.void);
   let gated = gate;
   let startCalls = 0;
+  const compacted: string[] = [];
+  const removed: string[] = [];
+  const busyThreads = new Set<string>();
   const service = ChannelThreads.of({
-    start: ({ key, thread, prompt, attachments }) =>
+    start: ({ key, thread, threadKey, prompt, attachments }) =>
       Effect.gen(function* () {
         startCalls += 1;
         Deferred.doneUnsafe(entered, Effect.void);
@@ -97,6 +101,7 @@ export const fakeThreads = () => {
           const turn = {
             threadId: thread ?? `t3-thread-${turns.size + 1}`,
             turnId: `t3-run-${turns.size + 1}`,
+            threadKey,
             prompt,
             attachments,
           };
@@ -114,6 +119,15 @@ export const fakeThreads = () => {
           .flatMap((turn) => replies.get(turn.turnId) ?? []),
       ),
     interrupt: () => Effect.void,
+    busy: (threadId) => Effect.sync(() => busyThreads.has(threadId)),
+    compact: ({ threadId }) =>
+      Effect.sync(() => {
+        compacted.push(threadId);
+      }),
+    remove: (threadId) =>
+      Effect.sync(() => {
+        removed.push(threadId);
+      }),
     steer: ({ threadId, text }) =>
       Effect.sync(() => {
         Deferred.doneUnsafe(steered, Effect.succeed({ threadId, text }));
@@ -152,6 +166,9 @@ export const fakeThreads = () => {
     lose,
     holdStarts,
     startCalls: () => startCalls,
+    compacted,
+    removed,
+    busyThreads,
   };
 };
 

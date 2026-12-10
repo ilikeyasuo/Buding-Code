@@ -385,16 +385,13 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
     ),
   ),
 );
+const layerChannelThreadsProvided = ChannelThreads.layer.pipe(
+  Layer.provide(Layer.merge(layerThreadLaunchProvided, layerThreadManagementProvided)),
+);
 const layerOpenBotChannelsProvided = Layer.mergeAll(
-  DeliveryRunner.layer.pipe(
-    Layer.provide(
-      ChannelThreads.layer.pipe(
-        Layer.provide(Layer.merge(layerThreadLaunchProvided, layerThreadManagementProvided)),
-      ),
-    ),
-  ),
+  DeliveryRunner.layer.pipe(Layer.provide(layerChannelThreadsProvided)),
   OpenBotBots.layer.pipe(Layer.provide(OpenBotBots.botProjectsLayer)),
-  OpenBotChannelsApi.layer,
+  OpenBotChannelsApi.layer.pipe(Layer.provide(layerChannelThreadsProvided)),
 ).pipe(
   Layer.provideMerge(
     OpenBotChannels.layer.pipe(

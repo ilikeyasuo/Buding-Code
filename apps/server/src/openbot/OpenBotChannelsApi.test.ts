@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -15,6 +16,7 @@ import { createPendingAttachmentId } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 
+import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { OpenBotChannelsApi, layer as channelsApiLayer } from "./OpenBotChannelsApi.ts";
 import {
@@ -26,8 +28,9 @@ import {
   startRunner,
 } from "./OpenBotChannels.testkit.ts";
 
-const apiAt = (baseDir: string) =>
+const apiAt = (baseDir: string, threads = fakeThreads()) =>
   channelsApiLayer.pipe(
+    Layer.provide(Layer.succeed(ChannelThreads, threads.service)),
     Layer.provideMerge(DocumentText.layer),
     Layer.provideMerge(channelsAt(baseDir)),
   );
@@ -126,7 +129,7 @@ describe("OpenBotChannelsApi", () => {
         yield* openChannel();
         yield* turnRunning;
         return yield* Stream.runHead((yield* OpenBotChannelsApi).list);
-      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
 
       expect(Option.getOrThrow(listed).channels[0]?.threads).toEqual([
         { agentId: designBot.id, threadId: "t3-thread-1" },
@@ -167,7 +170,7 @@ describe("OpenBotChannelsApi", () => {
         yield* turnRunning;
         const page = Option.getOrThrow(yield* Stream.runHead(api.page("channel-1")));
         return { page, attachmentsDir };
-      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
 
       const sent = result.page.messages.find((entry) => entry.author.kind == "member");
       expect(sent?.message.attachments).toEqual([
@@ -186,6 +189,88 @@ describe("OpenBotChannelsApi", () => {
       expect(
         NodeFS.existsSync(NodePath.join(result.attachmentsDir, `${turn?.attachments[0]?.id}.png`)),
       ).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a new conversation moves each bot to a fresh thread", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+      const threads = fakeThreads();
+
+      const result = yield* Effect.gen(function* () {
+        yield* startRunner(threads);
+        const first = yield* listen();
+        yield* openChannel();
+        const turn = yield* Deferred.await(threads.started);
+        threads.finish(turn.turnId, "Draft one.");
+        yield* first.replyLanded;
+        const api = yield* OpenBotChannelsApi;
+        yield* api.context({ channelId: "channel-1", action: "new-conversation" });
+        const second = yield* listen();
+        yield* api.send({
+          channelId: "channel-1",
+          text: "@Dana start over",
+          recipientAgentId: null,
+          replyToMessageId: null,
+          attachments: [],
+        });
+        yield* second.turnRunning;
+        return Option.getOrThrow(yield* Stream.runHead(api.page("channel-1")));
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
+
+      const [first, second] = [...threads.turns.values()];
+      expect(second?.threadId).not.toBe(first?.threadId);
+      expect(second?.threadKey).not.toBe(first?.threadKey);
+      expect(result.messages.some((entry) => entry.message.itemType == "context-reset")).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("compacting asks each bot's thread to compact, and deleting history removes them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+      const threads = fakeThreads();
+
+      const page = yield* Effect.gen(function* () {
+        yield* startRunner(threads);
+        const { replyLanded } = yield* listen();
+        yield* openChannel();
+        const turn = yield* Deferred.await(threads.started);
+        threads.finish(turn.turnId, "Draft one.");
+        yield* replyLanded;
+        const api = yield* OpenBotChannelsApi;
+        yield* api.context({ channelId: "channel-1", action: "compact" });
+        yield* api.context({ channelId: "channel-1", action: "delete-history" });
+        return Option.getOrThrow(yield* Stream.runHead(api.page("channel-1")));
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
+
+      expect(threads.compacted).toEqual(["t3-thread-1"]);
+      expect(threads.removed).toEqual(["t3-thread-1"]);
+      expect(page.messages).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a new conversation waits while a bot's thread is busy", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+      const threads = fakeThreads();
+
+      const refused = yield* Effect.gen(function* () {
+        yield* startRunner(threads);
+        const { replyLanded } = yield* listen();
+        yield* openChannel();
+        const turn = yield* Deferred.await(threads.started);
+        threads.finish(turn.turnId, "Draft one.");
+        yield* replyLanded;
+        threads.busyThreads.add(turn.threadId);
+        return yield* (yield* OpenBotChannelsApi)
+          .context({ channelId: "channel-1", action: "new-conversation" })
+          .pipe(Effect.flip);
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
+
+      expect(refused).toMatchObject({ _tag: "OpenBotChannelError", reason: "failed" });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -122,6 +122,7 @@ const state = vi.hoisted(() => ({
   act: vi.fn(),
   read: vi.fn(),
   released: vi.fn(),
+  context: vi.fn(),
   page: null as OpenBotChannelPage | null,
 }));
 state.page = channelPage;
@@ -156,6 +157,10 @@ vi.mock(import("../../state/server"), async (original) => {
       actOnOpenBotChannelTask: {
         ...actual.serverEnvironment.actOnOpenBotChannelTask,
         run: state.act,
+      },
+      changeOpenBotChannelContext: {
+        ...actual.serverEnvironment.changeOpenBotChannelContext,
+        run: state.context,
       },
       markOpenBotChannelRead: {
         ...actual.serverEnvironment.markOpenBotChannelRead,
@@ -322,5 +327,24 @@ describe("ChannelPage", () => {
       .element(screen.getByRole("list", { name: "Attached files" }))
       .not.toBeInTheDocument();
     expect(state.released).toHaveBeenCalledOnce();
+  });
+
+  it("starts a new conversation from the channel settings after confirming", async () => {
+    mockEnvironment(0);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    state.context.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Channel settings" }));
+    await userEvent.click(browserPage.getByRole("button", { name: "Start new conversation" }));
+
+    await vi.waitFor(() =>
+      expect(state.context).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: { channelId: "launch", action: "new-conversation" },
+      }),
+    );
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
   });
 });

@@ -26,6 +26,7 @@ import {
   reportChannelFailure,
   useChannelLifecycle,
 } from "./ChannelDialog";
+import { ChannelContextActions } from "./ChannelContextActions";
 import { closeChannelSettings } from "./channelSettingsStore";
 
 const browserKey = (browser: OpenBotChannelBrowser | undefined) =>
@@ -225,6 +226,9 @@ function ChannelSettingsForm(props: {
             </SelectPopup>
           </Select>
         </div>
+        {channel.archived ? null : (
+          <ChannelContextActions environmentId={environmentId} channel={channel} />
+        )}
         <div className="grid gap-2 border-t pt-5">
           <Button
             type="button"

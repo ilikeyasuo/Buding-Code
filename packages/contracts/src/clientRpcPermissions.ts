@@ -100,6 +100,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotChannelDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelSend]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotChannelContext]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelRead]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelDeleteMessage]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,

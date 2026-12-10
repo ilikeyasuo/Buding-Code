@@ -10,9 +10,15 @@ import {
   type OpenBotChannelPage,
   type OpenBotChannelSendInput,
   type OpenBotChannelTaskInput,
+  type OpenBotChannelContextInput,
   type ChatAttachment,
 } from "@t3tools/contracts";
-import type { AttachmentSummary, ChannelCommand, ChannelDraft } from "@t3tools/openbot-vendor";
+import {
+  type AttachmentSummary,
+  type ChannelCommand,
+  type ChannelDraft,
+  channelFailure,
+} from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
@@ -29,6 +35,7 @@ import {
   releaseClaimedAttachments,
 } from "../orchestration-v2/AttachmentClaims.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import type { ChannelEvent } from "./channelHooks.ts";
 
@@ -73,6 +80,9 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly remove: (channelId: string) => Effect.Effect<void, OpenBotChannelError>;
     readonly send: (input: OpenBotChannelSendInput) => Effect.Effect<void, OpenBotChannelError>;
     readonly task: (input: OpenBotChannelTaskInput) => Effect.Effect<void, OpenBotChannelError>;
+    readonly context: (
+      input: OpenBotChannelContextInput,
+    ) => Effect.Effect<void, OpenBotChannelError>;
     readonly read: (
       channelId: string,
       throughSequence: number,
@@ -97,6 +107,7 @@ const make = Effect.gen(function* () {
   const channels = yield* OpenBotChannels;
   const { service } = channels;
   const random = yield* SecureRandom.SecureRandom;
+  const threads = yield* ChannelThreads;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const claiming = yield* Effect.context<
     ServerConfig.ServerConfig | FileSystem.FileSystem | DocumentText.DocumentText
@@ -158,6 +169,19 @@ const make = Effect.gen(function* () {
         );
       }),
     );
+
+  // The T3 threads the channel's bots work it in, as OpenBot's per-member contexts name them.
+  const memberThreads = (contexts: ReadonlyArray<{ agentId: string; threadId: string }>) =>
+    contexts.flatMap((context) => {
+      const link = channels.links.get(context.threadId);
+      return link ? [{ ...context, t3ThreadId: link.t3ThreadId }] : [];
+    });
+  const anyBusy = (contexts: ReadonlyArray<{ agentId: string; threadId: string }>) =>
+    Effect.forEach(memberThreads(contexts), (thread) => threads.busy(thread.t3ThreadId)).pipe(
+      Effect.map((busy) => busy.some(Boolean)),
+      Effect.mapError((error) => failure("failed", error.reason)),
+    );
+  const WAIT_FOR_BOTS = "Wait for the bots in this channel to finish first.";
 
   const attempt = <A>(read: () => A) =>
     Effect.try({ try: read, catch: (cause) => failure("failed", stated(cause)) });
@@ -259,6 +283,56 @@ const make = Effect.gen(function* () {
         taskId: input.taskId,
         recipientAgentId: input.recipientAgentId,
       }));
+    }),
+    context: Effect.fn("OpenBotChannelsApi.context")(function* (input) {
+      const channelId = yield* known(input.channelId);
+      const contexts = yield* attempt(() => service.store.contexts(channelId));
+      const busy = yield* anyBusy(contexts);
+      if (input.action == "new-conversation") {
+        return yield* service
+          .clearContext(channelId, LOCAL_PERSON, {
+            busy: () => busy,
+            end: (threadIds) =>
+              Effect.sync(() => {
+                for (const threadId of threadIds) channels.links.retire(threadId);
+              }),
+          })
+          .pipe(Effect.mapError(failed));
+      }
+      if (input.action == "delete-history") {
+        return yield* service
+          .deleteHistory(channelId, {
+            busy: () => busy,
+            forget: (forgotten) =>
+              Effect.forEach(
+                memberThreads(forgotten),
+                (thread) =>
+                  threads.remove(thread.t3ThreadId).pipe(
+                    Effect.andThen(Effect.sync(() => channels.links.retire(thread.threadId))),
+                    Effect.mapError((error) => channelFailure(error.reason)),
+                  ),
+                { discard: true },
+              ),
+          })
+          .pipe(Effect.mapError(failed));
+      }
+      const targets = memberThreads(
+        yield* service.compactTargets(channelId).pipe(Effect.mapError(failed)),
+      );
+      if (busy || service.compactionBlocked(channelId))
+        return yield* failure("refused", WAIT_FOR_BOTS);
+      if (targets.length == 0)
+        return yield* failure("refused", "No bot has a conversation here to compact yet.");
+      const operationId = yield* random.uuidV4();
+      yield* Effect.forEach(
+        targets,
+        (target) =>
+          threads.compact({
+            key: `openbot-compact:${operationId}:${target.t3ThreadId}`,
+            threadId: target.t3ThreadId,
+          }),
+        { discard: true },
+      ).pipe(Effect.mapError((error) => failure("failed", error.reason)));
     }),
     read: Effect.fn("OpenBotChannelsApi.read")(function* (channelId, throughSequence) {
       yield* known(channelId);

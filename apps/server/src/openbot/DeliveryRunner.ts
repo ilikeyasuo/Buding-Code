@@ -133,10 +133,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const bot = bots.profile(agentId);
     if (bot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
     const channel = context.channelId ? service.store.get(context.channelId) : null;
+    const thread = links.get(packet.threadId)?.t3ThreadId;
+    // A started-over thread keeps nothing from the T3 thread it left.
+    if (thread === undefined) snapshots.delete(packet.threadId);
+    const generation = links.generation(packet.threadId);
     const turn = yield* threads.start({
       key: `openbot-delivery:${context.delivery.id}`,
-      thread: links.get(packet.threadId)?.t3ThreadId,
-      threadKey: `openbot-thread:${packet.threadId}`,
+      thread,
+      threadKey: `openbot-thread:${packet.threadId}${generation > 0 ? `:${generation}` : ""}`,
       bot,
       title: channel ? `${bot.name} · #${channel.name}` : bot.name,
       prompt: packet.text,

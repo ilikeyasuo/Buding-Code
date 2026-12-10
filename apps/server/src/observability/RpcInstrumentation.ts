@@ -151,6 +151,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openbotChannelDelete]: "openbot",
   [WS_METHODS.openbotChannelSend]: "openbot",
   [WS_METHODS.openbotChannelTask]: "openbot",
+  [WS_METHODS.openbotChannelContext]: "openbot",
   [WS_METHODS.openbotChannelRead]: "openbot",
   [WS_METHODS.openbotChannelDeleteMessage]: "openbot",
   [WS_METHODS.secretsAnswerRequest]: "secrets",

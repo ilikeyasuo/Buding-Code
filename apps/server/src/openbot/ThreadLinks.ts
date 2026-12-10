@@ -11,7 +11,11 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_thread_links (
   t3_thread_id TEXT NOT NULL,
   agent_id TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS t3_thread_links_t3 ON t3_thread_links(t3_thread_id)`;
+CREATE INDEX IF NOT EXISTS t3_thread_links_t3 ON t3_thread_links(t3_thread_id);
+CREATE TABLE IF NOT EXISTS t3_thread_generations (
+  openbot_thread_id TEXT PRIMARY KEY,
+  generation INTEGER NOT NULL
+)`;
 
 const linkOf = (row: Record<string, unknown>): ThreadLink => ({
   openbotThreadId: String(row.openbot_thread_id),
@@ -44,6 +48,27 @@ export class ThreadLinks {
 
   all(): ThreadLink[] {
     return this.#connection.prepare("SELECT * FROM t3_thread_links").all().map(linkOf);
+  }
+
+  /** How many times this OpenBot thread was started over; each start-over gets a new T3 thread. */
+  generation(openbotThreadId: string): number {
+    const row = this.#connection
+      .prepare("SELECT generation FROM t3_thread_generations WHERE openbot_thread_id = ?")
+      .get(openbotThreadId);
+    return row ? Number(row.generation) : 0;
+  }
+
+  /** Ends the T3 thread's run of this OpenBot thread; its next turn starts a new T3 thread. */
+  retire(openbotThreadId: string): void {
+    this.#connection
+      .prepare("DELETE FROM t3_thread_links WHERE openbot_thread_id = ?")
+      .run(openbotThreadId);
+    this.#connection
+      .prepare(
+        `INSERT INTO t3_thread_generations (openbot_thread_id, generation) VALUES (?, 1)
+         ON CONFLICT(openbot_thread_id) DO UPDATE SET generation = generation + 1`,
+      )
+      .run(openbotThreadId);
   }
 
   put(link: ThreadLink): void {

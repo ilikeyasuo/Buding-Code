@@ -222,6 +222,20 @@ export const OpenBotChannelSendInput = Schema.Struct({
 });
 export type OpenBotChannelSendInput = typeof OpenBotChannelSendInput.Type;
 
+/** Start every bot over, ask their threads to compact, or erase the channel's history. */
+export const OpenBotChannelContextAction = Schema.Literals([
+  "new-conversation",
+  "compact",
+  "delete-history",
+]);
+export type OpenBotChannelContextAction = typeof OpenBotChannelContextAction.Type;
+
+export const OpenBotChannelContextInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  action: OpenBotChannelContextAction,
+});
+export type OpenBotChannelContextInput = typeof OpenBotChannelContextInput.Type;
+
 export const OpenBotChannelTaskAction = Schema.Literals(["stop", "resume", "reassign", "cancel"]);
 export type OpenBotChannelTaskAction = typeof OpenBotChannelTaskAction.Type;
 
