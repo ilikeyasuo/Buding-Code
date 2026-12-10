@@ -142,6 +142,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openbotBotsRestore]: "openbot",
   [WS_METHODS.openbotBotsReadInstructions]: "openbot",
   [WS_METHODS.openbotBotsSaveInstructions]: "openbot",
+  [WS_METHODS.openbotBotsMemories]: "openbot",
+  [WS_METHODS.openbotBotsMemory]: "openbot",
   [WS_METHODS.openbotChannelsSubscribe]: "openbot",
   [WS_METHODS.openbotChannelSubscribe]: "openbot",
   [WS_METHODS.openbotChannelOlder]: "openbot",

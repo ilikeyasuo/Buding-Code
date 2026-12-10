@@ -86,6 +86,54 @@ export const OpenBotBotErrorReason = Schema.Literals([
 ]);
 export type OpenBotBotErrorReason = typeof OpenBotBotErrorReason.Type;
 
+export const OPENBOT_BOT_MEMORY_MAX_LENGTH = 500;
+export const OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES = 8192;
+
+export const OpenBotBotMemoryInclusion = Schema.Literals(["essential", "searchable"]);
+export type OpenBotBotMemoryInclusion = typeof OpenBotBotMemoryInclusion.Type;
+
+export const OpenBotBotMemory = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  origin: Schema.Literals(["automatic", "manual"]),
+  inclusion: OpenBotBotMemoryInclusion,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type OpenBotBotMemory = typeof OpenBotBotMemory.Type;
+
+export const OpenBotBotMemories = Schema.Struct({
+  memories: Schema.Array(OpenBotBotMemory),
+  essentialBytes: Schema.Number,
+  essentialBudgetBytes: Schema.Number,
+});
+export type OpenBotBotMemories = typeof OpenBotBotMemories.Type;
+
+const BotMemoryText = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(OPENBOT_BOT_MEMORY_MAX_LENGTH),
+);
+
+export const OpenBotBotMemoryInput = Schema.Struct({
+  botId: TrimmedNonEmptyString,
+  change: Schema.Union([
+    Schema.TaggedStruct("create", {
+      text: BotMemoryText,
+      inclusion: Schema.optional(OpenBotBotMemoryInclusion),
+    }),
+    Schema.TaggedStruct("update", {
+      memoryId: TrimmedNonEmptyString,
+      text: BotMemoryText,
+    }),
+    Schema.TaggedStruct("set-inclusion", {
+      memoryId: TrimmedNonEmptyString,
+      inclusion: OpenBotBotMemoryInclusion,
+    }),
+    Schema.TaggedStruct("delete", { memoryId: TrimmedNonEmptyString }),
+    Schema.TaggedStruct("clear", {}),
+  ]),
+});
+export type OpenBotBotMemoryInput = typeof OpenBotBotMemoryInput.Type;
+
 export class OpenBotBotError extends Schema.TaggedError<OpenBotBotError>()("OpenBotBotError", {
   reason: OpenBotBotErrorReason,
   message: Schema.String,

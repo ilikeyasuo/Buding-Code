@@ -23427,5 +23427,29 @@
   "255420b216e5d56e": "New channel…",
   "63942690eadf6c90": "New bot…",
   "cf1ba2dfa7f24115": "Open channel…",
-  "c60de310b3db4c73": "Channels"
+  "c60de310b3db4c73": "Channels",
+  "fef78f1c0bb06e50": "Memory inclusion",
+  "5be8eb9779ffc423": "Make searchable only",
+  "113f4c938c04b3d5": "Always include in prompts",
+  "75c83e2fee936f40": "Could not update memory inclusion.",
+  "735e5f4514db21d6": [
+    "This permanently removes all ",
+    ["total"],
+    " memories saved for ",
+    ["name"],
+    "."
+  ],
+  "c3795fb9d41fe9c6": "Always included",
+  "a35b5922ddff8b42": "Searchable",
+  "765a498665f24004": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " memories"
+  ],
+  "6f3a9131f1518060": "Always-included memories are sent with every turn. Searchable memories are retrieved when relevant.",
+  "a21ed4804ce55258": "Always-included budget",
+  "091e4857cebbf0f8": "No memories yet. Save facts and preferences this bot should remember.",
+  "94735a5edc768378": "Memories…"
 }

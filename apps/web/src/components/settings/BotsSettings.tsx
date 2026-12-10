@@ -3,6 +3,7 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
+  BrainIcon,
   MessageSquareIcon,
   MoreHorizontalIcon,
   PencilIcon,
@@ -19,6 +20,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { runtimeModeConfig } from "../chat/runtimeModeConfig";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
+import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -168,6 +170,15 @@ function BotRow({
           >
             <MessageSquareIcon className="size-3" aria-hidden />
             <T context="start a direct conversation with the bot">Message</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={!canOperate}
+            onClick={() => openBotMemoriesDialog({ environmentId, bot })}
+          >
+            <BrainIcon className="size-3" aria-hidden />
+            <T>Memories</T>
           </Button>
           <Button
             size="xs"

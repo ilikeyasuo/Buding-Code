@@ -42,6 +42,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTime } from "../../timestampFormat";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
+import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
 import { openChannelDialog } from "../channels/ChannelDialog";
 import { sortChannels } from "../channels/channelPresentation";
 import { Button } from "../ui/button";
@@ -872,6 +873,7 @@ function BotCard(props: {
         ? { id: "unmute", label: gt`Unmute bot`, icon: "bell" }
         : { id: "mute", label: gt`Mute bot`, icon: "bell-off" },
       { id: "edit", label: gt`Edit bot…`, icon: "pencil", separatorBefore: true },
+      { id: "memories", label: gt`Memories…`, icon: "book-open" },
       { id: "duplicate", label: gt`Duplicate bot`, icon: "copy" },
       ...(moveToItem ? [moveToItem] : []),
       { id: "copy-path", label: gt`Copy path`, icon: "copy" },
@@ -913,6 +915,8 @@ function BotCard(props: {
         return toggleMuteBot(itemKey);
       case "edit":
         return openBotDialog({ kind: "edit", environmentId, bot });
+      case "memories":
+        return openBotMemoriesDialog({ environmentId, bot });
       case "duplicate":
         return void props.onDuplicate(environmentId, bot, props.allBotNames);
       case "copy-path":

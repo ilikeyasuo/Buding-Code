@@ -182,6 +182,7 @@ describe("BotsSidebar", () => {
       "mark-unread",
       "mute",
       "edit",
+      "memories",
       "duplicate",
       "copy-path",
       "settings",

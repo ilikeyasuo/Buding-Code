@@ -491,6 +491,8 @@ import {
   OpenBotBotCreateInput,
   OpenBotBotError,
   OpenBotBotList,
+  OpenBotBotMemories,
+  OpenBotBotMemoryInput,
   OpenBotBotRef,
   OpenBotBotUpdateInput,
   OpenBotInstructions,
@@ -739,6 +741,8 @@ export const WS_METHODS = {
   openbotBotsRestore: "openbot.bots.restore",
   openbotBotsReadInstructions: "openbot.bots.readInstructions",
   openbotBotsSaveInstructions: "openbot.bots.saveInstructions",
+  openbotBotsMemories: "openbot.bots.memories",
+  openbotBotsMemory: "openbot.bots.memory",
   openbotChannelsSubscribe: "openbot.channels.subscribe",
   openbotChannelSubscribe: "openbot.channel.subscribe",
   openbotChannelOlder: "openbot.channel.older",
@@ -2764,6 +2768,19 @@ const WsOpenBotBotsSaveInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsSaveInst
   error: OpenBotBotRpcError,
 });
 
+const WsOpenBotBotsMemoriesRpc = Rpc.make(WS_METHODS.openbotBotsMemories, {
+  payload: OpenBotBotRef,
+  success: OpenBotBotMemories,
+  error: OpenBotBotRpcError,
+  stream: true,
+});
+
+const WsOpenBotBotsMemoryRpc = Rpc.make(WS_METHODS.openbotBotsMemory, {
+  payload: OpenBotBotMemoryInput,
+  success: OpenBotBotRef,
+  error: OpenBotBotRpcError,
+});
+
 const OpenBotChannelRpcError = Schema.Union([OpenBotChannelError, EnvironmentAuthorizationError]);
 
 const WsOpenBotChannelsSubscribeRpc = Rpc.make(WS_METHODS.openbotChannelsSubscribe, {
@@ -3039,6 +3056,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotBotsRestoreRpc,
   WsOpenBotBotsReadInstructionsRpc,
   WsOpenBotBotsSaveInstructionsRpc,
+  WsOpenBotBotsMemoriesRpc,
+  WsOpenBotBotsMemoryRpc,
   WsOpenBotChannelsSubscribeRpc,
   WsOpenBotChannelSubscribeRpc,
   WsOpenBotChannelOlderRpc,

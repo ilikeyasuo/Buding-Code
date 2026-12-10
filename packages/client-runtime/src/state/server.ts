@@ -2197,6 +2197,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-bots:live",
       tag: WS_METHODS.openbotBotsSubscribe,
     }),
+    openbotBotMemoriesLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-bot:memories",
+      tag: WS_METHODS.openbotBotsMemories,
+    }),
     openbotChannelsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-channels:live",
       tag: WS_METHODS.openbotChannelsSubscribe,
@@ -2622,6 +2626,10 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.openbotBotsSaveInstructions,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    changeOpenBotBotMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:memory",
+      tag: WS_METHODS.openbotBotsMemory,
     }),
     readOpenBotChannelOlder: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:older",

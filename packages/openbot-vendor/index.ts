@@ -31,6 +31,8 @@ export { ROUTINE_TABLES } from "./src/backend/routine-tables";
 export { quietRoutineRun } from "./src/backend/agent/routine-quiet-runs";
 export { collapseMissedOccurrences } from "./packages/team-client/src/routine-schedule";
 export { channelRunStatusForTasks } from "./packages/contracts/src/ipc-channel-routines";
+export { MemoryStore, type MemoryTables } from "./src/backend/memory-store";
+export { DEFAULT_AGENT_MEMORY_LIMIT } from "./packages/contracts/src/ipc-agent-memories";
 export { MailboxStore, type DeliveryContext } from "./src/backend/mailbox-store";
 export {
   OpenBotDatabase,
@@ -62,6 +64,7 @@ export type {
   ConversationMessage,
   ConversationSnapshot,
   CreateChannelRoutineInput,
+  MemoryEntry,
   QueueDelivery,
   QueueDeliveryStatus,
   RoutineLimitPolicy,

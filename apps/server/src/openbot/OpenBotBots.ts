@@ -7,6 +7,8 @@ import {
   type OpenBotBot,
   OpenBotBotError,
   type OpenBotBotList,
+  type OpenBotBotMemories,
+  type OpenBotBotMemoryInput,
   type OpenBotBotErrorReason,
   ProjectId,
   ProjectSpaceId,
@@ -34,6 +36,7 @@ import * as ServerConfig from "../config.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { BOT_ESSENTIAL_MEMORY_BUDGET_BYTES } from "./BotMemories.ts";
 import type { Bot, BotProfile } from "./BotRegistry.ts";
 import { seedBotWorkspace } from "./BotWorkspace.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
@@ -172,6 +175,8 @@ export class OpenBotBots extends Context.Service<
       { fileName: "AGENTS.md" | "CLAUDE.md"; exists: boolean; text: string },
       OpenBotBotError
     >;
+    readonly memories: (botId: string) => Stream.Stream<OpenBotBotMemories, OpenBotBotError>;
+    readonly memory: (input: OpenBotBotMemoryInput) => Effect.Effect<void, OpenBotBotError>;
   }
 >()("t3/openbot/OpenBotBots") {}
 
@@ -438,6 +443,52 @@ const make = Effect.gen(function* () {
       return yield* saveAgentInstructionsFile(workspaceOf(bot), input.text, input.expected).pipe(
         Effect.mapError(instructionsFailure),
       );
+    }),
+    memories: (botId) => {
+      const read = known(botId).pipe(
+        Effect.andThen(
+          Effect.try({
+            try: (): OpenBotBotMemories => ({
+              memories: channels.botMemories.listWithSelection(botId),
+              essentialBytes: channels.botMemories.essentialBytes(botId),
+              essentialBudgetBytes: BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
+            }),
+            catch: failed("Could not read the bot's memories"),
+          }),
+        ),
+      );
+      return Stream.unwrap(
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(channels.events);
+          return Stream.concat(
+            Stream.fromEffect(read),
+            Stream.fromSubscription(subscription).pipe(
+              Stream.filter((event) => event.type == "botMemories" && event.botId == botId),
+              Stream.mapEffect(() => read),
+            ),
+          );
+        }),
+      );
+    },
+    memory: Effect.fn("OpenBotBots.memory")(function* ({ botId, change }) {
+      yield* known(botId);
+      yield* Effect.try({
+        try: () => {
+          if (change._tag == "create") {
+            channels.botMemories.createWithInclusion(botId, change.text, change.inclusion);
+          } else if (change._tag == "update") {
+            channels.botMemories.updateText(botId, change.memoryId, change.text);
+          } else if (change._tag == "set-inclusion") {
+            channels.botMemories.setInclusion(botId, change.memoryId, change.inclusion);
+          } else if (change._tag == "delete") {
+            channels.botMemories.delete(botId, change.memoryId);
+          } else {
+            channels.botMemories.clear(botId);
+          }
+        },
+        catch: failed("Could not update the bot's memories"),
+      });
+      yield* PubSub.publish(channels.events, { type: "botMemories", botId });
     }),
   });
 });

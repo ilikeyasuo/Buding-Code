@@ -137,13 +137,16 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     // A started-over thread keeps nothing from the T3 thread it left.
     if (thread === undefined) snapshots.delete(packet.threadId);
     const generation = links.generation(packet.threadId);
+    const essentialMemories = channels.botMemories.essentialBlock(agentId);
+    const prompt =
+      essentialMemories === null ? packet.text : `${essentialMemories}\n\n${packet.text}`;
     const turn = yield* threads.start({
       key: `openbot-delivery:${context.delivery.id}`,
       thread,
       threadKey: `openbot-thread:${packet.threadId}${generation > 0 ? `:${generation}` : ""}`,
       bot,
       title: channel ? `${bot.name} · #${channel.name}` : bot.name,
-      prompt: packet.text,
+      prompt,
       attachments: mailbox.deliveryAttachments(context.delivery.id).map(toChatAttachment),
     });
     links.put({ openbotThreadId: packet.threadId, t3ThreadId: turn.threadId, agentId });

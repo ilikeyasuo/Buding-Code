@@ -3235,6 +3235,12 @@ export const layerWsRpc = (
           withBots((bots) => bots.readInstructions(input.botId)),
         [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
           withBots((bots) => bots.saveInstructions(input)),
+        [WS_METHODS.openbotBotsMemories]: (input) =>
+          Option.isSome(openbotBots)
+            ? openbotBots.value.memories(input.botId)
+            : Stream.fail(openbotUnavailable()),
+        [WS_METHODS.openbotBotsMemory]: (input) =>
+          withBots((bots) => bots.memory(input)).pipe(Effect.as({ botId: input.botId })),
         [WS_METHODS.openbotChannelsSubscribe]: (_input) =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.list

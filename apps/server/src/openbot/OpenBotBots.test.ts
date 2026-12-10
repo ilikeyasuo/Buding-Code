@@ -355,4 +355,123 @@ describe("OpenBotBots", () => {
       }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "bot memories support CRUD, essential/searchable toggle, 8KB budget, and FTS5/CJK search",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
+        const projects = fakeProjects();
+
+        const result = yield* Effect.gen(function* () {
+          const bots = yield* OpenBotBots;
+          const { botMemories } = yield* OpenBotChannels;
+          const bot = yield* bots.create({ name: "Dana" });
+          const readOnce = () => bots.memories(bot.id).pipe(Stream.take(1), Stream.runCollect);
+
+          const initial = (yield* readOnce())[0]!;
+          yield* bots.memory({
+            botId: bot.id,
+            change: {
+              _tag: "create",
+              text: "Always reply in concise Chinese.",
+              inclusion: "essential",
+            },
+          });
+          yield* bots.memory({
+            botId: bot.id,
+            change: { _tag: "create", text: "默认使用简体中文回复", inclusion: "searchable" },
+          });
+          const afterCreate = (yield* readOnce())[0]!;
+          const first = afterCreate.memories.find((m) => m.text.includes("concise"))!;
+          const second = afterCreate.memories.find((m) => m.text.includes("简体中文"))!;
+
+          yield* bots.memory({
+            botId: bot.id,
+            change: {
+              _tag: "update",
+              memoryId: first.id,
+              text: "Always reply concisely in Chinese.",
+            },
+          });
+          yield* bots.memory({
+            botId: bot.id,
+            change: { _tag: "set-inclusion", memoryId: second.id, inclusion: "essential" },
+          });
+          const afterToggle = (yield* readOnce())[0]!;
+          const englishHit = botMemories.search(bot.id, "concise");
+          const cjkHit = botMemories.search(bot.id, "简体中文");
+          const block = botMemories.essentialBlock(bot.id);
+
+          // Fill up the 8KB essential budget and verify an extra essential create fails cleanly.
+          for (let index = 0; index < 16; index += 1) {
+            yield* bots.memory({
+              botId: bot.id,
+              change: {
+                _tag: "create",
+                text: `Rule ${index}: ${"x".repeat(480)}`,
+                inclusion: "essential",
+              },
+            });
+          }
+          const beforeOverflowCount = (yield* readOnce())[0]!.memories.length;
+          const overflow = yield* bots
+            .memory({
+              botId: bot.id,
+              change: {
+                _tag: "create",
+                text: `Overflow: ${"y".repeat(480)}`,
+                inclusion: "essential",
+              },
+            })
+            .pipe(Effect.flip);
+          const afterOverflowCount = (yield* readOnce())[0]!.memories.length;
+
+          yield* bots.memory({
+            botId: bot.id,
+            change: { _tag: "delete", memoryId: second.id },
+          });
+          const afterDelete = (yield* readOnce())[0]!;
+          yield* bots.memory({ botId: bot.id, change: { _tag: "clear" } });
+          const afterClear = (yield* readOnce())[0]!;
+
+          return {
+            initial,
+            afterCreate,
+            afterToggle,
+            englishHit,
+            cjkHit,
+            block,
+            beforeOverflowCount,
+            overflow,
+            afterOverflowCount,
+            afterDelete,
+            afterClear,
+          };
+        }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+
+        expect(result.initial).toEqual({
+          memories: [],
+          essentialBytes: 0,
+          essentialBudgetBytes: 8192,
+        });
+        expect(result.afterCreate.memories).toHaveLength(2);
+        expect(result.afterCreate.essentialBytes).toBeGreaterThan(0);
+        expect(result.afterToggle.memories.every((m) => m.inclusion == "essential")).toBe(true);
+        expect(result.englishHit.map((m) => m.text)).toEqual([
+          "Always reply concisely in Chinese.",
+        ]);
+        expect(result.cjkHit.map((m) => m.text)).toEqual(["默认使用简体中文回复"]);
+        expect(result.block).toContain('<agent_memories count="2">');
+        expect(result.overflow).toMatchObject({ _tag: "OpenBotBotError", reason: "failed" });
+        expect(result.afterOverflowCount).toBe(result.beforeOverflowCount);
+        expect(result.afterDelete.memories).toHaveLength(result.beforeOverflowCount - 1);
+        expect(result.afterClear).toEqual({
+          memories: [],
+          essentialBytes: 0,
+          essentialBudgetBytes: 8192,
+        });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

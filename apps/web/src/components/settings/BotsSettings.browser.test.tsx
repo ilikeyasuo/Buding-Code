@@ -1,6 +1,12 @@
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
-import { EnvironmentId, type OpenBotBot, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+import {
+  EnvironmentId,
+  type OpenBotBot,
+  type OpenBotBotMemories,
+  ProjectId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -25,6 +31,21 @@ const state = vi.hoisted(() => ({
   read: vi.fn(),
   save: vi.fn(),
   restore: vi.fn(),
+  changeMemory: vi.fn(),
+  memories: {
+    memories: [
+      {
+        id: "mem-1",
+        text: "Prefer tabs over spaces.",
+        origin: "manual",
+        inclusion: "essential",
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      },
+    ],
+    essentialBytes: 80,
+    essentialBudgetBytes: 8192,
+  } as OpenBotBotMemories,
   removed: [] as Array<{ id: string; name: string; title: string; projectId: string }>,
 }));
 
@@ -76,6 +97,11 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.restoreOpenBotBot,
         run: state.restore,
       },
+      openbotBotMemoriesLive: (() => Atom.make(AsyncResult.success(state.memories))) as never,
+      changeOpenBotBotMemory: {
+        ...actual.serverEnvironment.changeOpenBotBotMemory,
+        run: state.changeMemory,
+      },
     },
   };
 });
@@ -96,6 +122,7 @@ describe("BotsSettings", () => {
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Dana");
     await expect.element(screen.getByRole("textbox", { name: "Duties" })).toHaveValue("# Dana\n");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
 
   it("lists removed bots apart and restores one", async () => {
@@ -113,5 +140,44 @@ describe("BotsSettings", () => {
       }),
     );
     state.removed = [];
+  });
+
+  it("opens bot memories, adds a memory, and toggles inclusion", async () => {
+    state.changeMemory.mockReset().mockReturnValue(Effect.void);
+    await using screen = await render(
+      <>
+        <BotsSettingsPanel />
+        <BotDialogHost />
+      </>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Memories" }));
+    await expect.element(screen.getByText("Prefer tabs over spaces.")).toBeVisible();
+    await expect.element(screen.getByText("0.1 KB / 8.0 KB")).toBeVisible();
+
+    await userEvent.fill(screen.getByRole("textbox", { name: "New memory" }), "Use strict mode.");
+    await userEvent.click(screen.getByRole("button", { name: "Searchable" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add memory" }));
+    await vi.waitFor(() =>
+      expect(state.changeMemory).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: {
+          botId: "bot-dana",
+          change: { _tag: "create", text: "Use strict mode.", inclusion: "searchable" },
+        },
+      }),
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Make searchable only" }));
+    await vi.waitFor(() =>
+      expect(state.changeMemory).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: {
+          botId: "bot-dana",
+          change: { _tag: "set-inclusion", memoryId: "mem-1", inclusion: "searchable" },
+        },
+      }),
+    );
+    await userEvent.keyboard("{Escape}");
   });
 });

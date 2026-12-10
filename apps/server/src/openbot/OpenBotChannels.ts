@@ -13,6 +13,7 @@ import type { ServerSettingsError } from "@t3tools/contracts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { BotMemoryStore } from "./BotMemories.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
@@ -30,6 +31,7 @@ export class OpenBotChannels extends Context.Service<
   {
     readonly service: ChannelService;
     readonly routines: ChannelRoutines;
+    readonly botMemories: BotMemoryStore;
     readonly mailbox: MailboxStore;
     readonly database: OpenBotDatabase;
     readonly bots: BotRegistry;
@@ -70,6 +72,7 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
   const bots = new BotRegistry(database.connection, () => settings);
+  const botMemories = new BotMemoryStore(database);
   const links = new ThreadLinks(database.connection);
   let delivery = idleDeliveryPort;
   let channelService!: ChannelService;
@@ -133,6 +136,7 @@ const make = Effect.gen(function* () {
   return OpenBotChannels.of({
     service,
     routines,
+    botMemories,
     mailbox,
     database,
     bots,

@@ -24,6 +24,7 @@ import { m } from "../i18n/messages";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import { BotModelControls, BotProviderGrid, useBotRuntime } from "./BotModelFields";
+import { BotMemoriesDialogHost } from "./settings/BotMemoriesDialog";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -85,7 +86,12 @@ function close() {
 
 export function BotDialogHost() {
   const request = useRequest((state) => state.request);
-  return request ? <BotDialog key={dialogKey(request)} request={request} /> : null;
+  return (
+    <>
+      {request ? <BotDialog key={dialogKey(request)} request={request} /> : null}
+      <BotMemoriesDialogHost />
+    </>
+  );
 }
 
 const dialogKey = (request: BotDialogRequest) =>

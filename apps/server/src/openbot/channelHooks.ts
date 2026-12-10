@@ -18,6 +18,7 @@ export type ChannelEvent =
       readonly messagesOnly: boolean;
     }
   | { readonly type: "memories"; readonly channelId: string }
+  | { readonly type: "botMemories"; readonly botId: string }
   | { readonly type: "routines"; readonly channelId: string }
   | { readonly type: "memberFolders"; readonly agentIds: ReadonlyArray<string> }
   | { readonly type: "queue" }
