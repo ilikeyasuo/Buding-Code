@@ -87,16 +87,22 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     reason: string,
   ) {
     mailbox.setStatus(context.delivery.id, "failed", { error: reason });
-    yield* service.deliveryFailed(context.delivery.id, reason);
+    if (context.channelId !== undefined) {
+      yield* service.deliveryFailed(context.delivery.id, reason);
+    }
   });
 
   const follow = Effect.fn("DeliveryRunner.follow")(function* (
     context: DeliveryContext,
-    openbotThreadId: string,
+    openbotThreadId: string | null,
     turn: ChannelTurn,
   ) {
     const agentId = context.delivery.recipientAgentId;
     const ended = yield* threads.wait(turn);
+    if (openbotThreadId === null) {
+      mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
+      return;
+    }
     const kept = snapshots.get(openbotThreadId)?.messages ?? [];
     const earlier = kept
       .filter((message) => message.turnId != turn.turnId)
@@ -123,6 +129,21 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
 
   const startTurn = Effect.fn("DeliveryRunner.startTurn")(function* (context: DeliveryContext) {
     const agentId = context.delivery.recipientAgentId;
+    if (context.channelId === undefined) {
+      const bot = bots.profile(agentId);
+      if (bot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
+      const turn = yield* threads.start({
+        key: `openbot-delivery:${context.delivery.id}`,
+        thread: context.taskId,
+        threadKey: `openbot-return:${context.delivery.id}`,
+        bot,
+        title: bot.name,
+        prompt: context.delivery.text,
+        attachments: [],
+      });
+      mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });
+      return { openbotThreadId: null as string | null, turn };
+    }
     const packet = yield* service.prepare(context);
     if (packet === null) {
       mailbox.setStatus(context.delivery.id, "interrupted", {
@@ -157,11 +178,14 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
 
   const resumable = (context: DeliveryContext) => {
     const turnId = context.delivery.turnId;
-    const openbotThreadId = context.channelId
-      ? service.store
-          .contexts(context.channelId)
-          .find((candidate) => candidate.agentId == context.delivery.recipientAgentId)?.threadId
-      : undefined;
+    if (context.channelId === undefined) {
+      return context.delivery.status === "running" && turnId && context.taskId
+        ? { openbotThreadId: null as string | null, turn: { threadId: context.taskId, turnId } }
+        : undefined;
+    }
+    const openbotThreadId = service.store
+      .contexts(context.channelId)
+      .find((candidate) => candidate.agentId == context.delivery.recipientAgentId)?.threadId;
     const link = openbotThreadId === undefined ? undefined : links.get(openbotThreadId);
     return context.delivery.status === "running" && turnId && link
       ? { openbotThreadId: link.openbotThreadId, turn: { threadId: link.t3ThreadId, turnId } }

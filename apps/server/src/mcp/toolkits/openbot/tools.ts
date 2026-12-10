@@ -1,4 +1,10 @@
-import { OrchestratorMcpFailure, RuntimeMode, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  OPENBOT_BOT_MEMORY_MAX_LENGTH,
+  OpenBotBotMemoryInclusion,
+  OrchestratorMcpFailure,
+  RuntimeMode,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import { CHANNEL_TOOL_SCHEMAS } from "@t3tools/openbot-vendor";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -6,10 +12,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-// P6 gives channels routines through T3 scheduled tasks; until then their tools stay hidden.
-const offered = CHANNEL_TOOL_SCHEMAS.filter((tool) => !tool.name.includes("routine"));
-
-const channelTool = (tool: (typeof offered)[number]) =>
+const channelTool = (tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
   (
     Tool.dynamic(tool.name, {
       description: tool.description,
@@ -32,8 +35,8 @@ const channelTool = (tool: (typeof offered)[number]) =>
     // Only a bot's thread in a channel has a channel; every other caller is offered none.
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotChannel);
 
-/** OpenBot's channel tools, as they are, for the bot thread a channel delivery runs in. */
-export const OpenBotToolkit = Toolkit.make(...offered.map(channelTool));
+/** OpenBot's channel tools, including routines, for the bot thread a channel delivery runs in. */
+export const OpenBotToolkit = Toolkit.make(...CHANNEL_TOOL_SCHEMAS.map(channelTool));
 
 const BotView = Schema.Struct({
   id: Schema.String,
@@ -103,3 +106,179 @@ const OpenBotAdminTool = Tool.make("t3_openbot", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 
 export const OpenBotAdminToolkit = Toolkit.make(OpenBotAdminTool);
+
+const BotChannelInfo = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  title: Schema.String,
+  leadAgentId: Schema.NullOr(Schema.String),
+  members: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  instructions: Schema.String,
+});
+
+const BotMemoryInfo = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  origin: Schema.Literals(["automatic", "manual"]),
+  inclusion: OpenBotBotMemoryInclusion,
+  updatedAt: Schema.String,
+});
+
+const ListChannelsTool = Tool.make("openbot_list_channels", {
+  description:
+    "List open channels: id, name, title, lead, members, and instructions (first 300 characters).",
+  parameters: Schema.Struct({
+    includeArchived: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({ channels: Schema.Array(BotChannelInfo) }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List OpenBot channels")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const SendToChannelTool = Tool.make("openbot_send_to_channel", {
+  description:
+    "Post a request into a channel when the user gives it work. Members do not see this conversation: write the whole brief. paths attaches local files. recipientAgentIds names members; without it, the lead chooses. Results come back to this chat. In a channel task, use channel_assign or channel_transfer instead.",
+  parameters: Schema.Struct({
+    channelId: TrimmedNonEmptyString,
+    text: TrimmedNonEmptyString,
+    recipientAgentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    paths: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  }),
+  success: Schema.Struct({
+    channelId: Schema.String,
+    channelName: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Send request to channel")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const CreateChannelTool = Tool.make("openbot_create_channel", {
+  description:
+    "Create a channel: a shared chat where member bots take requests and work together. Returns the created channel.",
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString,
+    title: Schema.optional(Schema.String),
+    instructions: Schema.optional(Schema.String),
+    memberAgentIds: Schema.Array(TrimmedNonEmptyString),
+    leadAgentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  }),
+  success: Schema.Struct({ channel: BotChannelInfo }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Create OpenBot channel")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const UpdateChannelTool = Tool.make("openbot_update_channel", {
+  description:
+    "Change or archive a channel from openbot_list_channels. Pass only the values to change. Returns the updated channel.",
+  parameters: Schema.Struct({
+    channelId: TrimmedNonEmptyString,
+    name: Schema.optional(TrimmedNonEmptyString),
+    title: Schema.optional(Schema.String),
+    instructions: Schema.optional(Schema.String),
+    memberAgentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    leadAgentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    archive: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({ channel: BotChannelInfo }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Update OpenBot channel")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const RememberTool = Tool.make("openbot_remember", {
+  description: `Save one durable memory for yourself, up to ${OPENBOT_BOT_MEMORY_MAX_LENGTH} characters. Pass memoryId to correct or merge an existing memory. Use inclusion "essential" only for cross-task facts needed in almost every chat; use "searchable" for other facts.`,
+  parameters: Schema.Struct({
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_BOT_MEMORY_MAX_LENGTH)),
+    memoryId: Schema.optional(TrimmedNonEmptyString),
+    inclusion: Schema.optional(OpenBotBotMemoryInclusion),
+  }),
+  success: Schema.Struct({
+    memory: BotMemoryInfo,
+    essentialBytes: Schema.Number,
+    essentialBudgetBytes: Schema.Number,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Remember bot memory")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ForgetMemoryTool = Tool.make("openbot_forget_memory", {
+  description:
+    "Delete one of your saved memories when asked to forget it or when it is stale or merged into another memory.",
+  parameters: Schema.Struct({
+    memoryId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Struct({ deleted: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Forget bot memory")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const SearchMemoriesTool = Tool.make("openbot_search_memories", {
+  description:
+    "Search your saved memories by keywords (empty query lists recent memories). Use this to recall searchable facts not already in your prompt.",
+  parameters: Schema.Struct({
+    query: Schema.String,
+    limit: Schema.optional(Schema.Number),
+  }),
+  success: Schema.Struct({
+    memories: Schema.Array(BotMemoryInfo),
+    total: Schema.Number,
+    essentialBytes: Schema.Number,
+    essentialBudgetBytes: Schema.Number,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Search bot memories")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+/** Tools for an OpenBot bot: DM channel handoff/management and personal memory recall/storage. */
+export const OpenBotBotToolkit = Toolkit.make(
+  ListChannelsTool,
+  SendToChannelTool,
+  CreateChannelTool,
+  UpdateChannelTool,
+  RememberTool,
+  ForgetMemoryTool,
+  SearchMemoriesTool,
+);

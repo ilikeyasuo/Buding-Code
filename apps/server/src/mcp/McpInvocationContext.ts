@@ -182,6 +182,8 @@ export interface McpInvocationScope {
   readonly toolExposure?: McpToolExposureMode | undefined;
   /** True when the calling thread is a bot's thread in an OpenBot channel. */
   readonly openbotChannel?: boolean;
+  /** The bot id when the calling thread belongs to an OpenBot bot (DM or channel). */
+  readonly openbotBotId?: string;
 }
 
 /**
@@ -289,6 +291,29 @@ export const hiddenUnlessOpenBotChannel = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.thread !== undefined && scope.openbotChannel === true;
+};
+
+/** `McpSchema.EnabledWhen` for OpenBot bot tools (e.g. personal memories): any bot thread. */
+export const hiddenUnlessOpenBotBot = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.thread !== undefined &&
+    typeof scope.openbotBotId === "string" &&
+    scope.openbotBotId.length > 0
+  );
+};
+
+/** `McpSchema.EnabledWhen` for OpenBot DM channel-handoff tools: only a bot's non-channel thread. */
+export const hiddenUnlessOpenBotBotDm = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.thread !== undefined &&
+    typeof scope.openbotBotId === "string" &&
+    scope.openbotBotId.length > 0 &&
+    scope.openbotChannel !== true
+  );
 };
 
 /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */

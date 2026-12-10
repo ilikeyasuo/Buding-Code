@@ -1,15 +1,26 @@
-import { type OpenBotBot, OrchestratorMcpFailure, ProviderInstanceId } from "@t3tools/contracts";
-import { parseChannelToolArguments } from "@t3tools/openbot-vendor";
+import {
+  type OpenBotBot,
+  OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
+  OrchestratorMcpFailure,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import { type Channel, parseChannelToolArguments } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { createChannel, sendToChannel, showChannel } from "../../../openbot/OpenBotAdmin.ts";
-import { OPENBOT_READ_ACTIONS, OpenBotAdminToolkit, OpenBotToolkit } from "./tools.ts";
+import {
+  OPENBOT_READ_ACTIONS,
+  OpenBotAdminToolkit,
+  OpenBotBotToolkit,
+  OpenBotToolkit,
+} from "./tools.ts";
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -185,5 +196,205 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
         }
       }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
     ),
+  ),
+});
+
+const requireBotScope = Effect.fn("OpenBotTools.requireBotScope")(function* (dmOnly: boolean) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const channels = yield* openbotChannels;
+  if (scope.thread === undefined || !scope.openbotBotId) {
+    return yield* invalid("This tool works only inside an OpenBot bot thread.");
+  }
+  if (dmOnly && scope.openbotChannel === true) {
+    return yield* invalid(
+      "This tool is for direct bot chats; inside a channel task, use channel_assign or channel_transfer.",
+    );
+  }
+  if (!channels.bots.has(scope.openbotBotId)) {
+    return yield* invalid(`Bot ${scope.openbotBotId} is not registered.`);
+  }
+  return {
+    channels,
+    botId: scope.openbotBotId,
+    threadId: scope.thread.threadId,
+  };
+});
+
+const botChannelInfo = (channels: OpenBotChannels["Service"], channel: Channel) => ({
+  id: channel.id,
+  name: channel.name,
+  title: channel.title,
+  leadAgentId: channel.leadAgentId,
+  members: channel.members.map((member) => ({
+    id: member.agentId,
+    name: channels.bots.get(member.agentId)?.name ?? member.agentId,
+  })),
+  instructions: channel.instructions.slice(0, 300),
+});
+
+const botMemoryInfo = (memory: {
+  readonly id: string;
+  readonly text: string;
+  readonly origin: "automatic" | "manual";
+  readonly inclusion: "essential" | "searchable";
+  readonly updatedAt: string;
+}) => ({
+  id: memory.id,
+  text: memory.text,
+  origin: memory.origin,
+  inclusion: memory.inclusion,
+  updatedAt: memory.updatedAt,
+});
+
+export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
+  openbot_list_channels: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* requireBotScope(true);
+      const list = channels.service.store
+        .ids()
+        .map((id) => channels.service.store.get(id))
+        .filter((channel) => input.includeArchived === true || !channel.archived)
+        .map((channel) => botChannelInfo(channels, channel));
+      return { channels: list };
+    }),
+  ),
+  openbot_send_to_channel: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId, threadId } = yield* requireBotScope(true);
+      const channelId = yield* knownChannel(channels, input.channelId);
+      const channel = channels.service.store.get(channelId);
+      if (channel.archived) {
+        return yield* invalid(`Channel ${channel.name} is archived.`);
+      }
+      const operationId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+      yield* channels.service
+        .handoff({
+          operationId,
+          channelId,
+          senderAgentId: botId,
+          senderTaskId: threadId,
+          text: input.text,
+          recipientAgentIds: [...(input.recipientAgentIds ?? [])],
+          sourcePaths: [...(input.paths ?? [])],
+        })
+        .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+      return { channelId, channelName: channel.name };
+    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  ),
+  openbot_create_channel: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* requireBotScope(true);
+      const random = yield* SecureRandom.SecureRandom;
+      const channelId = `channel-${yield* random.uuidV4()}`;
+      const operationId = yield* random.uuidV4();
+      const actor = { id: botId, name: channels.bots.get(botId)?.name ?? botId };
+      const channel = yield* channels.service
+        .command(
+          {
+            type: "save",
+            operationId,
+            channelId,
+            draft: {
+              name: input.name,
+              title: input.title ?? "",
+              instructions: input.instructions ?? "",
+              members: input.memberAgentIds.map((agentId) => ({ agentId })),
+              leadAgentId: input.leadAgentId ?? input.memberAgentIds[0] ?? null,
+            },
+          },
+          actor,
+        )
+        .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+      return { channel: botChannelInfo(channels, channel) };
+    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  ),
+  openbot_update_channel: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* requireBotScope(true);
+      const channelId = yield* knownChannel(channels, input.channelId);
+      const existing = channels.service.store.get(channelId);
+      const random = yield* SecureRandom.SecureRandom;
+      const actor = { id: botId, name: channels.bots.get(botId)?.name ?? botId };
+      if (input.archive === true) {
+        const archived = yield* channels.service
+          .command({ type: "archive", operationId: yield* random.uuidV4(), channelId }, actor)
+          .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+        return { channel: botChannelInfo(channels, archived) };
+      }
+      const members =
+        input.memberAgentIds !== undefined
+          ? input.memberAgentIds.map((agentId) => ({ agentId }))
+          : existing.members.map((member) => ({ agentId: member.agentId }));
+      const updated = yield* channels.service
+        .command(
+          {
+            type: "save",
+            operationId: yield* random.uuidV4(),
+            channelId,
+            draft: {
+              name: input.name ?? existing.name,
+              title: input.title ?? existing.title,
+              instructions: input.instructions ?? existing.instructions,
+              members,
+              leadAgentId:
+                input.leadAgentId !== undefined ? input.leadAgentId : existing.leadAgentId,
+              ...(existing.isolated === undefined ? {} : { isolated: existing.isolated }),
+              ...(existing.browser === undefined ? {} : { browser: existing.browser }),
+              ...(existing.icon === undefined ? {} : { icon: existing.icon }),
+            },
+          },
+          actor,
+        )
+        .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+      return { channel: botChannelInfo(channels, updated) };
+    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  ),
+  openbot_remember: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* requireBotScope(false);
+      const saved = yield* Effect.try({
+        try: () => {
+          if (input.memoryId !== undefined) {
+            let entry = channels.botMemories.updateText(botId, input.memoryId, input.text);
+            if (input.inclusion !== undefined && input.inclusion != entry.inclusion) {
+              entry = channels.botMemories.setInclusion(botId, entry.id, input.inclusion);
+            }
+            return entry;
+          }
+          return channels.botMemories.saveFromTool(botId, input.text, input.inclusion);
+        },
+        catch: (cause) => invalid(stated(cause)),
+      });
+      yield* PubSub.publish(channels.events, { type: "botMemories", botId });
+      return {
+        memory: botMemoryInfo(saved),
+        essentialBytes: channels.botMemories.essentialBytes(botId),
+        essentialBudgetBytes: OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
+      };
+    }),
+  ),
+  openbot_forget_memory: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* requireBotScope(false);
+      const existed = channels.botMemories.get(botId, input.memoryId) !== null;
+      yield* Effect.try({
+        try: () => channels.botMemories.delete(botId, input.memoryId),
+        catch: (cause) => invalid(stated(cause)),
+      });
+      yield* PubSub.publish(channels.events, { type: "botMemories", botId });
+      return { deleted: existed };
+    }),
+  ),
+  openbot_search_memories: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* requireBotScope(false);
+      const matches = channels.botMemories.search(botId, input.query, input.limit);
+      return {
+        memories: matches.map(botMemoryInfo),
+        total: channels.botMemories.count(botId),
+        essentialBytes: channels.botMemories.essentialBytes(botId),
+        essentialBudgetBytes: OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
+      };
+    }),
   ),
 });

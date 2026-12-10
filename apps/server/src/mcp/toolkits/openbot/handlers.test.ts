@@ -1,11 +1,16 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Crypto from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import {
   channelsAt,
@@ -15,7 +20,19 @@ import {
   openChannel,
   startRunner,
 } from "../../../openbot/OpenBotChannels.testkit.ts";
-import { callChannelTool } from "./handlers.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { botLayer, callChannelTool } from "./handlers.ts";
+import { OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
+
+const frontendBot = {
+  id: "bot-frontend",
+  name: "Frontend",
+  title: "Engineer",
+  avatar: null,
+  projectId: "project-frontend",
+  workspacePath: "",
+};
 
 /** A channel whose bot is mid-turn on its thread, and that thread's id. */
 const runningTurn = (threads: ReturnType<typeof fakeThreads>) =>
@@ -31,7 +48,27 @@ const withChannels = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-tools-" });
-    return yield* effect.pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+    return yield* effect.pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(
+          channelsAt(baseDir),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed({
+                id,
+                deletedAt: null,
+                archivedAt: null,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                activeRunId: "run-1",
+                providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                pendingBackgroundTasks: [],
+              } as never),
+          }),
+        ),
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, Crypto.layerWebCrypto)));
 
 describe("OpenBot channel tools", () => {
@@ -94,6 +131,166 @@ describe("OpenBot channel tools", () => {
 
         expect(refused.message).toContain("channelId");
         expect(channels.service.store.messages("channel-2")).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("exposes channel routine tools in OpenBotToolkit", () =>
+    withChannels(
+      Effect.gen(function* () {
+        const toolNames = Object.keys(OpenBotToolkit.tools);
+        expect(toolNames).toContain("channel_list_routines");
+        expect(toolNames).toContain("channel_create_routine");
+
+        const channels = yield* OpenBotChannels;
+        const threads = fakeThreads();
+        const { turn } = yield* runningTurn(threads);
+        const listed = yield* callChannelTool(channels, turn.threadId, "channel_list_routines", {});
+        expect(listed).toEqual({ routines: [] });
+      }),
+    ),
+  );
+
+  it.effect(
+    "DM bot tools create/list/send to channels and return results to the requester DM thread",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const threads = fakeThreads();
+          channels.bots.upsert(designBot);
+          channels.bots.upsert(frontendBot);
+          yield* startRunner(threads);
+
+          const dmThreadId = ThreadId.make("dm-thread-frontend");
+          const scope: McpInvocationContext.McpInvocationScope = {
+            environmentId: EnvironmentId.make("env-local"),
+            capabilities: new Set(),
+            issuedAt: 0,
+            requestNamespace: "test",
+            thread: {
+              threadId: dmThreadId,
+              providerSessionId: "sess-1",
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+            },
+            client: undefined,
+            openbotBotId: frontendBot.id,
+          };
+
+          const built = yield* OpenBotBotToolkit.pipe(
+            Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
+          );
+          const runTool = <N extends keyof typeof OpenBotBotToolkit.tools>(
+            name: N,
+            params: Record<string, unknown>,
+          ) =>
+            built
+              .handle(name, params as never)
+              .pipe(
+                Stream.unwrap,
+                Stream.run(Sink.last()),
+                Effect.flatMap(Effect.fromOption),
+                Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              );
+
+          const created = yield* runTool("openbot_create_channel", {
+            name: "Design Review",
+            title: "UI feedback",
+            memberAgentIds: [designBot.id],
+            leadAgentId: designBot.id,
+          });
+          expect(created.isFailure ? created.result : null).toBeNull();
+          if (created.isFailure || !("channel" in created.result)) return;
+          const channelId = created.result.channel.id;
+
+          const listed = yield* runTool("openbot_list_channels", {});
+          expect(listed.isFailure).toBe(false);
+          if (listed.isFailure || !("channels" in listed.result)) return;
+          expect(listed.result.channels.map((ch) => ch.id)).toEqual([channelId]);
+
+          const sent = yield* runTool("openbot_send_to_channel", {
+            channelId,
+            text: "Please check the button contrast.",
+            recipientAgentIds: [designBot.id],
+          });
+          expect(sent.isFailure).toBe(false);
+
+          // Turn 1: designBot works on the handoff request inside the channel.
+          const channelTurn = yield* Queue.take(threads.startedTurns);
+          expect(channelTurn.prompt).toContain("Please check the button contrast.");
+          yield* callChannelTool(channels, channelTurn.threadId, "channel_result", {
+            text: "Contrast ratio is 7.2:1 — passes AAA.",
+          });
+          threads.finish(channelTurn.turnId, "");
+
+          // Turn 2: ChannelRequestReturns delivers the completed result back to frontendBot's DM thread.
+          const returnTurn = yield* Queue.take(threads.startedTurns);
+          expect(returnTurn.threadId).toBe(dmThreadId);
+          expect(returnTurn.prompt).toContain("Contrast ratio is 7.2:1 — passes AAA.");
+          threads.finish(returnTurn.turnId, "Got it, thanks!");
+        }),
+      ),
+  );
+
+  it.effect("bot memory tools remember, search, and forget memories for the calling bot", () =>
+    withChannels(
+      Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        channels.bots.upsert(designBot);
+
+        const scope: McpInvocationContext.McpInvocationScope = {
+          environmentId: EnvironmentId.make("env-local"),
+          capabilities: new Set(),
+          issuedAt: 0,
+          requestNamespace: "test",
+          thread: {
+            threadId: ThreadId.make("dm-thread-design"),
+            providerSessionId: "sess-1",
+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          },
+          client: undefined,
+          openbotBotId: designBot.id,
+        };
+
+        const built = yield* OpenBotBotToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
+        );
+        const runTool = <N extends keyof typeof OpenBotBotToolkit.tools>(
+          name: N,
+          params: Record<string, unknown>,
+        ) =>
+          built
+            .handle(name, params as never)
+            .pipe(
+              Stream.unwrap,
+              Stream.run(Sink.last()),
+              Effect.flatMap(Effect.fromOption),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            );
+
+        const remembered = yield* runTool("openbot_remember", {
+          text: "Use 8px spacing grid across all designs.",
+          inclusion: "essential",
+        });
+        expect(remembered).toMatchObject({ isFailure: false });
+        if (remembered.isFailure || !("memory" in remembered.result)) return;
+        expect(remembered.result.memory.inclusion).toBe("essential");
+
+        const found = yield* runTool("openbot_search_memories", {
+          query: "spacing",
+        });
+        expect(found.isFailure).toBe(false);
+        if (found.isFailure || !("memories" in found.result)) return;
+        expect(found.result.total).toBe(1);
+        expect(found.result.memories[0]?.text).toContain("8px spacing grid");
+
+        const forgotten = yield* runTool("openbot_forget_memory", {
+          memoryId: remembered.result.memory.id,
+        });
+        expect(forgotten.isFailure).toBe(false);
+        if (forgotten.isFailure || !("deleted" in forgotten.result)) return;
+        expect(forgotten.result.deleted).toBe(true);
+        expect(channels.botMemories.count(designBot.id)).toBe(0);
       }),
     ),
   );

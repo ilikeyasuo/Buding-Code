@@ -92,7 +92,11 @@ import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
-import { OpenBotAdminToolkit, OpenBotToolkit } from "./toolkits/openbot/tools.ts";
+import {
+  OpenBotAdminToolkit,
+  OpenBotBotToolkit,
+  OpenBotToolkit,
+} from "./toolkits/openbot/tools.ts";
 import * as OpenBotHandlers from "./toolkits/openbot/handlers.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
@@ -442,10 +446,28 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.map(Option.getOrUndefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
-    const openbotChannel =
+    const openbotLink =
+      limited.thread !== undefined && Option.isSome(openbot)
+        ? openbot.value.links.byT3Thread(limited.thread.threadId)
+        : undefined;
+    const openbotChannel = openbotLink !== undefined;
+    let openbotBotId: string | undefined = openbotLink?.agentId;
+    if (
+      openbotBotId === undefined &&
       limited.thread !== undefined &&
       Option.isSome(openbot) &&
-      openbot.value.links.byT3Thread(limited.thread.threadId) !== undefined;
+      Option.isSome(projections) &&
+      openbot.value.bots.all().length > 0
+    ) {
+      const shell = yield* projections.value
+        .getThreadShell(limited.thread.threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (shell !== null) {
+        openbotBotId = openbot.value.bots
+          .all()
+          .find((bot) => bot.projectId === shell.projectId)?.id;
+      }
+    }
     return {
       ...limited,
       linkedEnvironments,
@@ -456,6 +478,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
       ...(openbotChannel ? { openbotChannel } : {}),
+      ...(openbotBotId === undefined ? {} : { openbotBotId }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
@@ -1588,6 +1611,7 @@ export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandl
 const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 const layerOpenBotToolkit = Layer.mergeAll(
   toolkitRegistration(OpenBotToolkit, OpenBotHandlers.layer),
+  toolkitRegistration(OpenBotBotToolkit, OpenBotHandlers.botLayer),
   toolkitRegistration(OpenBotAdminToolkit, OpenBotHandlers.adminLayer),
 );
 

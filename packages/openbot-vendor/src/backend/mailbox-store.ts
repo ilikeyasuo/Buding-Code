@@ -12,6 +12,7 @@ export interface DeliveryContext {
   delivery: QueueDelivery;
   managedAttachments: Array<AttachmentSummary & { path: string }>;
   channelId?: string;
+  taskId?: string;
   senderTaskId?: string;
   senderChannelId?: string;
   restartedResult?: true;
@@ -27,6 +28,7 @@ export interface CommittedChannelAttachments {
 
 interface EnqueueInput {
   channelId?: string;
+  taskId?: string;
   senderTaskId?: string;
   senderChannelId?: string;
   sender: QueueDelivery["sender"];
@@ -170,6 +172,7 @@ export class MailboxStore {
               delivery,
               managedAttachments: [],
               ...(input.channelId ? { channelId: input.channelId } : {}),
+              ...(input.taskId ? { taskId: input.taskId } : {}),
               ...(input.senderTaskId ? { senderTaskId: input.senderTaskId } : {}),
               ...(input.senderChannelId ? { senderChannelId: input.senderChannelId } : {}),
             },

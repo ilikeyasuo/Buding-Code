@@ -1,4 +1,9 @@
-import { ChannelService, MailboxStore, OpenBotDatabase } from "@t3tools/openbot-vendor";
+import {
+  ChannelRequestReturns,
+  ChannelService,
+  MailboxStore,
+  OpenBotDatabase,
+} from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -31,6 +36,7 @@ export class OpenBotChannels extends Context.Service<
   {
     readonly service: ChannelService;
     readonly routines: ChannelRoutines;
+    readonly returns: ChannelRequestReturns;
     readonly botMemories: BotMemoryStore;
     readonly mailbox: MailboxStore;
     readonly database: OpenBotDatabase;
@@ -105,13 +111,22 @@ const make = Effect.gen(function* () {
     }),
     (channels) => channels.stop().pipe(Effect.ignore),
   );
+  const returns = new ChannelRequestReturns(service, mailbox, {
+    agentExists: (agentId) => bots.has(agentId),
+    taskOpen: (taskId) => taskId.length > 0,
+    delivered: (recipientAgentId) => Effect.sync(() => delivery.schedule(recipientAgentId)),
+    error: (error) => logError("Channel request return failed.", error),
+  });
+  returns.restore();
 
-  // Reconcile open routine runs whenever a channel's tasks or assignments change.
+  // Reconcile open routine runs and pending handoff returns whenever a channel changes.
   const channelChanges = yield* PubSub.subscribe(events);
   yield* Stream.fromSubscription(channelChanges).pipe(
     Stream.runForEach((event) =>
       event.type == "changed"
-        ? Effect.sync(() => routines.reconcile(event.channelId))
+        ? Effect.sync(() => routines.reconcile(event.channelId)).pipe(
+            Effect.andThen(returns.reconcile(event.channelId)),
+          )
         : Effect.void,
     ),
     Effect.forkScoped,
@@ -136,6 +151,7 @@ const make = Effect.gen(function* () {
   return OpenBotChannels.of({
     service,
     routines,
+    returns,
     botMemories,
     mailbox,
     database,

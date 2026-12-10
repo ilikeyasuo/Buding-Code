@@ -81,6 +81,13 @@ export const fakeThreads = () => {
   const ends = new Map<string, Deferred.Deferred<TurnEnd, ChannelThreadError>>();
   const replies = new Map<string, TurnEnd["messages"]>();
   const started = Deferred.makeUnsafe<{ threadId: string; turnId: string }>();
+  const startedTurns = Effect.runSync(
+    Queue.unbounded<{
+      threadId: string;
+      turnId: string;
+      prompt: string;
+    }>(),
+  );
   const steered = Deferred.makeUnsafe<{ threadId: string; text: string }>();
   const entered = Deferred.makeUnsafe<void>();
   const gate = Deferred.makeUnsafe<void>();
@@ -109,6 +116,11 @@ export const fakeThreads = () => {
           turns.set(key, turn);
           ends.set(turn.turnId, Deferred.makeUnsafe<TurnEnd, ChannelThreadError>());
           Deferred.doneUnsafe(started, Effect.succeed(turn));
+          Queue.offerUnsafe(startedTurns, {
+            threadId: turn.threadId,
+            turnId: turn.turnId,
+            prompt: turn.prompt,
+          });
           return turn;
         });
       }),
@@ -161,6 +173,7 @@ export const fakeThreads = () => {
     service,
     turns,
     started,
+    startedTurns,
     steered,
     entered,
     finish,
