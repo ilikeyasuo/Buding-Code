@@ -147,6 +147,7 @@ import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
+import { useBotProjectKeys } from "../state/botProjects";
 import {
   useEnvironmentIdentities,
   useConnectedEnvironmentIds,
@@ -859,7 +860,11 @@ function isOptimisticDropReleased(input: {
 
 // Build maps in a hook so the compiler can prove they are frozen and cache them.
 function useSidebarLookups() {
-  const projects = useProjects();
+  const botProjectKeys = useBotProjectKeys();
+  // Bot projects live in the Channels tab.
+  const projects = useProjects().filter(
+    (project) => !botProjectKeys.has(`${project.environmentId}:${project.id}`),
+  );
   const environments = useEnvironmentIdentities();
   const serverConfigs = useServerConfigs();
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
@@ -1168,7 +1173,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
-  const threads = useQuietThreadShells(isSearchingThreads);
+  const botProjectKeys = useBotProjectKeys();
+  const threads = useQuietThreadShells(isSearchingThreads).filter(
+    (thread) => !botProjectKeys.has(`${thread.environmentId}:${thread.projectId}`),
+  );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0

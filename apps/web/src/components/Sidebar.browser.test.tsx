@@ -49,6 +49,7 @@ import {
   useServerConfigs,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
+import { useBotProjectKeys } from "../state/botProjects";
 import { useEnvironmentIdentities } from "../state/environments";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
@@ -76,6 +77,7 @@ vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
 vi.mock("../state/terminalSessions", { spy: true });
+vi.mock("../state/botProjects", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
@@ -1312,5 +1314,37 @@ describe("sidebar thread group collapse", () => {
     await userEvent.click(heading("snoozed"));
     await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "false");
     expect(heading("active").getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("sidebar code tab", () => {
+  it("hides bot projects and their threads", async () => {
+    using stack = new DisposableStack();
+    const app = project("app");
+    const bot = project("dana");
+    vi.mocked(useProjects).mockReturnValue([app, bot]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      threadShell(app.id, 0),
+      threadShell(bot.id, 1),
+    ]);
+    vi.mocked(useBotProjectKeys).mockReturnValue(new Set(["local:dana"]));
+    stack.defer(() => vi.mocked(useBotProjectKeys).mockRestore());
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: app.environmentId, projectId: app.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
+    expect(screen.getByText("Thread 1").query()).toBeNull();
   });
 });
