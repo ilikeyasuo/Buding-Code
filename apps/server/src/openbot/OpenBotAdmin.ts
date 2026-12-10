@@ -36,6 +36,7 @@ export const addBot = Effect.fn("OpenBotAdmin.addBot")(function* (
     title: input.title?.trim() ?? "",
     avatar: null,
     projectId: input.projectId,
+    workspacePath: "",
   };
   yield* setProjectDefaults(input.projectId, input);
   yield* channels.refreshSettings;

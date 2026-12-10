@@ -21,6 +21,7 @@ export const designBot = {
   title: "Designer",
   avatar: null,
   projectId: "project-dana",
+  workspacePath: "",
 } as const;
 
 /** Test settings that tell subscribers about changes, as the real service does. */
@@ -128,8 +129,8 @@ export const channelsAt = (baseDir: string) =>
   openBotChannelsLayer.pipe(
     Layer.provide(Layer.mock(TextGeneration)({})),
     Layer.provideMerge(settingsLayer),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
-    Layer.provide(NodeServices.layer),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+    Layer.provideMerge(NodeServices.layer),
   );
 
 export const startRunner = (threads: ReturnType<typeof fakeThreads>) =>

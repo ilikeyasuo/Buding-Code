@@ -15,6 +15,8 @@ export interface Bot {
   readonly title: string;
   readonly avatar: null;
   readonly projectId: string;
+  /** Where its AGENTS.md lives; empty for bots made before bots had workspaces. */
+  readonly workspacePath: string;
 }
 
 export interface BotProfile extends Bot {
@@ -45,7 +47,7 @@ const agentSummaryOf = (bot: BotProfile): AgentSummary => ({
   model: bot.modelSelection?.model ?? "",
   reasoningEffort: "medium",
   threadId: null,
-  workspacePath: "",
+  workspacePath: bot.workspacePath,
   preview: "",
   updatedAt: null,
   avatarSeed: bot.id,
@@ -54,13 +56,14 @@ const agentSummaryOf = (bot: BotProfile): AgentSummary => ({
 });
 
 const botOf = (json: string): Bot => {
-  const stored = JSON.parse(json) as Bot;
+  const stored = JSON.parse(json) as Partial<Bot> & Omit<Bot, "workspacePath">;
   return {
     id: stored.id,
     name: stored.name,
     title: stored.title,
     avatar: null,
     projectId: stored.projectId,
+    workspacePath: stored.workspacePath ?? "",
   };
 };
 
