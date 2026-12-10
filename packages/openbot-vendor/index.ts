@@ -9,6 +9,10 @@ export {
 } from "./tool-schemas";
 export type { ChannelTextModel } from "./src/backend/channel-history";
 export { ChannelImages } from "./src/backend/channel-images";
+export {
+  ChannelRequestReturns,
+  type ChannelRequestReturnHooks,
+} from "./src/backend/channel-request-returns";
 export { MailboxStore, type DeliveryContext } from "./src/backend/mailbox-store";
 export {
   OpenBotDatabase,

@@ -23,7 +23,7 @@ const providerOf = (providerInstanceId: string): AgentProviderId =>
   AGENT_PROVIDERS.find((provider) => providerInstanceId.startsWith(provider)) ??
   "acp";
 
-export const agentSummaryOf = (bot: Bot): AgentSummary => ({
+const agentSummaryOf = (bot: Bot): AgentSummary => ({
   id: bot.id,
   name: bot.name,
   title: bot.title,

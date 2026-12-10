@@ -10,7 +10,7 @@ import { ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
 import { OpenBotChannels, layer as openBotChannelsLayer } from "./OpenBotChannels.ts";
 
-export const actor = { id: "local", name: "Me" };
+const actor = { id: "local", name: "Me" };
 
 export const designBot = {
   id: "bot-design",

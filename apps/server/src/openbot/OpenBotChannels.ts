@@ -36,7 +36,7 @@ export class OpenBotChannels extends Context.Service<
   }
 >()("t3/openbot/OpenBotChannels") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const textGeneration = yield* TextGeneration;
   const path = yield* Path.Path;

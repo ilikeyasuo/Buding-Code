@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import type { Bot } from "./BotRegistry.ts";
 import type { OpenBotChannels } from "./OpenBotChannels.ts";
 
-export const LOCAL_PERSON = { id: "local", name: "You" } as const;
+const LOCAL_PERSON = { id: "local", name: "You" } as const;
 
 type Channels = OpenBotChannels["Service"];
 

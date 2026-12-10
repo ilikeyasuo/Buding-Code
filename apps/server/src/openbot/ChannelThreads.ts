@@ -94,7 +94,7 @@ const turnMessage = (message: {
   streaming: message.streaming,
 });
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const digest = yield* Digest.Digest;
