@@ -6,12 +6,13 @@ import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { openBotNamePalette } from "../../commandPaletteBus";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
+import { readLocalApi } from "../../localApi";
 import { useQuietThreadShells } from "../../state/entities";
 import { makeThreadFixture } from "../../test-fixtures";
+import { openBotDialog } from "../BotDialog";
 import { SidebarProvider } from "../ui/sidebar";
 import { BotsSidebar } from "./SidebarBots";
 
@@ -50,7 +51,8 @@ vi.mock("../../state/botProjects", { spy: true });
 vi.mock("../../state/entities", { spy: true });
 vi.mock("../../hooks/useHandleNewThread", { spy: true });
 vi.mock("../../hooks/useThreadRouteTarget", { spy: true });
-vi.mock("../../commandPaletteBus", () => ({ openBotNamePalette: vi.fn() }));
+vi.mock("../BotDialog", () => ({ openBotDialog: vi.fn(), useRemoveBot: () => vi.fn() }));
+vi.mock("../../localApi", { spy: true });
 
 const renderSidebar = () =>
   render(
@@ -121,9 +123,35 @@ describe("BotsSidebar", () => {
     await expect.element(screen.getByText("Ops")).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "New bot" }));
-    expect(openBotNamePalette).toHaveBeenCalledExactlyOnceWith({
+    expect(openBotDialog).toHaveBeenCalledExactlyOnceWith({
       kind: "create",
       environmentId: vps,
     });
+  });
+
+  it("right-clicking a bot opens its menu", async () => {
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([environment(laptop, "Laptop", [dana])]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    const show = vi.fn().mockResolvedValue("edit");
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as never);
+    vi.mocked(openBotDialog).mockClear();
+    await using screen = await renderSidebar();
+
+    await userEvent.click(screen.getByRole("button", { name: /^Dana/ }), { button: "right" });
+    await vi.waitFor(() =>
+      expect(openBotDialog).toHaveBeenCalledExactlyOnceWith({
+        kind: "edit",
+        environmentId: laptop,
+        bot: dana,
+      }),
+    );
+    expect(show.mock.calls[0]![0].map((item: { id: string }) => item.id)).toEqual([
+      "message",
+      "edit",
+      "copy-path",
+      "settings",
+      "remove",
+    ]);
   });
 });

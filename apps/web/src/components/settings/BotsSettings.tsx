@@ -1,66 +1,31 @@
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  type AtomCommandResult,
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import {
-  type EnvironmentId,
-  OPENBOT_INSTRUCTIONS_MAX_LENGTH,
-  type OpenBotBot,
-  OpenBotBotError,
-  type OpenBotInstructions,
-  type ProjectId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotBot, ProjectId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import * as Schema from "effect/Schema";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   MessageSquareIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
   RotateCcwIcon,
-  TagIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
 
-import { openBotNamePalette } from "../../commandPaletteBus";
-import { requestConfirmDialog } from "../../confirmDialog";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { m } from "../../i18n/messages";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { runtimeModeConfig } from "../chat/runtimeModeConfig";
+import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
-import { Textarea } from "../ui/textarea";
-import { toastManager } from "../ui/toast";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
-
-const isOpenBotBotError = Schema.is(OpenBotBotError);
-
-function reportFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
-  if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-  const error = squashAtomCommandFailure(result);
-  toastManager.add({
-    type: "error",
-    title,
-    description:
-      error instanceof Error
-        ? (thrownErrorMessage(error, m) ?? error.message)
-        : m(msg("The bot request failed.")),
-  });
-}
 
 export function BotsSettingsPanel() {
   const setting = useSearchableSetting();
@@ -120,7 +85,7 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
           <Button
             size="xs"
             variant="outline"
-            onClick={() => openBotNamePalette({ kind: "create", environmentId })}
+            onClick={() => openBotDialog({ kind: "create", environmentId })}
           >
             <PlusIcon className="size-3" aria-hidden />
             <T>New bot</T>
@@ -133,7 +98,7 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
       ) : bots.length === 0 ? (
         <SettingsRow
           title={query.isPending ? gt`Loading bots…` : gt`No bots yet.`}
-          description={gt`A bot has its own name, rules and project. Its model and permissions are its project's settings.`}
+          description={gt`A bot has its own name, duties and project. Its model and permissions are its project's settings.`}
         />
       ) : (
         bots.map((bot) => (
@@ -157,7 +122,7 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
               ) : null}
             </span>
           }
-          description={gt`Removed. Its project, rules file and threads are kept.`}
+          description={gt`Removed. Its project, duties and threads are kept.`}
           control={
             canOperate ? (
               <Button
@@ -195,11 +160,9 @@ function BotRow({
   const gt = useGT();
   const messages = useMessages();
   const handleNewThread = useNewThreadHandler();
-  const removeBot = useAtomCommand(serverEnvironment.removeOpenBotBot);
+  const removeBot = useRemoveBot();
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions);
-  const [rules, setRules] = useState<OpenBotInstructions | "loading" | null>(null);
   const selection = bot.modelSelection;
   const provider = selection
     ? providers.find((candidate) => candidate.instanceId === selection.instanceId)
@@ -212,24 +175,6 @@ function BotRow({
       ? getTriggerDisplayModelName(model, provider?.driver)
       : selection.model
     : gt`No model set`;
-
-  const toggleRules = async () => {
-    if (rules !== null) {
-      setRules(null);
-      return;
-    }
-    setRules("loading");
-    const result = await readInstructions({ environmentId, input: { botId: bot.id } });
-    setRules(result._tag === "Success" ? result.value : null);
-  };
-
-  const remove = async () => {
-    const message = `${gt`Remove ${{ bot: bot.name }}?`}\n${gt`Its project, rules file and threads stay, and you can restore it here.`}`;
-    const confirmed =
-      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
-    if (!confirmed) return;
-    await removeBot({ environmentId, input: { botId: bot.id } });
-  };
 
   return (
     <SettingsRow
@@ -258,10 +203,11 @@ function BotRow({
           <Button
             size="xs"
             variant="ghost"
-            aria-expanded={rules !== null}
-            onClick={() => void toggleRules()}
+            disabled={!canOperate}
+            onClick={() => openBotDialog({ kind: "edit", environmentId, bot })}
           >
-            <T>Rules</T>
+            <PencilIcon className="size-3" aria-hidden />
+            <T context="verb, change the bot's name, title or duties">Edit</T>
           </Button>
           {projectSettings ? (
             <Button
@@ -286,36 +232,7 @@ function BotRow({
               <MoreHorizontalIcon className="size-4" />
             </MenuTrigger>
             <MenuPopup align="end">
-              <MenuItem
-                onClick={() =>
-                  openBotNamePalette({
-                    kind: "name",
-                    environmentId,
-                    botId: bot.id,
-                    botName: bot.name,
-                    value: bot.name,
-                  })
-                }
-              >
-                <PencilIcon />
-                <T>Rename</T>
-              </MenuItem>
-              <MenuItem
-                onClick={() =>
-                  openBotNamePalette({
-                    kind: "title",
-                    environmentId,
-                    botId: bot.id,
-                    botName: bot.name,
-                    value: bot.title,
-                  })
-                }
-              >
-                <TagIcon />
-                <T>Change title</T>
-              </MenuItem>
-              <MenuSeparator />
-              <MenuItem onClick={() => void remove()}>
+              <MenuItem onClick={() => void removeBot(environmentId, bot)}>
                 <Trash2Icon />
                 <T context="verb, remove the bot">Remove</T>
               </MenuItem>
@@ -323,114 +240,6 @@ function BotRow({
           </Menu>
         </div>
       }
-    >
-      {rules === "loading" ? (
-        <p className="pt-2 text-xs text-muted-foreground">
-          <T>Loading rules…</T>
-        </p>
-      ) : rules !== null ? (
-        <BotRulesEditor
-          environmentId={environmentId}
-          bot={bot}
-          initial={rules}
-          canOperate={canOperate}
-        />
-      ) : null}
-    </SettingsRow>
-  );
-}
-
-function BotRulesEditor({
-  environmentId,
-  bot,
-  initial,
-  canOperate,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly bot: OpenBotBot;
-  readonly initial: OpenBotInstructions;
-  readonly canOperate: boolean;
-}) {
-  const gt = useGT();
-  const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions);
-  const saveInstructions = useAtomCommand(serverEnvironment.saveOpenBotInstructions, {
-    reportFailure: false,
-  });
-  const [loaded, setLoaded] = useState(initial);
-  const [draft, setDraft] = useState(initial.text);
-  const [stale, setStale] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const reload = async () => {
-    setBusy(true);
-    const result = await readInstructions({ environmentId, input: { botId: bot.id } });
-    setBusy(false);
-    if (result._tag !== "Success") return;
-    setLoaded(result.value);
-    setDraft(result.value.text);
-    setStale(false);
-  };
-  const save = async () => {
-    setBusy(true);
-    const result = await saveInstructions({
-      environmentId,
-      input: { botId: bot.id, text: draft, expected: loaded.text },
-    });
-    setBusy(false);
-    if (result._tag === "Success") {
-      setLoaded(result.value);
-      setDraft(result.value.text);
-      return;
-    }
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      if (isOpenBotBotError(error) && error.reason == "changed") {
-        setStale(true);
-        return;
-      }
-    }
-    reportFailure(gt`Could not save the rules of ${{ bot: bot.name }}`, result);
-  };
-
-  return (
-    <div className="flex flex-col gap-2 pt-2">
-      <p className="text-xs text-muted-foreground">
-        <T>
-          <Var>{loaded.fileName}</Var> in the bot's folder. Every thread with this bot reads it.
-        </T>
-      </p>
-      <Textarea
-        aria-label={gt`Rules of ${{ bot: bot.name }}`}
-        value={draft}
-        maxLength={OPENBOT_INSTRUCTIONS_MAX_LENGTH}
-        readOnly={!canOperate}
-        rows={12}
-        onChange={(event) => setDraft(event.target.value)}
-      />
-      {stale ? (
-        <p role="alert" className="text-xs text-destructive">
-          <T>
-            The rules changed on disk after you opened them. Reload to see the new version; your
-            edits here will be replaced.
-          </T>
-        </p>
-      ) : null}
-      {canOperate ? (
-        <div className="flex justify-end gap-2">
-          {stale ? (
-            <Button size="xs" variant="outline" disabled={busy} onClick={() => void reload()}>
-              <T>Reload</T>
-            </Button>
-          ) : null}
-          <Button
-            size="xs"
-            disabled={busy || stale || draft === loaded.text}
-            onClick={() => void save()}
-          >
-            <T>Save rules</T>
-          </Button>
-        </div>
-      ) : null}
-    </div>
+    ></SettingsRow>
   );
 }

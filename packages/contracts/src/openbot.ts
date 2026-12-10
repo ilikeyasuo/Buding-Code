@@ -44,6 +44,8 @@ export const OpenBotBotCreateInput = Schema.Struct({
   title: Schema.optional(BotTitle),
   modelSelection: Schema.optional(ModelSelection),
   runtimeMode: Schema.optional(RuntimeMode),
+  /** What the bot is for, written under the Duties heading of its new rules file. */
+  duties: Schema.optional(Schema.String.check(Schema.isMaxLength(OPENBOT_INSTRUCTIONS_MAX_LENGTH))),
 });
 export type OpenBotBotCreateInput = typeof OpenBotBotCreateInput.Type;
 

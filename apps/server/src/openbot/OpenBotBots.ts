@@ -136,6 +136,7 @@ export class OpenBotBots extends Context.Service<
       readonly title?: string | undefined;
       readonly modelSelection?: ModelSelection | undefined;
       readonly runtimeMode?: RuntimeMode | undefined;
+      readonly duties?: string | undefined;
     }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     readonly update: (input: {
       readonly botId: string;
@@ -326,7 +327,7 @@ const make = Effect.gen(function* () {
         );
       const removeWorkspace = undo("workspace", fs.remove(workspacePath, { recursive: true }));
       const projectId = yield* Effect.gen(function* () {
-        yield* seedBotWorkspace(workspacePath, { name, title }).pipe(
+        yield* seedBotWorkspace(workspacePath, { name, title }, input.duties).pipe(
           Effect.mapError(failed("Could not prepare the bot's workspace")),
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),

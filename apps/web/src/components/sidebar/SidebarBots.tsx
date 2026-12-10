@@ -1,4 +1,6 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
@@ -12,18 +14,23 @@ import {
   ServerIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type MouseEvent, useState } from "react";
 
-import { openBotNamePalette } from "../../commandPaletteBus";
+import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
+import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { Button } from "../ui/button";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
 const SidebarSection = Schema.Literals(["code", "bots"]);
@@ -123,7 +130,7 @@ export function BotsSidebar() {
           disabled={createIn === undefined}
           onClick={() => {
             if (createIn !== undefined) {
-              openBotNamePalette({ kind: "create", environmentId: createIn.environmentId });
+              openBotDialog({ kind: "create", environmentId: createIn.environmentId });
             }
           }}
         >
@@ -228,6 +235,53 @@ function BotCard(props: {
     close();
     void handleNewThread(scopeProjectRef(environmentId, bot.projectId));
   };
+  const removeBot = useRemoveBot();
+  const { copyToClipboard } = useCopyToClipboard<void>({
+    onError: (error) =>
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to copy path`,
+        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+      }),
+  });
+  const showMenu = async (event: MouseEvent) => {
+    event.preventDefault();
+    const api = readLocalApi();
+    if (!api) return;
+    const clicked = await settlePromise(() =>
+      api.contextMenu.show(
+        [
+          { id: "message", label: gt`New message`, icon: "message-square-plus" },
+          { id: "edit", label: gt`Edit bot…`, icon: "pencil" },
+          { id: "copy-path", label: gt`Copy path`, icon: "copy" },
+          { id: "settings", label: gt`Bot settings`, icon: "settings" },
+          {
+            id: "remove",
+            label: gt`Remove bot`,
+            icon: "trash",
+            destructive: true,
+            separatorBefore: true,
+          },
+        ],
+        { x: event.clientX, y: event.clientY },
+        contextMenuSourceOf(event),
+      ),
+    );
+    if (clicked._tag === "Failure") return;
+    switch (clicked.value) {
+      case "message":
+        return startDm();
+      case "edit":
+        return openBotDialog({ kind: "edit", environmentId, bot });
+      case "copy-path":
+        return copyToClipboard(bot.workspacePath);
+      case "settings":
+        close();
+        return void navigate({ to: "/settings/bots" });
+      case "remove":
+        return void removeBot(environmentId, bot);
+    }
+  };
   const open = () => {
     const latest = dms[0];
     if (latest === undefined) return startDm();
@@ -244,6 +298,8 @@ function BotCard(props: {
         type="button"
         aria-current={active ? "page" : undefined}
         onClick={open}
+        onContextMenu={(event) => void showMenu(event)}
+        onKeyDown={openContextMenuFromKeyboard}
         className={cn(
           "flex w-full items-center gap-3 rounded-lg px-2 py-2 pe-9 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           active ? "bg-background shadow-xs/5 dark:bg-input/40" : "hover:bg-sidebar-row-hover",

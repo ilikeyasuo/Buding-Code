@@ -1,17 +1,12 @@
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
-import {
-  EnvironmentId,
-  type OpenBotBot,
-  OpenBotBotError,
-  ProjectId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type OpenBotBot, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { BotDialogHost } from "../BotDialog";
 import { BotsSettingsPanel } from "./BotsSettings";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -89,45 +84,21 @@ vi.mock(import("../../state/server"), async (original) => {
 });
 
 describe("BotsSettings", () => {
-  it("lists bots and saves rules", async () => {
+  it("lists bots and edits one in the bot form", async () => {
     state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
-    state.save.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\nBe brief.\n")));
-    await using screen = await render(<BotsSettingsPanel />);
+    await using screen = await render(
+      <>
+        <BotsSettingsPanel />
+        <BotDialogHost />
+      </>,
+    );
     await expect.element(screen.getByText("Dana", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("Designer")).toBeVisible();
     await expect.element(screen.getByText("claude-haiku · Full access")).toBeVisible();
 
-    await userEvent.click(screen.getByRole("button", { name: "Rules" }));
-    const editor = screen.getByRole("textbox", { name: "Rules of Dana" });
-    await expect.element(editor).toHaveValue("# Dana\n");
-    await userEvent.fill(editor, "# Dana\nBe brief.\n");
-    await userEvent.click(screen.getByRole("button", { name: "Save rules" }));
-    await vi.waitFor(() =>
-      expect(state.save).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
-        environmentId,
-        input: { botId: dana.id, text: "# Dana\nBe brief.\n", expected: "# Dana\n" },
-      }),
-    );
-  });
-
-  it("a stale rules save shows the changed message", async () => {
-    state.read
-      .mockReset()
-      .mockReturnValueOnce(Effect.succeed(rules("# Dana\n")))
-      .mockReturnValueOnce(Effect.succeed(rules("# Dana\nEdited elsewhere.\n")));
-    state.save
-      .mockReset()
-      .mockReturnValue(Effect.fail(new OpenBotBotError({ reason: "changed", message: "changed" })));
-    await using screen = await render(<BotsSettingsPanel />);
-    await userEvent.click(screen.getByRole("button", { name: "Rules" }));
-    const editor = screen.getByRole("textbox", { name: "Rules of Dana" });
-    await userEvent.fill(editor, "# Dana\nMine.\n");
-    await userEvent.click(screen.getByRole("button", { name: "Save rules" }));
-    await expect.element(screen.getByText(/changed on disk/)).toBeVisible();
-
-    await userEvent.click(screen.getByRole("button", { name: "Reload" }));
-    await expect.element(editor).toHaveValue("# Dana\nEdited elsewhere.\n");
-    await expect.element(screen.getByText(/changed on disk/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Dana");
+    await expect.element(screen.getByRole("textbox", { name: "Duties" })).toHaveValue("# Dana\n");
   });
 
   it("lists removed bots apart and restores one", async () => {

@@ -44,6 +44,7 @@ describe("OpenBotBots", () => {
           title: "Designer",
           modelSelection: sonnet,
           runtimeMode: "auto",
+          duties: "Review every logo.",
         });
         const rules = yield* bots.readInstructions(bot.id);
         const saved = yield* bots.saveInstructions({
@@ -77,10 +78,10 @@ describe("OpenBotBots", () => {
       expect(result.listed).toEqual({ bots: [result.bot], removed: [] });
       expect(projects.created).toEqual([{ workspaceRoot: result.workspace, title: "Dana" }]);
       expect(result.rules).toMatchObject({ fileName: "AGENTS.md", exists: true });
-      expect(result.rules.text).toMatch(/^# Dana\n/);
+      expect(result.rules.text).toMatch(/^# Dana\n[^]*## Duties\n\nReview every logo\.\n$/);
       expect(result.saved.text).toMatch(/- Use tabs\.\n$/);
       expect(result.stale).toMatchObject({ _tag: "OpenBotBotError", reason: "changed" });
-      // Bots live in the sidebar's Channels tab, not in a project space.
+      // Bots live in the sidebar's Bots tab, not in a project space.
       expect(result.spaces.spaces).toEqual([]);
       expect(result.spaces.assignments).toEqual({});
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

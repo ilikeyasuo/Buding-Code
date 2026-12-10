@@ -15,13 +15,19 @@ export class BotWorkspaceError extends Schema.TaggedError<BotWorkspaceError>()(
   }
 }
 
-const botRulesText = (identity: { readonly name: string; readonly title: string }) =>
-  `# ${identity.name}\n\n${openBotIdentity(identity.name, identity.title)}\n\n## Rules\n\n`;
+const botRulesText = (
+  identity: { readonly name: string; readonly title: string },
+  duties: string,
+) => {
+  const body = duties.trim();
+  return `# ${identity.name}\n\n${openBotIdentity(identity.name, identity.title)}\n\n## Duties\n\n${body.length > 0 ? `${body}\n` : ""}`;
+};
 
 /** Creates the workspace and its instruction files, leaving files that already exist alone. */
 export const seedBotWorkspace = Effect.fn("BotWorkspace.seed")(function* (
   workspace: string,
   identity: { readonly name: string; readonly title: string },
+  duties = "",
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -36,7 +42,7 @@ export const seedBotWorkspace = Effect.fn("BotWorkspace.seed")(function* (
   });
   yield* Effect.gen(function* () {
     yield* fs.makeDirectory(workspace, { recursive: true });
-    yield* writeMissing("AGENTS.md", botRulesText(identity));
+    yield* writeMissing("AGENTS.md", botRulesText(identity, duties));
     yield* writeMissing("CLAUDE.md", "@AGENTS.md\n");
   }).pipe(Effect.mapError(failed));
 });
