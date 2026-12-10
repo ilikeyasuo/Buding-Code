@@ -222,6 +222,38 @@ export const OpenBotChannelSendInput = Schema.Struct({
 });
 export type OpenBotChannelSendInput = typeof OpenBotChannelSendInput.Type;
 
+export const OPENBOT_CHANNEL_MEMORY_MAX_LENGTH = 500;
+
+/** Something the members keep about the channel: learned by a bot, or written by a person. */
+export const OpenBotChannelMemory = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  origin: Schema.Literals(["automatic", "manual"]),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type OpenBotChannelMemory = typeof OpenBotChannelMemory.Type;
+
+export const OpenBotChannelMemories = Schema.Struct({
+  memories: Schema.Array(OpenBotChannelMemory),
+});
+export type OpenBotChannelMemories = typeof OpenBotChannelMemories.Type;
+
+const MemoryText = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(OPENBOT_CHANNEL_MEMORY_MAX_LENGTH),
+);
+
+export const OpenBotChannelMemoryInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  change: Schema.Union([
+    Schema.TaggedStruct("create", { text: MemoryText }),
+    Schema.TaggedStruct("update", { memoryId: TrimmedNonEmptyString, text: MemoryText }),
+    Schema.TaggedStruct("delete", { memoryId: TrimmedNonEmptyString }),
+    Schema.TaggedStruct("clear", {}),
+  ]),
+});
+export type OpenBotChannelMemoryInput = typeof OpenBotChannelMemoryInput.Type;
+
 /** A channel picture is stored as a T3 attachment; its `imageUrl` names it with this prefix. */
 export const OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX = "t3-attachment:";
 /** Clients shrink a picture before sending it; this bounds the encoded bytes. */

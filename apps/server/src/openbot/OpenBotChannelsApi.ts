@@ -12,6 +12,8 @@ import {
   type OpenBotChannelTaskInput,
   type OpenBotChannelContextInput,
   type OpenBotChannelImageInput,
+  type OpenBotChannelMemories,
+  type OpenBotChannelMemoryInput,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -81,6 +83,11 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly remove: (channelId: string) => Effect.Effect<void, OpenBotChannelError>;
     readonly send: (input: OpenBotChannelSendInput) => Effect.Effect<void, OpenBotChannelError>;
     readonly task: (input: OpenBotChannelTaskInput) => Effect.Effect<void, OpenBotChannelError>;
+    /** The channel's memories, then again whenever they change. */
+    readonly memories: (
+      channelId: string,
+    ) => Stream.Stream<OpenBotChannelMemories, OpenBotChannelError>;
+    readonly memory: (input: OpenBotChannelMemoryInput) => Effect.Effect<void, OpenBotChannelError>;
     readonly setImage: (
       input: OpenBotChannelImageInput,
     ) => Effect.Effect<void, OpenBotChannelError>;
@@ -287,6 +294,37 @@ const make = Effect.gen(function* () {
         taskId: input.taskId,
         recipientAgentId: input.recipientAgentId,
       }));
+    }),
+    memories: (channelId) =>
+      Stream.unwrap(
+        known(channelId).pipe(
+          Effect.as(
+            changes(
+              (event) => event.type == "memories" && event.channelId == channelId,
+              attempt((): OpenBotChannelMemories => ({
+                memories: service.listMemories(channelId).map((memory) => ({
+                  id: memory.id,
+                  text: memory.text,
+                  origin: memory.origin,
+                  createdAt: memory.createdAt,
+                  updatedAt: memory.updatedAt,
+                })),
+              })),
+            ),
+          ),
+        ),
+      ),
+    memory: Effect.fn("OpenBotChannelsApi.memory")(function* (input) {
+      const channelId = yield* known(input.channelId);
+      const change = input.change;
+      yield* attempt(() => {
+        if (change._tag == "create") service.createMemory({ channelId, text: change.text });
+        else if (change._tag == "update")
+          service.updateMemory({ channelId, memoryId: change.memoryId, text: change.text });
+        else if (change._tag == "delete")
+          service.deleteMemory({ channelId, memoryId: change.memoryId });
+        else service.clearMemories(channelId);
+      });
     }),
     setImage: Effect.fn("OpenBotChannelsApi.setImage")(function* (input) {
       const channelId = yield* known(input.channelId);

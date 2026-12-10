@@ -3243,6 +3243,14 @@ export const layerWsRpc = (
           Option.isSome(openbotChannels)
             ? openbotChannels.value.page(input.channelId)
             : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotChannelMemories]: (input) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.memories(input.channelId)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotChannelMemory]: (input) =>
+          withChannels((channels) => channels.memory(input)).pipe(
+            Effect.as({ channelId: input.channelId }),
+          ),
         [WS_METHODS.openbotChannelOlder]: (input) =>
           withChannels((channels) => channels.older(input.channelId, input.beforeSequence)),
         [WS_METHODS.openbotChannelSave]: (input) =>

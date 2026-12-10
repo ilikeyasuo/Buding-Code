@@ -306,4 +306,40 @@ describe("OpenBotChannelsApi", () => {
       expect(result.left).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("a person keeps a channel's memories: adds, edits, deletes and clears them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+
+      const seen = yield* Effect.gen(function* () {
+        const { bots } = yield* OpenBotChannels;
+        const api = yield* OpenBotChannelsApi;
+        bots.upsert(designBot);
+        const channel = yield* api.save({ draft });
+        const read = Stream.runHead(api.memories(channel.id)).pipe(
+          Effect.map((memories) => Option.getOrThrow(memories).memories),
+        );
+        const change = (change: Parameters<typeof api.memory>[0]["change"]) =>
+          api.memory({ channelId: channel.id, change });
+        yield* change({ _tag: "create", text: "Ship on Fridays." });
+        yield* change({ _tag: "create", text: "Use the staging bucket." });
+        const added = yield* read;
+        yield* change({ _tag: "update", memoryId: added[0]!.id, text: "Ship on Thursdays." });
+        yield* change({ _tag: "delete", memoryId: added[1]!.id });
+        const edited = yield* read;
+        yield* change({ _tag: "clear" });
+        return { added, edited, cleared: yield* read };
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+
+      expect(seen.added.map((memory) => memory.text).toSorted()).toEqual([
+        "Ship on Fridays.",
+        "Use the staging bucket.",
+      ]);
+      expect(seen.edited.map((memory) => [memory.text, memory.origin])).toEqual([
+        ["Ship on Thursdays.", "manual"],
+      ]);
+      expect(seen.cleared).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

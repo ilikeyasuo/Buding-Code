@@ -125,6 +125,7 @@ const state = vi.hoisted(() => ({
   released: vi.fn(),
   context: vi.fn(),
   save: vi.fn(),
+  memory: vi.fn(),
   page: null as OpenBotChannelPage | null,
 }));
 state.page = channelPage;
@@ -147,11 +148,29 @@ vi.mock(import("../../lib/attachmentUploadQueue"), async (original) => ({
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const live = Atom.make(() => AsyncResult.success(state.page!));
+  const memories = Atom.make(() =>
+    AsyncResult.success({
+      memories: [
+        {
+          id: "memory-1",
+          text: "Releases go out on Thursdays.",
+          origin: "automatic" as const,
+          createdAt: "2026-12-09T09:00:00.000Z",
+          updatedAt: "2026-12-09T09:00:00.000Z",
+        },
+      ],
+    }),
+  );
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
       openbotChannelLive: (() => live) as never,
+      openbotChannelMemoriesLive: (() => memories) as never,
+      changeOpenBotChannelMemory: {
+        ...actual.serverEnvironment.changeOpenBotChannelMemory,
+        run: state.memory,
+      },
       sendOpenBotChannelMessage: {
         ...actual.serverEnvironment.sendOpenBotChannelMessage,
         run: state.send,
@@ -372,6 +391,29 @@ describe("ChannelPage", () => {
           channelId: "launch",
           draft: expect.objectContaining({ icon: { name: "megaphone", hue: 215 } }),
         },
+      }),
+    );
+  });
+
+  it("shows the channel's memories and adds one", async () => {
+    mockEnvironment(0);
+    state.memory.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    using _settings = { [Symbol.dispose]: closeChannelSettings };
+    await userEvent.click(screen.getByRole("button", { name: "Channel settings" }));
+    await userEvent.click(browserPage.getByRole("button", { name: /Memories/ }));
+    await expect.element(browserPage.getByText("Releases go out on Thursdays.")).toBeVisible();
+    await userEvent.type(
+      browserPage.getByRole("textbox", { name: "New memory" }),
+      "Ask Otto first",
+    );
+    await userEvent.click(browserPage.getByRole("button", { name: "Add memory" }));
+
+    await vi.waitFor(() =>
+      expect(state.memory).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: { channelId: "launch", change: { _tag: "create", text: "Ask Otto first" } },
       }),
     );
   });

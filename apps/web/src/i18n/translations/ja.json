@@ -22491,5 +22491,46 @@
   "58c9024be4791706": "Image",
   "85328fbd8b6cd48d": "Change image",
   "3b94d2f786e8ad58": "Upload image",
-  "f5ff3a63c5752ab5": "PNG, JPEG, GIF or WebP"
+  "f5ff3a63c5752ab5": "PNG, JPEG, GIF or WebP",
+  "3f537679641bdb86": "A lasting fact or preference",
+  "ea49315a6c681cb1": "Edit memory",
+  "8e2785d461b8e26c": "Could not update the memory.",
+  "4828e3bbefa21cf6": "Delete memory",
+  "47feb2ba9519c022": "Could not delete the memory.",
+  "6676c2d67fa7c13b": "Clear all memories?",
+  "5165cf65487a7071": [
+    "This permanently removes all ",
+    ["total"],
+    " memories saved in ",
+    ["name"],
+    ". The messages stay in the channel history."
+  ],
+  "5b60218e1ea9d1ec": "Could not clear the memories.",
+  "4540c63a7f0f714f": "New memory",
+  "137af1bb5cd33a5a": "Add memory",
+  "ca4dc1db4f3dd0f0": "Could not save the memory.",
+  "00c70cca91282195": "Search memories",
+  "3371db3fe3e50894": "Learned",
+  "f2499793989574f1": "Added by you",
+  "eba0952029b22fe8": "Memories",
+  "d91c3bdaf41ea1ff": "What the bots here have learned and keep.",
+  "1cdbd90e3a2575bf": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " saved"
+  ],
+  "ac6ac183caf1603e": [
+    "The bots in ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " save what they learn here. You can add your own memories too."
+  ],
+  "d5b6df09965a7231": "Loading memories…",
+  "15e7a1936d3cab03": "No memories yet. The bots save what they learn in this channel here.",
+  "f4eacbe796751185": "No memories match.",
+  "55c30a0bb49f20c4": "Clear all memories"
 }
