@@ -27,6 +27,7 @@ import {
   useChannelLifecycle,
 } from "./ChannelDialog";
 import { ChannelContextActions } from "./ChannelContextActions";
+import { ChannelFolders } from "./ChannelFolders";
 import { ChannelMemories } from "./ChannelMemories";
 import { ChannelPictureEditor } from "./ChannelPictureEditor";
 import { closeChannelSettings } from "./channelSettingsStore";
@@ -195,6 +196,7 @@ function ChannelSettingsForm(props: {
             onCheckedChange={(isolated) => setDraft({ ...draft, isolated })}
           />
         </div>
+        <ChannelFolders environmentId={environmentId} channel={channel} />
         <ChannelMemories environmentId={environmentId} channel={channel} />
         <div className="flex items-center justify-between gap-4">
           <span className="text-sm font-medium">

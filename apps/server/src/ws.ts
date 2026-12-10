@@ -3251,6 +3251,10 @@ export const layerWsRpc = (
           withChannels((channels) => channels.memory(input)).pipe(
             Effect.as({ channelId: input.channelId }),
           ),
+        [WS_METHODS.openbotChannelFolders]: (input) =>
+          withChannels((channels) => channels.folders(input.channelId)),
+        [WS_METHODS.openbotChannelFolder]: (input) =>
+          withChannels((channels) => channels.folder(input)),
         [WS_METHODS.openbotChannelOlder]: (input) =>
           withChannels((channels) => channels.older(input.channelId, input.beforeSequence)),
         [WS_METHODS.openbotChannelSave]: (input) =>

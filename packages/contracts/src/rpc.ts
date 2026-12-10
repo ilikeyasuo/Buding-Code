@@ -512,6 +512,9 @@ import {
   OpenBotChannelImageInput,
   OpenBotChannelMemories,
   OpenBotChannelMemoryInput,
+  OpenBotChannelFolderList,
+  OpenBotChannelFolderInput,
+  OpenBotChannelFolderChange,
 } from "./openbotChannels.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
@@ -745,6 +748,8 @@ export const WS_METHODS = {
   openbotChannelImage: "openbot.channel.image",
   openbotChannelMemories: "openbot.channel.memories",
   openbotChannelMemory: "openbot.channel.memory",
+  openbotChannelFolders: "openbot.channel.folders",
+  openbotChannelFolder: "openbot.channel.folder",
   openbotChannelRead: "openbot.channel.read",
   openbotChannelDeleteMessage: "openbot.channel.deleteMessage",
   secretsAnswerRequest: "secrets.answerRequest",
@@ -2835,6 +2840,18 @@ const WsOpenBotChannelMemoryRpc = Rpc.make(WS_METHODS.openbotChannelMemory, {
   error: OpenBotChannelRpcError,
 });
 
+const WsOpenBotChannelFoldersRpc = Rpc.make(WS_METHODS.openbotChannelFolders, {
+  payload: OpenBotChannelRef,
+  success: OpenBotChannelFolderList,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelFolderRpc = Rpc.make(WS_METHODS.openbotChannelFolder, {
+  payload: OpenBotChannelFolderInput,
+  success: OpenBotChannelFolderChange,
+  error: OpenBotChannelRpcError,
+});
+
 const WsOpenBotChannelReadRpc = Rpc.make(WS_METHODS.openbotChannelRead, {
   payload: OpenBotChannelReadInput,
   success: OpenBotChannelRef,
@@ -3009,6 +3026,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotChannelImageRpc,
   WsOpenBotChannelMemoriesRpc,
   WsOpenBotChannelMemoryRpc,
+  WsOpenBotChannelFoldersRpc,
+  WsOpenBotChannelFolderRpc,
   WsOpenBotChannelReadRpc,
   WsOpenBotChannelDeleteMessageRpc,
   WsSecretsAnswerRequestRpc,

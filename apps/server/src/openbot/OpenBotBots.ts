@@ -10,6 +10,7 @@ import {
   type OpenBotBotErrorReason,
   ProjectId,
   ProjectSpaceId,
+  type ProjectTrackedFolder,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import {
@@ -58,6 +59,10 @@ export class BotProjects extends Context.Service<
       readonly title: string;
     }) => Effect.Effect<ProjectId, OpenBotBotError>;
     readonly rename: (projectId: ProjectId, title: string) => Effect.Effect<void, OpenBotBotError>;
+    readonly setTrackedFolders: (
+      projectId: ProjectId,
+      folders: ReadonlyArray<ProjectTrackedFolder>,
+    ) => Effect.Effect<void, OpenBotBotError>;
     /** Undoes a create whose later steps failed. */
     readonly remove: (projectId: ProjectId) => Effect.Effect<void, OpenBotBotError>;
     /** Renames and deletes from now on. */
@@ -102,6 +107,11 @@ export const botProjectsLayer = Layer.effect(
         yield* projects
           .update({ commandId: yield* commandId, projectId, title })
           .pipe(Effect.mapError(failed("Could not rename the bot's project")));
+      }),
+      setTrackedFolders: Effect.fn("BotProjects.setTrackedFolders")(function* (projectId, folders) {
+        yield* projects
+          .update({ commandId: yield* commandId, projectId, trackedFolders: folders })
+          .pipe(Effect.mapError(failed("Could not update the bot project's tracked folders")));
       }),
       remove: Effect.fn("BotProjects.remove")(function* (projectId) {
         yield* projects
@@ -287,6 +297,40 @@ const make = Effect.gen(function* () {
 
   const ownerOf = (projectId: ProjectId) =>
     [...bots.all(), ...bots.removed()].find((bot) => bot.projectId == projectId);
+  const syncMemberFolders = Effect.fn("OpenBotBots.syncMemberFolders")(function* (agentId: string) {
+    // ChannelStore invokes memberFoldersChanged before updating projection_channels; yield so the
+    // transaction commits before reading the new union of folders.
+    yield* Effect.yieldNow;
+    const bot = bots.get(agentId);
+    if (bot === undefined) return;
+    const rawFolders = channels.service.store.memberFolders(agentId);
+    const existing = yield* Effect.forEach(rawFolders, (folderPath) =>
+      fs.stat(folderPath).pipe(
+        Effect.map((info) => (info.type == "Directory" ? folderPath : null)),
+        Effect.orElseSucceed(() => null),
+      ),
+    );
+    const tracked: Array<ProjectTrackedFolder> = existing
+      .filter((folderPath): folderPath is string => folderPath !== null)
+      .map((folderPath) => ({ path: folderPath, name: path.basename(folderPath) || folderPath }));
+    yield* projects.setTrackedFolders(ProjectId.make(bot.projectId), tracked).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("could not sync channel folders to bot project", {
+          botId: agentId,
+          cause,
+        }),
+      ),
+    );
+  });
+  const channelEvents = yield* PubSub.subscribe(channels.events);
+  yield* Stream.fromSubscription(channelEvents).pipe(
+    Stream.runForEach((event) =>
+      event.type == "memberFolders"
+        ? Effect.forEach(event.agentIds, syncMemberFolders, { discard: true })
+        : Effect.void,
+    ),
+    Effect.forkScoped,
+  );
   yield* Effect.forkScoped(
     Stream.runForEach(projects.changes, (change) => {
       const bot = ownerOf(change.projectId);
@@ -379,6 +423,7 @@ const make = Effect.gen(function* () {
         return yield* failure("not-found", `No removed bot ${botId}.`);
       }
       bots.restore(botId);
+      yield* syncMemberFolders(botId);
       yield* changed;
       return yield* viewOf(botId);
     }),

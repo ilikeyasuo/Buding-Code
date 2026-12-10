@@ -14,13 +14,19 @@ import {
   type OpenBotChannelImageInput,
   type OpenBotChannelMemories,
   type OpenBotChannelMemoryInput,
+  type OpenBotChannelFolderList,
+  type OpenBotChannelFolderInput,
+  type OpenBotChannelFolderChange,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
   type AttachmentSummary,
+  CHANNEL_FOLDER_LIMIT,
   type ChannelCommand,
   type ChannelDraft,
   channelFailure,
+  channelFolderCoverage,
+  folderInside,
 } from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -28,7 +34,9 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
@@ -88,6 +96,12 @@ export class OpenBotChannelsApi extends Context.Service<
       channelId: string,
     ) => Stream.Stream<OpenBotChannelMemories, OpenBotChannelError>;
     readonly memory: (input: OpenBotChannelMemoryInput) => Effect.Effect<void, OpenBotChannelError>;
+    readonly folders: (
+      channelId: string,
+    ) => Effect.Effect<OpenBotChannelFolderList, OpenBotChannelError>;
+    readonly folder: (
+      input: OpenBotChannelFolderInput,
+    ) => Effect.Effect<OpenBotChannelFolderChange, OpenBotChannelError>;
     readonly setImage: (
       input: OpenBotChannelImageInput,
     ) => Effect.Effect<void, OpenBotChannelError>;
@@ -119,7 +133,11 @@ const make = Effect.gen(function* () {
   const { service } = channels;
   const random = yield* SecureRandom.SecureRandom;
   const threads = yield* ChannelThreads;
-  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const config = yield* ServerConfig.ServerConfig;
+  const { attachmentsDir } = config;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const folderLock = yield* Semaphore.make(1);
   const claiming = yield* Effect.context<
     ServerConfig.ServerConfig | FileSystem.FileSystem | DocumentText.DocumentText
   >();
@@ -196,6 +214,39 @@ const make = Effect.gen(function* () {
 
   const attempt = <A>(read: () => A) =>
     Effect.try({ try: read, catch: (cause) => failure("failed", stated(cause)) });
+
+  const isDirectory = (target: string) =>
+    fs.stat(target).pipe(
+      Effect.map((info) => info.type == "Directory"),
+      Effect.orElseSucceed(() => false),
+    );
+  const realFolder = (target: string) =>
+    fs.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+  const folderList = (folders: ReadonlyArray<string>): Effect.Effect<OpenBotChannelFolderList> =>
+    Effect.forEach(folders, (folderPath) =>
+      isDirectory(folderPath).pipe(Effect.map((found) => ({ path: folderPath, found }))),
+    ).pipe(Effect.map((items) => ({ folders: items })));
+  const isProtectedFolder = Effect.fn("OpenBotChannelsApi.isProtectedFolder")(function* (
+    target: string,
+    memberIds: ReadonlyArray<string>,
+  ) {
+    if (path.parse(target).root == target) return true;
+    const memberSet = new Set(memberIds);
+    const workspaces = channels.bots
+      .all()
+      .filter((bot) => memberSet.has(bot.id) && bot.workspacePath.length > 0)
+      .map((bot) => bot.workspacePath);
+    const [stateRoot, ...memberRoots] = yield* Effect.forEach(
+      [config.stateDir, ...workspaces],
+      realFolder,
+    );
+    if (stateRoot === undefined) return true;
+    return (
+      folderInside(stateRoot, target) ||
+      folderInside(target, stateRoot) ||
+      memberRoots.some((root) => folderInside(target, root) || folderInside(root, target))
+    );
+  });
 
   return OpenBotChannelsApi.of({
     list: changes(
@@ -325,6 +376,90 @@ const make = Effect.gen(function* () {
           service.deleteMemory({ channelId, memoryId: change.memoryId });
         else service.clearMemories(channelId);
       });
+    }),
+    folders: Effect.fn("OpenBotChannelsApi.folders")(function* (channelId) {
+      yield* known(channelId);
+      const channel = yield* attempt(() => service.store.get(channelId));
+      return yield* folderList(channel.folders ?? []);
+    }),
+    folder: Effect.fn("OpenBotChannelsApi.folder")(function* ({ channelId, change }) {
+      return yield* folderLock.withPermits(1)(
+        Effect.gen(function* () {
+          yield* known(channelId);
+          const channel = yield* attempt(() => service.store.get(channelId));
+          const current = channel.folders ?? [];
+          if (change._tag == "remove") {
+            if (!current.includes(change.path)) {
+              return {
+                _tag: "removed" as const,
+                path: change.path,
+                list: yield* folderList(current),
+              };
+            }
+            const updated = yield* service
+              .setFolders(
+                channelId,
+                current.filter((folderPath) => folderPath != change.path),
+              )
+              .pipe(Effect.mapError(failed));
+            return {
+              _tag: "removed" as const,
+              path: change.path,
+              list: yield* folderList(updated.folders ?? []),
+            };
+          }
+          if (!(yield* isDirectory(change.path))) {
+            return {
+              _tag: "refused" as const,
+              path: change.path,
+              refusal: "missing" as const,
+              list: yield* folderList(current),
+            };
+          }
+          const resolved = yield* realFolder(change.path);
+          const covering = channelFolderCoverage(resolved, current);
+          if (covering !== null) {
+            return {
+              _tag: "covered" as const,
+              path: resolved,
+              folder: covering,
+              list: yield* folderList(current),
+            };
+          }
+          if (
+            yield* isProtectedFolder(
+              resolved,
+              channel.members.map((member) => member.agentId),
+            )
+          ) {
+            return {
+              _tag: "refused" as const,
+              path: resolved,
+              refusal: "protected" as const,
+              list: yield* folderList(current),
+            };
+          }
+          const kept = current.filter((existing) => !folderInside(resolved, existing));
+          if (kept.length >= CHANNEL_FOLDER_LIMIT) {
+            return {
+              _tag: "refused" as const,
+              path: resolved,
+              refusal: "limit" as const,
+              list: yield* folderList(current),
+            };
+          }
+          const replaced = current.filter((existing) => !kept.includes(existing));
+          const updated = yield* service
+            .setFolders(channelId, [...kept, resolved])
+            .pipe(Effect.mapError(failed));
+          return {
+            _tag: "added" as const,
+            path: resolved,
+            replaced,
+            list: yield* folderList(updated.folders ?? []),
+          };
+        }),
+      );
     }),
     setImage: Effect.fn("OpenBotChannelsApi.setImage")(function* (input) {
       const channelId = yield* known(input.channelId);

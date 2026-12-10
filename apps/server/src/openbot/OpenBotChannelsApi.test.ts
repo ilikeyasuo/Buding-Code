@@ -342,4 +342,76 @@ describe("OpenBotChannelsApi", () => {
       expect(seen.cleared).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "a channel mounts up to eight host folders, guards protected ones, and reports missing ones",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+        const workRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-folders-" });
+        const realWorkRoot = yield* fs.realPath(workRoot);
+        const dirs = Array.from({ length: 9 }, (_, index) => `${realWorkRoot}/repo-${index + 1}`);
+        const nested = `${dirs[0]}/sub`;
+        yield* Effect.forEach(
+          [...dirs, nested],
+          (dir) => fs.makeDirectory(dir, { recursive: true }),
+          {
+            discard: true,
+          },
+        );
+
+        const seen = yield* Effect.gen(function* () {
+          const { bots } = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          bots.upsert(designBot);
+          const channel = yield* api.save({ draft });
+          const add = (folderPath: string) =>
+            api.folder({ channelId: channel.id, change: { _tag: "add", path: folderPath } });
+          const remove = (folderPath: string) =>
+            api.folder({ channelId: channel.id, change: { _tag: "remove", path: folderPath } });
+
+          const missing = yield* add(`${realWorkRoot}/does-not-exist`);
+          const protectedDir = yield* add(baseDir);
+          const addedNested = yield* add(nested);
+          const coveredSame = yield* add(nested);
+          const replacedByParent = yield* add(dirs[0]!);
+          const coveredChild = yield* add(nested);
+          for (const dir of dirs.slice(1, 8)) yield* add(dir);
+          const overLimit = yield* add(dirs[8]!);
+          yield* fs.remove(dirs[7]!, { recursive: true });
+          const listedWithMissing = yield* api.folders(channel.id);
+          const removed = yield* remove(dirs[7]!);
+          return {
+            missing,
+            protectedDir,
+            addedNested,
+            coveredSame,
+            replacedByParent,
+            coveredChild,
+            overLimit,
+            listedWithMissing,
+            removed,
+          };
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+
+        expect(seen.missing).toMatchObject({ _tag: "refused", refusal: "missing" });
+        expect(seen.protectedDir).toMatchObject({ _tag: "refused", refusal: "protected" });
+        expect(seen.addedNested).toMatchObject({ _tag: "added", path: nested, replaced: [] });
+        expect(seen.coveredSame).toMatchObject({ _tag: "covered", folder: nested });
+        expect(seen.replacedByParent).toMatchObject({
+          _tag: "added",
+          path: dirs[0],
+          replaced: [nested],
+        });
+        expect(seen.coveredChild).toMatchObject({ _tag: "covered", folder: dirs[0] });
+        expect(seen.overLimit).toMatchObject({ _tag: "refused", refusal: "limit" });
+        expect(seen.listedWithMissing.folders.find((entry) => entry.path == dirs[7])).toEqual({
+          path: dirs[7],
+          found: false,
+        });
+        expect(seen.removed).toMatchObject({ _tag: "removed", path: dirs[7] });
+        expect(seen.removed.list.folders).toHaveLength(7);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

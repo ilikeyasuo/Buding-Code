@@ -254,6 +254,59 @@ export const OpenBotChannelMemoryInput = Schema.Struct({
 });
 export type OpenBotChannelMemoryInput = typeof OpenBotChannelMemoryInput.Type;
 
+export const OPENBOT_CHANNEL_FOLDER_LIMIT = 8;
+const OPENBOT_CHANNEL_FOLDER_PATH_MAX_LENGTH = 4096;
+
+export const OpenBotChannelFolder = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  found: Schema.Boolean,
+});
+export type OpenBotChannelFolder = typeof OpenBotChannelFolder.Type;
+
+export const OpenBotChannelFolderList = Schema.Struct({
+  folders: Schema.Array(OpenBotChannelFolder),
+});
+export type OpenBotChannelFolderList = typeof OpenBotChannelFolderList.Type;
+
+export const OpenBotChannelFolderRefusal = Schema.Literals(["protected", "missing", "limit"]);
+export type OpenBotChannelFolderRefusal = typeof OpenBotChannelFolderRefusal.Type;
+
+export const OpenBotChannelFolderChange = Schema.Union([
+  Schema.TaggedStruct("added", {
+    path: TrimmedNonEmptyString,
+    replaced: Schema.Array(TrimmedNonEmptyString),
+    list: OpenBotChannelFolderList,
+  }),
+  Schema.TaggedStruct("removed", {
+    path: TrimmedNonEmptyString,
+    list: OpenBotChannelFolderList,
+  }),
+  Schema.TaggedStruct("covered", {
+    path: TrimmedNonEmptyString,
+    folder: TrimmedNonEmptyString,
+    list: OpenBotChannelFolderList,
+  }),
+  Schema.TaggedStruct("refused", {
+    path: TrimmedNonEmptyString,
+    refusal: OpenBotChannelFolderRefusal,
+    list: OpenBotChannelFolderList,
+  }),
+]);
+export type OpenBotChannelFolderChange = typeof OpenBotChannelFolderChange.Type;
+
+const FolderPath = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(OPENBOT_CHANNEL_FOLDER_PATH_MAX_LENGTH),
+);
+
+export const OpenBotChannelFolderInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  change: Schema.Union([
+    Schema.TaggedStruct("add", { path: FolderPath }),
+    Schema.TaggedStruct("remove", { path: FolderPath }),
+  ]),
+});
+export type OpenBotChannelFolderInput = typeof OpenBotChannelFolderInput.Type;
+
 /** A channel picture is stored as a T3 attachment; its `imageUrl` names it with this prefix. */
 export const OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX = "t3-attachment:";
 /** Clients shrink a picture before sending it; this bounds the encoded bytes. */

@@ -155,6 +155,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openbotChannelImage]: "openbot",
   [WS_METHODS.openbotChannelMemories]: "openbot",
   [WS_METHODS.openbotChannelMemory]: "openbot",
+  [WS_METHODS.openbotChannelFolders]: "openbot",
+  [WS_METHODS.openbotChannelFolder]: "openbot",
   [WS_METHODS.openbotChannelRead]: "openbot",
   [WS_METHODS.openbotChannelDeleteMessage]: "openbot",
   [WS_METHODS.secretsAnswerRequest]: "secrets",

@@ -126,6 +126,7 @@ const state = vi.hoisted(() => ({
   context: vi.fn(),
   save: vi.fn(),
   memory: vi.fn(),
+  folder: vi.fn(),
   page: null as OpenBotChannelPage | null,
 }));
 state.page = channelPage;
@@ -161,15 +162,25 @@ vi.mock(import("../../state/server"), async (original) => {
       ],
     }),
   );
+  const folders = Atom.make(() =>
+    AsyncResult.success({
+      folders: [{ path: "/work/design-system", found: true }],
+    }),
+  );
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
       openbotChannelLive: (() => live) as never,
       openbotChannelMemoriesLive: (() => memories) as never,
+      openbotChannelFolders: (() => folders) as never,
       changeOpenBotChannelMemory: {
         ...actual.serverEnvironment.changeOpenBotChannelMemory,
         run: state.memory,
+      },
+      changeOpenBotChannelFolder: {
+        ...actual.serverEnvironment.changeOpenBotChannelFolder,
+        run: state.folder,
       },
       sendOpenBotChannelMessage: {
         ...actual.serverEnvironment.sendOpenBotChannelMessage,
@@ -414,6 +425,58 @@ describe("ChannelPage", () => {
       expect(state.memory).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
         environmentId: laptop,
         input: { channelId: "launch", change: { _tag: "create", text: "Ask Otto first" } },
+      }),
+    );
+  });
+
+  it("shows the channel's folders, adds one, and removes one", async () => {
+    mockEnvironment(0);
+    state.folder
+      .mockReset()
+      .mockReturnValueOnce(
+        Effect.succeed({
+          _tag: "added",
+          path: "/work/web-app",
+          replaced: [],
+          list: {
+            folders: [
+              { path: "/work/design-system", found: true },
+              { path: "/work/web-app", found: true },
+            ],
+          },
+        }),
+      )
+      .mockReturnValueOnce(
+        Effect.succeed({
+          _tag: "removed",
+          path: "/work/design-system",
+          list: { folders: [{ path: "/work/web-app", found: true }] },
+        }),
+      );
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    using _settings = { [Symbol.dispose]: closeChannelSettings };
+    await userEvent.click(screen.getByRole("button", { name: "Channel settings" }));
+    await userEvent.click(browserPage.getByRole("button", { name: /Folders/ }));
+    await expect.element(browserPage.getByText("/work/design-system")).toBeVisible();
+    await userEvent.click(browserPage.getByRole("button", { name: "Add folder…" }));
+    const pathInput = browserPage.getByRole("textbox", { name: "Folder path" });
+    await userEvent.clear(pathInput);
+    await userEvent.type(pathInput, "/work/web-app");
+    await userEvent.click(browserPage.getByRole("button", { name: "Add folder" }));
+
+    await vi.waitFor(() =>
+      expect(state.folder).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { channelId: "launch", change: { _tag: "add", path: "/work/web-app" } },
+      }),
+    );
+    await expect.element(browserPage.getByText("/work/web-app")).toBeVisible();
+    await userEvent.click(browserPage.getByRole("button", { name: "Remove design-system" }));
+    await vi.waitFor(() =>
+      expect(state.folder).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: { channelId: "launch", change: { _tag: "remove", path: "/work/design-system" } },
       }),
     );
   });

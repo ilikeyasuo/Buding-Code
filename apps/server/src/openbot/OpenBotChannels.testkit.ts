@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   OpenBotBotError,
   ProjectId,
+  type ProjectTrackedFolder,
   ProviderInstanceId,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -184,6 +185,10 @@ export const channelsAt = (baseDir: string, initial?: ServerSettingsPatch) =>
 export const fakeProjects = (options?: { readonly failCreate?: boolean }) => {
   const created: Array<{ readonly workspaceRoot: string; readonly title: string }> = [];
   const renamed: Array<readonly [string, string]> = [];
+  const trackedFolders: Array<readonly [string, ReadonlyArray<ProjectTrackedFolder>]> = [];
+  const trackedFoldersUpdates = Effect.runSync(
+    Queue.unbounded<readonly [string, ReadonlyArray<ProjectTrackedFolder>]>(),
+  );
   const deleted: Array<string> = [];
   const changes = Effect.runSync(Queue.unbounded<ProjectChange>());
   const service = BotProjects.of({
@@ -198,6 +203,10 @@ export const fakeProjects = (options?: { readonly failCreate?: boolean }) => {
       Effect.sync(() => {
         renamed.push([projectId, title]);
       }),
+    setTrackedFolders: (projectId, folders) =>
+      Effect.sync(() => {
+        trackedFolders.push([projectId, folders]);
+      }).pipe(Effect.andThen(Queue.offer(trackedFoldersUpdates, [projectId, folders]))),
     remove: (projectId) =>
       Effect.sync(() => {
         deleted.push(projectId);
@@ -206,7 +215,7 @@ export const fakeProjects = (options?: { readonly failCreate?: boolean }) => {
   });
   /** What T3 reports when someone renames or deletes a project outside the bot. */
   const emit = (change: ProjectChange) => Queue.offer(changes, change);
-  return { service, created, renamed, deleted, emit };
+  return { service, created, renamed, trackedFolders, trackedFoldersUpdates, deleted, emit };
 };
 
 export const botsAt = (

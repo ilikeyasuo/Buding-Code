@@ -29,6 +29,11 @@ export {
 export { ChannelOperationError, channelFailure } from "./src/backend/channel-effects";
 export { StoredStateFailure } from "./src/backend/stored-state-effects";
 export { AGENT_PROVIDERS, type AgentProviderId } from "./packages/contracts/src/agent-providers";
+export { folderInside } from "./packages/contracts/src/ipc-agent-folders";
+export {
+  CHANNEL_FOLDER_LIMIT,
+  channelFolderCoverage,
+} from "./packages/contracts/src/ipc-channel-folders";
 export type {
   AttachmentSummary,
   AgentEvent,

@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -314,6 +315,44 @@ describe("OpenBotBots", () => {
         expect.objectContaining({ id: "openbot-bots", deletedAt: expect.any(String) }),
         expect.objectContaining({ id: "work", deletedAt: null }),
       ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("channel folder changes sync to each member bot project's tracked folders", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
+      const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-shared-" });
+      const repoA = `${workDir}/repo-a`;
+      yield* fs.makeDirectory(repoA, { recursive: true });
+      const projects = fakeProjects();
+
+      yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const { service } = yield* OpenBotChannels;
+        const bot = yield* bots.create({ name: "Dana" });
+        const channel = yield* service.command(
+          {
+            type: "save",
+            operationId: "save-folders-ch",
+            channelId: "ch-folders",
+            draft: {
+              name: "Engineering",
+              title: "",
+              instructions: "",
+              members: [{ agentId: bot.id }],
+              leadAgentId: bot.id,
+            },
+          },
+          { id: "local", name: "Me" },
+        );
+        yield* service.setFolders(channel.id, [repoA]);
+        const added = yield* Queue.take(projects.trackedFoldersUpdates);
+        expect(added).toEqual([bot.projectId, [{ path: repoA, name: "repo-a" }]]);
+        yield* service.setFolders(channel.id, []);
+        const cleared = yield* Queue.take(projects.trackedFoldersUpdates);
+        expect(cleared).toEqual([bot.projectId, []]);
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

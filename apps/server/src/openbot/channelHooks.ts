@@ -17,6 +17,7 @@ export type ChannelEvent =
       readonly messagesOnly: boolean;
     }
   | { readonly type: "memories"; readonly channelId: string }
+  | { readonly type: "memberFolders"; readonly agentIds: ReadonlyArray<string> }
   | { readonly type: "queue" }
   /** A bot was added, changed or removed, or the settings it runs on changed. */
   | { readonly type: "bots" };
@@ -112,8 +113,9 @@ export const makeChannelHooks = ({
       emit({ type: "changed", channelId, revision, messagesOnly: messagesOnly === true }),
     memoriesChanged: (channelId) => emit({ type: "memories", channelId }),
     queueHoldChanged: () => emit({ type: "queue" }),
-    // P1 syncs the bot project's external folders; P0 bots work in their own project only.
-    memberFoldersChanged: () => {},
+    memberFoldersChanged: (agentIds) => {
+      if (agentIds.length > 0) emit({ type: "memberFolders", agentIds: [...agentIds] });
+    },
     // Single user: the local person is the owner with full access to every bot.
     personAgentLevel: () => "manage",
     remotePerson: () => false,

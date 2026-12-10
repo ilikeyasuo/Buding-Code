@@ -23666,5 +23666,44 @@
   "d5b6df09965a7231": "Loading memories…",
   "15e7a1936d3cab03": "No memories yet. The bots save what they learn in this channel here.",
   "f4eacbe796751185": "No memories match.",
-  "55c30a0bb49f20c4": "Clear all memories"
+  "55c30a0bb49f20c4": "Clear all memories",
+  "00745553debda0b2": "Could not change the folders.",
+  "9024d7f6556b7e80": ["Members of ", ["channel"], " can now change files in ", ["folder"]],
+  "a6498f34113145a5": ["Members of ", ["channel"], " can no longer change files in ", ["folder"]],
+  "90d8ccd74d35984a": [["folder"], " is already added"],
+  "0660178dbed87e14": [["folder"], " is in ", ["parent"], ", which is already added"],
+  "e7054a31de0c966b": ["You can add at most ", ["count"], " folders"],
+  "6f1ec9224b13e1cb": ["You cannot add ", ["folder"], ": it holds app data or member workspaces"],
+  "ed4e4c1cec6f9832": [["folder"], " is not a folder on this computer"],
+  "11857db14efae8eb": ["Remove ", ["folder"]],
+  "3c4eec1126d45c9c": "Choose a folder on this machine to share with every member of the channel.",
+  "eae58180a746ce5a": "Choose…",
+  "fbef88b9aac20aa4": "Folders",
+  "77890f0fabaebe46": "Folders every member can change files and run commands in.",
+  "a807a5eccda6a9bc": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " not found"
+  ],
+  "9d35a2750628eb2a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " added"
+  ],
+  "bbc2201b1f68608c": "None added",
+  "d04d932095c7b47f": [
+    "All members of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " can change files and run commands in these folders."
+  ],
+  "c08ac4149bcc7d03": "No folders added yet.",
+  "d95bb1cd5cdf67d8": "Not found",
+  "bc5eccb4be5b63b1": "Add folder…"
 }
