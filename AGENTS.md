@@ -155,3 +155,10 @@ Read the matching doc before changing code in that area; code review enforces th
 - No continuously repainting animations; they peg the GPU on high-refresh displays.
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
+
+## OpenBot port (this fork)
+
+Channels and bots are a 1:1 port of [OpenBot](https://github.com/nightly-labs/openbot), a mature product. Its source is checked out at `../openbot`; the channel layer is vendored unchanged in `packages/openbot-vendor`, with T3 adapters in `apps/server/src/openbot`.
+
+- Copy every OpenBot feature and its behavior as it is. Only the UI is restyled to match T3. Never cut scope or propose a reduced feature list.
+- Where our behavior differs from OpenBot's, read OpenBot's source and change ours to match, without asking first.
