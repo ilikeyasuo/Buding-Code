@@ -1,0 +1,158 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+
+import * as ServerConfig from "../config.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
+import { makeDeliveryRunner } from "./DeliveryRunner.ts";
+import { OpenBotChannels, layer as openBotChannelsLayer } from "./OpenBotChannels.ts";
+
+export const actor = { id: "local", name: "Me" };
+
+export const designBot = {
+  id: "bot-design",
+  name: "Dana",
+  title: "Designer",
+  avatar: null,
+  providerInstanceId: "claudeAgent",
+  model: "claude-haiku-5-5",
+  options: null,
+  projectId: "project-dana",
+  runtimeMode: "full-access",
+} as const;
+
+/** T3's side of a channel turn: threads and runs that outlive any one runner. */
+export const fakeThreads = () => {
+  const turns = new Map<string, { threadId: string; turnId: string; prompt: string }>();
+  const ends = new Map<string, Deferred.Deferred<TurnEnd>>();
+  const replies = new Map<string, TurnEnd["messages"]>();
+  const started = Deferred.makeUnsafe<{ threadId: string; turnId: string }>();
+  const entered = Deferred.makeUnsafe<void>();
+  const gate = Deferred.makeUnsafe<void>();
+  Deferred.doneUnsafe(gate, Effect.void);
+  let gated = gate;
+  let startCalls = 0;
+  const service = ChannelThreads.of({
+    start: ({ key, thread, prompt }) =>
+      Effect.gen(function* () {
+        startCalls += 1;
+        Deferred.doneUnsafe(entered, Effect.void);
+        yield* Deferred.await(gated);
+        return yield* Effect.sync(() => {
+          const known = turns.get(key);
+          if (known) return known;
+          const turn = {
+            threadId: thread ?? `t3-thread-${turns.size + 1}`,
+            turnId: `t3-run-${turns.size + 1}`,
+            prompt,
+          };
+          turns.set(key, turn);
+          ends.set(turn.turnId, Deferred.makeUnsafe<TurnEnd>());
+          Deferred.doneUnsafe(started, Effect.succeed(turn));
+          return turn;
+        });
+      }),
+    wait: ({ turnId }) => Deferred.await(ends.get(turnId)!),
+    read: (threadId) =>
+      Effect.sync(() =>
+        [...turns.values()]
+          .filter((turn) => turn.threadId === threadId)
+          .flatMap((turn) => replies.get(turn.turnId) ?? []),
+      ),
+    interrupt: () => Effect.void,
+  });
+  const finish = (turnId: string, text: string) => {
+    const messages = [
+      {
+        id: `${turnId}:reply`,
+        turnId,
+        text,
+        createdAt: "2026-12-10T00:00:00.000Z",
+        streaming: false,
+      },
+    ];
+    replies.set(turnId, messages);
+    Deferred.doneUnsafe(ends.get(turnId)!, Effect.succeed({ status: "completed", messages }));
+  };
+  /** Holds every start until the returned effect runs. */
+  const holdStarts = () => {
+    gated = Deferred.makeUnsafe<void>();
+    const held = gated;
+    return Effect.sync(() => Deferred.doneUnsafe(held, Effect.void));
+  };
+  return { service, turns, started, entered, finish, holdStarts, startCalls: () => startCalls };
+};
+
+export const channelsAt = (baseDir: string) =>
+  openBotChannelsLayer.pipe(
+    Layer.provide(Layer.mock(TextGeneration)({})),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+    Layer.provide(NodeServices.layer),
+  );
+
+export const startRunner = (threads: ReturnType<typeof fakeThreads>) =>
+  Effect.gen(function* () {
+    const channels = yield* OpenBotChannels;
+    const runner = yield* makeDeliveryRunner(channels, threads.service);
+    yield* runner.recover();
+    return { channels, runner };
+  });
+
+/** Creates a channel with the design bot as lead and, unless `quiet`, asks it for work. */
+export const openChannel = (channelId = "channel-1", options?: { readonly quiet?: boolean }) =>
+  Effect.gen(function* () {
+    const { service, bots } = yield* OpenBotChannels;
+    bots.upsert(designBot);
+    yield* service.command(
+      {
+        type: "save",
+        operationId: `save-${channelId}`,
+        channelId,
+        draft: {
+          name: channelId,
+          title: channelId,
+          instructions: "",
+          members: [{ agentId: designBot.id }],
+          leadAgentId: designBot.id,
+        },
+      },
+      actor,
+    );
+    if (options?.quiet) return;
+    yield* service.command(
+      {
+        type: "send",
+        operationId: `send-${channelId}`,
+        channelId,
+        text: "@Dana draft the settings page",
+        recipientAgentId: null,
+        replyToMessageId: null,
+        attachmentDraftIds: [],
+      },
+      actor,
+    );
+  });
+
+/** Listens for channel events from now on; `until` then waits for a condition on them. */
+export const listen = Effect.gen(function* () {
+  const { service, events } = yield* OpenBotChannels;
+  const changes = yield* PubSub.subscribe(events);
+  const until = (condition: () => boolean) =>
+    Effect.gen(function* () {
+      while (!condition()) yield* PubSub.take(changes);
+    });
+  const botReplies = () =>
+    service.store.messages("channel-1").filter((entry) => entry.author.id === designBot.id);
+  const replyLanded = until(
+    () =>
+      botReplies().length > 0 &&
+      service.store.tasks("channel-1").every((task) => task.state === "completed"),
+  ).pipe(Effect.map(botReplies));
+  const turnRunning = until(() =>
+    service.store.assignments("channel-1").some((assignment) => assignment.state === "running"),
+  );
+  return { replyLanded, turnRunning };
+});

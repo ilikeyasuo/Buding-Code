@@ -13,6 +13,7 @@ import * as PubSub from "effect/PubSub";
 import * as ServerConfig from "../config.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { BotRegistry } from "./BotRegistry.ts";
+import { ThreadLinks } from "./ThreadLinks.ts";
 import {
   type ChannelEvent,
   type DeliveryPort,
@@ -28,6 +29,7 @@ export class OpenBotChannels extends Context.Service<
     readonly mailbox: MailboxStore;
     readonly database: OpenBotDatabase;
     readonly bots: BotRegistry;
+    readonly links: ThreadLinks;
     readonly events: PubSub.PubSub<ChannelEvent>;
     /** Installs what runs deliveries; channels hold them in the mailbox until one is set. */
     readonly runWith: (port: DeliveryPort) => void;
@@ -47,6 +49,7 @@ export const make = Effect.gen(function* () {
   yield* database.initialize();
   const mailbox = new MailboxStore(database);
   const bots = new BotRegistry(database.connection);
+  const links = new ThreadLinks(database.connection);
   const events = yield* PubSub.unbounded<ChannelEvent>();
   let delivery = idleDeliveryPort;
 
@@ -69,6 +72,7 @@ export const make = Effect.gen(function* () {
     mailbox,
     database,
     bots,
+    links,
     events,
     runWith: (port) => {
       delivery = port;

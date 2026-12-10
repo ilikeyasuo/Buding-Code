@@ -1,0 +1,56 @@
+import type * as NodeSqlite from "node:sqlite";
+
+export interface ThreadLink {
+  readonly openbotThreadId: string;
+  readonly t3ThreadId: string;
+  readonly agentId: string;
+}
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_thread_links (
+  openbot_thread_id TEXT PRIMARY KEY,
+  t3_thread_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS t3_thread_links_t3 ON t3_thread_links(t3_thread_id)`;
+
+const linkOf = (row: Record<string, unknown>): ThreadLink => ({
+  openbotThreadId: String(row.openbot_thread_id),
+  t3ThreadId: String(row.t3_thread_id),
+  agentId: String(row.agent_id),
+});
+
+/** Which T3 thread runs each OpenBot execution thread: a bot's thread in one channel. */
+export class ThreadLinks {
+  readonly #connection: NodeSqlite.DatabaseSync;
+
+  constructor(connection: NodeSqlite.DatabaseSync) {
+    connection.exec(SCHEMA);
+    this.#connection = connection;
+  }
+
+  get(openbotThreadId: string): ThreadLink | undefined {
+    const row = this.#connection
+      .prepare("SELECT * FROM t3_thread_links WHERE openbot_thread_id = ?")
+      .get(openbotThreadId);
+    return row ? linkOf(row) : undefined;
+  }
+
+  byT3Thread(t3ThreadId: string): ThreadLink | undefined {
+    const row = this.#connection
+      .prepare("SELECT * FROM t3_thread_links WHERE t3_thread_id = ?")
+      .get(t3ThreadId);
+    return row ? linkOf(row) : undefined;
+  }
+
+  all(): ThreadLink[] {
+    return this.#connection.prepare("SELECT * FROM t3_thread_links").all().map(linkOf);
+  }
+
+  put(link: ThreadLink): void {
+    this.#connection
+      .prepare(
+        "INSERT OR REPLACE INTO t3_thread_links (openbot_thread_id, t3_thread_id, agent_id) VALUES (?, ?, ?)",
+      )
+      .run(link.openbotThreadId, link.t3ThreadId, link.agentId);
+  }
+}

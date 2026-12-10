@@ -2,6 +2,11 @@
 // because Node cannot run OpenBot's bundler-style imports from source.
 export { ChannelService, type ChannelHooks } from "./src/backend/channel-service";
 export { CHANNEL_TOOL_DEFINITIONS } from "./src/backend/channel-tools";
+export {
+  CHANNEL_TOOL_SCHEMAS,
+  type ChannelToolSchema,
+  parseChannelToolArguments,
+} from "./tool-schemas";
 export type { ChannelTextModel } from "./src/backend/channel-history";
 export { ChannelImages } from "./src/backend/channel-images";
 export { MailboxStore, type DeliveryContext } from "./src/backend/mailbox-store";

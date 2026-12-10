@@ -1,6 +1,5 @@
 // OpenBot's drain scheduler for channel lanes: each queued delivery becomes one turn on the
 // bot's thread for that channel, and the turn's replies flow back as conversation events.
-import type * as NodeSqlite from "node:sqlite";
 import {
   type ChannelOperationError,
   type ConversationSnapshot,
@@ -21,42 +20,6 @@ import {
 import { toConversationSnapshot } from "./conversationSnapshot.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
-const LINKS = `CREATE TABLE IF NOT EXISTS t3_thread_links (
-  openbot_thread_id TEXT PRIMARY KEY,
-  t3_thread_id TEXT NOT NULL,
-  agent_id TEXT NOT NULL
-)`;
-
-interface ThreadLink {
-  readonly openbotThreadId: string;
-  readonly t3ThreadId: string;
-  readonly agentId: string;
-}
-
-const threadLinks = (connection: NodeSqlite.DatabaseSync) => {
-  connection.exec(LINKS);
-  const linkOf = (row: Record<string, unknown>): ThreadLink => ({
-    openbotThreadId: String(row.openbot_thread_id),
-    t3ThreadId: String(row.t3_thread_id),
-    agentId: String(row.agent_id),
-  });
-  return {
-    get: (openbotThreadId: string): ThreadLink | undefined => {
-      const row = connection
-        .prepare("SELECT * FROM t3_thread_links WHERE openbot_thread_id = ?")
-        .get(openbotThreadId);
-      return row ? linkOf(row) : undefined;
-    },
-    all: (): ThreadLink[] => connection.prepare("SELECT * FROM t3_thread_links").all().map(linkOf),
-    put: (link: ThreadLink) =>
-      connection
-        .prepare(
-          "INSERT OR REPLACE INTO t3_thread_links (openbot_thread_id, t3_thread_id, agent_id) VALUES (?, ?, ?)",
-        )
-        .run(link.openbotThreadId, link.t3ThreadId, link.agentId),
-  };
-};
-
 const laneOf = (agentId: string, channelId: string | undefined) =>
   `${agentId}\u0000${channelId ?? ""}`;
 
@@ -68,10 +31,9 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   channels: OpenBotChannels["Service"],
   threads: ChannelThreads["Service"],
 ) {
-  const { service, mailbox, bots, database } = channels;
+  const { service, mailbox, bots, database, links } = channels;
   const scope = yield* Effect.scope;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
-  const links = threadLinks(database.connection);
   // The channel layer reads conversations synchronously; T3 threads are read ahead into here.
   const snapshots = new Map<string, ConversationSnapshot>();
   const lanes = new Set<string>();
