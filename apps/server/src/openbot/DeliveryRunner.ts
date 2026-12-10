@@ -1,6 +1,8 @@
 // OpenBot's drain scheduler for channel lanes: each queued delivery becomes one turn on the
 // bot's thread for that channel, and the turn's replies flow back as conversation events.
+import { type ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import {
+  type AttachmentSummary,
   type ChannelOperationError,
   type ConversationSnapshot,
   type DeliveryContext,
@@ -23,6 +25,14 @@ import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const laneOf = (agentId: string, channelId: string | undefined) =>
   `${agentId}\u0000${channelId ?? ""}`;
+
+const toChatAttachment = (summary: AttachmentSummary): ChatAttachment => ({
+  type: summary.kind,
+  id: ChatAttachmentId.make(summary.id),
+  name: summary.name,
+  mimeType: summary.mimeType,
+  sizeBytes: summary.size,
+});
 
 const stated = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 const reasonOf = (failure: ChannelOperationError | ChannelThreadError) =>
@@ -130,6 +140,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       bot,
       title: channel ? `${bot.name} · #${channel.name}` : bot.name,
       prompt: packet.text,
+      attachments: mailbox.deliveryAttachments(context.delivery.id).map(toChatAttachment),
     });
     links.put({ openbotThreadId: packet.threadId, t3ThreadId: turn.threadId, agentId });
     mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });

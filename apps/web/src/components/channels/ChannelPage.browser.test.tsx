@@ -85,7 +85,20 @@ const channelPage: OpenBotChannelPage = {
     createdAt: "2026-12-01T00:00:00.000Z",
   },
   messages: [
-    entry("m-1", you, { text: "Plan the launch" }),
+    entry("m-1", you, {
+      text: "Plan the launch",
+      attachments: [
+        {
+          id: "openbot-launch-brief",
+          name: "brief.pdf",
+          size: 2048,
+          kind: "file",
+          mimeType: "application/pdf",
+          previewKind: "pdf",
+          previewUrl: null,
+        },
+      ],
+    }),
     entry(
       "m-route",
       { kind: "coordinator", id: "coordinator", name: "OpenBot" },
@@ -108,11 +121,26 @@ const state = vi.hoisted(() => ({
   send: vi.fn(),
   act: vi.fn(),
   read: vi.fn(),
+  released: vi.fn(),
   page: null as OpenBotChannelPage | null,
 }));
 state.page = channelPage;
 
 vi.mock("../../state/botProjects", { spy: true });
+vi.mock(import("../../lib/attachmentUploadQueue"), async (original) => ({
+  ...(await original()),
+  startAttachmentUpload: () => {},
+  awaitAttachmentUploads: async () => {},
+  getUploadedAttachments: ({ images }) =>
+    images.map((image) => ({
+      type: image.type,
+      id: `pending-${image.name}`,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+    })) as never,
+  releaseDraftAttachment: state.released,
+}));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const live = Atom.make(() => AsyncResult.success(state.page!));
@@ -164,6 +192,7 @@ describe("ChannelPage", () => {
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
 
     await expect.element(screen.getByText("Plan the launch")).toBeVisible();
+    await expect.element(screen.getByText("brief.pdf")).toBeVisible();
     await expect.element(screen.getByText("Here is the plan.")).toBeVisible();
     await expect.element(screen.getByText(/^Assigned to/)).toBeVisible();
     await expect.element(screen.getByText("New messages")).toBeVisible();
@@ -198,7 +227,7 @@ describe("ChannelPage", () => {
           text: "@Otto check the dates",
           recipientAgentId: null,
           replyToMessageId: "m-2",
-          attachmentDraftIds: [],
+          attachments: [],
         },
       }),
     );
@@ -250,5 +279,48 @@ describe("ChannelPage", () => {
         }),
       ),
     );
+  });
+
+  it("sends a picked file with the message", async () => {
+    mockEnvironment(0);
+    state.released.mockReset();
+    state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await userEvent.upload(
+      screen.getByLabelText("Files to attach"),
+      new File(["dates"], "notes.txt", { type: "text/plain" }),
+    );
+    await expect
+      .element(screen.getByRole("list", { name: "Attached files" }).getByText("notes.txt"))
+      .toBeVisible();
+    await userEvent.type(
+      screen.getByRole("combobox", { name: "Message the channel" }),
+      "read this{Enter}",
+    );
+
+    await vi.waitFor(() =>
+      expect(state.send).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({
+          input: expect.objectContaining({
+            text: "read this",
+            attachments: [
+              {
+                type: "file",
+                id: "pending-notes.txt",
+                name: "notes.txt",
+                mimeType: "text/plain",
+                sizeBytes: 5,
+              },
+            ],
+          }),
+        }),
+      ),
+    );
+    await expect
+      .element(screen.getByRole("list", { name: "Attached files" }))
+      .not.toBeInTheDocument();
+    expect(state.released).toHaveBeenCalledOnce();
   });
 });

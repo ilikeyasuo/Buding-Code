@@ -1,6 +1,13 @@
 // Channel turns as threads, the way `WorkflowAgentThreads` runs workflow steps: ids derive from a
 // key, so a start asked for again after a crash finds the turn it already started.
-import { CommandId, MessageId, ProjectId, type RunId, ThreadId } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  CommandId,
+  MessageId,
+  ProjectId,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -54,6 +61,8 @@ export class ChannelThreads extends Context.Service<
       readonly bot: BotProfile;
       readonly title: string;
       readonly prompt: string;
+      /** The files of the message the turn answers, already in T3's attachment store. */
+      readonly attachments: ReadonlyArray<ChatAttachment>;
     }) => Effect.Effect<ChannelTurn, ChannelThreadError>;
     readonly wait: (turn: ChannelTurn) => Effect.Effect<TurnEnd, ChannelThreadError>;
     /** Every assistant message on the thread, for snapshots after a restart. */
@@ -138,7 +147,7 @@ const make = Effect.gen(function* () {
             threadId: shell.id,
             messageId,
             text: input.prompt,
-            attachments: [],
+            attachments: input.attachments,
             mode: "queue",
             createdBy: "system",
             creationSource: "server",
@@ -163,7 +172,7 @@ const make = Effect.gen(function* () {
           runtimeMode: input.bot.runtimeMode,
           interactionMode: "default",
           workspaceStrategy: { type: "root" },
-          initialMessage: { messageId, text: input.prompt, attachments: [] },
+          initialMessage: { messageId, text: input.prompt, attachments: input.attachments },
           createdBy: "system",
           creationSource: "server",
         })

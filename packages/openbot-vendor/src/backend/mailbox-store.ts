@@ -54,7 +54,15 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_mailbox_deliveries (
   delivery_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS t3_mailbox_deliveries_key ON t3_mailbox_deliveries(idempotency_key);
-CREATE INDEX IF NOT EXISTS t3_mailbox_deliveries_agent ON t3_mailbox_deliveries(agent_id, queue_order);`;
+CREATE INDEX IF NOT EXISTS t3_mailbox_deliveries_agent ON t3_mailbox_deliveries(agent_id, queue_order);
+CREATE TABLE IF NOT EXISTS t3_channel_attachments (
+  attachment_id TEXT PRIMARY KEY,
+  path TEXT NOT NULL,
+  summary_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS t3_channel_attachments_path ON t3_channel_attachments(path);`;
+
+type ChannelUpload = AttachmentSummary & { path: string };
 
 const failure = (cause: unknown) => new StoredStateFailure({ cause });
 
@@ -270,14 +278,35 @@ export class MailboxStore {
     this.setStatus(deliveryId, "cancelled");
   }
 
+  #upload(where: string, value: string): ChannelUpload | null {
+    const row = this.#db()
+      .prepare(`SELECT path, summary_json FROM t3_channel_attachments WHERE ${where} = ?`)
+      .get(value);
+    if (!row) return null;
+    return { ...(JSON.parse(String(row.summary_json)) as AttachmentSummary), path: String(row.path) };
+  }
+
   resolveAttachment = Effect.fn("MailboxStore.resolveAttachment")(function* (
     this: MailboxStore,
-    _id: string,
+    id: string,
   ): Effect.fn.Return<{ path: string; mimeType: string; name: string } | null, StoredStateFailure> {
-    return null;
+    const upload = yield* Effect.try({ try: () => this.#upload("attachment_id", id), catch: failure });
+    return upload && { path: upload.path, mimeType: upload.mimeType, name: upload.name };
   });
 
-  /** Channel attachments arrive in P6; until then a message keeps its text only. */
+  /** The files a delivery hands its bot: the uploads of the message it answers. */
+  deliveryAttachments(deliveryId: string): AttachmentSummary[] {
+    return this.sourcePaths(deliveryId).flatMap((path) => {
+      const upload = this.#upload("path", path);
+      if (!upload) return [];
+      const { path: _path, ...summary } = upload;
+      return [summary];
+    });
+  }
+
+  /** The host claims a message's uploads before the send runs; this hands them to the message. */
+  channelUploads: (draftIds: readonly string[]) => ChannelUpload[] = () => [];
+
   commitChannelAttachments = Effect.fn("MailboxStore.commitChannelAttachments")(function* (
     this: MailboxStore,
     input: {
@@ -290,8 +319,30 @@ export class MailboxStore {
       assertOpen?: () => void;
     },
   ): Effect.fn.Return<CommittedChannelAttachments, StoredStateFailure> {
-    yield* Effect.try({ try: () => input.assertOpen?.(), catch: failure });
-    return { text: input.text, attachments: [], accept: Effect.void, revert: Effect.void };
+    const uploads = yield* Effect.try({
+      try: () => {
+        input.assertOpen?.();
+        const claimed = this.channelUploads(input.draftIds);
+        const insert = this.#db().prepare(
+          "INSERT OR REPLACE INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)",
+        );
+        for (const { path, ...summary } of claimed) insert.run(summary.id, path, JSON.stringify(summary));
+        return claimed;
+      },
+      catch: failure,
+    });
+    return {
+      text: input.text,
+      attachments: uploads.map(({ path: _path, ...summary }) => summary),
+      accept: Effect.void,
+      revert: Effect.try({
+        try: () => {
+          const remove = this.#db().prepare("DELETE FROM t3_channel_attachments WHERE attachment_id = ?");
+          for (const upload of uploads) remove.run(upload.id);
+        },
+        catch: failure,
+      }),
+    };
   });
 
   deleteChannelMessageCopy = Effect.fn("MailboxStore.deleteChannelMessageCopy")(function* (

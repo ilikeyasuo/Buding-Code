@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  type ChatAttachment,
   EnvironmentId,
   OpenBotBotError,
   ProjectId,
@@ -66,7 +67,15 @@ const settingsLayer = (initial?: ServerSettingsPatch) =>
 
 /** T3's side of a channel turn: threads and runs that outlive any one runner. */
 export const fakeThreads = () => {
-  const turns = new Map<string, { threadId: string; turnId: string; prompt: string }>();
+  const turns = new Map<
+    string,
+    {
+      threadId: string;
+      turnId: string;
+      prompt: string;
+      attachments: ReadonlyArray<ChatAttachment>;
+    }
+  >();
   const ends = new Map<string, Deferred.Deferred<TurnEnd, ChannelThreadError>>();
   const replies = new Map<string, TurnEnd["messages"]>();
   const started = Deferred.makeUnsafe<{ threadId: string; turnId: string }>();
@@ -77,7 +86,7 @@ export const fakeThreads = () => {
   let gated = gate;
   let startCalls = 0;
   const service = ChannelThreads.of({
-    start: ({ key, thread, prompt }) =>
+    start: ({ key, thread, prompt, attachments }) =>
       Effect.gen(function* () {
         startCalls += 1;
         Deferred.doneUnsafe(entered, Effect.void);
@@ -89,6 +98,7 @@ export const fakeThreads = () => {
             threadId: thread ?? `t3-thread-${turns.size + 1}`,
             turnId: `t3-run-${turns.size + 1}`,
             prompt,
+            attachments,
           };
           turns.set(key, turn);
           ends.set(turn.turnId, Deferred.makeUnsafe<TurnEnd, ChannelThreadError>());

@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -5,6 +9,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import { ChatAttachmentId } from "@t3tools/contracts";
+
+import { createPendingAttachmentId } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { OpenBotChannelsApi, layer as channelsApiLayer } from "./OpenBotChannelsApi.ts";
@@ -17,7 +26,11 @@ import {
   startRunner,
 } from "./OpenBotChannels.testkit.ts";
 
-const apiAt = (baseDir: string) => channelsApiLayer.pipe(Layer.provideMerge(channelsAt(baseDir)));
+const apiAt = (baseDir: string) =>
+  channelsApiLayer.pipe(
+    Layer.provideMerge(DocumentText.layer),
+    Layer.provideMerge(channelsAt(baseDir)),
+  );
 
 const draft = {
   name: "Launch",
@@ -43,7 +56,7 @@ describe("OpenBotChannelsApi", () => {
           text: "Draft the release note.",
           recipientAgentId: null,
           replyToMessageId: null,
-          attachmentDraftIds: [],
+          attachments: [],
         });
         const page = yield* Stream.runHead(api.page(channel.id));
         yield* api.archive(channel.id);
@@ -88,7 +101,7 @@ describe("OpenBotChannelsApi", () => {
               text: "Hello?",
               recipientAgentId: null,
               replyToMessageId: null,
-              attachmentDraftIds: [],
+              attachments: [],
             })
             .pipe(Effect.flip),
           listed: yield* Stream.runHead(api.list),
@@ -118,6 +131,61 @@ describe("OpenBotChannelsApi", () => {
       expect(Option.getOrThrow(listed).channels[0]?.threads).toEqual([
         { agentId: designBot.id, threadId: "t3-thread-1" },
       ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a picture sent to a channel reaches the bot's turn", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+      const threads = fakeThreads();
+
+      const result = yield* Effect.gen(function* () {
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const pendingId = createPendingAttachmentId()!;
+        NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${pendingId}.png`), "png!");
+        yield* startRunner(threads);
+        const { turnRunning } = yield* listen();
+        yield* openChannel("channel-1", { quiet: true });
+        const api = yield* OpenBotChannelsApi;
+        yield* api.send({
+          channelId: "channel-1",
+          text: "@Dana what is wrong here?",
+          recipientAgentId: null,
+          replyToMessageId: null,
+          attachments: [
+            {
+              type: "image",
+              id: ChatAttachmentId.make(pendingId),
+              name: "bug.png",
+              mimeType: "image/png",
+              sizeBytes: 4,
+            },
+          ],
+        });
+        yield* turnRunning;
+        const page = Option.getOrThrow(yield* Stream.runHead(api.page("channel-1")));
+        return { page, attachmentsDir };
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+
+      const sent = result.page.messages.find((entry) => entry.author.kind == "member");
+      expect(sent?.message.attachments).toEqual([
+        expect.objectContaining({ name: "bug.png", kind: "image", mimeType: "image/png", size: 4 }),
+      ]);
+      const [turn] = [...threads.turns.values()];
+      expect(turn?.attachments).toEqual([
+        {
+          type: "image",
+          id: sent?.message.attachments?.[0]?.id,
+          name: "bug.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+        },
+      ]);
+      expect(
+        NodeFS.existsSync(NodePath.join(result.attachmentsDir, `${turn?.attachments[0]?.id}.png`)),
+      ).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

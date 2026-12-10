@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type ChatAttachment,
   type EnvironmentId,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
   type OpenBotBot,
@@ -153,7 +154,7 @@ function ChannelView(props: {
       cursor: result.value.olderCursor,
     }));
   };
-  const onSend = async (text: string) => {
+  const onSend = async (text: string, attachments: ReadonlyArray<ChatAttachment>) => {
     const result = await send({
       environmentId,
       input: {
@@ -161,7 +162,7 @@ function ChannelView(props: {
         text,
         recipientAgentId: null,
         replyToMessageId: reply?.message.id ?? null,
-        attachmentDraftIds: [],
+        attachments,
       },
     });
     if (result._tag !== "Success") {
@@ -279,6 +280,7 @@ function ChannelView(props: {
             </Empty>
           ) : (
             <ChannelTimeline
+              environmentId={environmentId}
               rows={rows}
               messages={allMessages}
               bots={bots}
@@ -398,6 +400,7 @@ function ChannelView(props: {
         </div>
       ) : (
         <ChannelComposer
+          environmentId={environmentId}
           members={members}
           lead={lead}
           reply={reply}

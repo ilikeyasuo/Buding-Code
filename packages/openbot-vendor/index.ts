@@ -30,6 +30,7 @@ export { ChannelOperationError, channelFailure } from "./src/backend/channel-eff
 export { StoredStateFailure } from "./src/backend/stored-state-effects";
 export { AGENT_PROVIDERS, type AgentProviderId } from "./packages/contracts/src/agent-providers";
 export type {
+  AttachmentSummary,
   AgentEvent,
   AgentInstructionsFile,
   AgentSummary,

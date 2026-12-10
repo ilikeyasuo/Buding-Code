@@ -10,16 +10,25 @@ import {
   type OpenBotChannelPage,
   type OpenBotChannelSendInput,
   type OpenBotChannelTaskInput,
+  type ChatAttachment,
 } from "@t3tools/contracts";
-import type { ChannelCommand, ChannelDraft } from "@t3tools/openbot-vendor";
+import type { AttachmentSummary, ChannelCommand, ChannelDraft } from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
+import { resolveAttachmentPath } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
+import {
+  claimPendingAttachments,
+  releaseClaimedAttachments,
+} from "../orchestration-v2/AttachmentClaims.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import type { ChannelEvent } from "./channelHooks.ts";
 
@@ -75,10 +84,42 @@ export class OpenBotChannelsApi extends Context.Service<
   }
 >()("t3/openbot/OpenBotChannelsApi") {}
 
+const previewKindOf = (mimeType: string): AttachmentSummary["previewKind"] =>
+  mimeType.startsWith("image/")
+    ? "image"
+    : mimeType == "application/pdf"
+      ? "pdf"
+      : mimeType.startsWith("text/")
+        ? "text"
+        : "none";
+
 const make = Effect.gen(function* () {
   const channels = yield* OpenBotChannels;
   const { service } = channels;
   const random = yield* SecureRandom.SecureRandom;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const claiming = yield* Effect.context<
+    ServerConfig.ServerConfig | FileSystem.FileSystem | DocumentText.DocumentText
+  >();
+  // A send claims its uploads first; the channel layer then asks for them by id as it commits.
+  const claimed = new Map<string, AttachmentSummary & { path: string }>();
+  channels.mailbox.channelUploads = (ids) => ids.flatMap((id) => claimed.get(id) ?? []);
+  const uploadOf = (attachment: ChatAttachment) => {
+    const path = resolveAttachmentPath({ attachmentsDir, attachment });
+    if (path === null) return [];
+    return [
+      {
+        id: attachment.id,
+        name: attachment.name,
+        size: attachment.sizeBytes,
+        kind: attachment.type == "image" ? ("image" as const) : ("file" as const),
+        mimeType: attachment.mimeType,
+        previewKind: previewKindOf(attachment.mimeType),
+        previewUrl: null,
+        path,
+      },
+    ];
+  };
 
   const known = (channelId: string) =>
     service.store.exists(channelId)
@@ -181,6 +222,15 @@ const make = Effect.gen(function* () {
     }),
     send: Effect.fn("OpenBotChannelsApi.send")(function* (input) {
       yield* known(input.channelId);
+      const uploads = yield* claimPendingAttachments({
+        threadId: `openbot-${input.channelId}`,
+        attachments: input.attachments,
+      }).pipe(
+        Effect.provide(claiming),
+        Effect.mapError((error) => failure("failed", error.message)),
+      );
+      const ready = uploads.attachments.flatMap(uploadOf);
+      for (const upload of ready) claimed.set(upload.id, upload);
       yield* command((operationId) => ({
         type: "send",
         operationId,
@@ -188,8 +238,17 @@ const make = Effect.gen(function* () {
         text: input.text,
         recipientAgentId: input.recipientAgentId,
         replyToMessageId: input.replyToMessageId,
-        attachmentDraftIds: [...input.attachmentDraftIds],
-      }));
+        attachmentDraftIds: ready.map((upload) => upload.id),
+      })).pipe(
+        Effect.tapError(() =>
+          releaseClaimedAttachments(uploads.claimedPaths).pipe(Effect.provide(claiming)),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            for (const upload of ready) claimed.delete(upload.id);
+          }),
+        ),
+      );
     }),
     task: Effect.fn("OpenBotChannelsApi.task")(function* (input) {
       yield* known(input.channelId);

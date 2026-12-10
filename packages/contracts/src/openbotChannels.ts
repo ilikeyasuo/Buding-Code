@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ChatAttachment, PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "./chatAttachment.ts";
 
 /**
  * OpenBot channels on the wire. The shapes follow OpenBot's `ipc-chat-channels` so the vendored
@@ -214,7 +215,10 @@ export const OpenBotChannelSendInput = Schema.Struct({
   /** Null leaves routing to OpenBot: mentions in the text, then the lead. */
   recipientAgentId: Schema.NullOr(TrimmedNonEmptyString),
   replyToMessageId: Schema.NullOr(TrimmedNonEmptyString),
-  attachmentDraftIds: Schema.Array(TrimmedNonEmptyString),
+  /** Uploads to send with the message; the server claims them for the channel. */
+  attachments: Schema.Array(ChatAttachment).check(
+    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  ),
 });
 export type OpenBotChannelSendInput = typeof OpenBotChannelSendInput.Type;
 

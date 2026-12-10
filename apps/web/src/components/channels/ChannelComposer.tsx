@@ -1,15 +1,43 @@
 import {
+  type ChatAttachment,
+  type EnvironmentId,
   OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   type OpenBotBot,
   type OpenBotChannelMessage,
 } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
-import { ArrowUpIcon, AtSignIcon, UsersIcon, XIcon } from "lucide-react";
+import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  ArrowUpIcon,
+  AtSignIcon,
+  CircleAlertIcon,
+  PaperclipIcon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
 import { useId, useRef, useState } from "react";
 
-import { cn } from "../../lib/utils";
-
+import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
+import { useTheme } from "../../hooks/useTheme";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
+import {
+  awaitAttachmentUploads,
+  getUploadedAttachments,
+  releaseDraftAttachment,
+  startAttachmentUpload,
+  useAttachmentUploadStore,
+} from "../../lib/attachmentUploadQueue";
+import { cn, randomUUID } from "../../lib/utils";
+import {
+  classifyComposerAttachmentFile,
+  composerFileAttachmentMimeType,
+  normalizeComposerImageFileMimeType,
+} from "../chat/composerAttachmentFiles";
+import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Spinner } from "../ui/spinner";
+import { toastManager } from "../ui/toast";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { MemberAvatar } from "./ChannelAvatar";
 
@@ -29,22 +57,54 @@ function typedMention(text: string, caret: number) {
 
 const EVERYONE = "everyone";
 
+type StagedAttachment = ComposerImageAttachment | ComposerFileAttachment;
+
+function stageAttachment(picked: File): StagedAttachment {
+  if (classifyComposerAttachmentFile(picked) === "image") {
+    const file = normalizeComposerImageFileMimeType(picked);
+    return {
+      type: "image",
+      id: randomUUID(),
+      name: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    };
+  }
+  return {
+    type: "file",
+    id: randomUUID(),
+    name: picked.name,
+    mimeType: composerFileAttachmentMimeType(picked),
+    sizeBytes: picked.size,
+    file: picked,
+  };
+}
+
 export function ChannelComposer(props: {
+  readonly environmentId: EnvironmentId;
   readonly members: ReadonlyArray<OpenBotBot>;
   readonly lead: OpenBotBot | undefined;
   readonly reply: OpenBotChannelMessage | null;
   readonly onCancelReply: () => void;
-  readonly onSend: (text: string) => Promise<boolean>;
+  readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const { resolvedTheme } = useTheme();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
+  const [staged, setStaged] = useState<ReadonlyArray<StagedAttachment>>([]);
+  const uploads = useAttachmentUploadStore((store) => store.uploadsByImageId);
   const [sending, setSending] = useState(false);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const listId = useId();
-  const canSend = !sending && text.trim().length > 0;
+  const canSend = !sending && (text.trim().length > 0 || staged.length > 0);
   const typed = typedMention(text, caret);
   const needle = typed?.query.toLowerCase() ?? "";
   const options =
@@ -66,11 +126,39 @@ export function ChannelComposer(props: {
     requestAnimationFrame(() => inputRef.current?.setSelectionRange(at, at));
   };
 
+  const attach = (picked: ReadonlyArray<File>) => {
+    const added = picked.map(stageAttachment);
+    for (const image of added) startAttachmentUpload({ environmentId: props.environmentId, image });
+    setStaged((current) => [...current, ...added]);
+  };
+  const detach = (attachment: StagedAttachment) => {
+    releaseDraftAttachment(attachment);
+    if (attachment.type === "image") URL.revokeObjectURL(attachment.previewUrl);
+    setStaged((current) => current.filter((candidate) => candidate !== attachment));
+  };
+
   const send = async () => {
     if (!canSend) return;
     setSending(true);
-    const sent = await props.onSend(text.trim()).finally(() => setSending(false));
-    if (sent) setText("");
+    const sending = staged;
+    await awaitAttachmentUploads(sending.map((attachment) => attachment.id));
+    const attachments = getUploadedAttachments({
+      environmentId: props.environmentId,
+      images: sending,
+    });
+    if (attachments === null) {
+      setSending(false);
+      toastManager.add({
+        type: "error",
+        title: gt`Some files did not upload. Remove them or try again.`,
+      });
+      return;
+    }
+    const sent = await props.onSend(text.trim(), attachments).finally(() => setSending(false));
+    if (sent) {
+      setText("");
+      for (const attachment of sending) detach(attachment);
+    }
     inputRef.current?.focus();
   };
   const mention = (name: string) => {
@@ -80,7 +168,17 @@ export function ChannelComposer(props: {
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-4">
-      <div className="relative rounded-2xl border bg-card shadow-xs/5 focus-within:border-ring">
+      <div
+        className="relative rounded-2xl border bg-card shadow-xs/5 focus-within:border-ring"
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+        }}
+        onDrop={(event) => {
+          if (event.dataTransfer.files.length === 0) return;
+          event.preventDefault();
+          attach(Array.from(event.dataTransfer.files));
+        }}
+      >
         {options.length > 0 ? (
           <ul
             id={listId}
@@ -145,6 +243,60 @@ export function ChannelComposer(props: {
             </Button>
           </div>
         ) : null}
+        {staged.length > 0 ? (
+          <ul className="flex flex-wrap gap-2 px-3 pt-3" aria-label={gt`Attached files`}>
+            {staged.map((attachment) => {
+              const upload = uploads[attachment.id];
+              return (
+                <li
+                  key={attachment.id}
+                  className={cn(
+                    "relative flex h-12 min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-background/70 pe-1",
+                    upload?.status === "failed" && "border-destructive",
+                  )}
+                >
+                  {attachment.type === "image" ? (
+                    <img
+                      alt={attachment.name}
+                      src={attachment.previewUrl}
+                      className="size-12 shrink-0 object-cover"
+                    />
+                  ) : (
+                    <span className="flex min-w-0 items-center gap-2 ps-2 text-sm">
+                      <PierreEntryIcon
+                        pathValue={attachment.name}
+                        kind="file"
+                        theme={resolvedTheme}
+                      />
+                      <span className="max-w-40 truncate">{attachment.name}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {formatAttachmentSize(attachment.sizeBytes, m, locale)}
+                      </span>
+                    </span>
+                  )}
+                  {upload?.status === "uploading" ? (
+                    <Spinner aria-hidden className="size-3.5 shrink-0" />
+                  ) : upload?.status === "failed" ? (
+                    <SharedTooltipTrigger
+                      render={<span className="flex shrink-0 text-destructive" />}
+                      label={upload.reason}
+                    >
+                      <CircleAlertIcon aria-label={upload.reason} className="size-3.5" />
+                    </SharedTooltipTrigger>
+                  ) : null}
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={gt`Remove ${{ name: attachment.name }}`}
+                    onClick={() => detach(attachment)}
+                  >
+                    <XIcon aria-hidden />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
         <textarea
           ref={inputRef}
           aria-label={gt`Message the channel`}
@@ -168,6 +320,14 @@ export function ChannelComposer(props: {
             setActive(0);
           }}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onPaste={(event) => {
+            const pasted = Array.from(event.clipboardData.files);
+            const hasImage = pasted.some((file) => file.type.startsWith("image/"));
+            if (pasted.length === 0) return;
+            if (!hasImage && event.clipboardData.getData("text/plain") !== "") return;
+            event.preventDefault();
+            attach(pasted);
+          }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (options.length > 0) {
@@ -191,6 +351,26 @@ export function ChannelComposer(props: {
           }}
         />
         <div className="flex items-center gap-1 px-2 pb-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            aria-label={gt`Files to attach`}
+            onChange={(event) => {
+              attach(Array.from(event.target.files ?? []));
+              // The same file can be picked again after it is removed.
+              event.target.value = "";
+            }}
+          />
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={gt`Attach files`}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <PaperclipIcon aria-hidden />
+          </Button>
           <Menu>
             <MenuTrigger
               render={<Button size="icon-sm" variant="ghost" aria-label={gt`Mention a member`} />}

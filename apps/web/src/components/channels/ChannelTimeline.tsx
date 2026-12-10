@@ -1,6 +1,6 @@
-import type { OpenBotBot, OpenBotChannelMessage } from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotBot, OpenBotChannelMessage } from "@t3tools/contracts";
 import { T, useGT, useLocale } from "gt-react";
-import { ChevronRightIcon, CornerUpLeftIcon, PaperclipIcon, Trash2Icon } from "lucide-react";
+import { ChevronRightIcon, CornerUpLeftIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
@@ -9,6 +9,7 @@ import { formatShortTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
 import { Button } from "../ui/button";
+import { ChannelAttachments } from "./ChannelAttachments";
 import { MemberAvatar } from "./ChannelAvatar";
 import { type ChannelRow, memberHue } from "./channelPresentation";
 
@@ -20,6 +21,7 @@ export interface ChannelTimelineActions {
 const nameTint = (id: string) => ({ color: `oklch(0.55 0.14 ${memberHue(id)})` });
 
 export function ChannelTimeline(props: {
+  readonly environmentId: EnvironmentId;
   readonly rows: ReadonlyArray<ChannelRow>;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
@@ -67,6 +69,7 @@ export function ChannelTimeline(props: {
             <Commentary entry={row.entry} />
           ) : (
             <MessageRow
+              environmentId={props.environmentId}
               entry={row.entry}
               continued={row.continued}
               messages={props.messages}
@@ -137,6 +140,7 @@ function Commentary({ entry }: { readonly entry: OpenBotChannelMessage }) {
 }
 
 function MessageRow(props: {
+  readonly environmentId: EnvironmentId;
   readonly entry: OpenBotChannelMessage;
   readonly continued: boolean;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
@@ -197,33 +201,25 @@ function MessageRow(props: {
   ) : null;
   const attachments =
     message.attachments && message.attachments.length > 0 ? (
-      <ul className="mt-1.5 flex flex-wrap gap-1.5">
-        {message.attachments.map((attachment) => (
-          <li
-            key={attachment.id}
-            className="flex max-w-56 items-center gap-1.5 rounded-lg border bg-background px-2 py-1 text-xs"
-          >
-            <PaperclipIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-            <span className="truncate">{attachment.name}</span>
-          </li>
-        ))}
-      </ul>
+      <ChannelAttachments environmentId={props.environmentId} attachments={message.attachments} />
     ) : null;
 
   if (own) {
     return (
       <div className={cn("group/message flex flex-col items-end gap-1", !continued && "mt-2")}>
         {quote}
-        <div className="max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
-          <ChatMarkdown
-            text={message.text}
-            cwd={undefined}
-            className="text-message-foreground user-message-markdown"
-            lineBreaks
-            parseRawHtml={false}
-          />
-          {attachments}
-        </div>
+        {attachments}
+        {message.text.trim().length > 0 ? (
+          <div className="max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
+            <ChatMarkdown
+              text={message.text}
+              cwd={undefined}
+              className="text-message-foreground user-message-markdown"
+              lineBreaks
+              parseRawHtml={false}
+            />
+          </div>
+        ) : null}
         <div className="flex items-center gap-2 pe-1 text-xs text-muted-foreground tabular-nums">
           {status}
           {tools}
@@ -265,7 +261,7 @@ function MessageRow(props: {
           isStreaming={streaming}
           streamingId={message.id}
         />
-        {attachments}
+        {attachments ? <div className="mt-1.5 w-fit">{attachments}</div> : null}
         <div className="flex min-h-6 items-center gap-2">
           {status}
           {tools}
