@@ -27,6 +27,7 @@ import {
   useChannelLifecycle,
 } from "./ChannelDialog";
 import { ChannelContextActions } from "./ChannelContextActions";
+import { ChannelPictureEditor } from "./ChannelPictureEditor";
 import { closeChannelSettings } from "./channelSettingsStore";
 
 const browserKey = (browser: OpenBotChannelBrowser | undefined) =>
@@ -90,7 +91,9 @@ function ChannelSettingsForm(props: {
   const isolatedId = useId();
   const save = useAtomCommand(serverEnvironment.saveOpenBotChannel, { reportFailure: false });
   const lifecycle = useChannelLifecycle();
-  const [draft, setDraft] = useState(() => draftOf(channel));
+  // The picture editor saves the icon on its own, so the form always carries the saved one.
+  const [{ icon: _icon, ...fields }, setDraft] = useState(() => draftOf(channel));
+  const draft = { ...fields, ...(channel.icon !== undefined ? { icon: channel.icon } : {}) };
   const [busy, setBusy] = useState(false);
   const members = draft.members.map((member) => member.agentId);
   const changed = JSON.stringify(draft) !== JSON.stringify(draftOf(channel));
@@ -119,6 +122,7 @@ function ChannelSettingsForm(props: {
       }}
     >
       <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto px-6 pb-6">
+        <ChannelPictureEditor environmentId={environmentId} channel={channel} bots={bots} />
         <div className="grid gap-1.5">
           <Label htmlFor={nameId}>
             <T>Name</T>

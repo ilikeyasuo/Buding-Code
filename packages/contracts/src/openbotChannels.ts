@@ -222,6 +222,23 @@ export const OpenBotChannelSendInput = Schema.Struct({
 });
 export type OpenBotChannelSendInput = typeof OpenBotChannelSendInput.Type;
 
+/** A channel picture is stored as a T3 attachment; its `imageUrl` names it with this prefix. */
+export const OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX = "t3-attachment:";
+/** Clients shrink a picture before sending it; this bounds the encoded bytes. */
+const OPENBOT_CHANNEL_IMAGE_MAX_BASE64_LENGTH = 2_000_000;
+
+export const OpenBotChannelImageInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  /** Null removes the picture. */
+  image: Schema.NullOr(
+    Schema.Struct({
+      mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp"]),
+      base64: Schema.String.check(Schema.isMaxLength(OPENBOT_CHANNEL_IMAGE_MAX_BASE64_LENGTH)),
+    }),
+  ),
+});
+export type OpenBotChannelImageInput = typeof OpenBotChannelImageInput.Type;
+
 /** Start every bot over, ask their threads to compact, or erase the channel's history. */
 export const OpenBotChannelContextAction = Schema.Literals([
   "new-conversation",

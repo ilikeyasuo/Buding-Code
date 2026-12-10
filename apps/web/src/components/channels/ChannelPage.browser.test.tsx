@@ -16,6 +16,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { ChannelPage } from "./ChannelPage";
+import { closeChannelSettings } from "./channelSettingsStore";
 
 const laptop = EnvironmentId.make("laptop");
 const bot = (id: string, name: string): OpenBotBot => ({
@@ -123,6 +124,7 @@ const state = vi.hoisted(() => ({
   read: vi.fn(),
   released: vi.fn(),
   context: vi.fn(),
+  save: vi.fn(),
   page: null as OpenBotChannelPage | null,
 }));
 state.page = channelPage;
@@ -157,6 +159,10 @@ vi.mock(import("../../state/server"), async (original) => {
       actOnOpenBotChannelTask: {
         ...actual.serverEnvironment.actOnOpenBotChannelTask,
         run: state.act,
+      },
+      saveOpenBotChannel: {
+        ...actual.serverEnvironment.saveOpenBotChannel,
+        run: state.save,
       },
       changeOpenBotChannelContext: {
         ...actual.serverEnvironment.changeOpenBotChannelContext,
@@ -335,6 +341,7 @@ describe("ChannelPage", () => {
     state.context.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
 
+    using _settings = { [Symbol.dispose]: closeChannelSettings };
     await userEvent.click(screen.getByRole("button", { name: "Channel settings" }));
     await userEvent.click(browserPage.getByRole("button", { name: "Start new conversation" }));
 
@@ -346,5 +353,26 @@ describe("ChannelPage", () => {
     );
     expect(confirm).toHaveBeenCalledOnce();
     confirm.mockRestore();
+  });
+
+  it("gives the channel an icon from its settings", async () => {
+    mockEnvironment(0);
+    state.save.mockReset().mockReturnValue(Effect.succeed(channelPage.channel));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    using _settings = { [Symbol.dispose]: closeChannelSettings };
+    await userEvent.click(screen.getByRole("button", { name: "Channel settings" }));
+    await userEvent.click(browserPage.getByRole("button", { name: "Edit channel picture" }));
+    await userEvent.click(browserPage.getByRole("button", { name: "Megaphone" }));
+
+    await vi.waitFor(() =>
+      expect(state.save).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          channelId: "launch",
+          draft: expect.objectContaining({ icon: { name: "megaphone", hue: 215 } }),
+        },
+      }),
+    );
   });
 });

@@ -203,7 +203,12 @@ function ChannelView(props: {
           onClick={() => openChannelSettings(environmentId, channel.id)}
           className="flex min-w-0 items-center gap-2.5 rounded-md text-start outline-none [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <ChannelAvatar channel={channel} bots={bots} className="size-7" />
+          <ChannelAvatar
+            environmentId={environmentId}
+            channel={channel}
+            bots={bots}
+            className="size-7"
+          />
           <span className="flex min-w-0 flex-col">
             <span className="flex min-w-0 items-center gap-1.5">
               <h1 dir="auto" className="truncate text-sm font-semibold">
@@ -261,7 +266,12 @@ function ChannelView(props: {
             <Empty className="my-16">
               <EmptyHeader>
                 <EmptyMedia>
-                  <ChannelAvatar channel={channel} bots={bots} className="size-14" />
+                  <ChannelAvatar
+                    environmentId={environmentId}
+                    channel={channel}
+                    bots={bots}
+                    className="size-14"
+                  />
                 </EmptyMedia>
                 <EmptyTitle>{channel.name}</EmptyTitle>
                 <EmptyDescription>

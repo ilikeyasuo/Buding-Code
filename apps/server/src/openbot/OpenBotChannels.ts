@@ -1,9 +1,4 @@
-import {
-  ChannelImages,
-  ChannelService,
-  MailboxStore,
-  OpenBotDatabase,
-} from "@t3tools/openbot-vendor";
+import { ChannelService, MailboxStore, OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,6 +11,7 @@ import type { ServerSettingsError } from "@t3tools/contracts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { BotRegistry } from "./BotRegistry.ts";
+import { ChannelPictures } from "./ChannelPictures.ts";
 import { ThreadLinks } from "./ThreadLinks.ts";
 import {
   type ChannelEvent,
@@ -79,7 +75,10 @@ const make = Effect.gen(function* () {
     emit: (event) => runSync(PubSub.publish(events, event)),
     logError: (message, error) => runSync(Effect.logError(message, error)),
   });
-  const images = new ChannelImages(path.join(config.stateDir, "openbot-channel-images"));
+  const images = new ChannelPictures(
+    config.attachmentsDir,
+    path.join(config.stateDir, "openbot-channel-images"),
+  );
   const service = yield* Effect.acquireRelease(
     Effect.sync(() => new ChannelService(database, mailbox, images, hooks)),
     (channels) => channels.stop().pipe(Effect.ignore),

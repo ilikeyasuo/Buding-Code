@@ -1,4 +1,9 @@
-import type { OpenBotBot, OpenBotChannel } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX,
+  type OpenBotBot,
+  type OpenBotChannel,
+} from "@t3tools/contracts";
 import {
   BookOpenIcon,
   BrainIcon,
@@ -24,6 +29,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { useAssetUrlState } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
 import { memberHue, memberInitial } from "./channelPresentation";
 
@@ -50,12 +56,16 @@ const CHANNEL_ICONS = {
   workflow: WorkflowIcon,
   card: CreditCardIcon,
 } as const;
-type ChannelIconName = keyof typeof CHANNEL_ICONS;
+export type ChannelIconName = keyof typeof CHANNEL_ICONS;
+export const CHANNEL_ICON_NAMES = Object.keys(CHANNEL_ICONS) as ChannelIconName[];
+/** OpenBot's avatar hues; a new icon starts blue. */
+export const CHANNEL_ICON_HUES = [0, 30, 55, 100, 150, 185, 215, 245, 280, 320] as const;
+export const DEFAULT_CHANNEL_ICON_HUE = 215;
 
-const isChannelIconName = (name: string): name is ChannelIconName =>
+export const isChannelIconName = (name: string): name is ChannelIconName =>
   Object.hasOwn(CHANNEL_ICONS, name);
 
-const tint = (hue: number) => ({
+export const tint = (hue: number) => ({
   backgroundColor: `oklch(0.85 0.08 ${hue})`,
   color: `oklch(0.35 0.1 ${hue})`,
 });
@@ -79,7 +89,7 @@ export function MemberAvatar(props: {
   );
 }
 
-function ChannelIconTile(props: {
+export function ChannelIconTile(props: {
   readonly name: ChannelIconName;
   readonly hue: number;
   readonly className?: string;
@@ -98,13 +108,23 @@ function ChannelIconTile(props: {
 
 /** The channel's picture, its icon, or up to four member faces. */
 export function ChannelAvatar(props: {
+  readonly environmentId: EnvironmentId;
   readonly channel: Pick<OpenBotChannel, "members" | "icon" | "imageUrl">;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly className?: string;
 }) {
   const { channel, bots } = props;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const imageUrl = channel.imageUrl && channel.imageUrl !== failedUrl ? channel.imageUrl : null;
+  const attachmentId = channel.imageUrl?.startsWith(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX)
+    ? channel.imageUrl.slice(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX.length)
+    : null;
+  const asset = useAssetUrlState(
+    attachmentId === null ? null : props.environmentId,
+    attachmentId === null ? null : { _tag: "attachment", attachmentId, disposition: "inline" },
+  );
+  // Pictures from OpenBot itself use its app's own scheme, which nothing here can load.
+  const source = attachmentId === null ? null : asset._tag === "Success" ? asset.url : null;
+  const imageUrl = source && source !== failedUrl ? source : null;
   const box = cn("size-10 shrink-0", props.className);
   if (imageUrl) {
     return (

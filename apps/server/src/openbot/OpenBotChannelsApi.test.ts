@@ -273,4 +273,37 @@ describe("OpenBotChannelsApi", () => {
       expect(refused).toMatchObject({ _tag: "OpenBotChannelError", reason: "failed" });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("a channel picture is kept as an attachment every client can load", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+      // The smallest valid PNG: a 1x1 transparent pixel.
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+      const result = yield* Effect.gen(function* () {
+        const { bots } = yield* OpenBotChannels;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const api = yield* OpenBotChannelsApi;
+        bots.upsert(designBot);
+        const channel = yield* api.save({ draft });
+        yield* api.setImage({
+          channelId: channel.id,
+          image: { mimeType: "image/png", base64: png },
+        });
+        const pictured = Option.getOrThrow(yield* Stream.runHead(api.page(channel.id))).channel;
+        const files = NodeFS.readdirSync(attachmentsDir);
+        yield* api.setImage({ channelId: channel.id, image: null });
+        const cleared = Option.getOrThrow(yield* Stream.runHead(api.page(channel.id))).channel;
+        return { pictured, files, left: NodeFS.readdirSync(attachmentsDir), cleared };
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+
+      const attachmentId = result.pictured.imageUrl?.replace(/^t3-attachment:/, "");
+      expect(result.pictured.imageUrl).toMatch(/^t3-attachment:openbot-channel-/);
+      expect(result.files).toEqual([`${attachmentId}.png`]);
+      expect(result.cleared.imageUrl ?? null).toBeNull();
+      expect(result.left).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

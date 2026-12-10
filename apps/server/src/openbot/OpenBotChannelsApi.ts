@@ -11,6 +11,7 @@ import {
   type OpenBotChannelSendInput,
   type OpenBotChannelTaskInput,
   type OpenBotChannelContextInput,
+  type OpenBotChannelImageInput,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -80,6 +81,9 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly remove: (channelId: string) => Effect.Effect<void, OpenBotChannelError>;
     readonly send: (input: OpenBotChannelSendInput) => Effect.Effect<void, OpenBotChannelError>;
     readonly task: (input: OpenBotChannelTaskInput) => Effect.Effect<void, OpenBotChannelError>;
+    readonly setImage: (
+      input: OpenBotChannelImageInput,
+    ) => Effect.Effect<void, OpenBotChannelError>;
     readonly context: (
       input: OpenBotChannelContextInput,
     ) => Effect.Effect<void, OpenBotChannelError>;
@@ -283,6 +287,14 @@ const make = Effect.gen(function* () {
         taskId: input.taskId,
         recipientAgentId: input.recipientAgentId,
       }));
+    }),
+    setImage: Effect.fn("OpenBotChannelsApi.setImage")(function* (input) {
+      const channelId = yield* known(input.channelId);
+      const image =
+        input.image === null
+          ? null
+          : { mimeType: input.image.mimeType, bytes: Buffer.from(input.image.base64, "base64") };
+      yield* service.setImage(channelId, image).pipe(Effect.mapError(failed));
     }),
     context: Effect.fn("OpenBotChannelsApi.context")(function* (input) {
       const channelId = yield* known(input.channelId);

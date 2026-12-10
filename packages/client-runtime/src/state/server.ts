@@ -2647,6 +2647,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-channel:context",
       tag: WS_METHODS.openbotChannelContext,
     }),
+    setOpenBotChannelImage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:image",
+      tag: WS_METHODS.openbotChannelImage,
+    }),
     markOpenBotChannelRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:read",
       tag: WS_METHODS.openbotChannelRead,

@@ -232,7 +232,7 @@ function ChannelRow({ environment, channel, bots }: ListedChannel) {
         )}
       >
         <span className="relative shrink-0">
-          <ChannelAvatar channel={channel} bots={bots} />
+          <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
           {channel.activeTasks > 0 ? (
             <span
               aria-hidden

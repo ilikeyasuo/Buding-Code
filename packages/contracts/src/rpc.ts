@@ -509,6 +509,7 @@ import {
   OpenBotChannelSendInput,
   OpenBotChannelTaskInput,
   OpenBotChannelContextInput,
+  OpenBotChannelImageInput,
 } from "./openbotChannels.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
@@ -739,6 +740,7 @@ export const WS_METHODS = {
   openbotChannelSend: "openbot.channel.send",
   openbotChannelTask: "openbot.channel.task",
   openbotChannelContext: "openbot.channel.context",
+  openbotChannelImage: "openbot.channel.image",
   openbotChannelRead: "openbot.channel.read",
   openbotChannelDeleteMessage: "openbot.channel.deleteMessage",
   secretsAnswerRequest: "secrets.answerRequest",
@@ -2810,6 +2812,12 @@ const WsOpenBotChannelContextRpc = Rpc.make(WS_METHODS.openbotChannelContext, {
   error: OpenBotChannelRpcError,
 });
 
+const WsOpenBotChannelImageRpc = Rpc.make(WS_METHODS.openbotChannelImage, {
+  payload: OpenBotChannelImageInput,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
 const WsOpenBotChannelReadRpc = Rpc.make(WS_METHODS.openbotChannelRead, {
   payload: OpenBotChannelReadInput,
   success: OpenBotChannelRef,
@@ -2981,6 +2989,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotChannelSendRpc,
   WsOpenBotChannelTaskRpc,
   WsOpenBotChannelContextRpc,
+  WsOpenBotChannelImageRpc,
   WsOpenBotChannelReadRpc,
   WsOpenBotChannelDeleteMessageRpc,
   WsSecretsAnswerRequestRpc,
