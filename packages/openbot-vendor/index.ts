@@ -10,6 +10,13 @@ export {
 export type { ChannelTextModel } from "./src/backend/channel-history";
 export { ChannelImages } from "./src/backend/channel-images";
 export {
+  AgentInstructionsFileFailed,
+  AgentInstructionsFileRefused,
+  readAgentInstructionsFile,
+  saveAgentInstructionsFile,
+} from "./src/backend/agent/workspace-instructions";
+export { openBotIdentity } from "./src/backend/agent/openbot-personality";
+export {
   ChannelRequestReturns,
   type ChannelRequestReturnHooks,
 } from "./src/backend/channel-request-returns";
@@ -24,6 +31,7 @@ export { StoredStateFailure } from "./src/backend/stored-state-effects";
 export { AGENT_PROVIDERS, type AgentProviderId } from "./packages/contracts/src/agent-providers";
 export type {
   AgentEvent,
+  AgentInstructionsFile,
   AgentSummary,
   Channel,
   ChannelCommand,

@@ -8,7 +8,8 @@
     "src/backend/memory-store.ts",
     "src/backend/message-delete.ts",
     "src/backend/agent/routine-tools.ts",
-    "src/backend/agent/routine-quiet-runs.ts"
+    "src/backend/agent/routine-quiet-runs.ts",
+    "src/backend/agent/workspace-instructions.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
@@ -818,6 +819,9 @@
       "status": "verbatim"
     },
     "src/backend/agent/routine-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/workspace-instructions.ts": {
       "status": "verbatim"
     },
     "src/backend/agent/workspace-sandbox.ts": {
