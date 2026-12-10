@@ -21,7 +21,7 @@ import { callChannelTool } from "./handlers.ts";
 const runningTurn = (threads: ReturnType<typeof fakeThreads>) =>
   Effect.gen(function* () {
     yield* startRunner(threads);
-    const watch = yield* listen;
+    const watch = yield* listen();
     yield* openChannel();
     yield* watch.turnRunning;
     return { turn: yield* Deferred.await(threads.started), watch };

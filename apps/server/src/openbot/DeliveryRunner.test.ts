@@ -22,7 +22,7 @@ describe("DeliveryRunner", () => {
 
         const replies = yield* Effect.gen(function* () {
           yield* startRunner(threads);
-          const { replyLanded } = yield* listen;
+          const { replyLanded } = yield* listen();
           yield* openChannel();
           const turn = yield* Deferred.await(threads.started);
           threads.finish(turn.turnId, "Settings page draft: two columns.");
@@ -48,7 +48,7 @@ describe("DeliveryRunner", () => {
 
         yield* Effect.gen(function* () {
           const { runner } = yield* startRunner(threads);
-          const { replyLanded } = yield* listen;
+          const { replyLanded } = yield* listen();
           const release = threads.holdStarts();
           yield* openChannel();
           yield* Deferred.await(threads.entered);
@@ -76,14 +76,14 @@ describe("DeliveryRunner", () => {
 
         const turn = yield* Effect.gen(function* () {
           yield* startRunner(threads);
-          const { turnRunning } = yield* listen;
+          const { turnRunning } = yield* listen();
           yield* openChannel();
           yield* turnRunning;
           return yield* Deferred.await(threads.started);
         }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
 
         const replies = yield* Effect.gen(function* () {
-          const { replyLanded } = yield* listen;
+          const { replyLanded } = yield* listen();
           yield* startRunner(threads);
           threads.finish(turn.turnId, "Settings page draft after the restart.");
           return yield* replyLanded;

@@ -1,0 +1,52 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+
+import { addBot, channelLines, createChannel, sendToChannel, showChannel } from "./OpenBotAdmin.ts";
+import { OpenBotChannels } from "./OpenBotChannels.ts";
+import { channelsAt, fakeThreads, listen, startRunner } from "./OpenBotChannels.testkit.ts";
+
+describe("OpenBotAdmin", () => {
+  it.effect("cli send then show prints the bot reply", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-admin-" });
+      const threads = fakeThreads();
+
+      const lines = yield* Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        yield* startRunner(threads);
+        const bot = yield* addBot(channels, {
+          name: "Dana",
+          title: "Designer",
+          projectId: "project-dana",
+          providerInstanceId: "claudeAgent",
+          model: "claude-haiku-5-5",
+        });
+        const channel = yield* createChannel(channels, {
+          name: "new-page",
+          memberIds: [bot.id],
+          leadId: bot.id,
+        });
+        const { replyLanded } = yield* listen(channel.id, bot.id);
+        yield* sendToChannel(channels, channel.id, "@Dana draft the settings page");
+        const turn = yield* Deferred.await(threads.started);
+        threads.finish(turn.turnId, "Settings page draft: two columns.");
+        yield* replyLanded;
+        return channelLines(showChannel(channels, channel.id));
+      }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+
+      expect(lines.slice(1)).toEqual([
+        "You: @Dana draft the settings page",
+        "Dana: Settings page draft: two columns.",
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),
+    ),
+  );
+});

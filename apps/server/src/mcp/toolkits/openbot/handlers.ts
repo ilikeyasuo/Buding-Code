@@ -7,7 +7,13 @@ import * as Option from "effect/Option";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { OpenBotToolkit } from "./tools.ts";
+import {
+  addBot,
+  createChannel,
+  sendToChannel,
+  showChannel,
+} from "../../../openbot/OpenBotAdmin.ts";
+import { OPENBOT_READ_ACTIONS, OpenBotAdminToolkit, OpenBotToolkit } from "./tools.ts";
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -66,3 +72,93 @@ export const layer = McpToolAccess.toLayer(
     ]),
   ) as McpToolAccess.Handlers<typeof OpenBotToolkit.tools>,
 );
+
+const required = <A>(value: A | undefined, name: string) =>
+  value === undefined
+    ? Effect.fail(invalid(`This action needs \`${name}\`.`))
+    : Effect.succeed(value);
+
+const isRead = (action: string): action is (typeof OPENBOT_READ_ACTIONS)[number] =>
+  (OPENBOT_READ_ACTIONS as ReadonlyArray<string>).includes(action);
+
+const openbotChannels = Effect.serviceOption(OpenBotChannels).pipe(
+  Effect.flatMap(Effect.fromOption),
+  Effect.mapError(() => unavailable),
+);
+
+const botView = ({
+  id,
+  name,
+  title,
+  projectId,
+  providerInstanceId,
+  model,
+}: {
+  readonly id: string;
+  readonly name: string;
+  readonly title: string;
+  readonly projectId: string;
+  readonly providerInstanceId: string;
+  readonly model: string;
+}) => ({ id, name, title, projectId, providerInstanceId, model });
+
+const knownChannel = (channels: OpenBotChannels["Service"], channelId: string) =>
+  channels.service.store.exists(channelId)
+    ? Effect.succeed(channelId)
+    : Effect.fail(invalid(`No channel ${channelId}.`));
+
+export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
+  t3_openbot: McpToolAccess.either(
+    (input) => isRead(input.action),
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const channels = yield* openbotChannels;
+        {
+          if (input.action === "bots") return { bots: channels.bots.all().map(botView) };
+          if (input.action === "channels") {
+            const { store } = channels.service;
+            return { channels: store.ids().map((id) => ({ id, name: store.get(id).name })) };
+          }
+          const channelId = yield* knownChannel(
+            channels,
+            yield* required(input.channelId, "channelId"),
+          );
+          return { view: showChannel(channels, channelId) };
+        }
+      }),
+    ),
+    McpToolAccess.writesOwnerWork("change OpenBot bots and channels", (input) =>
+      Effect.gen(function* () {
+        const channels = yield* openbotChannels;
+        {
+          if (input.action === "bot_add") {
+            const bot = yield* addBot(channels, {
+              name: yield* required(input.name, "name"),
+              title: input.title,
+              projectId: yield* required(input.project, "project"),
+              providerInstanceId: yield* required(input.provider, "provider"),
+              model: yield* required(input.model, "model"),
+            });
+            return { bot: botView(bot) };
+          }
+          if (input.action === "channel_create") {
+            const channel = yield* createChannel(channels, {
+              name: yield* required(input.name, "name"),
+              memberIds: yield* required(input.members, "members"),
+              leadId: yield* required(input.lead, "lead"),
+            }).pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+            return { channel: { id: channel.id, name: channel.name } };
+          }
+          const channelId = yield* knownChannel(
+            channels,
+            yield* required(input.channelId, "channelId"),
+          );
+          yield* sendToChannel(channels, channelId, yield* required(input.text, "text")).pipe(
+            Effect.mapError((failure) => invalid(stated(failure.cause))),
+          );
+          return { view: showChannel(channels, channelId) };
+        }
+      }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+    ),
+  ),
+});

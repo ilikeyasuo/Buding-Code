@@ -92,7 +92,7 @@ import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
-import { OpenBotToolkit } from "./toolkits/openbot/tools.ts";
+import { OpenBotAdminToolkit, OpenBotToolkit } from "./toolkits/openbot/tools.ts";
 import * as OpenBotHandlers from "./toolkits/openbot/handlers.ts";
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
@@ -1586,7 +1586,10 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
-const layerOpenBotToolkit = toolkitRegistration(OpenBotToolkit, OpenBotHandlers.layer);
+const layerOpenBotToolkit = Layer.mergeAll(
+  toolkitRegistration(OpenBotToolkit, OpenBotHandlers.layer),
+  toolkitRegistration(OpenBotAdminToolkit, OpenBotHandlers.adminLayer),
+);
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 

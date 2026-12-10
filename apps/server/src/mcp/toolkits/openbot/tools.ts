@@ -1,8 +1,9 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
 import { CHANNEL_TOOL_SCHEMAS } from "@t3tools/openbot-vendor";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 // P6 gives channels routines through T3 scheduled tasks; until then their tools stay hidden.
@@ -33,3 +34,59 @@ const channelTool = (tool: (typeof offered)[number]) =>
 
 /** OpenBot's channel tools, as they are, for the bot thread a channel delivery runs in. */
 export const OpenBotToolkit = Toolkit.make(...offered.map(channelTool));
+
+const BotView = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  title: Schema.String,
+  projectId: Schema.String,
+  providerInstanceId: Schema.String,
+  model: Schema.String,
+});
+const ChannelSummary = Schema.Struct({ id: Schema.String, name: Schema.String });
+const ChannelView = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  messages: Schema.Array(
+    Schema.Struct({ author: Schema.String, text: Schema.String, status: Schema.String }),
+  ),
+  tasks: Schema.Array(Schema.Struct({ id: Schema.String, state: Schema.String })),
+});
+
+export const OPENBOT_READ_ACTIONS = ["bots", "channels", "show"] as const;
+
+const OpenBotAdminTool = Tool.make("t3_openbot", {
+  description:
+    "OpenBot channels on this server, for the person who runs them. bot_add: `name`, `project` (a project id), `provider` (a provider instance id), `model`, optional `title`; bots: list them. channel_create: `name`, `members` (bot ids), `lead` (a member). channels: list them. send: `text` to `channelId` as the person; mention a bot with @Name. show: `channelId`'s messages and open tasks.",
+  parameters: Schema.Struct({
+    action: Schema.Literals([...OPENBOT_READ_ACTIONS, "bot_add", "channel_create", "send"]),
+    name: Schema.optional(TrimmedNonEmptyString),
+    title: Schema.optional(Schema.String),
+    project: Schema.optional(TrimmedNonEmptyString),
+    provider: Schema.optional(TrimmedNonEmptyString),
+    model: Schema.optional(TrimmedNonEmptyString),
+    members: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    lead: Schema.optional(TrimmedNonEmptyString),
+    channelId: Schema.optional(TrimmedNonEmptyString),
+    text: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({
+    bot: Schema.optional(BotView),
+    bots: Schema.optional(Schema.Array(BotView)),
+    channel: Schema.optional(ChannelSummary),
+    channels: Schema.optional(Schema.Array(ChannelSummary)),
+    view: Schema.optional(ChannelView),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "OpenBot channels")
+  .annotate(Tool.Destructive, true)
+  // The person drives channels from the CLI; bots act in them through the channel tools.
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+
+export const OpenBotAdminToolkit = Toolkit.make(OpenBotAdminTool);

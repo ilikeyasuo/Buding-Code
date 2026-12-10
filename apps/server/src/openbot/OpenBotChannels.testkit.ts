@@ -137,22 +137,23 @@ export const openChannel = (channelId = "channel-1", options?: { readonly quiet?
   });
 
 /** Listens for channel events from now on; `until` then waits for a condition on them. */
-export const listen = Effect.gen(function* () {
-  const { service, events } = yield* OpenBotChannels;
-  const changes = yield* PubSub.subscribe(events);
-  const until = (condition: () => boolean) =>
-    Effect.gen(function* () {
-      while (!condition()) yield* PubSub.take(changes);
-    });
-  const botReplies = () =>
-    service.store.messages("channel-1").filter((entry) => entry.author.id === designBot.id);
-  const replyLanded = until(
-    () =>
-      botReplies().length > 0 &&
-      service.store.tasks("channel-1").every((task) => task.state === "completed"),
-  ).pipe(Effect.map(botReplies));
-  const turnRunning = until(() =>
-    service.store.assignments("channel-1").some((assignment) => assignment.state === "running"),
-  );
-  return { replyLanded, turnRunning };
-});
+export const listen = (channelId = "channel-1", botId: string = designBot.id) =>
+  Effect.gen(function* () {
+    const { service, events } = yield* OpenBotChannels;
+    const changes = yield* PubSub.subscribe(events);
+    const until = (condition: () => boolean) =>
+      Effect.gen(function* () {
+        while (!condition()) yield* PubSub.take(changes);
+      });
+    const botReplies = () =>
+      service.store.messages(channelId).filter((entry) => entry.author.id === botId);
+    const replyLanded = until(
+      () =>
+        botReplies().length > 0 &&
+        service.store.tasks(channelId).every((task) => task.state === "completed"),
+    ).pipe(Effect.map(botReplies));
+    const turnRunning = until(() =>
+      service.store.assignments(channelId).some((assignment) => assignment.state === "running"),
+    );
+    return { replyLanded, turnRunning };
+  });
