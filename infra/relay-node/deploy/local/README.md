@@ -74,3 +74,24 @@ docker compose -p t3relay-local --env-file local/local.env -f docker-compose.yml
 ```
 
 删掉数据后，Logto 要重新配置，`caddy-root.crt` 也会换新，需要重新信任。
+
+## dev 数据目录里的中继关联
+
+`vp run dev` 的数据目录是 `~/.t3/dev`，不在仓库里，所有分支共用。在本分支里关联过自建中继后，`~/.t3/dev/secrets/cloud-*`、`dpop-proof-*` 和 `~/.t3/dev/frpc/` 会记住这次关联。切到不支持 frp 的分支（比如上游 main）再跑 dev，服务端会把 frp 令牌当成 Cloudflare 隧道令牌去启动 cloudflared，结果 Relay client 以 exit 255 不停崩溃重启，agent 活动推送也会超时。
+
+最后一次关联留下的文件存在 `data/t3-dev-link/` 里。回到本分支继续开发时，拷回去：
+
+```sh
+cp -R infra/relay-node/deploy/local/data/t3-dev-link/secrets/. ~/.t3/dev/secrets/
+cp -R infra/relay-node/deploy/local/data/t3-dev-link/frpc ~/.t3/dev/
+```
+
+离开本分支前，先停掉 dev，把最新的关联存回来，再从 `~/.t3/dev` 里移除：
+
+```sh
+rm -rf infra/relay-node/deploy/local/data/t3-dev-link && mkdir -p infra/relay-node/deploy/local/data/t3-dev-link/secrets
+mv ~/.t3/dev/secrets/cloud-* ~/.t3/dev/secrets/dpop-proof-* infra/relay-node/deploy/local/data/t3-dev-link/secrets/
+mv ~/.t3/dev/frpc infra/relay-node/deploy/local/data/t3-dev-link/
+```
+
+`data/t3-dev-link/` 是被忽略的目录，更新后要用 `git add -f` 提交。
