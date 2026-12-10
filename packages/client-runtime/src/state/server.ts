@@ -2197,6 +2197,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-bots:live",
       tag: WS_METHODS.openbotBotsSubscribe,
     }),
+    openbotChannelsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-channels:live",
+      tag: WS_METHODS.openbotChannelsSubscribe,
+    }),
+    openbotChannelLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-channel:live",
+      tag: WS_METHODS.openbotChannelSubscribe,
+    }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
@@ -2598,6 +2606,50 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.openbotBotsSaveInstructions,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    readOpenBotChannelOlder: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:older",
+      tag: WS_METHODS.openbotChannelOlder,
+    }),
+    saveOpenBotChannel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:save",
+      tag: WS_METHODS.openbotChannelSave,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    archiveOpenBotChannel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:archive",
+      tag: WS_METHODS.openbotChannelArchive,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    restoreOpenBotChannel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:restore",
+      tag: WS_METHODS.openbotChannelRestore,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    deleteOpenBotChannel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:delete",
+      tag: WS_METHODS.openbotChannelDelete,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    sendOpenBotChannelMessage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:send",
+      tag: WS_METHODS.openbotChannelSend,
+    }),
+    actOnOpenBotChannelTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:task",
+      tag: WS_METHODS.openbotChannelTask,
+    }),
+    markOpenBotChannelRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:read",
+      tag: WS_METHODS.openbotChannelRead,
+    }),
+    deleteOpenBotChannelMessage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:delete-message",
+      tag: WS_METHODS.openbotChannelDeleteMessage,
     }),
     runScheduledTaskNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:run-now",

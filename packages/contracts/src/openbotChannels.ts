@@ -1,0 +1,247 @@
+import * as Schema from "effect/Schema";
+
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+/**
+ * OpenBot channels on the wire. The shapes follow OpenBot's `ipc-chat-channels` so the vendored
+ * channel layer's values pass through unchanged; fields the clients never read are left out.
+ */
+
+export const OPENBOT_CHANNEL_NAME_MAX_LENGTH = 80;
+export const OPENBOT_CHANNEL_TITLE_MAX_LENGTH = 120;
+export const OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH = 32_000;
+export const OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH = 100_000;
+/** The id OpenBot gives the person when no team account is signed in; T3 is single-user. */
+export const OPENBOT_LOCAL_MEMBER_ID = "local";
+
+export const OpenBotChannelMember = Schema.Struct({ agentId: TrimmedNonEmptyString });
+export type OpenBotChannelMember = typeof OpenBotChannelMember.Type;
+
+export const OpenBotChannelIcon = Schema.Struct({ name: Schema.String, hue: Schema.Number });
+export type OpenBotChannelIcon = typeof OpenBotChannelIcon.Type;
+
+export const OpenBotChannelBrowser = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("members") }),
+  Schema.Struct({ kind: Schema.Literal("none") }),
+  Schema.Struct({ kind: Schema.Literal("member"), agentId: TrimmedNonEmptyString }),
+]);
+export type OpenBotChannelBrowser = typeof OpenBotChannelBrowser.Type;
+
+export const OpenBotChannelDraft = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_CHANNEL_NAME_MAX_LENGTH)),
+  title: Schema.String.check(Schema.isMaxLength(OPENBOT_CHANNEL_TITLE_MAX_LENGTH)),
+  instructions: Schema.String.check(Schema.isMaxLength(OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH)),
+  members: Schema.Array(OpenBotChannelMember),
+  leadAgentId: Schema.NullOr(TrimmedNonEmptyString),
+  isolated: Schema.optional(Schema.Boolean),
+  browser: Schema.optional(OpenBotChannelBrowser),
+  icon: Schema.optional(Schema.NullOr(OpenBotChannelIcon)),
+});
+export type OpenBotChannelDraft = typeof OpenBotChannelDraft.Type;
+
+export const OpenBotChannel = Schema.Struct({
+  ...OpenBotChannelDraft.fields,
+  name: Schema.String,
+  id: Schema.String,
+  archived: Schema.Boolean,
+  revision: Schema.Number,
+  createdAt: Schema.String,
+  imageUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  /** Host folders every member may change, as OpenBot mounts them. */
+  folders: Schema.optional(Schema.Array(Schema.String)),
+});
+export type OpenBotChannel = typeof OpenBotChannel.Type;
+
+export const OpenBotMessageStatus = Schema.Literals([
+  "streaming",
+  "completed",
+  "failed",
+  "interrupted",
+]);
+export type OpenBotMessageStatus = typeof OpenBotMessageStatus.Type;
+
+export const OpenBotChannelAuthorKind = Schema.Literals(["member", "agent", "coordinator"]);
+export type OpenBotChannelAuthorKind = typeof OpenBotChannelAuthorKind.Type;
+
+export const OpenBotChannelPreview = Schema.Struct({
+  authorName: Schema.String,
+  author: Schema.optional(Schema.Struct({ kind: OpenBotChannelAuthorKind, id: Schema.String })),
+  status: Schema.optional(OpenBotMessageStatus),
+  text: Schema.String,
+  at: Schema.String,
+});
+export type OpenBotChannelPreview = typeof OpenBotChannelPreview.Type;
+
+/** The T3 thread a member works the channel in. */
+export const OpenBotChannelThread = Schema.Struct({
+  agentId: Schema.String,
+  threadId: Schema.String,
+});
+export type OpenBotChannelThread = typeof OpenBotChannelThread.Type;
+
+export const OpenBotChannelSummary = Schema.Struct({
+  ...OpenBotChannel.fields,
+  unreadCount: Schema.Number,
+  activeTasks: Schema.Number,
+  openTasks: Schema.optional(Schema.Number),
+  lastMessage: Schema.NullOr(OpenBotChannelPreview),
+  threads: Schema.optional(Schema.Array(OpenBotChannelThread)),
+});
+export type OpenBotChannelSummary = typeof OpenBotChannelSummary.Type;
+
+export const OpenBotChannelList = Schema.Struct({
+  channels: Schema.Array(OpenBotChannelSummary),
+});
+export type OpenBotChannelList = typeof OpenBotChannelList.Type;
+
+export const OpenBotAttachment = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  size: Schema.Number,
+  kind: Schema.Literals(["image", "file"]),
+  mimeType: Schema.String,
+  previewKind: Schema.Literals(["image", "pdf", "text", "none"]),
+  previewUrl: Schema.NullOr(Schema.String),
+  width: Schema.optional(Schema.Number),
+  height: Schema.optional(Schema.Number),
+});
+export type OpenBotAttachment = typeof OpenBotAttachment.Type;
+
+export const OpenBotConversationMessage = Schema.Struct({
+  id: Schema.String,
+  turnId: Schema.optional(Schema.String),
+  author: Schema.Literals(["user", "assistant", "agent", "system"]),
+  text: Schema.String,
+  createdAt: Schema.String,
+  status: OpenBotMessageStatus,
+  itemType: Schema.optional(Schema.String),
+  source: Schema.optional(Schema.Literals(["user", "assistant", "agent", "system", "routine"])),
+  senderAgentId: Schema.optional(Schema.String),
+  replyToMessageId: Schema.optional(Schema.NullOr(Schema.String)),
+  attachments: Schema.optional(Schema.Array(OpenBotAttachment)),
+});
+export type OpenBotConversationMessage = typeof OpenBotConversationMessage.Type;
+
+export const OpenBotChannelMessage = Schema.Struct({
+  id: Schema.String,
+  channelId: Schema.String,
+  sequence: Schema.Number,
+  author: Schema.Struct({ kind: OpenBotChannelAuthorKind, id: Schema.String, name: Schema.String }),
+  taskId: Schema.NullOr(Schema.String),
+  superseded: Schema.Boolean,
+  message: OpenBotConversationMessage,
+});
+export type OpenBotChannelMessage = typeof OpenBotChannelMessage.Type;
+
+export const OpenBotChannelTaskState = Schema.Literals([
+  "queued",
+  "running",
+  "waiting",
+  "paused",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+export type OpenBotChannelTaskState = typeof OpenBotChannelTaskState.Type;
+
+export const OpenBotChannelTask = Schema.Struct({
+  id: Schema.String,
+  channelId: Schema.String,
+  parentTaskId: Schema.NullOr(Schema.String),
+  rootTaskId: Schema.String,
+  ownerAgentId: Schema.NullOr(Schema.String),
+  requestMessageId: Schema.String,
+  instruction: Schema.String,
+  expectedResult: Schema.String,
+  dependencies: Schema.Array(Schema.String),
+  resources: Schema.Array(Schema.String),
+  state: OpenBotChannelTaskState,
+  revision: Schema.Number,
+  assignmentCount: Schema.Number,
+  error: Schema.NullOr(Schema.String),
+});
+export type OpenBotChannelTask = typeof OpenBotChannelTask.Type;
+
+/** Why a task has not started; OpenBot shows one line per wait above the composer. */
+export const OpenBotChannelTaskWait = Schema.Struct({
+  taskId: Schema.String,
+  agentId: Schema.String,
+  reason: Schema.Literals(["agent-busy", "channel-full", "resource", "agent-working"]),
+  channelId: Schema.optional(Schema.String),
+  channelName: Schema.optional(Schema.String),
+  workingAgentIds: Schema.optional(Schema.Array(Schema.String)),
+  resource: Schema.optional(Schema.Literals(["browser", "folder"])),
+  folderName: Schema.optional(Schema.String),
+  holderAgentId: Schema.optional(Schema.String),
+});
+export type OpenBotChannelTaskWait = typeof OpenBotChannelTaskWait.Type;
+
+export const OpenBotChannelPage = Schema.Struct({
+  channel: OpenBotChannel,
+  messages: Schema.Array(OpenBotChannelMessage),
+  tasks: Schema.Array(OpenBotChannelTask),
+  olderCursor: Schema.NullOr(Schema.Number),
+  throughSequence: Schema.Number,
+  olderCount: Schema.optional(Schema.Number),
+  oldestAt: Schema.optional(Schema.String),
+  waits: Schema.optional(Schema.Array(OpenBotChannelTaskWait)),
+  startingTaskIds: Schema.optional(Schema.Array(Schema.String)),
+});
+export type OpenBotChannelPage = typeof OpenBotChannelPage.Type;
+
+export const OpenBotChannelRef = Schema.Struct({ channelId: TrimmedNonEmptyString });
+export type OpenBotChannelRef = typeof OpenBotChannelRef.Type;
+
+export const OpenBotChannelOlderInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  beforeSequence: Schema.Number,
+});
+export type OpenBotChannelOlderInput = typeof OpenBotChannelOlderInput.Type;
+
+/** No `channelId` creates a channel; with one, the draft replaces that channel's settings. */
+export const OpenBotChannelSaveInput = Schema.Struct({
+  channelId: Schema.optional(TrimmedNonEmptyString),
+  draft: OpenBotChannelDraft,
+});
+export type OpenBotChannelSaveInput = typeof OpenBotChannelSaveInput.Type;
+
+export const OpenBotChannelSendInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  text: Schema.String.check(Schema.isMaxLength(OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH)),
+  /** Null leaves routing to OpenBot: mentions in the text, then the lead. */
+  recipientAgentId: Schema.NullOr(TrimmedNonEmptyString),
+  replyToMessageId: Schema.NullOr(TrimmedNonEmptyString),
+  attachmentDraftIds: Schema.Array(TrimmedNonEmptyString),
+});
+export type OpenBotChannelSendInput = typeof OpenBotChannelSendInput.Type;
+
+export const OpenBotChannelTaskAction = Schema.Literals(["stop", "resume", "reassign", "cancel"]);
+export type OpenBotChannelTaskAction = typeof OpenBotChannelTaskAction.Type;
+
+export const OpenBotChannelTaskInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  taskId: TrimmedNonEmptyString,
+  action: OpenBotChannelTaskAction,
+  recipientAgentId: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type OpenBotChannelTaskInput = typeof OpenBotChannelTaskInput.Type;
+
+export const OpenBotChannelReadInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  throughSequence: Schema.Number,
+});
+export type OpenBotChannelReadInput = typeof OpenBotChannelReadInput.Type;
+
+export const OpenBotChannelMessageRef = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  messageId: TrimmedNonEmptyString,
+});
+export type OpenBotChannelMessageRef = typeof OpenBotChannelMessageRef.Type;
+
+export const OpenBotChannelErrorReason = Schema.Literals(["not-found", "refused", "failed"]);
+export type OpenBotChannelErrorReason = typeof OpenBotChannelErrorReason.Type;
+
+export class OpenBotChannelError extends Schema.TaggedError<OpenBotChannelError>()(
+  "OpenBotChannelError",
+  { reason: OpenBotChannelErrorReason, message: Schema.String },
+) {}

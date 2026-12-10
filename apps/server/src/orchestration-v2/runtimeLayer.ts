@@ -63,6 +63,7 @@ import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as ChannelThreads from "../openbot/ChannelThreads.ts";
 import * as DeliveryRunner from "../openbot/DeliveryRunner.ts";
 import * as OpenBotBots from "../openbot/OpenBotBots.ts";
+import * as OpenBotChannelsApi from "../openbot/OpenBotChannelsApi.ts";
 import * as OpenBotChannels from "../openbot/OpenBotChannels.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -384,7 +385,7 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
     ),
   ),
 );
-const layerOpenBotChannelsProvided = Layer.merge(
+const layerOpenBotChannelsProvided = Layer.mergeAll(
   DeliveryRunner.layer.pipe(
     Layer.provide(
       ChannelThreads.layer.pipe(
@@ -393,6 +394,7 @@ const layerOpenBotChannelsProvided = Layer.merge(
     ),
   ),
   OpenBotBots.layer.pipe(Layer.provide(OpenBotBots.botProjectsLayer)),
+  OpenBotChannelsApi.layer,
 ).pipe(
   Layer.provideMerge(
     OpenBotChannels.layer.pipe(

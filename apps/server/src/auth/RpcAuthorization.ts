@@ -147,6 +147,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotBotsSubscribe]: AuthOrchestrationReadScope,
   // A bot's rules file is a file in its workspace, read like a workflow definition.
   [WS_METHODS.openbotBotsReadInstructions]: AuthFilesystemReadScope,
+  [WS_METHODS.openbotChannelsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotChannelSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotChannelOlder]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,

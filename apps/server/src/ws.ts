@@ -2,6 +2,7 @@ import {
   AgentToolsListError,
   GitCommandError,
   OpenBotBotError,
+  OpenBotChannelError,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
@@ -165,6 +166,7 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as OpenBotBots from "./openbot/OpenBotBots.ts";
+import * as OpenBotChannelsApi from "./openbot/OpenBotChannelsApi.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -2081,6 +2083,18 @@ export const layerWsRpc = (
         use: (bots: OpenBotBots.OpenBotBots["Service"]) => Effect.Effect<A, E>,
       ): Effect.Effect<A, E | OpenBotBotError> =>
         Option.isSome(openbotBots) ? use(openbotBots.value) : Effect.fail(openbotUnavailable());
+      const openbotChannels = yield* Effect.serviceOption(OpenBotChannelsApi.OpenBotChannelsApi);
+      const channelsUnavailable = () =>
+        new OpenBotChannelError({
+          reason: "failed",
+          message: "OpenBot channels are not running on this server.",
+        });
+      const withChannels = <A, E>(
+        use: (channels: OpenBotChannelsApi.OpenBotChannelsApi["Service"]) => Effect.Effect<A, E>,
+      ): Effect.Effect<A, E | OpenBotChannelError> =>
+        Option.isSome(openbotChannels)
+          ? use(openbotChannels.value)
+          : Effect.fail(channelsUnavailable());
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       // The service's messages are built from its own attributes, so they are safe to send.
@@ -3221,6 +3235,40 @@ export const layerWsRpc = (
           withBots((bots) => bots.readInstructions(input.botId)),
         [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
           withBots((bots) => bots.saveInstructions(input)),
+        [WS_METHODS.openbotChannelsSubscribe]: (_input) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.list
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotChannelSubscribe]: (input) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.page(input.channelId)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotChannelOlder]: (input) =>
+          withChannels((channels) => channels.older(input.channelId, input.beforeSequence)),
+        [WS_METHODS.openbotChannelSave]: (input) =>
+          withChannels((channels) => channels.save(input)),
+        [WS_METHODS.openbotChannelArchive]: (input) =>
+          withChannels((channels) => channels.archive(input.channelId)).pipe(Effect.as(input)),
+        [WS_METHODS.openbotChannelRestore]: (input) =>
+          withChannels((channels) => channels.restore(input.channelId)).pipe(Effect.as(input)),
+        [WS_METHODS.openbotChannelDelete]: (input) =>
+          withChannels((channels) => channels.remove(input.channelId)).pipe(Effect.as(input)),
+        [WS_METHODS.openbotChannelSend]: (input) =>
+          withChannels((channels) => channels.send(input)).pipe(
+            Effect.as({ channelId: input.channelId }),
+          ),
+        [WS_METHODS.openbotChannelTask]: (input) =>
+          withChannels((channels) => channels.task(input)).pipe(
+            Effect.as({ channelId: input.channelId }),
+          ),
+        [WS_METHODS.openbotChannelRead]: (input) =>
+          withChannels((channels) => channels.read(input.channelId, input.throughSequence)).pipe(
+            Effect.as({ channelId: input.channelId }),
+          ),
+        [WS_METHODS.openbotChannelDeleteMessage]: (input) =>
+          withChannels((channels) => channels.deleteMessage(input.channelId, input.messageId)).pipe(
+            Effect.as({ channelId: input.channelId }),
+          ),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

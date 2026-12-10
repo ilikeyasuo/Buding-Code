@@ -1,0 +1,226 @@
+// What the person does with channels from a client: the vendored channel service's calls, with
+// T3's errors and change streams. Single user: the person is always the local owner.
+import {
+  OPENBOT_LOCAL_MEMBER_ID,
+  type OpenBotChannel,
+  type OpenBotChannelDraft,
+  OpenBotChannelError,
+  type OpenBotChannelErrorReason,
+  type OpenBotChannelList,
+  type OpenBotChannelPage,
+  type OpenBotChannelSendInput,
+  type OpenBotChannelTaskInput,
+} from "@t3tools/contracts";
+import type { ChannelCommand, ChannelDraft } from "@t3tools/openbot-vendor";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+
+import { OpenBotChannels } from "./OpenBotChannels.ts";
+import type { ChannelEvent } from "./channelHooks.ts";
+
+const LOCAL_PERSON = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You" } as const;
+/** Streaming replies change a channel many times a second; clients get at most this often. */
+const PUSH_INTERVAL = Duration.millis(100);
+
+const failure = (reason: OpenBotChannelErrorReason, message: string) =>
+  new OpenBotChannelError({ reason, message });
+
+const stated = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+const failed = (error: { readonly cause: unknown }) => failure("failed", stated(error.cause));
+
+const toDraft = (draft: OpenBotChannelDraft): ChannelDraft => ({
+  name: draft.name,
+  title: draft.title,
+  instructions: draft.instructions,
+  members: draft.members.map((member) => ({ agentId: member.agentId })),
+  leadAgentId: draft.leadAgentId,
+  ...(draft.isolated === undefined ? {} : { isolated: draft.isolated }),
+  ...(draft.browser === undefined ? {} : { browser: draft.browser }),
+  ...(draft.icon === undefined ? {} : { icon: draft.icon }),
+});
+
+export class OpenBotChannelsApi extends Context.Service<
+  OpenBotChannelsApi,
+  {
+    /** Every channel, archived ones included, then again whenever one changes. */
+    readonly list: Stream.Stream<OpenBotChannelList, OpenBotChannelError>;
+    /** The channel's latest page, then again whenever the channel changes. */
+    readonly page: (channelId: string) => Stream.Stream<OpenBotChannelPage, OpenBotChannelError>;
+    readonly older: (
+      channelId: string,
+      beforeSequence: number,
+    ) => Effect.Effect<OpenBotChannelPage, OpenBotChannelError>;
+    readonly save: (input: {
+      readonly channelId?: string | undefined;
+      readonly draft: OpenBotChannelDraft;
+    }) => Effect.Effect<OpenBotChannel, OpenBotChannelError>;
+    readonly archive: (channelId: string) => Effect.Effect<void, OpenBotChannelError>;
+    readonly restore: (channelId: string) => Effect.Effect<void, OpenBotChannelError>;
+    readonly remove: (channelId: string) => Effect.Effect<void, OpenBotChannelError>;
+    readonly send: (input: OpenBotChannelSendInput) => Effect.Effect<void, OpenBotChannelError>;
+    readonly task: (input: OpenBotChannelTaskInput) => Effect.Effect<void, OpenBotChannelError>;
+    readonly read: (
+      channelId: string,
+      throughSequence: number,
+    ) => Effect.Effect<void, OpenBotChannelError>;
+    readonly deleteMessage: (
+      channelId: string,
+      messageId: string,
+    ) => Effect.Effect<void, OpenBotChannelError>;
+  }
+>()("t3/openbot/OpenBotChannelsApi") {}
+
+const make = Effect.gen(function* () {
+  const channels = yield* OpenBotChannels;
+  const { service } = channels;
+  const random = yield* SecureRandom.SecureRandom;
+
+  const known = (channelId: string) =>
+    service.store.exists(channelId)
+      ? Effect.succeed(channelId)
+      : Effect.fail(failure("not-found", `No channel ${channelId}.`));
+
+  const command = Effect.fn("OpenBotChannelsApi.command")(function* (
+    build: (operationId: string) => ChannelCommand,
+  ) {
+    const operationId = yield* random.uuidV4();
+    return yield* service.command(build(operationId), LOCAL_PERSON).pipe(Effect.mapError(failed));
+  });
+
+  // Coalesces bursts of changes into one read at most every PUSH_INTERVAL, always ending on the
+  // latest state, so a streaming reply never floods the socket.
+  const changes = <A>(
+    relevant: (event: ChannelEvent) => boolean,
+    read: Effect.Effect<A, OpenBotChannelError>,
+  ): Stream.Stream<A, OpenBotChannelError> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(channels.events);
+        return Stream.concat(
+          Stream.fromEffect(read),
+          Stream.fromSubscription(subscription).pipe(
+            Stream.filter(relevant),
+            Stream.buffer({ capacity: 1, strategy: "sliding" }),
+            Stream.throttle({
+              cost: () => 1,
+              units: 1,
+              duration: PUSH_INTERVAL,
+              strategy: "shape",
+            }),
+            Stream.mapEffect(() => read),
+          ),
+        );
+      }),
+    );
+
+  const attempt = <A>(read: () => A) =>
+    Effect.try({ try: read, catch: (cause) => failure("failed", stated(cause)) });
+
+  return OpenBotChannelsApi.of({
+    list: changes(
+      (event) => event.type == "changed" || event.type == "bots",
+      attempt((): OpenBotChannelList => ({
+        channels: service.store.list(OPENBOT_LOCAL_MEMBER_ID),
+      })),
+    ),
+    page: (channelId) =>
+      Stream.unwrap(
+        known(channelId).pipe(
+          Effect.as(
+            changes(
+              (event) =>
+                (event.type == "changed" && event.channelId == channelId) ||
+                event.type == "queue" ||
+                event.type == "bots",
+              Effect.suspend(() => known(channelId)).pipe(
+                Effect.andThen(attempt(() => service.page(channelId))),
+              ),
+            ),
+          ),
+        ),
+      ),
+    older: Effect.fn("OpenBotChannelsApi.older")(function* (channelId, beforeSequence) {
+      yield* known(channelId);
+      return yield* attempt(() => service.page(channelId, beforeSequence));
+    }),
+    save: Effect.fn("OpenBotChannelsApi.save")(function* (input) {
+      if (input.channelId !== undefined) yield* known(input.channelId);
+      const channelId = input.channelId ?? `channel-${yield* random.uuidV4()}`;
+      const saved = yield* command((operationId) => ({
+        type: "save",
+        operationId,
+        channelId,
+        draft: toDraft(input.draft),
+        ...(input.channelId === undefined ? {} : { update: true }),
+      }));
+      return saved ?? service.store.get(channelId);
+    }),
+    archive: Effect.fn("OpenBotChannelsApi.archive")(function* (channelId) {
+      yield* known(channelId);
+      yield* command((operationId) => ({ type: "archive", operationId, channelId }));
+    }),
+    restore: Effect.fn("OpenBotChannelsApi.restore")(function* (channelId) {
+      yield* known(channelId);
+      yield* command((operationId) => ({ type: "restore", operationId, channelId }));
+    }),
+    remove: Effect.fn("OpenBotChannelsApi.remove")(function* (channelId) {
+      yield* known(channelId);
+      yield* service.deleteChannel(channelId).pipe(Effect.mapError(failed));
+    }),
+    send: Effect.fn("OpenBotChannelsApi.send")(function* (input) {
+      yield* known(input.channelId);
+      yield* command((operationId) => ({
+        type: "send",
+        operationId,
+        channelId: input.channelId,
+        text: input.text,
+        recipientAgentId: input.recipientAgentId,
+        replyToMessageId: input.replyToMessageId,
+        attachmentDraftIds: [...input.attachmentDraftIds],
+      }));
+    }),
+    task: Effect.fn("OpenBotChannelsApi.task")(function* (input) {
+      yield* known(input.channelId);
+      yield* command((operationId) => ({
+        type: input.action,
+        operationId,
+        channelId: input.channelId,
+        taskId: input.taskId,
+        recipientAgentId: input.recipientAgentId,
+      }));
+    }),
+    read: Effect.fn("OpenBotChannelsApi.read")(function* (channelId, throughSequence) {
+      yield* known(channelId);
+      yield* command((operationId) => ({ type: "read", operationId, channelId, throughSequence }));
+    }),
+    deleteMessage: Effect.fn("OpenBotChannelsApi.deleteMessage")(function* (channelId, messageId) {
+      yield* known(channelId);
+      yield* service
+        .deleteMessage(
+          { channelId, messageId },
+          { memberId: OPENBOT_LOCAL_MEMBER_ID, deleteAny: true },
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag == "MessageDeleteRefused"
+              ? failure(
+                  error.reason == "not-found" ? "not-found" : "refused",
+                  error.reason == "busy"
+                    ? "The message's task is still running."
+                    : "This message cannot be deleted.",
+                )
+              : failed(error),
+          ),
+        );
+    }),
+  });
+});
+
+export const layer = Layer.effect(OpenBotChannelsApi, make).pipe(
+  Layer.provide(SecureRandom.layerWebCrypto),
+);

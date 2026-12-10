@@ -496,6 +496,19 @@ import {
   OpenBotInstructions,
   OpenBotInstructionsSaveInput,
 } from "./openbot.ts";
+import {
+  OpenBotChannel,
+  OpenBotChannelError,
+  OpenBotChannelList,
+  OpenBotChannelMessageRef,
+  OpenBotChannelOlderInput,
+  OpenBotChannelPage,
+  OpenBotChannelReadInput,
+  OpenBotChannelRef,
+  OpenBotChannelSaveInput,
+  OpenBotChannelSendInput,
+  OpenBotChannelTaskInput,
+} from "./openbotChannels.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -715,6 +728,17 @@ export const WS_METHODS = {
   openbotBotsRestore: "openbot.bots.restore",
   openbotBotsReadInstructions: "openbot.bots.readInstructions",
   openbotBotsSaveInstructions: "openbot.bots.saveInstructions",
+  openbotChannelsSubscribe: "openbot.channels.subscribe",
+  openbotChannelSubscribe: "openbot.channel.subscribe",
+  openbotChannelOlder: "openbot.channel.older",
+  openbotChannelSave: "openbot.channel.save",
+  openbotChannelArchive: "openbot.channel.archive",
+  openbotChannelRestore: "openbot.channel.restore",
+  openbotChannelDelete: "openbot.channel.delete",
+  openbotChannelSend: "openbot.channel.send",
+  openbotChannelTask: "openbot.channel.task",
+  openbotChannelRead: "openbot.channel.read",
+  openbotChannelDeleteMessage: "openbot.channel.deleteMessage",
   secretsAnswerRequest: "secrets.answerRequest",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   guestShareCreate: "guestShare.create",
@@ -2720,6 +2744,76 @@ const WsOpenBotBotsSaveInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsSaveInst
   error: OpenBotBotRpcError,
 });
 
+const OpenBotChannelRpcError = Schema.Union([OpenBotChannelError, EnvironmentAuthorizationError]);
+
+const WsOpenBotChannelsSubscribeRpc = Rpc.make(WS_METHODS.openbotChannelsSubscribe, {
+  payload: Schema.Struct({}),
+  success: OpenBotChannelList,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+
+const WsOpenBotChannelSubscribeRpc = Rpc.make(WS_METHODS.openbotChannelSubscribe, {
+  payload: OpenBotChannelRef,
+  success: OpenBotChannelPage,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+
+const WsOpenBotChannelOlderRpc = Rpc.make(WS_METHODS.openbotChannelOlder, {
+  payload: OpenBotChannelOlderInput,
+  success: OpenBotChannelPage,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelSaveRpc = Rpc.make(WS_METHODS.openbotChannelSave, {
+  payload: OpenBotChannelSaveInput,
+  success: OpenBotChannel,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelArchiveRpc = Rpc.make(WS_METHODS.openbotChannelArchive, {
+  payload: OpenBotChannelRef,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelRestoreRpc = Rpc.make(WS_METHODS.openbotChannelRestore, {
+  payload: OpenBotChannelRef,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelDeleteRpc = Rpc.make(WS_METHODS.openbotChannelDelete, {
+  payload: OpenBotChannelRef,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelSendRpc = Rpc.make(WS_METHODS.openbotChannelSend, {
+  payload: OpenBotChannelSendInput,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelTaskRpc = Rpc.make(WS_METHODS.openbotChannelTask, {
+  payload: OpenBotChannelTaskInput,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelReadRpc = Rpc.make(WS_METHODS.openbotChannelRead, {
+  payload: OpenBotChannelReadInput,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelDeleteMessageRpc = Rpc.make(WS_METHODS.openbotChannelDeleteMessage, {
+  payload: OpenBotChannelMessageRef,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   {
@@ -2869,6 +2963,17 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotBotsRestoreRpc,
   WsOpenBotBotsReadInstructionsRpc,
   WsOpenBotBotsSaveInstructionsRpc,
+  WsOpenBotChannelsSubscribeRpc,
+  WsOpenBotChannelSubscribeRpc,
+  WsOpenBotChannelOlderRpc,
+  WsOpenBotChannelSaveRpc,
+  WsOpenBotChannelArchiveRpc,
+  WsOpenBotChannelRestoreRpc,
+  WsOpenBotChannelDeleteRpc,
+  WsOpenBotChannelSendRpc,
+  WsOpenBotChannelTaskRpc,
+  WsOpenBotChannelReadRpc,
+  WsOpenBotChannelDeleteMessageRpc,
   WsSecretsAnswerRequestRpc,
   WsAgentFeedbackAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
