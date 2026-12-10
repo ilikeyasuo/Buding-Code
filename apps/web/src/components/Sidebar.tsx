@@ -113,7 +113,7 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
-import { ChannelsSidebar, SidebarSectionTabs, useSidebarSection } from "./sidebar/SidebarChannels";
+import { BotsSidebar, SidebarSectionTabs, useSidebarSection } from "./sidebar/SidebarBots";
 import {
   buildProjectGroups,
   memberIconFallbacks,
@@ -3482,12 +3482,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
-  if (sidebarSection.section === "channels") {
+  if (sidebarSection.section === "bots") {
     return (
       <div className="relative flex min-h-0 flex-1 flex-col">
         <SidebarChromeHeader isElectron={isElectron} />
         <SidebarSectionTabs value={sidebarSection.section} onChange={sidebarSection.setSection} />
-        <ChannelsSidebar />
+        <BotsSidebar />
         <SidebarChromeFooter />
       </div>
     );

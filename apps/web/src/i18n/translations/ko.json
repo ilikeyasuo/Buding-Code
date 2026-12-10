@@ -22074,10 +22074,10 @@
   "58a6074a492b7179": "Sidebar section",
   "973e98349b22b93c": ["New message to ", ["bot"]],
   "859ff35fb0e11546": "Code",
-  "d76d333aa9471c58": "Channels",
-  "bc04e5baf4bbd36f": "Connect an environment that runs OpenBot to see its bots.",
   "b6363a52eb8619d8": "Bots",
   "8e537622505ef7e5": "Loading bots…",
   "c3cb3fe916f6fec5": "No bots yet.",
-  "0e18cf2b55b5cfd6": "New message"
+  "df409c667a5d76ec": "Bots",
+  "6056316fed180230": "New bot",
+  "8fb5017717209ee2": "All"
 }

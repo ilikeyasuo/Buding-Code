@@ -1347,13 +1347,17 @@ describe("sidebar code tab", () => {
     await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
     expect(screen.getByText("Thread 1").query()).toBeNull();
   });
-  it("switches to Channels and back once a server runs OpenBot", async () => {
+  it("switches to Bots and back once a server runs OpenBot", async () => {
     using stack = new DisposableStack();
     const app = project("app");
     vi.mocked(useProjects).mockReturnValue([app]);
     vi.mocked(useQuietThreadShells).mockReturnValue([threadShell(app.id, 0)]);
     vi.mocked(useOpenBotEnvironments).mockReturnValue([
-      { environmentId: app.environmentId, label: "Local" },
+      {
+        environmentId: app.environmentId,
+        label: "Local",
+        bots: AsyncResult.success({ bots: [], removed: [] }),
+      },
     ]);
     stack.defer(() => vi.mocked(useOpenBotEnvironments).mockRestore());
     stack.defer(() => localStorage.removeItem("t3code:sidebar-section"));
@@ -1373,7 +1377,7 @@ describe("sidebar code tab", () => {
     );
 
     await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
-    await screen.getByRole("button", { name: "Channels" }).click();
+    await screen.getByRole("button", { name: "Bots", exact: true }).click();
     await expect.element(screen.getByRole("button", { name: "New bot" })).toBeVisible();
     expect(screen.getByText("Thread 0").query()).toBeNull();
     await screen.getByRole("button", { name: "Code" }).click();
