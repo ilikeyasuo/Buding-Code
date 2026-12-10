@@ -1,8 +1,21 @@
+import * as NodeURL from "node:url";
 import { defineConfig } from "vite-plus";
 
 const EXTERNAL = ["effect", "zod", "marked", "emoji-regex", "ts-log"];
+const here = (path: string) => NodeURL.fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
+  // The same aliases as tsconfig `paths`, for tests that load the vendored sources directly.
+  resolve: {
+    alias: [
+      { find: /^@openbot\/contracts\/(.*)$/, replacement: here("./packages/contracts/src/$1") },
+      { find: "@openbot/i18n/source", replacement: here("./packages/i18n/src/source-text.ts") },
+      { find: "@openbot/logging", replacement: here("./packages/logging/src/index.ts") },
+      { find: "@openbot/telemetry", replacement: here("./packages/telemetry/src/index.ts") },
+      { find: /^@openbot\/team-client\/(.*)$/, replacement: here("./packages/team-client/src/$1") },
+    ],
+  },
+  test: { include: ["test/**/*.test.ts"] },
   pack: {
     entry: ["index.ts"],
     outDir: "dist",
