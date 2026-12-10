@@ -1,0 +1,318 @@
+// T3 shim for OpenBot's `MailboxStore`: only the deliveries the channel layer queues for its members.
+// T3's `DeliveryRunner` drains them into thread turns, so agent chats, drafts and messaging stay out.
+import { randomUUID } from "node:crypto";
+import type { AttachmentSummary } from "@openbot/contracts/ipc";
+import type { QueueDelivery, QueueDeliveryStatus, QueuedMessageReceipt } from "@openbot/contracts/ipc";
+import { sourceText } from "@openbot/i18n/source";
+import { Effect } from "effect";
+import type { OpenBotDatabase } from "./openbot-database";
+import { StoredStateFailure } from "./stored-state-effects";
+
+export interface DeliveryContext {
+  delivery: QueueDelivery;
+  managedAttachments: Array<AttachmentSummary & { path: string }>;
+  channelId?: string;
+  senderTaskId?: string;
+  senderChannelId?: string;
+  restartedResult?: true;
+  restartedTurnId?: string;
+}
+
+export interface CommittedChannelAttachments {
+  text: string;
+  attachments: AttachmentSummary[];
+  accept: Effect.Effect<void>;
+  revert: Effect.Effect<void, StoredStateFailure>;
+}
+
+interface EnqueueInput {
+  channelId?: string;
+  senderTaskId?: string;
+  senderChannelId?: string;
+  sender: QueueDelivery["sender"];
+  recipientAgentIds: string[];
+  text: string;
+  replyToMessageId?: string | null;
+  expectsReply?: boolean | undefined;
+  draftIds?: string[];
+  sourcePaths?: string[];
+  idempotencyKey?: string;
+}
+
+interface StoredDelivery {
+  context: DeliveryContext;
+  idempotencyKey: string | null;
+  sourcePaths: string[];
+}
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_mailbox_deliveries (
+  delivery_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  channel_id TEXT,
+  idempotency_key TEXT,
+  queue_order INTEGER NOT NULL,
+  delivery_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS t3_mailbox_deliveries_key ON t3_mailbox_deliveries(idempotency_key);
+CREATE INDEX IF NOT EXISTS t3_mailbox_deliveries_agent ON t3_mailbox_deliveries(agent_id, queue_order);`;
+
+const failure = (cause: unknown) => new StoredStateFailure({ cause });
+
+export class MailboxStore {
+  readonly #database: OpenBotDatabase;
+  readonly #listeners = new Set<() => void>();
+  #ready = false;
+
+  constructor(database: OpenBotDatabase) {
+    this.#database = database;
+  }
+
+  /** Called after each change, so a runner can drain new work. */
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #db() {
+    const db = this.#database.connection;
+    if (!this.#ready) {
+      db.exec(SCHEMA);
+      this.#ready = true;
+    }
+    return db;
+  }
+
+  #rows(where: string, ...values: Array<string | number>): StoredDelivery[] {
+    return this.#db()
+      .prepare(`SELECT delivery_json FROM t3_mailbox_deliveries ${where} ORDER BY queue_order, delivery_id`)
+      .all(...values)
+      .map((row) => JSON.parse(String(row.delivery_json)) as StoredDelivery);
+  }
+
+  #write(stored: StoredDelivery, order?: number): void {
+    const delivery = stored.context.delivery;
+    this.#db()
+      .prepare(
+        `INSERT INTO t3_mailbox_deliveries VALUES (?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM t3_mailbox_deliveries)), ?)
+         ON CONFLICT(delivery_id) DO UPDATE SET queue_order = COALESCE(?, queue_order), delivery_json = excluded.delivery_json`,
+      )
+      .run(
+        delivery.id,
+        delivery.recipientAgentId,
+        stored.context.channelId ?? null,
+        stored.idempotencyKey,
+        order ?? null,
+        JSON.stringify(stored),
+        order ?? null,
+      );
+  }
+
+  #changed(): void {
+    for (const listener of this.#listeners) listener();
+  }
+
+  #stored(deliveryId: string): StoredDelivery | undefined {
+    return this.#rows("WHERE delivery_id = ?", deliveryId)[0];
+  }
+
+  #receipt(stored: readonly StoredDelivery[]): QueuedMessageReceipt {
+    return {
+      messageId: stored[0]?.context.delivery.messageId ?? "",
+      deliveries: stored.map(({ context: { delivery } }) => ({
+        id: delivery.id,
+        recipientAgentId: delivery.recipientAgentId,
+        status: delivery.status,
+        position: delivery.position,
+      })),
+    };
+  }
+
+  enqueue = Effect.fn("MailboxStore.enqueue")(function* (
+    this: MailboxStore,
+    input: EnqueueInput,
+  ): Effect.fn.Return<QueuedMessageReceipt, StoredStateFailure> {
+    return yield* Effect.try({
+      try: () => {
+        if (input.idempotencyKey) {
+          const existing = this.#rows("WHERE idempotency_key = ?", input.idempotencyKey);
+          if (existing.length > 0) return this.#receipt(existing);
+        }
+        const recipients = [...new Set(input.recipientAgentIds)];
+        if (recipients.length === 0) throw new Error(sourceText("error.backend.recipientRequired"));
+        const messageId = randomUUID();
+        const createdAt = new Date().toISOString();
+        const stored = recipients.map((recipientAgentId): StoredDelivery => {
+          const delivery: QueueDelivery = {
+            id: randomUUID(),
+            messageId,
+            recipientAgentId,
+            sender: input.sender,
+            text: input.text,
+            attachments: [],
+            replyToMessageId: input.replyToMessageId ?? null,
+            status: "queued",
+            position: null,
+            turnId: null,
+            error: null,
+            createdAt,
+            ...(input.expectsReply === undefined ? {} : { expectsReply: input.expectsReply }),
+          };
+          return {
+            context: {
+              delivery,
+              managedAttachments: [],
+              ...(input.channelId ? { channelId: input.channelId } : {}),
+              ...(input.senderTaskId ? { senderTaskId: input.senderTaskId } : {}),
+              ...(input.senderChannelId ? { senderChannelId: input.senderChannelId } : {}),
+            },
+            idempotencyKey: input.idempotencyKey ?? null,
+            sourcePaths: input.sourcePaths ?? [],
+          };
+        });
+        for (const delivery of stored) this.#write(delivery);
+        this.#changed();
+        return this.#receipt(stored);
+      },
+      catch: failure,
+    });
+  });
+
+  getDelivery(deliveryId: string): DeliveryContext | null {
+    return this.#stored(deliveryId)?.context ?? null;
+  }
+
+  deliveryForKey(key: string): DeliveryContext | null {
+    return this.#rows("WHERE idempotency_key = ?", key)[0]?.context ?? null;
+  }
+
+  queuedDeliveryIds(agentId: string): string[] {
+    return this.#rows("WHERE agent_id = ?", agentId)
+      .filter(({ context }) => context.delivery.status === "queued")
+      .map(({ context }) => context.delivery.id);
+  }
+
+  /** Every queued delivery, oldest first. */
+  queued(): DeliveryContext[] {
+    return this.#rows("")
+      .filter(({ context }) => context.delivery.status === "queued")
+      .map(({ context }) => context);
+  }
+
+  sourcePaths(deliveryId: string): string[] {
+    return this.#stored(deliveryId)?.sourcePaths ?? [];
+  }
+
+  setStatus(
+    deliveryId: string,
+    status: QueueDeliveryStatus,
+    details: { turnId?: string | null; error?: string | null } = {},
+  ): void {
+    const stored = this.#stored(deliveryId);
+    if (!stored) return;
+    const delivery = stored.context.delivery;
+    this.#write({
+      ...stored,
+      context: {
+        ...stored.context,
+        delivery: {
+          ...delivery,
+          status,
+          turnId: details.turnId === undefined ? delivery.turnId : details.turnId,
+          error: details.error === undefined ? delivery.error : details.error,
+        },
+      },
+    });
+    this.#changed();
+  }
+
+  reorderQueue = Effect.fn("MailboxStore.reorderQueue")(function* (
+    this: MailboxStore,
+    agentId: string,
+    deliveryIds: string[],
+  ): Effect.fn.Return<void, StoredStateFailure> {
+    yield* Effect.try({
+      try: () => {
+        const queued = this.queuedDeliveryIds(agentId);
+        const order = [...deliveryIds.filter((id) => queued.includes(id)), ...queued.filter((id) => !deliveryIds.includes(id))];
+        const first = this.#db()
+          .prepare("SELECT COALESCE(MIN(queue_order), 1) AS first FROM t3_mailbox_deliveries WHERE agent_id = ?")
+          .get(agentId);
+        const start = Number(first?.first ?? 1) - order.length;
+        order.forEach((id, index) => {
+          const stored = this.#stored(id);
+          if (stored) this.#write(stored, start + index);
+        });
+      },
+      catch: failure,
+    });
+  });
+
+  cancel = Effect.fn("MailboxStore.cancel")(function* (
+    this: MailboxStore,
+    agentId: string,
+    deliveryId: string,
+  ): Effect.fn.Return<void, StoredStateFailure> {
+    yield* Effect.try({ try: () => this.cancelNow(agentId, deliveryId), catch: failure });
+  });
+
+  cancelNow(agentId: string, deliveryId: string): void {
+    const stored = this.#stored(deliveryId);
+    if (!stored || stored.context.delivery.recipientAgentId !== agentId)
+      throw new Error(sourceText("error.backend.queuedMessageNotFound"));
+    if (stored.context.delivery.status !== "queued") throw new Error(sourceText("error.backend.cancelQueuedOnly"));
+    this.setStatus(deliveryId, "cancelled");
+  }
+
+  resolveAttachment = Effect.fn("MailboxStore.resolveAttachment")(function* (
+    this: MailboxStore,
+    _id: string,
+  ): Effect.fn.Return<{ path: string; mimeType: string; name: string } | null, StoredStateFailure> {
+    return null;
+  });
+
+  /** Channel attachments arrive in P6; until then a message keeps its text only. */
+  commitChannelAttachments = Effect.fn("MailboxStore.commitChannelAttachments")(function* (
+    this: MailboxStore,
+    input: {
+      channelId: string;
+      messageId: string;
+      text: string;
+      draftIds: string[];
+      sourcePaths?: string[];
+      sender?: QueueDelivery["sender"];
+      assertOpen?: () => void;
+    },
+  ): Effect.fn.Return<CommittedChannelAttachments, StoredStateFailure> {
+    yield* Effect.try({ try: () => input.assertOpen?.(), catch: failure });
+    return { text: input.text, attachments: [], accept: Effect.void, revert: Effect.void };
+  });
+
+  deleteChannelMessageCopy = Effect.fn("MailboxStore.deleteChannelMessageCopy")(function* (
+    this: MailboxStore,
+    _channelId: string,
+    _messageId: string,
+  ): Effect.fn.Return<void, StoredStateFailure> {
+    // Agent chats are T3 threads; a channel message is never copied into them.
+  });
+
+  deleteChannelMessageCopies = Effect.fn("MailboxStore.deleteChannelMessageCopies")(function* (
+    this: MailboxStore,
+    _channelId: string,
+    _messageIds: readonly string[] | "all",
+    _commandPrefix?: string,
+  ): Effect.fn.Return<void, StoredStateFailure> {
+    // Agent chats are T3 threads; a channel message is never copied into them.
+  });
+
+  deleteChannelData = Effect.fn("MailboxStore.deleteChannelData")(function* (
+    this: MailboxStore,
+    channelId: string,
+    _threadIds: readonly string[] = [],
+  ): Effect.fn.Return<void, StoredStateFailure> {
+    yield* Effect.try({
+      try: () => this.#db().prepare("DELETE FROM t3_mailbox_deliveries WHERE channel_id = ?").run(channelId),
+      catch: failure,
+    });
+    this.#changed();
+  });
+}

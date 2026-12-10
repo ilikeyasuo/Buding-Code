@@ -1,4 +1,5 @@
 {
+  "upstreamSha": "16f4e637f1a7c6534bf96d99a7243a50708e232c",
   "entries": [
     "src/backend/channel-service.ts",
     "src/backend/channel-tools.ts",
@@ -12,9 +13,7 @@
   "cuts": [
     "src/backend/mailbox-store.ts",
     "src/backend/openbot-database.ts",
-    "src/backend/agent/workspace-sandbox.ts",
     "src/backend/agent/handoff-tool-steps.ts",
-    "src/backend/webhook-route-store.ts",
     "packages/i18n/src/source-catalogs.ts"
   ],
   "packages": {
@@ -25,5 +24,1146 @@
     "@openbot/team-client": "packages/team-client",
     "@openbot/user-errors": "packages/user-errors"
   },
-  "files": {}
+  "files": {
+    "packages/contracts/src/account-deletion.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/acp-agent-presets.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/acp-registry-boundary.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/agent-providers.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/agent-template-links.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/app-appearance.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/app-interface-size.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/app-language.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/app-logo-color.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/attachment-files.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/attachment-references.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/avatar-images.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/billing-details.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/chat-chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/chat-math.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/chat-preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/chat-tag-references.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/cli-version.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/conversation-narration.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/credit-media.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/credits.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/custom-server-plans.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/extension-sign-in.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/health.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/host-grant.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/hosted-servers.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/image-size.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/input-limits.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-acp-registry.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-access.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-admin.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-analytics.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-colors.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-dock.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-folders.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-identity.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-import.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-instructions.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-memories.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-memory-source.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-notification-levels.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-profile.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-runtime.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-session-settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-side-question.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-status.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-tasks.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-templates.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-voices.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agent-waits.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-agents.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-app-auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-app-behavior.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-approvals.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-attachments.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-bitwarden-connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-bounded-values.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-browser-dock.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-browser-profiles.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-browser-proxies.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-browser-secret.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-cache-expiry-compaction.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-channel-folders.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-channel-memories.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-channel-routines.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-chat-channels.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-chat-colors.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-claude-compact-window.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-claude-user-setup.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-context-compaction-sizes.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-conversation-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-conversation-memory-changes.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-conversation-messages.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-conversation-plan.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-conversation-subagents.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-conversation-trace.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-conversations.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-custom-agents.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-custom-providers.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-decoding.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-desktop-apis.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-dynamic-island.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-email.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-endpoints.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-external-links.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-github-connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-github-skills.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-hermes-import.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-hidden-agents.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-agent-limit.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-analytics.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-personality.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-release.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-shared-instructions.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-signal-home.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-timezone.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-turn-limits.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-host-update.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-hosted-sites.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-instance-transfer.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-library-folders.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-link-account.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-machine-resources.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-marketplace-agents.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-mcp-access.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-mcp-servers.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-media-approval-credits.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-media-approval.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-message-pins.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-model-visibility.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-near-wallet.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-notification-rules.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-notifications.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-onepassword-connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-password-managers.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-prompt-cache.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-provider-admin.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-provider-detection.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-provider-environment.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-remote-chat-content.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-remote-desktop-setup.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-remote-sessions.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-routine-flows.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-routine-results.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-routines.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-server-audit.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-server-recap.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-shared-tables.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-sidebar-layout.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-sidebar-pins.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-skills.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-team-host.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-terminal.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-turn-retry.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-answer-paths.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-answers.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-discord.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-file.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-folders.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-format.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-github.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-nodes.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-slack.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-telegram.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflow-trigger-fields.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc-workflows.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ipc.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/license.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/markdown-preview-text.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/marketplace-links.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/marketplace-suggestion-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/mcp-accounts.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/mcp-connect-flows.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/mcp-sign-in-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/message-link-source.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/mobile-connect.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/owner-transfer.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/plugin-catalog.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/plugin-links.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/referral.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/runtime-values.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/setting-links.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/discord-api.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/github-route.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/google-oauth.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/messages.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/telegram-route.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/ticket.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/watch-relay.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/signal-protocol/webhook-route.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/skill-conversation-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/skill-suggestion-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/admin-wire.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/agent-active-queues-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/agent-defaults-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/attachment-thumbhash-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/channel-compact-availability-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/client-browser-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/host-appearance-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/host-update-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/live-voice-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/machine-resources-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/model-switch-error-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/provider-account-pool-strategy-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/provider-accounts-events-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/provider-accounts-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/provider-host-sign-in-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/push-notifications-android-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/push-notifications-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/queue-edit-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/remote-chat-content-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/route-pathname.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/sync-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/webrtc-framing.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/workflow-presence-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/ui-blocks.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/validation.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/watch-protocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/locale.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/message.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/plural.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/source-catalogs.ts": {
+      "status": "shim"
+    },
+    "packages/i18n/src/source-english.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/source-matcher.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/source-text.ts": {
+      "status": "verbatim"
+    },
+    "packages/logging/src/identifiers.ts": {
+      "status": "verbatim"
+    },
+    "packages/logging/src/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/team-client/src/routine-schedule.ts": {
+      "status": "verbatim"
+    },
+    "packages/telemetry/src/analytics-region.ts": {
+      "status": "verbatim"
+    },
+    "packages/telemetry/src/events.ts": {
+      "status": "verbatim"
+    },
+    "packages/telemetry/src/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/telemetry/src/install-id.ts": {
+      "status": "verbatim"
+    },
+    "packages/telemetry/src/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/telemetry/src/transport.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/handoff-tool-steps.ts": {
+      "status": "shim"
+    },
+    "src/backend/agent/openbot-personality.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/routine-check-script.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/routine-quiet-runs.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/routine-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/workspace-sandbox.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/atomic-json-file.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-history.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-images.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-management.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-memory-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-replies.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-request-returns.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-service.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/channel-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/cli.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/database/database-core.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/database/database-rows.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/database/legacy-conversation-message.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/database/sqlite-transaction.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/database/statement-cache.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/database/text-functions.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/database/wal-checkpointer.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/disk-restore.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/effect-boundary.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/file-errors.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/kimi-region.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/mailbox-store.ts": {
+      "status": "shim"
+    },
+    "src/backend/memory-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/message-delete.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0008-baseline.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0009-refresh-provider-sessions-1.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0010-refresh-provider-sessions-2.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0011-refresh-provider-sessions-3.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0012-reactions-agent-actors.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0013-generated-agent-ids.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0014-refresh-provider-sessions-4.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0015-agent-usage.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0016-agent-usage-date-index.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0017-provider-sessions-opencode.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0018-channels.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0019-channel-settings.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0020-mcp-servers.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0021-free-computer-use-server-name.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0022-provider-sessions-antigravity.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0023-provider-sessions-custom-agents.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0024-provider-sessions-cursor.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0025-messaging.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0026-provider-sessions-cline.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0027-routine-limit-policy.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0028-provider-sessions-no-check.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0029-provider-history.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0030-routine-webhooks.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0031-routine-flows.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0032-agent-memory-selection.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0033-routine-missed-runs.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0034-agent-waits.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0035-routine-run-source.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0036-messaging-memory.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0037-routine-results.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0038-agent-tasks.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0039-repeated-mailbox-reconciliations.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0040-thread-message-order.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0041-attachment-owner-index.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0042-routine-flow-sweep-indexes.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0043-thread-event-type-index.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0044-messaging-allowed-roles.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0045-browser-profiles.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0046-workflows.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0047-agent-threads.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0048-agent-thread-branch.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0049-github-workflows.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0050-discord-workflows.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0051-messaging-allowed-senders.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0052-telegram-workflows.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0053-slack-workflows.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0054-agent-thread-routine.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0055-deleted-thread-messages.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0056-browser-proxies.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0057-agent-routine-run-place.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0058-agent-skill-loads.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0059-messaging-pings.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0060-agent-memory-site.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0061-pinned-thread-messages.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0062-messaging-history.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0063-crm.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0064-provider-history-compaction.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0065-thread-event-compaction.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0066-workflow-step-settings.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0067-thread-message-ordinal-index.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0068-workflow-paused.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0069-messaging-sender-mode.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0070-thread-activity-sequence-index.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0071-sync-change-sequence.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0072-mailbox-idempotency.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0073-stability-indexes-and-search.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0074-channel-work-indexes.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0075-agent-routine-check-script.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0076-messaging-group-every-message.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/migration.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/registry.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/runtime-values.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/openbot-database-schema.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/openbot-database.ts": {
+      "status": "shim"
+    },
+    "src/backend/path-containment.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/process-confinement.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/process-launch-output.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/process-launch.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/protocol.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/provider-client-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/provider-process-group.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/routine-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/routine-tables.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/routine-tool-schema.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/stored-state-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/structured-output.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/webhook-route-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/webhook-trigger.ts": {
+      "status": "verbatim"
+    }
+  }
 }

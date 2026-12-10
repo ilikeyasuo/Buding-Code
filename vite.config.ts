@@ -192,6 +192,10 @@ export default defineConfig({
     ignorePatterns: [
       ".repos/**",
       "infra/task-cache/vendor/**",
+      // Byte-identical OpenBot copies and their build; see scripts/openbot-vendor.ts.
+      "packages/openbot-vendor/src/**",
+      "packages/openbot-vendor/packages/**",
+      "packages/openbot-vendor/dist/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
       ".alchemy",
@@ -230,6 +234,10 @@ export default defineConfig({
       ".repos",
       ".repos/**",
       "infra/task-cache/vendor/**",
+      // Byte-identical OpenBot copies and their build; see scripts/openbot-vendor.ts.
+      "packages/openbot-vendor/src/**",
+      "packages/openbot-vendor/packages/**",
+      "packages/openbot-vendor/dist/**",
       "dist",
       "dist-electron",
       "node_modules",

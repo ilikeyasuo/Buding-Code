@@ -1,0 +1,28 @@
+// What T3's adapters use from the vendored OpenBot channel layer. Built to `dist/` by `vp pack`,
+// because Node cannot run OpenBot's bundler-style imports from source.
+export { ChannelService, type ChannelHooks } from "./src/backend/channel-service";
+export { CHANNEL_TOOL_DEFINITIONS } from "./src/backend/channel-tools";
+export type { ChannelTextModel } from "./src/backend/channel-history";
+export { ChannelImages } from "./src/backend/channel-images";
+export { MailboxStore, type DeliveryContext } from "./src/backend/mailbox-store";
+export {
+  OpenBotDatabase,
+  type ProviderSession,
+  type T3Threads,
+} from "./src/backend/openbot-database";
+export { StoredStateFailure } from "./src/backend/stored-state-effects";
+export type { AgentProviderId } from "./packages/contracts/src/agent-providers";
+export type {
+  AgentEvent,
+  AgentSummary,
+  Channel,
+  ChannelCommand,
+  ChannelDraft,
+  ChannelMessage,
+  ChannelPage,
+  ChannelTask,
+  ConversationMessage,
+  ConversationSnapshot,
+  QueueDelivery,
+  QueueDeliveryStatus,
+} from "./packages/contracts/src/ipc";

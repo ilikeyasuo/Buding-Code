@@ -276,11 +276,15 @@ if (import.meta.main) {
     sha: argument(args, "sha", "upstream/main"),
     dest: NodePath.resolve(argument(args, "dest", "packages/openbot-vendor")),
   };
+  const rebuild = () =>
+    NodeChildProcess.execFileSync("vp", ["pack"], { cwd: input.dest, stdio: "inherit" });
   if (command == "import") {
     importVendor(input);
+    rebuild();
     console.log(`Imported OpenBot ${readVendorManifest(input.dest).upstreamSha}.`);
   } else if (command == "sync") {
     const report = syncVendor(input);
+    rebuild();
     for (const [kind, paths] of Object.entries(report))
       for (const path of paths) console.log(`${kind}: ${path}`);
     const attention = report.conflicts.length + report.cutsChanged.length;

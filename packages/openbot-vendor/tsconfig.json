@@ -1,0 +1,28 @@
+{
+  // OpenBot's own compiler settings, so the vendored files type-check unchanged.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "paths": {
+      "@openbot/contracts/*": ["./packages/contracts/src/*"],
+      "@openbot/i18n/source": ["./packages/i18n/src/source-text.ts"],
+      "@openbot/logging": ["./packages/logging/src/index.ts"],
+      "@openbot/telemetry": ["./packages/telemetry/src/index.ts"],
+      "@openbot/team-client/*": ["./packages/team-client/src/*"]
+    }
+  },
+  "include": ["src", "packages", "test", "types", "index.ts"]
+}
