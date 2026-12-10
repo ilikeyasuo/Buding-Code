@@ -11,6 +11,9 @@ export const OPENBOT_CHANNEL_NAME_MAX_LENGTH = 80;
 export const OPENBOT_CHANNEL_TITLE_MAX_LENGTH = 120;
 export const OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH = 32_000;
 export const OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH = 100_000;
+/** The error OpenBot stops a task with when members kept handing it to each other. */
+export const OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR =
+  "The automatic assignment limit was reached. Continue or reassign this task.";
 /** The id OpenBot gives the person when no team account is signed in; T3 is single-user. */
 export const OPENBOT_LOCAL_MEMBER_ID = "local";
 

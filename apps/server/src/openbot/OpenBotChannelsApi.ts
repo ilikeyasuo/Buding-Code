@@ -125,7 +125,14 @@ const make = Effect.gen(function* () {
     list: changes(
       (event) => event.type == "changed" || event.type == "bots",
       attempt((): OpenBotChannelList => ({
-        channels: service.store.list(OPENBOT_LOCAL_MEMBER_ID),
+        // Clients open a member's work in the channel as its T3 thread, not OpenBot's.
+        channels: service.store.list(OPENBOT_LOCAL_MEMBER_ID).map((summary) => ({
+          ...summary,
+          threads: (summary.threads ?? []).flatMap((thread) => {
+            const link = channels.links.get(thread.threadId);
+            return link ? [{ agentId: thread.agentId, threadId: link.t3ThreadId }] : [];
+          }),
+        })),
       })),
     ),
     page: (channelId) =>

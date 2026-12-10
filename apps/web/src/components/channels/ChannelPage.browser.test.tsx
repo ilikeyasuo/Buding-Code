@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
+  type OpenBotChannelTask,
   type OpenBotBot,
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
@@ -49,6 +51,27 @@ const entry = (
   },
 });
 const you = { kind: "member" as const, id: "local", name: "You" };
+const task = (
+  id: string,
+  ownerAgentId: string,
+  state: OpenBotChannelTask["state"],
+  error: string | null = null,
+): OpenBotChannelTask => ({
+  id,
+  channelId: "launch",
+  parentTaskId: null,
+  rootTaskId: id,
+  ownerAgentId,
+  requestMessageId: "m-1",
+  instruction: `Work for ${ownerAgentId}`,
+  expectedResult: "",
+  dependencies: [],
+  resources: [],
+  state,
+  revision: 1,
+  assignmentCount: 1,
+  error,
+});
 const channelPage: OpenBotChannelPage = {
   channel: {
     id: "launch",
@@ -73,13 +96,17 @@ const channelPage: OpenBotChannelPage = {
     ),
     entry("m-2", { kind: "agent", id: dana.id, name: "Dana" }, { text: "Here is the plan." }),
   ],
-  tasks: [],
+  tasks: [
+    task("task-dana", dana.id, "running"),
+    task("task-otto", otto.id, "paused", OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR),
+  ],
   olderCursor: null,
   throughSequence: 3,
 };
 
 const state = vi.hoisted(() => ({
   send: vi.fn(),
+  act: vi.fn(),
   read: vi.fn(),
   page: null as OpenBotChannelPage | null,
 }));
@@ -98,6 +125,10 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.sendOpenBotChannelMessage,
         run: state.send,
       },
+      actOnOpenBotChannelTask: {
+        ...actual.serverEnvironment.actOnOpenBotChannelTask,
+        run: state.act,
+      },
       markOpenBotChannelRead: {
         ...actual.serverEnvironment.markOpenBotChannelRead,
         run: state.read,
@@ -113,7 +144,15 @@ const mockEnvironment = (unreadCount: number) =>
       label: "Laptop",
       bots: AsyncResult.success({ bots: [dana, otto], removed: [] }),
       channels: AsyncResult.success({
-        channels: [{ ...channelPage.channel, unreadCount, activeTasks: 0, lastMessage: null }],
+        channels: [
+          {
+            ...channelPage.channel,
+            unreadCount,
+            activeTasks: 1,
+            lastMessage: null,
+            threads: [{ agentId: dana.id, threadId: "t3-dana" }],
+          },
+        ],
       }),
     },
   ]);
@@ -147,7 +186,7 @@ describe("ChannelPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Mention a member" }));
     await userEvent.click(browserPage.getByRole("menuitem", { name: /Otto/ }));
     await userEvent.type(
-      screen.getByRole("textbox", { name: "Message the channel" }),
+      screen.getByRole("combobox", { name: "Message the channel" }),
       "check the dates{Enter}",
     );
 
@@ -165,5 +204,51 @@ describe("ChannelPage", () => {
     );
     await expect.element(screen.getByText(/Replying to/)).not.toBeInTheDocument();
     expect(state.read).not.toHaveBeenCalled();
+  });
+
+  it("opens a working bot's thread and continues a task stopped to avoid a loop", async () => {
+    mockEnvironment(0);
+    state.act.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await expect
+      .element(screen.getByRole("link", { name: "Dana" }))
+      .toHaveAttribute("href", "/laptop/t3-dana");
+    await expect.element(screen.getByText(/handed this task to each other/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await vi.waitFor(() =>
+      expect(state.act).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          channelId: "launch",
+          taskId: "task-otto",
+          action: "resume",
+          recipientAgentId: null,
+        },
+      }),
+    );
+  });
+
+  it("picks a member from the list that opens while typing @", async () => {
+    mockEnvironment(0);
+    state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const input = screen.getByRole("combobox", { name: "Message the channel" });
+    await userEvent.type(input, "@ot");
+    await expect.element(screen.getByRole("option", { name: /Otto/ })).toBeVisible();
+    expect(screen.getByRole("option", { name: /Dana/ }).query()).toBeNull();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(input).toHaveValue("@Otto ");
+    await userEvent.type(input, "ship it{Enter}");
+
+    await vi.waitFor(() =>
+      expect(state.send).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({
+          input: expect.objectContaining({ text: "@Otto ship it" }),
+        }),
+      ),
+    );
   });
 });

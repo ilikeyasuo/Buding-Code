@@ -1,15 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  OpenBotBot,
-  OpenBotChannelMessage,
-  OpenBotChannelPage,
-  OpenBotChannelTaskAction,
+import {
+  type EnvironmentId,
+  OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
+  type OpenBotBot,
+  type OpenBotChannelMessage,
+  type OpenBotChannelPage,
+  type OpenBotChannelTaskAction,
 } from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { CircleStopIcon, Settings2Icon, UsersRoundIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import { isElectron } from "../../env";
 import { useOpenBotEnvironments } from "../../state/botProjects";
@@ -190,7 +192,7 @@ function ChannelView(props: {
 
   const running = page.tasks.filter((task) => task.state === "running");
   const stopped = page.tasks.filter((task) => task.state === "paused");
-  const workingNames = [...new Set(running.map((task) => nameOf(task.ownerAgentId)))];
+  const working = [...new Set(running.flatMap((task) => task.ownerAgentId ?? []))];
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
@@ -289,18 +291,35 @@ function ChannelView(props: {
       </div>
 
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 empty:hidden">
-        {workingNames.length > 0 ? (
+        {working.length > 0 ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-success" />
+            <span aria-hidden className="size-1.5 rounded-full bg-success" />
             <span className="min-w-0 flex-1 truncate">
-              {workingNames.length === 1 ? (
-                <T>
-                  <Var>{workingNames[0]}</Var> is working
-                </T>
+              {working.map((agentId, index) => {
+                const threadId = summary?.threads?.find(
+                  (thread) => thread.agentId == agentId,
+                )?.threadId;
+                return (
+                  <Fragment key={agentId}>
+                    {index > 0 ? ", " : null}
+                    {threadId ? (
+                      <Link
+                        to="/$environmentId/$threadId"
+                        params={{ environmentId, threadId }}
+                        className="font-medium text-foreground underline-offset-2 hover:underline"
+                      >
+                        {nameOf(agentId)}
+                      </Link>
+                    ) : (
+                      <span className="font-medium text-foreground">{nameOf(agentId)}</span>
+                    )}
+                  </Fragment>
+                );
+              })}{" "}
+              {working.length === 1 ? (
+                <T context="after a bot's name">is working</T>
               ) : (
-                <T>
-                  <Var>{workingNames.join(", ")}</Var> are working
-                </T>
+                <T context="after several bots' names">are working</T>
               )}
             </span>
             {channel.archived ? null : (
@@ -333,7 +352,16 @@ function ChannelView(props: {
                 <span className="font-semibold">{nameOf(task.ownerAgentId)}</span>{" "}
                 {task.instruction}
               </p>
-              {task.error ? <p className="truncate text-muted-foreground">{task.error}</p> : null}
+              {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
+                <p className="text-muted-foreground">
+                  <T>
+                    Members handed this task to each other too many times. It stopped so it does not
+                    loop.
+                  </T>
+                </p>
+              ) : task.error ? (
+                <p className="truncate text-muted-foreground">{task.error}</p>
+              ) : null}
             </div>
             {channel.archived ? null : (
               <>

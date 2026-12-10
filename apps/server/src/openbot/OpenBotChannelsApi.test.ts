@@ -8,7 +8,14 @@ import * as Stream from "effect/Stream";
 
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { OpenBotChannelsApi, layer as channelsApiLayer } from "./OpenBotChannelsApi.ts";
-import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
+import {
+  channelsAt,
+  designBot,
+  fakeThreads,
+  listen,
+  openChannel,
+  startRunner,
+} from "./OpenBotChannels.testkit.ts";
 
 const apiAt = (baseDir: string) => channelsApiLayer.pipe(Layer.provideMerge(channelsAt(baseDir)));
 
@@ -91,6 +98,26 @@ describe("OpenBotChannelsApi", () => {
       expect(result.deleted).toMatchObject({ _tag: "OpenBotChannelError", reason: "not-found" });
       expect(result.unknown).toMatchObject({ _tag: "OpenBotChannelError", reason: "not-found" });
       expect(Option.getOrThrow(result.listed).channels).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a channel lists the T3 thread each member works it in", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+      const threads = fakeThreads();
+
+      const listed = yield* Effect.gen(function* () {
+        yield* startRunner(threads);
+        const { turnRunning } = yield* listen();
+        yield* openChannel();
+        yield* turnRunning;
+        return yield* Stream.runHead((yield* OpenBotChannelsApi).list);
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+
+      expect(Option.getOrThrow(listed).channels[0]?.threads).toEqual([
+        { agentId: designBot.id, threadId: "t3-thread-1" },
+      ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -24843,20 +24843,6 @@
     " leads and hands work to the others; @ a member to ask them directly."
   ],
   "efd755ce5a8c002e": "Send a message to start; @ a member to ask them directly.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " is working"
-  ],
-  "28ae7351e3a6bc63": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " are working"
-  ],
   "766923ff627e34ea": "Cancel task",
   "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
   "a2e519e640f1b4eb": "Restore channel",
@@ -24948,5 +24934,9 @@
   "1403e42572ffafb7": "Loading channels…",
   "cf286efcbd7be4da": "No channels yet. A channel puts several bots in one room.",
   "e53c3514438be254": "Deleted channels",
-  "87fb195e15f974ef": "Unread messages:"
+  "87fb195e15f974ef": "Unread messages:",
+  "7cbb077c92b90863": "Members",
+  "f299d7cafd6cde7c": "is working",
+  "5e2260c9a2552cbc": "are working",
+  "3fd851a3ac051ac3": "Members handed this task to each other too many times. It stopped so it does not loop."
 }
