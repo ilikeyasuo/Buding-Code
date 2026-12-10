@@ -109,6 +109,11 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "ScheduledTasks":
     case "ScheduledTask":
       return "scheduled-tasks";
+    case "OpenBot":
+    case "OpenBotChannel":
+    case "OpenBotChannelSettings":
+    case "OpenBotBot":
+      return "openbot";
     case "Projects":
     case "Project":
       return "projects";
@@ -397,6 +402,20 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`webhook`,
           ],
           open: openPage("ScheduledTasks"),
+        },
+        {
+          id: "openbot",
+          icon: "bubble.left.and.bubble.right",
+          title: m(msg("Bots & channels")),
+          disabled: noServer,
+          terms: [
+            msg({ context: "settings search keyword" })`bots`,
+            msg({ context: "settings search keyword" })`channels`,
+            "openbot",
+            msg({ context: "settings search keyword" })`memories`,
+            msg({ context: "settings search keyword" })`routines`,
+          ],
+          open: openPage("OpenBot"),
         },
       ],
     },

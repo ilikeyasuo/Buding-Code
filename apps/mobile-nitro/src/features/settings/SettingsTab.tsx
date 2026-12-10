@@ -37,6 +37,10 @@ import { ProjectScreen, ProjectsScreen } from "./ProjectsScreen.tsx";
 import { ProvidersScreen } from "./ProvidersScreen.tsx";
 import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./ScheduledTaskPickers.tsx";
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
+import { OpenBotScreen } from "../openbot/OpenBotScreen.tsx";
+import { OpenBotChannelScreen } from "../openbot/OpenBotChannelScreen.tsx";
+import { OpenBotChannelSettingsScreen } from "../openbot/OpenBotChannelSettingsScreen.tsx";
+import { OpenBotBotScreen } from "../openbot/OpenBotBotScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { IssueTrackerScreen, SourceControlProviderScreen } from "./SourceControlScreens.tsx";
@@ -76,6 +80,9 @@ const StandardSourceControlProviderScreen = standardSettings(SourceControlProvid
 const StandardIssueTrackerScreen = standardSettings(IssueTrackerScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
+const StandardOpenBotScreen = standardSettings(OpenBotScreen);
+const StandardOpenBotChannelSettingsScreen = standardSettings(OpenBotChannelSettingsScreen);
+const StandardOpenBotBotScreen = standardSettings(OpenBotBotScreen);
 const StandardProjectsScreen = standardSettings(ProjectsScreen);
 const StandardProjectScreen = standardSettings(ProjectScreen);
 const StandardAboutScreen = standardSettings(AboutScreen);
@@ -228,6 +235,32 @@ export function SettingsTab() {
         name="ScheduledTaskThread"
         component={ScheduledTaskThreadScreen}
         options={{ title: m(msg("Destination")) }}
+      />
+      <SettingsStack.Screen
+        name="OpenBot"
+        component={StandardOpenBotScreen}
+        getId={() => "OpenBot"}
+        options={{ title: m(msg("Bots & channels")) }}
+      />
+      <SettingsStack.Screen
+        name="OpenBotChannel"
+        component={OpenBotChannelScreen}
+        options={{ title: m(msg("Channel")) }}
+      />
+      <SettingsStack.Screen
+        name="OpenBotChannelSettings"
+        component={StandardOpenBotChannelSettingsScreen}
+        options={({ route }) => ({
+          title:
+            route.params.channelId === null ? m(msg("New channel")) : m(msg("Channel settings")),
+        })}
+      />
+      <SettingsStack.Screen
+        name="OpenBotBot"
+        component={StandardOpenBotBotScreen}
+        options={({ route }) => ({
+          title: route.params.botId === null ? m(msg("New bot")) : m(msg("Bot")),
+        })}
       />
       <SettingsStack.Screen
         name="Projects"

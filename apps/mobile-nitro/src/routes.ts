@@ -337,6 +337,13 @@ export type SettingsRoutes = {
   ScheduledTask: { readonly environmentId: EnvironmentId; readonly taskId: string | null };
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
+  OpenBot: undefined;
+  OpenBotChannel: { readonly environmentId: EnvironmentId; readonly channelId: string };
+  OpenBotChannelSettings: {
+    readonly environmentId: EnvironmentId;
+    readonly channelId: string | null;
+  };
+  OpenBotBot: { readonly environmentId: EnvironmentId; readonly botId: string | null };
   Projects: undefined;
   Project: { readonly groupKey: string };
   About: undefined;

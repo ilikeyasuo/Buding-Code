@@ -111,6 +111,13 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`recurring`,
     msg({ context: "settings search keyword" })`webhook`,
   ],
+  SettingsOpenBot: [
+    msg({ context: "settings search keyword" })`bots`,
+    msg({ context: "settings search keyword" })`channels`,
+    msg({ context: "settings search keyword" })`openbot`,
+    msg({ context: "settings search keyword" })`memories`,
+    msg({ context: "settings search keyword" })`routines`,
+  ],
   SettingsProjectOverview: [
     msg({ context: "settings search keyword" })`project`,
     msg({ context: "settings search keyword" })`overview`,

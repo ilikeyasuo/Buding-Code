@@ -1,0 +1,349 @@
+import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { OpenBotChannelSummary } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { msg } from "gt-i18n";
+import { useState } from "react";
+import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
+import { Text, View } from "nitro-ui-renderer";
+
+import { useMessages } from "../../i18n/messages.ts";
+import type { SettingsRoutes } from "../../routes.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { Button } from "../../ui/Button.tsx";
+import { GroupedSection } from "../../ui/Grouped.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { useTheme } from "../../ui/theme.ts";
+import { confirmAlert } from "../../ui/uikit.ts";
+import { Note, SettingsPage } from "../settings/controls.tsx";
+import { settingsTargetsAtom, type SettingsTarget } from "../settings/EnvironmentPicker.tsx";
+import { reportOpenBotFailure } from "./openbotHelpers.ts";
+
+type Navigation = StackNavigationProp<SettingsRoutes>;
+
+export function OpenBotScreen() {
+  const m = useMessages();
+  const targets = useAtomValue(settingsTargetsAtom);
+
+  return (
+    <SettingsPage>
+      {targets.length === 0 ? (
+        <Note>{m(msg("Connect an environment to manage its bots and channels."))}</Note>
+      ) : (
+        targets.map((target) => (
+          <EnvironmentOpenBotSection
+            key={target.environmentId}
+            target={target}
+            showHeader={targets.length > 1}
+          />
+        ))
+      )}
+    </SettingsPage>
+  );
+}
+
+function EnvironmentOpenBotSection({
+  target,
+  showHeader,
+}: {
+  readonly target: SettingsTarget;
+  readonly showHeader: boolean;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const navigation = useNavigation<Navigation>();
+  const environmentId = target.environmentId;
+
+  const channelsResult = useAtomValue(
+    serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
+  );
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const canOperateBots = useAtomValue(
+    serverEnvironment.createOpenBotBot.permissionAtom(environmentId),
+  );
+  const canOperateChannels = useAtomValue(
+    serverEnvironment.saveOpenBotChannel.permissionAtom(environmentId),
+  );
+  const [showArchived, setShowArchived] = useState(false);
+
+  const channelList = AsyncResult.getOrElse(channelsResult, () => null);
+  const botList = AsyncResult.getOrElse(botsResult, () => null);
+  const activeChannels = channelList?.channels.filter((ch) => !ch.archived) ?? [];
+  const archivedChannels = channelList?.channels.filter((ch) => ch.archived) ?? [];
+  const bots = botList?.bots ?? [];
+  const removedBots = botList?.removed ?? [];
+
+  const handleRestoreChannel = async (channel: OpenBotChannelSummary) => {
+    const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.restoreOpenBotChannel, {
+      environmentId,
+      input: { channelId: channel.id },
+    });
+    reportOpenBotFailure(m(msg("Could not restore channel")), outcome, m);
+  };
+
+  const handleDeleteChannel = async (channel: OpenBotChannelSummary) => {
+    const confirmed = await confirmAlert({
+      title: `#${channel.name}`,
+      message: m(msg("This permanently removes the channel and its history.")),
+      confirmTitle: m(msg("Delete")),
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.deleteOpenBotChannel, {
+      environmentId,
+      input: { channelId: channel.id },
+    });
+    reportOpenBotFailure(m(msg("Could not delete channel")), outcome, m);
+  };
+
+  const handleRestoreBot = async (botId: string) => {
+    const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.restoreOpenBotBot, {
+      environmentId,
+      input: { botId },
+    });
+    reportOpenBotFailure(m(msg("Could not restore bot")), outcome, m);
+  };
+
+  return (
+    <View layout={{ gap: 20 }}>
+      {showHeader ? (
+        <Text fontSize={14} fontWeight="semibold" color={theme.secondary}>
+          {target.label}
+        </Text>
+      ) : null}
+
+      <GroupedSection title={m(msg("Channels"))}>
+        {activeChannels.length === 0 ? (
+          <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
+            <Text fontSize={15} color={theme.secondary}>
+              {channelList === null ? m(msg("Loading channels…")) : m(msg("No channels yet."))}
+            </Text>
+          </View>
+        ) : (
+          activeChannels.map((channel) => (
+            <Pressable
+              key={channel.id}
+              onPress={() =>
+                navigation.push("OpenBotChannel", { environmentId, channelId: channel.id })
+              }
+            >
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                  paddingLeft: 18,
+                  paddingRight: 18,
+                  paddingTop: 12,
+                  paddingBottom: 12,
+                }}
+              >
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                      {`#${channel.name}`}
+                    </Text>
+                    {channel.activeTasks > 0 ? (
+                      <Text fontSize={12} fontWeight="medium" color={theme.primary}>
+                        {m(msg("Working"))}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+                    {channel.lastMessage?.text || channel.title || m(msg("No messages yet"))}
+                  </Text>
+                </View>
+                {channel.unreadCount > 0 ? (
+                  <View
+                    layout={{
+                      minWidth: 24,
+                      paddingLeft: 8,
+                      paddingRight: 8,
+                      paddingTop: 2,
+                      paddingBottom: 2,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                    style={{ background: theme.primary, cornerRadius: 12 }}
+                  >
+                    <Text fontSize={12} fontWeight="semibold" color={theme.primaryForeground}>
+                      {String(channel.unreadCount)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </Pressable>
+          ))
+        )}
+        {canOperateChannels ? (
+          <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
+            <Button
+              compact
+              tone="secondary"
+              icon="plus"
+              label={m(msg("New channel"))}
+              onPress={() =>
+                navigation.push("OpenBotChannelSettings", { environmentId, channelId: null })
+              }
+            />
+          </View>
+        ) : null}
+      </GroupedSection>
+
+      {archivedChannels.length > 0 ? (
+        <GroupedSection title={m(msg("Archived channels"))}>
+          <Pressable onPress={() => setShowArchived((open) => !open)}>
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingLeft: 18,
+                paddingRight: 18,
+                paddingTop: 12,
+                paddingBottom: 12,
+              }}
+            >
+              <Text fontSize={15} color={theme.secondary}>
+                {`${archivedChannels.length} ${m(msg("archived"))}`}
+              </Text>
+              <Text fontSize={13} fontWeight="medium" color={theme.primaryText}>
+                {showArchived ? m(msg("Hide")) : m(msg("Show"))}
+              </Text>
+            </View>
+          </Pressable>
+          {showArchived
+            ? archivedChannels.map((channel) => (
+                <View
+                  key={channel.id}
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    paddingLeft: 18,
+                    paddingRight: 18,
+                    paddingTop: 10,
+                    paddingBottom: 10,
+                  }}
+                >
+                  <Pressable
+                    onPress={() =>
+                      navigation.push("OpenBotChannel", { environmentId, channelId: channel.id })
+                    }
+                    layout={{ flex: 1 }}
+                  >
+                    <Text fontSize={15} color={theme.secondary}>
+                      {`#${channel.name}`}
+                    </Text>
+                  </Pressable>
+                  {canOperateChannels ? (
+                    <View layout={{ flexDirection: "row", gap: 8 }}>
+                      <Button
+                        compact
+                        tone="secondary"
+                        label={m(msg("Restore"))}
+                        onPress={() => void handleRestoreChannel(channel)}
+                      />
+                      <Button
+                        compact
+                        tone="danger"
+                        label={m(msg("Delete"))}
+                        onPress={() => void handleDeleteChannel(channel)}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              ))
+            : null}
+        </GroupedSection>
+      ) : null}
+
+      <GroupedSection title={m(msg("Bots"))}>
+        {bots.length === 0 ? (
+          <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
+            <Text fontSize={15} color={theme.secondary}>
+              {botList === null ? m(msg("Loading bots…")) : m(msg("No bots yet."))}
+            </Text>
+          </View>
+        ) : (
+          bots.map((bot) => (
+            <Pressable
+              key={bot.id}
+              onPress={() => navigation.push("OpenBotBot", { environmentId, botId: bot.id })}
+            >
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  paddingLeft: 18,
+                  paddingRight: 18,
+                  paddingTop: 12,
+                  paddingBottom: 12,
+                }}
+              >
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                    {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}
+                  </Text>
+                  <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+                    {`${bot.modelSelection?.model ?? m(msg("Default model"))} · ${bot.runtimeMode}`}
+                  </Text>
+                </View>
+                <Text fontSize={13} color={theme.primaryText}>
+                  {m(msg("Edit"))}
+                </Text>
+              </View>
+            </Pressable>
+          ))
+        )}
+        {removedBots.map((bot) => (
+          <View
+            key={bot.id}
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingLeft: 18,
+              paddingRight: 18,
+              paddingTop: 10,
+              paddingBottom: 10,
+            }}
+          >
+            <View layout={{ flex: 1 }}>
+              <Text fontSize={15} color={theme.secondary}>
+                {bot.name}
+              </Text>
+              <Text fontSize={12} color={theme.tertiary}>
+                {m(msg("Removed"))}
+              </Text>
+            </View>
+            {canOperateBots ? (
+              <Button
+                compact
+                tone="secondary"
+                label={m(msg("Restore"))}
+                onPress={() => void handleRestoreBot(bot.id)}
+              />
+            ) : null}
+          </View>
+        ))}
+        {canOperateBots ? (
+          <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
+            <Button
+              compact
+              tone="secondary"
+              icon="plus"
+              label={m(msg("New bot"))}
+              onPress={() => navigation.push("OpenBotBot", { environmentId, botId: null })}
+            />
+          </View>
+        ) : null}
+      </GroupedSection>
+    </View>
+  );
+}
