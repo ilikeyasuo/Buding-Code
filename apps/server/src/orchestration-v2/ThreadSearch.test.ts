@@ -361,6 +361,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         const delegate = ThreadId.make("thread:delegate-pelican");
         const workflow = ThreadId.make("thread:workflow-pelican");
         const departed = ThreadId.make("thread:departed-pelican");
+        const channelWork = ThreadId.make("openbot:channel-pelican");
         yield* createProject(project);
         yield* Effect.forEach(
           [
@@ -379,6 +380,8 @@ it.layer(layerTest)("ThreadSearch", (it) => {
             message(workflow, "workflow-pelican", "assistant", "pelican payload ready"),
             thread(departed, project, { title: "Pelican rollout", departed: true }),
             message(departed, "departed-pelican", "assistant", "pelican payload ready"),
+            thread(channelWork, project, { title: "Pelican rollout" }),
+            message(channelWork, "channel-pelican", "assistant", "pelican payload ready"),
           ],
           projections.apply,
           { discard: true },

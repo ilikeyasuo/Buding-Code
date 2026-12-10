@@ -12,6 +12,16 @@ export const OPENBOT_INSTRUCTIONS_MAX_LENGTH = 32_000;
 const BotName = TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_BOT_NAME_MAX_LENGTH));
 const BotTitle = Schema.String.check(Schema.isMaxLength(OPENBOT_BOT_TITLE_MAX_LENGTH));
 
+/** Every id a bot's channel turns derive, its work threads' among them, starts with this. */
+export const OPENBOT_ID_PREFIX = "openbot:";
+
+/**
+ * A bot's work thread in a channel, which T3 threads its direct messages are not. OpenBot keeps
+ * these out of chat lists and search; the channel shows what the bot said there.
+ */
+export const isOpenBotWorkThreadId = (threadId: string): boolean =>
+  threadId.startsWith(OPENBOT_ID_PREFIX);
+
 /** OpenBot's limit on a bot's backup models. */
 export const OPENBOT_BACKUP_MODEL_LIMIT = 8;
 

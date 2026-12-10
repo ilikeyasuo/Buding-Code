@@ -99,6 +99,8 @@ describe("BotsSidebar", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue([
       dm("dm-old", dana.projectId, "Old idea", "2026-12-01T00:00:00.000Z"),
       dm("dm-new", dana.projectId, "Logo ideas", "2026-12-09T00:00:00.000Z"),
+      // Her thread in a channel is the channel's work, not a DM, though it is newer.
+      dm("openbot:5f2c8e", dana.projectId, "Dana · #design", "2026-12-10T00:00:00.000Z"),
       dm("other-1", ProjectId.make("app"), "Fix login", "2026-12-10T00:00:00.000Z"),
     ]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);

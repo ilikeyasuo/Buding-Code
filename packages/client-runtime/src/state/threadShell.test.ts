@@ -907,6 +907,25 @@ describe("v2 thread shell lists", () => {
 });
 
 describe("filterVisibleThreadListThreads", () => {
+  it("leaves out a bot's channel work threads, as OpenBot keeps them out of chat lists", () => {
+    const environmentId = EnvironmentId.make("environment-here");
+    const thread = (id: string) => ({
+      environmentId,
+      id: ThreadId.make(id),
+      projectId: "openbot:bot-project",
+      archivedAt: null,
+      lineage: {
+        rootThreadId: ThreadId.make(id),
+        parentThreadId: null,
+        relationshipToParent: null,
+      },
+    });
+    const visible = filterVisibleThreadListThreads([
+      thread("thread-direct-message"),
+      thread("openbot:5f2c8e"),
+    ]);
+    expect(visible.map((entry) => entry.id)).toEqual(["thread-direct-message"]);
+  });
   it("lists a moved thread once, where it continues", () => {
     const here = EnvironmentId.make("environment-here");
     const there = EnvironmentId.make("environment-there");

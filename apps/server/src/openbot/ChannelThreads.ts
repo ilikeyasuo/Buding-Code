@@ -6,6 +6,7 @@ import {
   IDLE_COMPACTION_TEXT,
   MessageId,
   type ModelSelection,
+  OPENBOT_ID_PREFIX,
   ProjectId,
   type RunId,
   ThreadId,
@@ -142,7 +143,7 @@ const make = Effect.gen(function* () {
     const hash = yield* digest
       .digest(Digest.sha256, new TextEncoder().encode(key))
       .pipe(Effect.mapError(failed("Could not derive the turn's id")));
-    return `openbot:${Hex.encode(hash)}`;
+    return `${OPENBOT_ID_PREFIX}${Hex.encode(hash)}`;
   });
 
   const shellOf = Effect.fn("ChannelThreads.shellOf")(function* (threadId: string) {

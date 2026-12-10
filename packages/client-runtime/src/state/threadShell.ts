@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   isListedThreadLineage,
+  isOpenBotWorkThreadId,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -64,9 +65,9 @@ const isChildRunLive = (thread: Pick<OrchestrationV2ThreadShell, "activityRunSta
 
 /**
  * Whether a thread shows under its parent rather than in thread lists: a
- * subagent, a side chat, or a task a linked environment delegated here whose parent the
- * client lists (`delegatedUnderParent`, by thread key). A task whose parent
- * the client cannot list stays in the lists, so its work is never out of reach.
+ * subagent, a side chat, a bot's work in a channel, or a task a linked environment delegated
+ * here whose parent the client lists (`delegatedUnderParent`, by thread key). A task whose
+ * parent the client cannot list stays in the lists, so its work is never out of reach.
  */
 export function isShownUnderParent(
   ref: ScopedThreadRef,
@@ -75,6 +76,7 @@ export function isShownUnderParent(
 ): boolean {
   return (
     !isListedThreadLineage(lineage) ||
+    isOpenBotWorkThreadId(ref.threadId) ||
     (delegatedUnderParent.size > 0 && delegatedUnderParent.has(threadKey(ref)))
   );
 }

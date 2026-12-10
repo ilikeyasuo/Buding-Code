@@ -246,6 +246,7 @@ it("filters out subagents, remote delegates, side chats, workflow steps, archive
         threadId: ThreadId.make("continued"),
       },
     },
+    { id: "openbot:channel-work", archivedAt: null, lineage: listedLineage },
   ];
   expect(filterSearchableThreads(threads).map((thread) => thread.id)).toEqual(["ok"]);
 });

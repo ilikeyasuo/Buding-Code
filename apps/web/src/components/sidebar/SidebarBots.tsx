@@ -3,7 +3,13 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
-import type { ContextMenuItem, EnvironmentId, OpenBotBot } from "@t3tools/contracts";
+import {
+  type ContextMenuItem,
+  type EnvironmentId,
+  isListedThreadLineage,
+  isOpenBotWorkThreadId,
+  type OpenBotBot,
+} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -188,7 +194,12 @@ export function BotsSidebar() {
   const threads = useQuietThreadShells();
   const dmsByProject = new Map<string, ThreadShell[]>();
   for (const thread of threads) {
-    if (thread.archivedAt !== null) continue;
+    if (
+      thread.archivedAt !== null ||
+      !isListedThreadLineage(thread.lineage) ||
+      isOpenBotWorkThreadId(thread.id)
+    )
+      continue;
     const key = `${thread.environmentId}:${thread.projectId}`;
     dmsByProject.set(key, [...(dmsByProject.get(key) ?? []), thread]);
   }

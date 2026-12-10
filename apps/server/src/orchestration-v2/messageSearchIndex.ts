@@ -1,3 +1,4 @@
+import { OPENBOT_ID_PREFIX } from "@t3tools/contracts";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { INDEX_DROPPED_ACCENTS } from "@t3tools/shared/paletteSearch";
@@ -21,6 +22,7 @@ export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "
 const excludedThreadSql = (alias: string) => `
   ${alias}.deleted_at IS NOT NULL
   OR ${alias}.archived_at IS NOT NULL
+  OR ${alias}.thread_id LIKE '${OPENBOT_ID_PREFIX}%'
   OR (
     json_valid(${alias}.payload_json) IS 1
     AND (
@@ -33,7 +35,7 @@ const excludedThreadSql = (alias: string) => `
   )
 `;
 
-/** Threads eligible for thread search (not archived, deleted, delegated, subagent, side chat, workflow step, or departed). */
+/** Threads eligible for thread search (not archived, deleted, a bot's channel work, delegated, subagent, side chat, workflow step, or departed). */
 export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "threads") =>
   sql.literal(`NOT (${excludedThreadSql(alias)})`);
 
