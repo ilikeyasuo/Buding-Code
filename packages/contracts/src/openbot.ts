@@ -53,6 +53,8 @@ export const OpenBotBotUpdateInput = Schema.Struct({
   botId: TrimmedNonEmptyString,
   name: Schema.optional(BotName),
   title: Schema.optional(BotTitle),
+  modelSelection: Schema.optional(ModelSelection),
+  runtimeMode: Schema.optional(RuntimeMode),
 });
 export type OpenBotBotUpdateInput = typeof OpenBotBotUpdateInput.Type;
 

@@ -43,9 +43,6 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
     },
   })) as never,
 }));
-vi.mock(import("./useSettingsProjectGroups"), () => ({
-  useSettingsProjectGroups: () => [],
-}));
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: (() => ({

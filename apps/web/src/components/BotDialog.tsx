@@ -23,6 +23,7 @@ import { requestConfirmDialog } from "../confirmDialog";
 import { m } from "../i18n/messages";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
+import { BotModelControls, BotProviderGrid, useBotRuntime } from "./BotModelFields";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -37,6 +38,7 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Textarea } from "./ui/textarea";
 import { toastManager } from "./ui/toast";
+import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } from "./ui/wizard";
 
 const isOpenBotBotError = Schema.is(OpenBotBotError);
 
@@ -72,7 +74,7 @@ type BotDialogRequest =
 
 const useRequest = create<{ request: BotDialogRequest | null }>(() => ({ request: null }));
 
-/** Opens the bot form: a new bot's name, title and duties, or an existing bot's. */
+/** Opens the bot form: what a new bot runs on and who it is, or an existing bot's. */
 export function openBotDialog(request: BotDialogRequest) {
   useRequest.setState({ request });
 }
@@ -97,14 +99,17 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const nameId = useId();
   const titleId = useId();
   const dutiesId = useId();
+  const providerLabelId = useId();
   const { environmentId } = request;
   const editing = request.kind === "edit" ? request.bot : null;
+  const runtime = useBotRuntime(environmentId, editing);
   const createBot = useAtomCommand(serverEnvironment.createOpenBotBot, { reportFailure: false });
   const updateBot = useAtomCommand(serverEnvironment.updateOpenBotBot, { reportFailure: false });
   const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions);
   const saveInstructions = useAtomCommand(serverEnvironment.saveOpenBotInstructions, {
     reportFailure: false,
   });
+  const [step, setStep] = useState(0);
   const [name, setName] = useState(editing?.name ?? "");
   const [title, setTitle] = useState(editing?.title ?? "");
   const [duties, setDuties] = useState("");
@@ -134,10 +139,13 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
 
   const trimmedName = name.trim();
   const trimmedTitle = title.trim();
+  const identityChanged =
+    editing !== null && (trimmedName !== editing.name || trimmedTitle !== editing.title);
+  const runtimeChanged = runtime.modelChanged || runtime.modeChanged;
   const changed =
     editing === null ||
-    trimmedName !== editing.name ||
-    trimmedTitle !== editing.title ||
+    identityChanged ||
+    runtimeChanged ||
     (loaded !== null && duties !== loaded.text);
   const canSubmit =
     !busy && !stale && trimmedName.length > 0 && changed && (editing === null || loaded !== null);
@@ -148,19 +156,29 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     if (editing === null) {
       const result = await createBot({
         environmentId,
-        input: { name: trimmedName, title: trimmedTitle, duties },
+        input: {
+          name: trimmedName,
+          title: trimmedTitle,
+          duties,
+          ...(runtime.selection ? { modelSelection: runtime.selection } : {}),
+          runtimeMode: runtime.runtimeMode,
+        },
       });
       setBusy(false);
       if (result._tag === "Success") return close();
       return reportBotFailure(gt`Could not create ${{ bot: trimmedName }}`, result);
     }
-    if (trimmedName !== editing.name || trimmedTitle !== editing.title) {
+    if (identityChanged || runtimeChanged) {
       const result = await updateBot({
         environmentId,
         input: {
           botId: editing.id,
           ...(trimmedName !== editing.name ? { name: trimmedName } : {}),
           ...(trimmedTitle !== editing.title ? { title: trimmedTitle } : {}),
+          ...(runtime.modelChanged && runtime.selection
+            ? { modelSelection: runtime.selection }
+            : {}),
+          ...(runtime.modeChanged ? { runtimeMode: runtime.runtimeMode } : {}),
         },
       });
       if (result._tag !== "Success") {
@@ -187,111 +205,169 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     close();
   };
 
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !busy) close();
+  const identityForm = (
+    <form
+      id={formId}
+      className="grid gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
       }}
     >
+      <div className="grid gap-1.5">
+        <Label htmlFor={nameId}>
+          <T>Name</T>
+        </Label>
+        <Input
+          id={nameId}
+          autoFocus
+          placeholder={gt`Such as Commander`}
+          value={name}
+          maxLength={OPENBOT_BOT_NAME_MAX_LENGTH}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor={titleId}>
+          <T>Title (optional)</T>
+        </Label>
+        <Input
+          id={titleId}
+          placeholder={gt`Such as Lead, or Designer`}
+          value={title}
+          maxLength={OPENBOT_BOT_TITLE_MAX_LENGTH}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+      </div>
+      {editing !== null ? <BotModelControls runtime={runtime} /> : null}
+      <div className="grid gap-1.5">
+        <Label htmlFor={dutiesId}>
+          {editing === null ? <T>Duties (optional)</T> : <T>Duties</T>}
+        </Label>
+        <Textarea
+          id={dutiesId}
+          placeholder={
+            editing !== null && loaded === null
+              ? gt`Loading duties…`
+              : gt`What this bot is responsible for and how it works`
+          }
+          value={duties}
+          disabled={editing !== null && loaded === null}
+          maxLength={OPENBOT_INSTRUCTIONS_MAX_LENGTH}
+          rows={editing === null ? 6 : 12}
+          onChange={(event) => setDuties(event.target.value)}
+        />
+        {stale ? (
+          <p role="alert" className="text-xs text-destructive">
+            <T>
+              The duties changed on disk after you opened them. Reload to see the new version; your
+              edits here will be replaced.
+            </T>
+          </p>
+        ) : null}
+      </div>
+    </form>
+  );
+
+  const onOpenChange = (open: boolean) => {
+    if (!open && !busy) close();
+  };
+
+  if (editing === null) {
+    const providerName = runtime.entries.find(
+      (entry) => entry.instanceId === runtime.selection?.instanceId,
+    )?.displayName;
+    return (
+      <Dialog open onOpenChange={onOpenChange}>
+        <WizardPopup>
+          <WizardHeader
+            title={gt`New bot`}
+            description={gt`Pick what the bot runs on, then who it is. It gets its own project, and its duties go into the rules file there.`}
+          >
+            <WizardSteps
+              steps={[gt({ context: "wizard step" })`Provider`, gt`Identity`]}
+              currentStep={step}
+              summaries={[providerName ?? null, null]}
+              isStepDisabled={() => busy}
+              onStepChange={setStep}
+            />
+          </WizardHeader>
+          <WizardPanel>
+            {step === 0 ? (
+              <div className="grid gap-4">
+                <div className="grid gap-2">
+                  <div id={providerLabelId} className="text-sm font-medium text-foreground">
+                    {gt({ context: "wizard step" })`Provider`}
+                  </div>
+                  <BotProviderGrid
+                    runtime={runtime}
+                    aria-labelledby={providerLabelId}
+                    onAddProvider={close}
+                  />
+                </div>
+                <BotModelControls runtime={runtime} />
+              </div>
+            ) : (
+              identityForm
+            )}
+          </WizardPanel>
+          <WizardFooter>
+            {step === 0 ? (
+              <>
+                <Button variant="ghost-muted" size="sm" onClick={close}>
+                  <T>Cancel</T>
+                </Button>
+                <Button size="sm" onClick={() => setStep(1)}>
+                  <T>Next</T>
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => setStep(0)}>
+                  <T>Back</T>
+                </Button>
+                <Button size="sm" type="submit" form={formId} disabled={!canSubmit}>
+                  <T>Create</T>
+                </Button>
+              </>
+            )}
+          </WizardFooter>
+        </WizardPopup>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogPopup className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
             <span className="flex items-center gap-2">
               <BotIcon className="size-4" aria-hidden />
-              {editing === null ? (
-                <T>New bot</T>
-              ) : (
-                <T>
-                  Edit <Var>{editing.name}</Var>
-                </T>
-              )}
+              <T>
+                Edit <Var>{editing.name}</Var>
+              </T>
             </span>
           </DialogTitle>
           <DialogDescription>
-            {editing === null ? (
-              <T>The bot gets its own project, and its duties go into the rules file there.</T>
-            ) : (
-              <T>
-                Duties are the bot's <Var>{loaded?.fileName ?? "AGENTS.md"}</Var>. Every thread with
-                this bot reads it.
-              </T>
-            )}
+            <T>
+              Duties are the bot's <Var>{loaded?.fileName ?? "AGENTS.md"}</Var>. Every thread with
+              this bot reads it.
+            </T>
           </DialogDescription>
         </DialogHeader>
-        <DialogPanel>
-          <form
-            id={formId}
-            className="grid gap-4"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submit();
-            }}
-          >
-            <div className="grid gap-1.5">
-              <Label htmlFor={nameId}>
-                <T>Name</T>
-              </Label>
-              <Input
-                id={nameId}
-                autoFocus
-                placeholder={gt`Such as Commander`}
-                value={name}
-                maxLength={OPENBOT_BOT_NAME_MAX_LENGTH}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={titleId}>
-                <T>Title (optional)</T>
-              </Label>
-              <Input
-                id={titleId}
-                placeholder={gt`Such as Lead, or Designer`}
-                value={title}
-                maxLength={OPENBOT_BOT_TITLE_MAX_LENGTH}
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={dutiesId}>
-                {editing === null ? <T>Duties (optional)</T> : <T>Duties</T>}
-              </Label>
-              <Textarea
-                id={dutiesId}
-                placeholder={
-                  editing !== null && loaded === null
-                    ? gt`Loading duties…`
-                    : gt`What this bot is responsible for and how it works`
-                }
-                value={duties}
-                disabled={editing !== null && loaded === null}
-                maxLength={OPENBOT_INSTRUCTIONS_MAX_LENGTH}
-                rows={editing === null ? 6 : 12}
-                onChange={(event) => setDuties(event.target.value)}
-              />
-              {stale ? (
-                <p role="alert" className="text-xs text-destructive">
-                  <T>
-                    The duties changed on disk after you opened them. Reload to see the new version;
-                    your edits here will be replaced.
-                  </T>
-                </p>
-              ) : null}
-            </div>
-          </form>
-        </DialogPanel>
+        <DialogPanel>{identityForm}</DialogPanel>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={close}>
             <T>Cancel</T>
           </Button>
-          {stale && editing !== null ? (
+          {stale ? (
             <Button type="button" variant="outline" disabled={busy} onClick={() => reload(editing)}>
               <T>Reload</T>
             </Button>
           ) : null}
           <Button type="submit" form={formId} disabled={!canSubmit}>
-            {editing === null ? <T>Create</T> : <T>Save</T>}
+            <T>Save</T>
           </Button>
         </DialogFooter>
       </DialogPopup>

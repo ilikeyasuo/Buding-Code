@@ -23303,7 +23303,6 @@
   "e3aeae730e635104": "Connect an environment to manage its bots.",
   "15803be23a4fc975": "New bot",
   "c0d13605faacfdf5": "Message",
-  "8a3c1b5a0ac6fe69": "Model & permissions",
   "5c477aa654a630af": "Remove",
   "03027d58fe8e299a": "Bots",
   "973cb4633402b897": "openbot persistent agent rules identity memory direct message new bot",
@@ -23333,7 +23332,6 @@
       "v": "v"
     }
   ],
-  "539deb70f5611d12": "The bot gets its own project, and its duties go into the rules file there.",
   "2f3733d36c4365be": [
     "Duties are the bot's ",
     {
@@ -23347,11 +23345,18 @@
   "334129c2b172c856": "Duties",
   "7dd2c4ea72caa4b3": "The duties changed on disk after you opened them. Reload to see the new version; your edits here will be replaced.",
   "baaf07d893736ec8": "Create",
-  "b5ee119405cc46b9": "A bot has its own name, duties and project. Its model and permissions are its project's settings.",
   "f11d7a15596acfa6": "Removed. Its project, duties and threads are kept.",
-  "3c6cd9841c376c14": "Edit",
   "00b9eb5bde360a7a": "New message",
   "8474d6f0b6f612d6": "Edit bot…",
   "18cbbfcdac8c0c40": "Bot settings",
-  "f6de0286167d68d8": "Remove bot"
+  "f6de0286167d68d8": "Remove bot",
+  "22bce906cfb793b2": "New bot",
+  "f2e505be20625869": "Pick what the bot runs on, then who it is. It gets its own project, and its duties go into the rules file there.",
+  "e408c57aea8cdeb9": "Identity",
+  "9158eae47c21b730": "Bot model",
+  "1dda972c142bfa0a": "Bot permissions",
+  "10ec9eaaeafc2235": "No provider is ready on this environment. Add one first, or create the bot now and pick its model later.",
+  "a39b3e2b6f397738": "Open provider settings",
+  "cf8339d8af03bd3a": "A bot has its own name, duties, model, permissions and project.",
+  "912db05bd543a913": "Edit"
 }

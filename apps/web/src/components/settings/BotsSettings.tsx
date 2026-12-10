@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, OpenBotBot, ProjectId } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
+import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
   MessageSquareIcon,
@@ -25,7 +24,6 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
-import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 
 export function BotsSettingsPanel() {
   const setting = useSearchableSetting();
@@ -58,25 +56,8 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
   );
   const canOperate = useAtomValue(serverEnvironment.createOpenBotBot.permissionAtom(environmentId));
   const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
-  const projectGroups = useSettingsProjectGroups();
   const bots = query.data?.bots ?? [];
   const removed = query.data?.removed ?? [];
-  // The project settings scope that edits a bot's model and permissions.
-  const projectSettingsOf = (projectId: ProjectId) => {
-    for (const group of projectGroups) {
-      const member = group.memberProjects.find(
-        (candidate) => candidate.environmentId === environmentId && candidate.id === projectId,
-      );
-      if (member) {
-        return {
-          project: group.projectKey,
-          machine: environmentId,
-          checkout: member.physicalProjectKey,
-        };
-      }
-    }
-    return null;
-  };
   return (
     <SettingsSection
       {...setting("bots")}
@@ -98,17 +79,11 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
       ) : bots.length === 0 ? (
         <SettingsRow
           title={query.isPending ? gt`Loading bots…` : gt`No bots yet.`}
-          description={gt`A bot has its own name, duties and project. Its model and permissions are its project's settings.`}
+          description={gt`A bot has its own name, duties, model, permissions and project.`}
         />
       ) : (
         bots.map((bot) => (
-          <BotRow
-            key={bot.id}
-            environmentId={environmentId}
-            bot={bot}
-            canOperate={canOperate}
-            projectSettings={projectSettingsOf(bot.projectId)}
-          />
+          <BotRow key={bot.id} environmentId={environmentId} bot={bot} canOperate={canOperate} />
         ))
       )}
       {removed.map((bot) => (
@@ -146,16 +121,10 @@ function BotRow({
   environmentId,
   bot,
   canOperate,
-  projectSettings,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: OpenBotBot;
   readonly canOperate: boolean;
-  readonly projectSettings: {
-    readonly project: string;
-    readonly machine: EnvironmentId;
-    readonly checkout: string;
-  } | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -207,17 +176,8 @@ function BotRow({
             onClick={() => openBotDialog({ kind: "edit", environmentId, bot })}
           >
             <PencilIcon className="size-3" aria-hidden />
-            <T context="verb, change the bot's name, title or duties">Edit</T>
+            <T context="verb, change the bot's name, title, model, permissions or duties">Edit</T>
           </Button>
-          {projectSettings ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              render={<Link to="/settings/threads" search={projectSettings} />}
-            >
-              <T>Model & permissions</T>
-            </Button>
-          ) : null}
           <Menu>
             <MenuTrigger
               render={

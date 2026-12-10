@@ -1,5 +1,14 @@
-import { EnvironmentId, type OpenBotBot, OpenBotBotError, ProjectId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type OpenBotBot,
+  OpenBotBotError,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -17,6 +26,23 @@ const dana: OpenBotBot = {
   modelSelection: null,
   runtimeMode: "full-access",
 };
+const readyProvider = (driver: string, model: string, name: string): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(driver),
+  driver: ProviderDriverKind.make(driver),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-12-01T00:00:00.000Z",
+  models: [{ slug: model, name, isCustom: false, capabilities: null }],
+  skills: [],
+  slashCommands: [],
+});
+const providers = Atom.make<ReadonlyArray<ServerProvider>>([
+  readyProvider("codex", "gpt-5.5", "GPT-5.5"),
+  readyProvider("claudeAgent", "claude-sonnet-5-5", "Sonnet 5.5"),
+]);
 const rules = (text: string) => ({ fileName: "AGENTS.md" as const, exists: true, text });
 
 const state = vi.hoisted(() => ({
@@ -32,6 +58,7 @@ vi.mock(import("../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      providersValueAtom: (() => providers) as never,
       createOpenBotBot: { ...actual.serverEnvironment.createOpenBotBot, run: state.create },
       updateOpenBotBot: { ...actual.serverEnvironment.updateOpenBotBot, run: state.update },
       readOpenBotInstructions: {
@@ -47,11 +74,14 @@ vi.mock(import("../state/server"), async (original) => {
 });
 
 describe("BotDialog", () => {
-  it("creates a bot with its title and duties", async () => {
+  it("creates a bot on the provider picked first, with its title and duties", async () => {
     state.create.mockReset().mockReturnValue(Effect.succeed(dana));
     await using screen = await render(<BotDialogHost />);
     openBotDialog({ kind: "create", environmentId });
 
+    await userEvent.click(screen.getByRole("radio", { name: "Claude" }));
+    await expect.element(screen.getByRole("radio", { name: "Claude" })).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
     await userEvent.fill(screen.getByRole("textbox", { name: "Name" }), " Commander ");
     await userEvent.fill(screen.getByRole("textbox", { name: "Title (optional)" }), "Lead");
     await userEvent.fill(
@@ -67,6 +97,11 @@ describe("BotDialog", () => {
           name: "Commander",
           title: "Lead",
           duties: "Split the work and hand it to the team.",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-sonnet-5-5",
+          },
+          runtimeMode: "full-access",
         },
       }),
     );
@@ -96,6 +131,28 @@ describe("BotDialog", () => {
       environmentId,
       input: { botId: dana.id, title: "Lead" },
     });
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("edits the permissions a bot runs on", async () => {
+    state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
+    state.update.mockReset().mockReturnValue(Effect.succeed({ ...dana, runtimeMode: "auto" }));
+    state.save.mockReset();
+    await using screen = await render(<BotDialogHost />);
+    openBotDialog({ kind: "edit", environmentId, bot: dana });
+
+    await expect.element(screen.getByRole("textbox", { name: "Duties" })).toHaveValue("# Dana\n");
+    await userEvent.click(screen.getByRole("combobox", { name: "Bot permissions" }));
+    await userEvent.click(screen.getByRole("option", { name: /^Auto Supported/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() =>
+      expect(state.update).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: { botId: dana.id, runtimeMode: "auto" },
+      }),
+    );
+    expect(state.save).not.toHaveBeenCalled();
     await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
   });
 

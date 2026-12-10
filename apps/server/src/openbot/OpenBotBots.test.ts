@@ -139,6 +139,23 @@ describe("OpenBotBots", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("an update changes the model and permissions the bot runs on", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
+      const projects = fakeProjects();
+      const opus = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" };
+
+      const updated = yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const bot = yield* bots.create({ name: "Dana", modelSelection: sonnet });
+        return yield* bots.update({ botId: bot.id, modelSelection: opus, runtimeMode: "auto" });
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+
+      expect(updated).toMatchObject({ name: "Dana", modelSelection: opus, runtimeMode: "auto" });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("a name in another script keeps its letters in the bot's id", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

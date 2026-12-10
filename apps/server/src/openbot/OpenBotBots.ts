@@ -142,6 +142,8 @@ export class OpenBotBots extends Context.Service<
       readonly botId: string;
       readonly name?: string | undefined;
       readonly title?: string | undefined;
+      readonly modelSelection?: ModelSelection | undefined;
+      readonly runtimeMode?: RuntimeMode | undefined;
     }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     /** Sets the bot aside until restored. Its project, threads and files stay. */
     readonly remove: (botId: string) => Effect.Effect<void, OpenBotBotError>;
@@ -355,6 +357,14 @@ const make = Effect.gen(function* () {
       const name = input.name?.trim() ?? bot.name;
       const title = input.title?.trim() ?? bot.title;
       if (name != bot.name) yield* projects.rename(ProjectId.make(bot.projectId), name);
+      if (input.modelSelection !== undefined || input.runtimeMode !== undefined) {
+        yield* placeProject(ProjectId.make(bot.projectId), input).pipe(
+          Effect.mapError(failed("Could not save the bot's settings")),
+        );
+        yield* channels.refreshSettings.pipe(
+          Effect.mapError(failed("Could not read the bot's settings")),
+        );
+      }
       bots.upsert({ ...bot, name, title });
       yield* changed;
       return yield* viewOf(bot.id);
