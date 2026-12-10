@@ -193,6 +193,58 @@ export const OpenBotChannelPage = Schema.Struct({
 });
 export type OpenBotChannelPage = typeof OpenBotChannelPage.Type;
 
+const isActiveTask = (task: OpenBotChannelPage["tasks"][number] | undefined) =>
+  task?.state === "queued" || task?.state === "running" || task?.state === "waiting";
+
+/**
+ * The bots a channel shows as working, as OpenBot's `channelWorkers`: owners of running or
+ * starting tasks, bots still writing, and the lead while it picks who answers a request.
+ */
+export const openBotChannelWorkerIds = (page: OpenBotChannelPage): string[] => {
+  const ids = new Set<string>();
+  const active = new Set<string>();
+  const starting = new Set(page.startingTaskIds);
+  for (const task of page.tasks) {
+    if (task.state === "running" && task.ownerAgentId) ids.add(task.ownerAgentId);
+    if (starting.has(task.id) && task.ownerAgentId) ids.add(task.ownerAgentId);
+    if (isActiveTask(task)) active.add(task.id);
+  }
+  for (const entry of page.messages)
+    if (
+      entry.message.status === "streaming" &&
+      entry.author.kind !== "member" &&
+      (entry.taskId === null || active.has(entry.taskId))
+    )
+      ids.add(entry.author.id);
+  const lead = page.channel.leadAgentId;
+  if (
+    lead &&
+    page.tasks.some(
+      (task) => !task.ownerAgentId && (task.state === "queued" || task.state === "waiting"),
+    )
+  )
+    ids.add(lead);
+  return [...ids];
+};
+
+/** The top task of each run still going, which Stop stops; OpenBot's `activeChannelRuns`. */
+export const openBotChannelActiveRuns = (page: OpenBotChannelPage): string[] => {
+  if (page.channel.archived) return [];
+  const byId = new Map(page.tasks.map((task) => [task.id, task]));
+  const activeParent = (task: OpenBotChannelPage["tasks"][number]) => {
+    const parent = task.parentTaskId ? byId.get(task.parentTaskId) : undefined;
+    return isActiveTask(parent) ? parent : undefined;
+  };
+  const runs = new Set<string>();
+  for (const task of page.tasks) {
+    if (!isActiveTask(task)) continue;
+    let top = task;
+    for (let parent = activeParent(top); parent; parent = activeParent(top)) top = parent;
+    runs.add(top.id);
+  }
+  return [...runs];
+};
+
 export const OpenBotChannelRef = Schema.Struct({ channelId: TrimmedNonEmptyString });
 export type OpenBotChannelRef = typeof OpenBotChannelRef.Type;
 

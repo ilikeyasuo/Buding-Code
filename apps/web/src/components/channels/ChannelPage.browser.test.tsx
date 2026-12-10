@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -55,7 +55,7 @@ const entry = (
 const you = { kind: "member" as const, id: "local", name: "You" };
 const task = (
   id: string,
-  ownerAgentId: string,
+  ownerAgentId: string | null,
   state: OpenBotChannelTask["state"],
   error: string | null = null,
 ): OpenBotChannelTask => ({
@@ -130,7 +130,9 @@ const state = vi.hoisted(() => ({
   folder: vi.fn(),
   routine: vi.fn(),
   page: null as OpenBotChannelPage | null,
+  live: null as Atom.Atom<unknown> | null,
 }));
+const pageAtom = (page: OpenBotChannelPage) => Atom.make(() => AsyncResult.success(page));
 state.page = channelPage;
 
 vi.mock("../../state/botProjects", { spy: true });
@@ -150,7 +152,7 @@ vi.mock(import("../../lib/attachmentUploadQueue"), async (original) => ({
 }));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
-  const live = Atom.make(() => AsyncResult.success(state.page!));
+  state.live = Atom.make(() => AsyncResult.success(state.page!));
   const memories = Atom.make(() =>
     AsyncResult.success({
       memories: [
@@ -199,7 +201,7 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
-      openbotChannelLive: (() => live) as never,
+      openbotChannelLive: (() => state.live) as never,
       openbotChannelMemoriesLive: (() => memories) as never,
       openbotChannelFolders: (() => folders) as never,
       openbotChannelRoutinesLive: (() => routines) as never,
@@ -327,6 +329,35 @@ describe("ChannelPage", () => {
           channelId: "launch",
           taskId: "task-otto",
           action: "resume",
+          recipientAgentId: null,
+        },
+      }),
+    );
+  });
+
+  it("shows the lead working while it picks who answers, and stops that request", async () => {
+    mockEnvironment(0);
+    state.act.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    const live = state.live;
+    state.live = pageAtom({
+      ...channelPage,
+      tasks: [{ ...task("task-unaddressed", null, "queued"), instruction: "Who is here?" }],
+    });
+    onTestFinished(() => {
+      state.live = live;
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await expect.element(screen.getByText(/is working/)).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: "Dana" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await vi.waitFor(() =>
+      expect(state.act).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          channelId: "launch",
+          taskId: "task-unaddressed",
+          action: "stop",
           recipientAgentId: null,
         },
       }),

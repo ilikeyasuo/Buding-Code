@@ -210,9 +210,9 @@ export function OpenBotChannelScreen() {
           style={{ background: theme.subtle }}
         >
           {openTasks.map((task) => {
-            const owner = task.ownerAgentId
-              ? (botById.get(task.ownerAgentId)?.name ?? task.ownerAgentId)
-              : m(msg("Bot"));
+            // An unaddressed request is the lead's until it picks who answers.
+            const ownerId = task.ownerAgentId ?? channel?.leadAgentId;
+            const owner = ownerId ? (botById.get(ownerId)?.name ?? ownerId) : m(msg("Bot"));
             return (
               <View
                 key={task.id}
@@ -236,9 +236,9 @@ export function OpenBotChannelScreen() {
             );
           })}
           {stoppedTasks.map((task) => {
-            const owner = task.ownerAgentId
-              ? (botById.get(task.ownerAgentId)?.name ?? task.ownerAgentId)
-              : m(msg("Bot"));
+            // An unaddressed request is the lead's until it picks who answers.
+            const ownerId = task.ownerAgentId ?? channel?.leadAgentId;
+            const owner = ownerId ? (botById.get(ownerId)?.name ?? ownerId) : m(msg("Bot"));
             return (
               <View
                 key={task.id}

@@ -213,9 +213,9 @@ export function OpenBotChannelRouteScreen() {
       {openTasks.length > 0 || stoppedTasks.length > 0 || waits.length > 0 ? (
         <View className="gap-2 border-b border-border-subtle bg-subtle/60 px-4 py-2.5">
           {openTasks.map((task) => {
-            const owner = task.ownerAgentId
-              ? (botById.get(task.ownerAgentId)?.name ?? task.ownerAgentId)
-              : gt`Bot`;
+            // An unaddressed request is the lead's until it picks who answers.
+            const ownerId = task.ownerAgentId ?? channel?.leadAgentId;
+            const owner = ownerId ? (botById.get(ownerId)?.name ?? ownerId) : gt`Bot`;
             return (
               <View key={task.id} className="flex-row items-center justify-between gap-2">
                 <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={1}>
@@ -234,9 +234,9 @@ export function OpenBotChannelRouteScreen() {
             );
           })}
           {stoppedTasks.map((task) => {
-            const owner = task.ownerAgentId
-              ? (botById.get(task.ownerAgentId)?.name ?? task.ownerAgentId)
-              : gt`Bot`;
+            // An unaddressed request is the lead's until it picks who answers.
+            const ownerId = task.ownerAgentId ?? channel?.leadAgentId;
+            const owner = ownerId ? (botById.get(ownerId)?.name ?? ownerId) : gt`Bot`;
             return (
               <View key={task.id} className="flex-row items-center justify-between gap-2">
                 <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>

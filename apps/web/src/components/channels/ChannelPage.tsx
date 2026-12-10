@@ -7,6 +7,8 @@ import {
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
   type OpenBotChannelTaskAction,
+  openBotChannelActiveRuns,
+  openBotChannelWorkerIds,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
@@ -191,9 +193,8 @@ function ChannelView(props: {
     reportChannelFailure(gt`Could not delete the message.`, result);
   };
 
-  const running = page.tasks.filter((task) => task.state === "running");
   const stopped = page.tasks.filter((task) => task.state === "paused");
-  const working = [...new Set(running.flatMap((task) => task.ownerAgentId ?? []))];
+  const working = openBotChannelWorkerIds(page);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
@@ -339,7 +340,7 @@ function ChannelView(props: {
                 size="xs"
                 variant="ghost-muted"
                 onClick={() => {
-                  for (const task of running) void onTask(task.id, "stop");
+                  for (const taskId of openBotChannelActiveRuns(page)) void onTask(taskId, "stop");
                 }}
               >
                 <CircleStopIcon aria-hidden />
