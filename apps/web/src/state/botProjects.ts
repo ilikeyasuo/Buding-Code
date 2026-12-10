@@ -1,9 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
+import type { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
+
+const runsOpenBot = (presentation: EnvironmentPresentation) =>
+  presentation.connection.phase === "connected" &&
+  presentation.serverConfig?.environment.capabilities.openbotBots === true;
 
 const sameKeys = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
   left.size === right.size && [...left].every((key) => right.has(key));
@@ -15,12 +21,7 @@ const sameKeys = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
 const botProjectKeysAtom = Atom.make((get): ReadonlySet<string> => {
   const keys = new Set<string>();
   for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
-    if (
-      presentation.connection.phase !== "connected" ||
-      presentation.serverConfig?.environment.capabilities.openbotBots !== true
-    ) {
-      continue;
-    }
+    if (!runsOpenBot(presentation)) continue;
     const listed = AsyncResult.getOrElse(
       get(serverEnvironment.openbotBotsLive({ environmentId, input: {} })),
       () => null,
@@ -34,4 +35,32 @@ const botProjectKeysAtom = Atom.make((get): ReadonlySet<string> => {
 
 export function useBotProjectKeys(): ReadonlySet<string> {
   return useAtomValue(botProjectKeysAtom);
+}
+
+export interface OpenBotEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+}
+
+/** Connected environments whose server runs OpenBot, in catalog order. */
+const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnvironment> => {
+  const next: OpenBotEnvironment[] = [];
+  for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+    if (runsOpenBot(presentation)) {
+      next.push({ environmentId, label: presentation.entry.target.label });
+    }
+  }
+  const previous = Option.getOrNull(get.self<ReadonlyArray<OpenBotEnvironment>>());
+  return previous !== null &&
+    previous.length === next.length &&
+    previous.every(
+      (entry, index) =>
+        entry.environmentId === next[index]!.environmentId && entry.label === next[index]!.label,
+    )
+    ? previous
+    : next;
+}).pipe(Atom.withLabel("web-openbot-environments"));
+
+export function useOpenBotEnvironments(): ReadonlyArray<OpenBotEnvironment> {
+  return useAtomValue(openBotEnvironmentsAtom);
 }

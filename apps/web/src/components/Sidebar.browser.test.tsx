@@ -49,7 +49,7 @@ import {
   useServerConfigs,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useBotProjectKeys } from "../state/botProjects";
+import { useBotProjectKeys, useOpenBotEnvironments } from "../state/botProjects";
 import { useEnvironmentIdentities } from "../state/environments";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
@@ -1346,5 +1346,37 @@ describe("sidebar code tab", () => {
 
     await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
     expect(screen.getByText("Thread 1").query()).toBeNull();
+  });
+  it("switches to Channels and back once a server runs OpenBot", async () => {
+    using stack = new DisposableStack();
+    const app = project("app");
+    vi.mocked(useProjects).mockReturnValue([app]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([threadShell(app.id, 0)]);
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([
+      { environmentId: app.environmentId, label: "Local" },
+    ]);
+    stack.defer(() => vi.mocked(useOpenBotEnvironments).mockRestore());
+    stack.defer(() => localStorage.removeItem("t3code:sidebar-section"));
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: app.environmentId, projectId: app.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
+    await screen.getByRole("button", { name: "Channels" }).click();
+    await expect.element(screen.getByRole("button", { name: "New bot" })).toBeVisible();
+    expect(screen.getByText("Thread 0").query()).toBeNull();
+    await screen.getByRole("button", { name: "Code" }).click();
+    await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
   });
 });

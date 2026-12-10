@@ -23371,5 +23371,14 @@
   "0bc07b024a1af1e1": "Removed. Its project, rules file and threads are kept.",
   "efb1d72b28564ab5": ["Restore ", ["bot"]],
   "fdc30aebe26df7b6": "Its project, rules file and threads stay, and you can restore it here.",
-  "605df65894530311": "Restore"
+  "605df65894530311": "Restore",
+  "58a6074a492b7179": "Sidebar section",
+  "973e98349b22b93c": ["New message to ", ["bot"]],
+  "859ff35fb0e11546": "Code",
+  "d76d333aa9471c58": "Channels",
+  "bc04e5baf4bbd36f": "Connect an environment that runs OpenBot to see its bots.",
+  "b6363a52eb8619d8": "Bots",
+  "8e537622505ef7e5": "Loading bots…",
+  "c3cb3fe916f6fec5": "No bots yet.",
+  "0e18cf2b55b5cfd6": "New message"
 }
