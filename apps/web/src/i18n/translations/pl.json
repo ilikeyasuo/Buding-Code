@@ -25357,5 +25357,9 @@
   "b4a57013f40abc76": "Rename folder",
   "dbdb6ded6f3491ed": "Group bots and channels together in the sidebar.",
   "36b5b57c2ddb3857": "Folder name",
-  "407bb92476fecf6d": "Folder names must be unique."
+  "407bb92476fecf6d": "Folder names must be unique.",
+  "255420b216e5d56e": "New channel…",
+  "63942690eadf6c90": "New bot…",
+  "cf1ba2dfa7f24115": "Open channel…",
+  "c60de310b3db4c73": "Channels"
 }
