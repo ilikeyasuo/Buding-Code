@@ -7,9 +7,16 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
-import { addBot, channelLines, createChannel, sendToChannel, showChannel } from "./OpenBotAdmin.ts";
+import { channelLines, createChannel, sendToChannel, showChannel } from "./OpenBotAdmin.ts";
+import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
-import { channelsAt, fakeThreads, listen, startRunner } from "./OpenBotChannels.testkit.ts";
+import {
+  botsAt,
+  fakeProjects,
+  fakeThreads,
+  listen,
+  startRunner,
+} from "./OpenBotChannels.testkit.ts";
 
 describe("OpenBotAdmin", () => {
   it.effect("cli send then show prints the bot reply", () =>
@@ -21,10 +28,9 @@ describe("OpenBotAdmin", () => {
       const lines = yield* Effect.gen(function* () {
         const channels = yield* OpenBotChannels;
         yield* startRunner(threads);
-        const bot = yield* addBot(channels, {
+        const bot = yield* (yield* OpenBotBots).create({
           name: "Dana",
           title: "Designer",
-          projectId: "project-dana",
           modelSelection: {
             instanceId: ProviderInstanceId.make("claudeAgent"),
             model: "claude-haiku-5-5",
@@ -41,7 +47,7 @@ describe("OpenBotAdmin", () => {
         threads.finish(turn.turnId, "Settings page draft: two columns.");
         yield* replyLanded;
         return channelLines(showChannel(channels, channel.id));
-      }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, fakeProjects())));
 
       expect(lines.slice(1)).toEqual([
         "You: @Dana draft the settings page",

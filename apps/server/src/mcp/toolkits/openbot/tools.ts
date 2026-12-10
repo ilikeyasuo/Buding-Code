@@ -1,10 +1,9 @@
-import { OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, RuntimeMode, TrimmedNonEmptyString } from "@t3tools/contracts";
 import { CHANNEL_TOOL_SCHEMAS } from "@t3tools/openbot-vendor";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 // P6 gives channels routines through T3 scheduled tasks; until then their tools stay hidden.
@@ -41,8 +40,10 @@ const BotView = Schema.Struct({
   name: Schema.String,
   title: Schema.String,
   projectId: Schema.String,
+  workspacePath: Schema.String,
   providerInstanceId: Schema.String,
   model: Schema.String,
+  permission: RuntimeMode,
 });
 const ChannelSummary = Schema.Struct({ id: Schema.String, name: Schema.String });
 const ChannelView = Schema.Struct({
@@ -58,14 +59,21 @@ export const OPENBOT_READ_ACTIONS = ["bots", "channels", "show"] as const;
 
 const OpenBotAdminTool = Tool.make("t3_openbot", {
   description:
-    "OpenBot channels on this server, for the person who runs them. bot_add: `name`, `project` (a project id), `provider` (a provider instance id), `model`, optional `title`; bots: list them. channel_create: `name`, `members` (bot ids), `lead` (a member). channels: list them. send: `text` to `channelId` as the person; mention a bot with @Name. show: `channelId`'s messages and open tasks.",
+    "OpenBot channels on this server, for the person who runs them. bot_add: `name`, optional `title`, `provider` (a provider instance id) with `model`, and `permission`; it makes the bot's project and rules file. bots: list them. bot_remove: `botId`; its project stays. channel_create: `name`, `members` (bot ids), `lead` (a member). channels: list them. send: `text` to `channelId` as the person; mention a bot with @Name. show: `channelId`'s messages and open tasks.",
   parameters: Schema.Struct({
-    action: Schema.Literals([...OPENBOT_READ_ACTIONS, "bot_add", "channel_create", "send"]),
+    action: Schema.Literals([
+      ...OPENBOT_READ_ACTIONS,
+      "bot_add",
+      "bot_remove",
+      "channel_create",
+      "send",
+    ]),
     name: Schema.optional(TrimmedNonEmptyString),
     title: Schema.optional(Schema.String),
-    project: Schema.optional(TrimmedNonEmptyString),
     provider: Schema.optional(TrimmedNonEmptyString),
     model: Schema.optional(TrimmedNonEmptyString),
+    permission: Schema.optional(RuntimeMode),
+    botId: Schema.optional(TrimmedNonEmptyString),
     members: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     lead: Schema.optional(TrimmedNonEmptyString),
     channelId: Schema.optional(TrimmedNonEmptyString),
@@ -83,7 +91,6 @@ const OpenBotAdminTool = Tool.make("t3_openbot", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
-    ServerSettingsService,
   ],
 })
   .annotate(Tool.Title, "OpenBot channels")

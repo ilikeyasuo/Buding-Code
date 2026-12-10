@@ -486,6 +486,16 @@ import {
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
+import {
+  OpenBotBot,
+  OpenBotBotCreateInput,
+  OpenBotBotError,
+  OpenBotBotList,
+  OpenBotBotRef,
+  OpenBotBotUpdateInput,
+  OpenBotInstructions,
+  OpenBotInstructionsSaveInput,
+} from "./openbot.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -698,6 +708,12 @@ export const WS_METHODS = {
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
+  openbotBotsSubscribe: "openbot.bots.subscribe",
+  openbotBotsCreate: "openbot.bots.create",
+  openbotBotsUpdate: "openbot.bots.update",
+  openbotBotsRemove: "openbot.bots.remove",
+  openbotBotsReadInstructions: "openbot.bots.readInstructions",
+  openbotBotsSaveInstructions: "openbot.bots.saveInstructions",
   secretsAnswerRequest: "secrets.answerRequest",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   guestShareCreate: "guestShare.create",
@@ -2658,6 +2674,45 @@ const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerR
   error: Schema.Union([AgentFeedbackRequestError, EnvironmentAuthorizationError]),
 });
 
+const OpenBotBotRpcError = Schema.Union([OpenBotBotError, EnvironmentAuthorizationError]);
+
+const WsOpenBotBotsSubscribeRpc = Rpc.make(WS_METHODS.openbotBotsSubscribe, {
+  payload: Schema.Struct({}),
+  success: OpenBotBotList,
+  error: OpenBotBotRpcError,
+  stream: true,
+});
+
+const WsOpenBotBotsCreateRpc = Rpc.make(WS_METHODS.openbotBotsCreate, {
+  payload: OpenBotBotCreateInput,
+  success: OpenBotBot,
+  error: OpenBotBotRpcError,
+});
+
+const WsOpenBotBotsUpdateRpc = Rpc.make(WS_METHODS.openbotBotsUpdate, {
+  payload: OpenBotBotUpdateInput,
+  success: OpenBotBot,
+  error: OpenBotBotRpcError,
+});
+
+const WsOpenBotBotsRemoveRpc = Rpc.make(WS_METHODS.openbotBotsRemove, {
+  payload: OpenBotBotRef,
+  success: OpenBotBotRef,
+  error: OpenBotBotRpcError,
+});
+
+const WsOpenBotBotsReadInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsReadInstructions, {
+  payload: OpenBotBotRef,
+  success: OpenBotInstructions,
+  error: OpenBotBotRpcError,
+});
+
+const WsOpenBotBotsSaveInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsSaveInstructions, {
+  payload: OpenBotInstructionsSaveInput,
+  success: OpenBotInstructions,
+  error: OpenBotBotRpcError,
+});
+
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   {
@@ -2800,6 +2855,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksDeleteRpc,
   WsScheduledTasksRunNowRpc,
   WsScheduledTasksRotateWebhookTokenRpc,
+  WsOpenBotBotsSubscribeRpc,
+  WsOpenBotBotsCreateRpc,
+  WsOpenBotBotsUpdateRpc,
+  WsOpenBotBotsRemoveRpc,
+  WsOpenBotBotsReadInstructionsRpc,
+  WsOpenBotBotsSaveInstructionsRpc,
   WsSecretsAnswerRequestRpc,
   WsAgentFeedbackAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,

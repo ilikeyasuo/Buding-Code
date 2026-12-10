@@ -1,6 +1,7 @@
 import {
   AgentToolsListError,
   GitCommandError,
+  OpenBotBotError,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
@@ -163,6 +164,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as OpenBotBots from "./openbot/OpenBotBots.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -2068,6 +2070,17 @@ export const layerWsRpc = (
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+      // Optional so servers and tests built without OpenBot answer with an error, not a crash.
+      const openbotBots = yield* Effect.serviceOption(OpenBotBots.OpenBotBots);
+      const openbotUnavailable = () =>
+        new OpenBotBotError({
+          reason: "failed",
+          message: "OpenBot is not running on this server.",
+        });
+      const withBots = <A, E>(
+        use: (bots: OpenBotBots.OpenBotBots["Service"]) => Effect.Effect<A, E>,
+      ): Effect.Effect<A, E | OpenBotBotError> =>
+        Option.isSome(openbotBots) ? use(openbotBots.value) : Effect.fail(openbotUnavailable());
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       // The service's messages are built from its own attributes, so they are safe to send.
@@ -3195,6 +3208,18 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.openbotBotsSubscribe]: (_input) =>
+          Option.isSome(openbotBots)
+            ? openbotBots.value.changes.pipe(Stream.map((bots) => ({ bots })))
+            : Stream.fail(openbotUnavailable()),
+        [WS_METHODS.openbotBotsCreate]: (input) => withBots((bots) => bots.create(input)),
+        [WS_METHODS.openbotBotsUpdate]: (input) => withBots((bots) => bots.update(input)),
+        [WS_METHODS.openbotBotsRemove]: (input) =>
+          withBots((bots) => bots.remove(input.botId)).pipe(Effect.as({ botId: input.botId })),
+        [WS_METHODS.openbotBotsReadInstructions]: (input) =>
+          withBots((bots) => bots.readInstructions(input.botId)),
+        [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
+          withBots((bots) => bots.saveInstructions(input)),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

@@ -2193,6 +2193,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
+    openbotBotsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-bots:live",
+      tag: WS_METHODS.openbotBotsSubscribe,
+    }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
@@ -2561,6 +2565,34 @@ export function createServerEnvironmentAtoms<R, E>(
     // Deliberately not on the config lane: run-now blocks until the run is
     // dispatched, and a slow run must not stall settings/keybinding/provider
     // mutations (or other scheduled-task edits) queued behind it.
+    createOpenBotBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:create",
+      tag: WS_METHODS.openbotBotsCreate,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    updateOpenBotBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:update",
+      tag: WS_METHODS.openbotBotsUpdate,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    removeOpenBotBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:remove",
+      tag: WS_METHODS.openbotBotsRemove,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    readOpenBotInstructions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:read-instructions",
+      tag: WS_METHODS.openbotBotsReadInstructions,
+    }),
+    saveOpenBotInstructions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:save-instructions",
+      tag: WS_METHODS.openbotBotsSaveInstructions,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     runScheduledTaskNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:run-now",
       tag: WS_METHODS.scheduledTasksRunNow,

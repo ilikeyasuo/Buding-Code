@@ -1,19 +1,14 @@
-import { OrchestratorMcpFailure, ProviderInstanceId } from "@t3tools/contracts";
+import { type OpenBotBot, OrchestratorMcpFailure, ProviderInstanceId } from "@t3tools/contracts";
 import { parseChannelToolArguments } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { BotProfile } from "../../../openbot/BotRegistry.ts";
+import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import {
-  addBot,
-  createChannel,
-  sendToChannel,
-  showChannel,
-} from "../../../openbot/OpenBotAdmin.ts";
+import { createChannel, sendToChannel, showChannel } from "../../../openbot/OpenBotAdmin.ts";
 import { OPENBOT_READ_ACTIONS, OpenBotAdminToolkit, OpenBotToolkit } from "./tools.ts";
 
 const invalid = (message: string) =>
@@ -87,13 +82,20 @@ const openbotChannels = Effect.serviceOption(OpenBotChannels).pipe(
   Effect.mapError(() => unavailable),
 );
 
-const botView = ({ id, name, title, projectId, modelSelection }: BotProfile) => ({
-  id,
-  name,
-  title,
-  projectId,
-  providerInstanceId: modelSelection?.instanceId ?? "",
-  model: modelSelection?.model ?? "",
+const openbotBots = Effect.serviceOption(OpenBotBots).pipe(
+  Effect.flatMap(Effect.fromOption),
+  Effect.mapError(() => unavailable),
+);
+
+const botView = (bot: OpenBotBot) => ({
+  id: bot.id,
+  name: bot.name,
+  title: bot.title,
+  projectId: bot.projectId,
+  workspacePath: bot.workspacePath,
+  providerInstanceId: bot.modelSelection?.instanceId ?? "",
+  model: bot.modelSelection?.model ?? "",
+  permission: bot.runtimeMode,
 });
 
 const knownChannel = (channels: OpenBotChannels["Service"], channelId: string) =>
@@ -108,7 +110,7 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
       Effect.gen(function* () {
         const channels = yield* openbotChannels;
         {
-          if (input.action === "bots") return { bots: channels.bots.profiles().map(botView) };
+          if (input.action === "bots") return { bots: (yield* openbotBots).list().map(botView) };
           if (input.action === "channels") {
             const { store } = channels.service;
             return { channels: store.ids().map((id) => ({ id, name: store.get(id).name })) };
@@ -126,16 +128,31 @@ export const adminLayer = McpToolAccess.toLayer(OpenBotAdminToolkit, {
         const channels = yield* openbotChannels;
         {
           if (input.action === "bot_add") {
-            const bot = yield* addBot(channels, {
-              name: yield* required(input.name, "name"),
-              title: input.title,
-              projectId: yield* required(input.project, "project"),
-              modelSelection: {
-                instanceId: ProviderInstanceId.make(yield* required(input.provider, "provider")),
-                model: yield* required(input.model, "model"),
-              },
-            }).pipe(Effect.mapError((failure) => invalid(failure.message)));
+            if ((input.provider === undefined) != (input.model === undefined))
+              return yield* invalid("`provider` and `model` go together.");
+            const bot = yield* (yield* openbotBots)
+              .create({
+                name: yield* required(input.name, "name"),
+                title: input.title,
+                ...(input.provider === undefined || input.model === undefined
+                  ? {}
+                  : {
+                      modelSelection: {
+                        instanceId: ProviderInstanceId.make(input.provider),
+                        model: input.model,
+                      },
+                    }),
+                runtimeMode: input.permission,
+              })
+              .pipe(Effect.mapError((failure) => invalid(failure.message)));
             return { bot: botView(bot) };
+          }
+          if (input.action === "bot_remove") {
+            const bots = yield* openbotBots;
+            yield* bots
+              .remove(yield* required(input.botId, "botId"))
+              .pipe(Effect.mapError((failure) => invalid(failure.message)));
+            return { bots: bots.list().map(botView) };
           }
           if (input.action === "channel_create") {
             const channel = yield* createChannel(channels, {

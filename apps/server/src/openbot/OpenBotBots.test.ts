@@ -1,46 +1,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
-import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { BotProjects, OpenBotBots, layer } from "./OpenBotBots.ts";
+import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
-import { channelsAt } from "./OpenBotChannels.testkit.ts";
-
-/** T3's projects, as far as bots use them. */
-const fakeProjects = () => {
-  const created: Array<{ readonly workspaceRoot: string; readonly title: string }> = [];
-  const renamed: Array<readonly [string, string]> = [];
-  const service = BotProjects.of({
-    create: (input) =>
-      Effect.sync(() => {
-        created.push(input);
-        return ProjectId.make(`project-${created.length}`);
-      }),
-    rename: (projectId, title) =>
-      Effect.sync(() => {
-        renamed.push([projectId, title]);
-      }),
-  });
-  return { service, created, renamed };
-};
-
-const botsAt = (baseDir: string, projects: ReturnType<typeof fakeProjects>) =>
-  layer.pipe(
-    Layer.provide(Layer.succeed(BotProjects, projects.service)),
-    Layer.provide(
-      Layer.mock(ServerEnvironment)({
-        getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local")),
-      }),
-    ),
-    Layer.provideMerge(channelsAt(baseDir)),
-  );
+import { botsAt, fakeProjects } from "./OpenBotChannels.testkit.ts";
 
 const sonnet = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" };
 

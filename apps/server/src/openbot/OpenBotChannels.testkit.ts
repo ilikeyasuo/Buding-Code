@@ -1,5 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProjectId, ProviderInstanceId, type ServerSettings } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,10 +12,12 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { ChannelThreadError, ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
+import { BotProjects, layer as openBotBotsLayer } from "./OpenBotBots.ts";
 import { OpenBotChannels, layer as openBotChannelsLayer } from "./OpenBotChannels.ts";
 
 const actor = { id: "local", name: "Me" };
@@ -131,6 +138,35 @@ export const channelsAt = (baseDir: string) =>
     Layer.provideMerge(settingsLayer),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
     Layer.provideMerge(NodeServices.layer),
+  );
+
+/** T3's projects, as far as bots use them. */
+export const fakeProjects = () => {
+  const created: Array<{ readonly workspaceRoot: string; readonly title: string }> = [];
+  const renamed: Array<readonly [string, string]> = [];
+  const service = BotProjects.of({
+    create: (input) =>
+      Effect.sync(() => {
+        created.push(input);
+        return ProjectId.make(`project-${created.length}`);
+      }),
+    rename: (projectId, title) =>
+      Effect.sync(() => {
+        renamed.push([projectId, title]);
+      }),
+  });
+  return { service, created, renamed };
+};
+
+export const botsAt = (baseDir: string, projects: ReturnType<typeof fakeProjects>) =>
+  openBotBotsLayer.pipe(
+    Layer.provide(Layer.succeed(BotProjects, projects.service)),
+    Layer.provide(
+      Layer.mock(ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local")),
+      }),
+    ),
+    Layer.provideMerge(channelsAt(baseDir)),
   );
 
 export const startRunner = (threads: ReturnType<typeof fakeThreads>) =>
