@@ -1379,7 +1379,7 @@ describe("sidebar code tab", () => {
 
     await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
     await screen.getByRole("button", { name: "Bots", exact: true }).click();
-    await expect.element(screen.getByRole("button", { name: "New bot" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "New" })).toBeVisible();
     expect(screen.getByText("Thread 0").query()).toBeNull();
     await screen.getByRole("button", { name: "Code" }).click();
     await expect.element(screen.getByText("Thread 0").first()).toBeVisible();

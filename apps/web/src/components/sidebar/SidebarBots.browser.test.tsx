@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -20,6 +20,7 @@ import { useQuietThreadShells } from "../../state/entities";
 import { makeThreadFixture } from "../../test-fixtures";
 import { openBotDialog } from "../BotDialog";
 import { SidebarProvider } from "../ui/sidebar";
+import { resetBotsSidebarStore } from "./botsSidebarStore";
 import { BotsSidebar } from "./SidebarBots";
 
 const laptop = EnvironmentId.make("laptop");
@@ -106,7 +107,8 @@ describe("BotsSidebar", () => {
 
     await expect.element(screen.getByText("Designer")).toBeVisible();
     await expect.element(screen.getByRole("button", { name: /Bots\s*2/ })).toBeVisible();
-    expect(screen.getByText("Logo ideas").query()).toBeNull();
+    // Latest DM shows as the bot's preview; its DM sub-list stays hidden until the bot is open.
+    expect(screen.getByRole("link", { name: "Logo ideas" }).query()).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: /^Dana/ }));
     await expect.poll(() => screen.router?.state.location.pathname).toBe("/laptop/dm-new");
@@ -150,7 +152,8 @@ describe("BotsSidebar", () => {
     expect(screen.getByText("Designer").query()).toBeNull();
     await expect.element(screen.getByText("Ops")).toBeVisible();
 
-    await userEvent.click(screen.getByRole("button", { name: "New bot" }));
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "New bot" }));
     expect(openBotDialog).toHaveBeenCalledExactlyOnceWith({
       kind: "create",
       environmentId: vps,
@@ -176,9 +179,13 @@ describe("BotsSidebar", () => {
     );
     expect(show.mock.calls[0]![0].map((item: { id: string }) => item.id)).toEqual([
       "message",
+      "mark-unread",
+      "mute",
       "edit",
+      "duplicate",
       "copy-path",
       "settings",
+      "hide",
       "remove",
     ]);
   });
@@ -216,5 +223,53 @@ describe("BotsSidebar", () => {
     await expect
       .poll(() => screen.router?.state.location.pathname)
       .toBe("/channels/laptop/support");
+  });
+
+  it("creates folders, filters unread and working chats, and hides/restores bots", async () => {
+    resetBotsSidebarStore();
+    using _sidebar = { [Symbol.dispose]: resetBotsSidebarStore };
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([
+      environment(
+        laptop,
+        "Laptop",
+        [dana, otto],
+        [
+          channel("launch", "Launch", "2026-12-08T00:00:00.000Z"),
+          channel("support", "Support", "2026-12-09T00:00:00.000Z", {
+            unreadCount: 2,
+            activeTasks: 1,
+          }),
+        ],
+      ),
+    ]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    const show = vi.fn().mockResolvedValueOnce("hide").mockResolvedValueOnce("unhide");
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as never);
+    await using screen = await renderSidebar();
+
+    // Create a sidebar folder via New menu.
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "New folder" }));
+    await userEvent.type(browserPage.getByRole("textbox", { name: "Folder name" }), "Core team");
+    await userEvent.click(browserPage.getByRole("button", { name: "Create" }));
+    await expect.element(screen.getByRole("button", { name: /Core team\s*0/ })).toBeVisible();
+
+    // Filter to Working chats: only Support stays visible.
+    await userEvent.click(screen.getByRole("button", { name: "Filter chats" }));
+    await userEvent.click(browserPage.getByRole("menuitemcheckbox", { name: "Working" }));
+    await expect.element(screen.getByRole("button", { name: /^Support/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Launch/ }).query()).toBeNull();
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "Clear filters" }));
+    await expect.element(screen.getByRole("button", { name: /^Launch/ })).toBeVisible();
+
+    // Hide Dana and restore from Hidden group.
+    await userEvent.click(screen.getByRole("button", { name: /^Dana/ }), { button: "right" });
+    await expect.element(screen.getByRole("button", { name: /Hidden\s*\(1\)/ })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Hidden\s*\(1\)/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Dana/ }), { button: "right" });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: /Hidden/ }).query()).toBeNull(),
+    );
   });
 });

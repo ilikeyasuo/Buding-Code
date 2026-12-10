@@ -23520,5 +23520,50 @@
       "i": 1,
       "v": "v"
     }
-  ]
+  ],
+  "632f3ff7195e73d9": ["Could not duplicate ", ["bot"]],
+  "686b8eac679a61b6": ["Delete ", ["folder"], "?"],
+  "1104a34880f0d82c": "The bots and channels in this folder move back to the main list. Nothing is deleted.",
+  "50feb45961cf155f": "Rename folder",
+  "d01cbbcbbb3545c6": "Move up",
+  "020d18c320e5dd3f": "Move down",
+  "c0ac5ef8d30a335d": "Duplicate folder",
+  "84fcf963ae9e83d0": "Delete folder",
+  "d25565e18b6b9000": ["Filter chats, ", ["count"], " set"],
+  "c45f2f8634fb58ba": "Filter chats",
+  "6f74cd89b8480edb": "Mark all as read",
+  "48a609efbe81e9ed": ["Folder actions for ", ["folder"]],
+  "b7e516bfb83821e4": "Move to",
+  "224dd9c6e37cf825": "Remove from folder",
+  "2a8a775041a05483": "Mark read",
+  "0fa863f605dc23f5": "Unmute bot",
+  "0b9aacb6d0c159d8": "Mute bot",
+  "2825025fd378b479": "Duplicate bot",
+  "275d98708c83be5d": "Show bot",
+  "e8e635a8bb70ba95": "Hide bot",
+  "ef84de1d6d09d9da": "Muted",
+  "33db9717f03232b4": "Unread",
+  "46d42940252a7742": "New",
+  "052cfecdebf6081d": "New folder",
+  "31edf9c889f50068": "All chats",
+  "34ef403e58538506": "Unread",
+  "ff1728d6a7065373": "Working",
+  "d27f13e1e62caffb": "Unassigned",
+  "3fe9728594a7340c": "Clear filters",
+  "6f5bcbe51f542bad": "No chats match these filters",
+  "ce936ec60399cefa": "Empty folder. Right-click a bot or channel to move it here.",
+  "baa7f4c5029d2c34": "Hidden",
+  "3177fc09703a1674": [
+    "(",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "0828ec24c467d392": "Such as Engineering",
+  "b4a57013f40abc76": "Rename folder",
+  "dbdb6ded6f3491ed": "Group bots and channels together in the sidebar.",
+  "36b5b57c2ddb3857": "Folder name",
+  "407bb92476fecf6d": "Folder names must be unique."
 }

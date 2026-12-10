@@ -1,21 +1,32 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+import type { ContextMenuItem, EnvironmentId, OpenBotBot } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  BellOffIcon,
   BotIcon,
+  CheckCheckIcon,
   ChevronDownIcon,
   Code2Icon,
+  EyeOffIcon,
+  FilterIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  HashIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   ServerIcon,
   SquarePenIcon,
 } from "lucide-react";
 import { type MouseEvent, useState } from "react";
 
+import { requestConfirmDialog } from "../../confirmDialog";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -27,15 +38,56 @@ import { readLocalApi } from "../../localApi";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
 import { useQuietThreadShells } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { formatRelativeTime } from "../../timestampFormat";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
+import { openChannelDialog } from "../channels/ChannelDialog";
+import { sortChannels } from "../channels/channelPresentation";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
-import { SidebarChannels } from "./SidebarChannels";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  type SidebarFolder,
+  botItemKey,
+  channelItemKey,
+  duplicateFolderName,
+  useBotsSidebarStore,
+} from "./botsSidebarStore";
+import { ChannelRow, type ListedChannel, SidebarChannels } from "./SidebarChannels";
+import { SidebarFolderDialog, type SidebarFolderDialogRequest } from "./SidebarFolderDialog";
 
 const SidebarSection = Schema.Literals(["code", "bots"]);
 type SidebarSection = typeof SidebarSection.Type;
+
+const UNASSIGNED_FOLDER_FILTER = "__unassigned__";
+
+interface SidebarFilter {
+  readonly show: "all" | "bots" | "channels";
+  readonly unread: boolean;
+  readonly working: boolean;
+  readonly folders: ReadonlyArray<string>;
+}
+
+const EMPTY_FILTER: SidebarFilter = {
+  show: "all",
+  unread: false,
+  working: false,
+  folders: [],
+};
 
 /**
  * Which half of the sidebar is open, kept per device. Without an OpenBot server there is
@@ -83,13 +135,52 @@ export function SidebarSectionTabs(props: {
 
 type ThreadShell = ReturnType<typeof useQuietThreadShells>[number];
 
+interface ListedBot {
+  readonly environment: OpenBotEnvironment;
+  readonly bot: OpenBotBot;
+  readonly dms: ReadonlyArray<ThreadShell>;
+  readonly itemKey: string;
+  readonly working: boolean;
+  readonly unread: boolean;
+  readonly muted: boolean;
+  readonly hidden: boolean;
+}
+
 /** Bots and channels: everything OpenBot adds, apart from the code projects. */
 export function BotsSidebar() {
+  const gt = useGT();
   const messages = useMessages();
   const environments = useOpenBotEnvironments();
-  const [filter, setFilter] = useState<EnvironmentId | null>(null);
-  const [expanded, setExpanded] = useState(true);
-  const selected = environments.find((environment) => environment.environmentId === filter);
+  const [envFilter, setEnvFilter] = useState<EnvironmentId | null>(null);
+  const [listFilter, setListFilter] = useState<SidebarFilter>(EMPTY_FILTER);
+  const [botsExpanded, setBotsExpanded] = useState(true);
+  const [hiddenExpanded, setHiddenExpanded] = useState(false);
+  const [folderDialog, setFolderDialog] = useState<SidebarFolderDialogRequest | null>(null);
+
+  const folders = useBotsSidebarStore((state) => state.folders);
+  const assignments = useBotsSidebarStore((state) => state.assignments);
+  const unreadKeys = useBotsSidebarStore((state) => state.unreadKeys);
+  const mutedBotKeys = useBotsSidebarStore((state) => state.mutedBotKeys);
+  const hiddenBotKeys = useBotsSidebarStore((state) => state.hiddenBotKeys);
+  const toggleFolderCollapsed = useBotsSidebarStore((state) => state.toggleFolderCollapsed);
+  const moveFolder = useBotsSidebarStore((state) => state.moveFolder);
+  const duplicateFolder = useBotsSidebarStore((state) => state.duplicateFolder);
+  const deleteFolder = useBotsSidebarStore((state) => state.deleteFolder);
+  const assignItem = useBotsSidebarStore((state) => state.assignItem);
+  const clearAllUnread = useBotsSidebarStore((state) => state.clearAllUnread);
+
+  const markChannelRead = useAtomCommand(serverEnvironment.markOpenBotChannelRead, {
+    reportFailure: false,
+  });
+  const createBot = useAtomCommand(serverEnvironment.createOpenBotBot, { reportFailure: false });
+  const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions, {
+    reportFailure: false,
+  });
+  const saveInstructions = useAtomCommand(serverEnvironment.saveOpenBotInstructions, {
+    reportFailure: false,
+  });
+
+  const selected = environments.find((environment) => environment.environmentId === envFilter);
   const shown = selected === undefined ? environments : [selected];
   const createIn = selected ?? environments[0];
 
@@ -100,16 +191,40 @@ export function BotsSidebar() {
     const key = `${thread.environmentId}:${thread.projectId}`;
     dmsByProject.set(key, [...(dmsByProject.get(key) ?? []), thread]);
   }
-  const listed = shown.flatMap((environment) =>
-    (AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? []).map((bot) => ({
-      environment,
-      bot,
-      dms: (dmsByProject.get(`${environment.environmentId}:${bot.projectId}`) ?? []).toSorted(
-        (left, right) => right.updatedAt.localeCompare(left.updatedAt),
-      ),
-    })),
+
+  const allBots: ListedBot[] = shown.flatMap((environment) =>
+    (AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? []).map((bot) => {
+      const dms = (
+        dmsByProject.get(`${environment.environmentId}:${bot.projectId}`) ?? []
+      ).toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      const itemKey = botItemKey(environment.environmentId, bot.id);
+      const working = dms.some((thread) => resolveThreadWorkingStartedAt(thread) !== null);
+      const unread =
+        unreadKeys.includes(itemKey) || dms.some((thread) => hasUnseenCompletion(thread));
+      return {
+        environment,
+        bot,
+        dms,
+        itemKey,
+        working,
+        unread,
+        muted: mutedBotKeys.includes(itemKey),
+        hidden: hiddenBotKeys.includes(itemKey),
+      };
+    }),
   );
-  const failures = shown.flatMap((environment) =>
+
+  const allChannelsListed: ListedChannel[] = shown.flatMap((environment) => {
+    const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
+    const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];
+    return channels.map((channel) => ({ environment, channel, bots }));
+  });
+  const channelOrder = sortChannels(allChannelsListed.map((entry) => entry.channel));
+  const byChannel = new Map(allChannelsListed.map((entry) => [entry.channel, entry]));
+  const allLiveChannels = channelOrder.live.map((channel) => byChannel.get(channel)!);
+  const archivedChannels = channelOrder.archived.map((channel) => byChannel.get(channel)!);
+
+  const botFailures = shown.flatMap((environment) =>
     environment.bots._tag === "Failure"
       ? [
           {
@@ -119,32 +234,346 @@ export function BotsSidebar() {
         ]
       : [],
   );
-  const loading = shown.some((environment) => environment.bots._tag === "Initial");
+  const channelFailures = shown.flatMap((environment) =>
+    environment.channels._tag === "Failure"
+      ? [
+          {
+            environment,
+            message: formatEnvironmentQueryError(environment.channels.cause, messages),
+          },
+        ]
+      : [],
+  );
+  const botsLoading = shown.some((environment) => environment.bots._tag === "Initial");
+  const channelsLoading = shown.some((environment) => environment.channels._tag === "Initial");
+
+  const folderIdSet = new Set(folders.map((folder) => folder.id));
+  const folderOf = (key: string): string | null => {
+    const assigned = assignments[key];
+    return assigned !== undefined && folderIdSet.has(assigned) ? assigned : null;
+  };
+
+  const activeFilterCount =
+    (listFilter.show !== "all" ? 1 : 0) +
+    (listFilter.unread ? 1 : 0) +
+    (listFilter.working ? 1 : 0) +
+    (listFilter.folders.length > 0 ? 1 : 0);
+  const isFiltered = activeFilterCount > 0;
+
+  const matchesFolder = (folderId: string | null) => {
+    if (listFilter.folders.length === 0) return true;
+    const key = folderId ?? UNASSIGNED_FOLDER_FILTER;
+    return listFilter.folders.includes(key);
+  };
+
+  const visibleBots = allBots.filter((entry) => {
+    if (entry.hidden) return false;
+    if (listFilter.show === "channels") return false;
+    if (listFilter.unread && !entry.unread) return false;
+    if (listFilter.working && !entry.working) return false;
+    return matchesFolder(folderOf(entry.itemKey));
+  });
+  const hiddenBots = allBots.filter((entry) => entry.hidden);
+
+  const visibleChannels = allLiveChannels.filter((entry) => {
+    if (listFilter.show === "bots") return false;
+    const key = channelItemKey(entry.environment.environmentId, entry.channel.id);
+    const unread = entry.channel.unreadCount > 0 || unreadKeys.includes(key);
+    if (listFilter.unread && !unread) return false;
+    if (listFilter.working && entry.channel.activeTasks === 0) return false;
+    return matchesFolder(folderOf(key));
+  });
+
+  const duplicateOneBot = async (
+    environmentId: EnvironmentId,
+    bot: OpenBotBot,
+    existingNames: ReadonlyArray<string>,
+  ): Promise<OpenBotBot | null> => {
+    const copyName = duplicateFolderName(bot.name, existingNames);
+    const created = await createBot({
+      environmentId,
+      input: {
+        name: copyName,
+        title: bot.title,
+        ...(bot.modelSelection ? { modelSelection: bot.modelSelection } : {}),
+        runtimeMode: bot.runtimeMode,
+      },
+    });
+    if (created._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not duplicate ${{ bot: bot.name }}`,
+      });
+      return null;
+    }
+    const rules = await readInstructions({ environmentId, input: { botId: bot.id } });
+    if (rules._tag === "Success" && rules.value.exists && rules.value.text.length > 0) {
+      const targetRules = await readInstructions({
+        environmentId,
+        input: { botId: created.value.id },
+      });
+      const expected = targetRules._tag === "Success" ? targetRules.value.text : "";
+      await saveInstructions({
+        environmentId,
+        input: { botId: created.value.id, text: rules.value.text, expected },
+      });
+    }
+    return created.value;
+  };
+
+  const handleDuplicateFolder = async (folder: SidebarFolder) => {
+    const copy = duplicateFolder(folder.id);
+    if (!copy) return;
+    const botsInFolder = allBots.filter(
+      (entry) => !entry.hidden && folderOf(entry.itemKey) === folder.id,
+    );
+    const names = allBots.map((entry) => entry.bot.name);
+    for (const entry of botsInFolder) {
+      const cloned = await duplicateOneBot(entry.environment.environmentId, entry.bot, names);
+      if (cloned) {
+        names.push(cloned.name);
+        assignItem(botItemKey(entry.environment.environmentId, cloned.id), copy.id);
+      }
+    }
+  };
+
+  const handleDeleteFolder = async (folder: SidebarFolder) => {
+    const message = `${gt`Delete ${{ folder: folder.name }}?`}\n${gt`The bots and channels in this folder move back to the main list. Nothing is deleted.`}`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
+    if (confirmed) deleteFolder(folder.id);
+  };
+
+  const showFolderMenu = async (
+    event: MouseEvent,
+    folder: SidebarFolder,
+    index: number,
+    total: number,
+  ) => {
+    event.preventDefault();
+    const api = readLocalApi();
+    if (!api) return;
+    const items: ContextMenuItem[] = [
+      { id: "rename", label: gt`Rename folder`, icon: "pencil" },
+      { id: "move-up", label: gt`Move up`, icon: "arrow-up", disabled: index === 0 },
+      { id: "move-down", label: gt`Move down`, icon: "arrow-down", disabled: index === total - 1 },
+      { id: "duplicate", label: gt`Duplicate folder`, icon: "copy" },
+      {
+        id: "delete",
+        label: gt`Delete folder`,
+        icon: "trash",
+        destructive: true,
+        separatorBefore: true,
+      },
+    ];
+    const clicked = await settlePromise(() =>
+      api.contextMenu.show(
+        items,
+        { x: event.clientX, y: event.clientY },
+        contextMenuSourceOf(event),
+      ),
+    );
+    if (clicked._tag === "Failure") return;
+    switch (clicked.value) {
+      case "rename":
+        return setFolderDialog({ kind: "rename", folder });
+      case "move-up":
+        return moveFolder(folder.id, "up");
+      case "move-down":
+        return moveFolder(folder.id, "down");
+      case "duplicate":
+        return void handleDuplicateFolder(folder);
+      case "delete":
+        return void handleDeleteFolder(folder);
+    }
+  };
+
+  const unreadChannels = allLiveChannels.filter((entry) => entry.channel.unreadCount > 0);
+  const totalUnread =
+    unreadChannels.reduce((sum, entry) => sum + entry.channel.unreadCount, 0) +
+    unreadKeys.length +
+    allBots.filter((entry) => entry.unread && !unreadKeys.includes(entry.itemKey)).length;
+
+  const markAllRead = async () => {
+    clearAllUnread();
+    await Promise.all(
+      unreadChannels.map((entry) =>
+        markChannelRead({
+          environmentId: entry.environment.environmentId,
+          input: { channelId: entry.channel.id, throughSequence: Number.MAX_SAFE_INTEGER },
+        }),
+      ),
+    );
+  };
+
+  const toggleFilterFolder = (id: string) => {
+    setListFilter((current) => ({
+      ...current,
+      folders: current.folders.includes(id)
+        ? current.folders.filter((entry) => entry !== id)
+        : [...current.folders, id],
+    }));
+  };
+
+  const unassignedBots = visibleBots.filter((entry) => folderOf(entry.itemKey) === null);
+  const unassignedChannels = visibleChannels.filter(
+    (entry) => folderOf(channelItemKey(entry.environment.environmentId, entry.channel.id)) === null,
+  );
+  const visibleFolders = folders.filter((folder) => !isFiltered || matchesFolder(folder.id));
+  const noFilterMatches = isFiltered && visibleBots.length === 0 && visibleChannels.length === 0;
 
   return (
     <>
       <div className="flex flex-col gap-2 px-2 pt-2">
-        <Button
-          variant="outline"
-          size="sm"
-          className="w-full"
-          disabled={createIn === undefined}
-          onClick={() => {
-            if (createIn !== undefined) {
-              openBotDialog({ kind: "create", environmentId: createIn.environmentId });
-            }
-          }}
-        >
-          <PlusIcon aria-hidden />
-          <T context="create a new bot">New bot</T>
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button variant="outline" size="sm" className="min-w-0 flex-1 justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <PlusIcon aria-hidden />
+                    <T context="open menu to create a bot, channel or folder">New</T>
+                  </span>
+                  <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                </Button>
+              }
+            />
+            <MenuPopup align="start">
+              <MenuItem
+                disabled={createIn === undefined}
+                onClick={() => {
+                  if (createIn !== undefined) {
+                    openBotDialog({ kind: "create", environmentId: createIn.environmentId });
+                  }
+                }}
+              >
+                <BotIcon aria-hidden />
+                <T context="create a new bot">New bot</T>
+              </MenuItem>
+              <MenuItem
+                disabled={createIn === undefined}
+                onClick={() => {
+                  if (createIn !== undefined) openChannelDialog(createIn.environmentId);
+                }}
+              >
+                <HashIcon aria-hidden />
+                <T>New channel</T>
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem onClick={() => setFolderDialog({ kind: "create" })}>
+                <FolderPlusIcon aria-hidden />
+                <T>New folder</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  variant={isFiltered ? "secondary" : "outline"}
+                  size="icon-sm"
+                  aria-label={
+                    isFiltered
+                      ? gt`Filter chats, ${{ count: activeFilterCount }} set`
+                      : gt`Filter chats`
+                  }
+                >
+                  <FilterIcon aria-hidden />
+                </Button>
+              }
+            />
+            <MenuPopup align="end">
+              <MenuRadioGroup
+                value={listFilter.show}
+                onValueChange={(value) => {
+                  if (value === "all" || value === "bots" || value === "channels") {
+                    setListFilter((current) => ({ ...current, show: value }));
+                  }
+                }}
+              >
+                <MenuRadioItem value="all" closeOnClick={false}>
+                  <T>All chats</T>
+                </MenuRadioItem>
+                <MenuRadioItem value="bots" closeOnClick={false}>
+                  <T>Bots</T>
+                </MenuRadioItem>
+                <MenuRadioItem value="channels" closeOnClick={false}>
+                  <T>Channels</T>
+                </MenuRadioItem>
+              </MenuRadioGroup>
+              <MenuSeparator />
+              <MenuCheckboxItem
+                checked={listFilter.unread}
+                closeOnClick={false}
+                onCheckedChange={(unread) =>
+                  setListFilter((current) => ({ ...current, unread: unread === true }))
+                }
+              >
+                <T>Unread</T>
+              </MenuCheckboxItem>
+              <MenuCheckboxItem
+                checked={listFilter.working}
+                closeOnClick={false}
+                onCheckedChange={(working) =>
+                  setListFilter((current) => ({ ...current, working: working === true }))
+                }
+              >
+                <T>Working</T>
+              </MenuCheckboxItem>
+              {folders.length > 0 ? (
+                <>
+                  <MenuSeparator />
+                  <MenuGroup>
+                    <MenuGroupLabel>
+                      <T>Folders</T>
+                    </MenuGroupLabel>
+                    {folders.map((folder) => (
+                      <MenuCheckboxItem
+                        key={folder.id}
+                        checked={listFilter.folders.includes(folder.id)}
+                        closeOnClick={false}
+                        onCheckedChange={() => toggleFilterFolder(folder.id)}
+                      >
+                        {folder.name}
+                      </MenuCheckboxItem>
+                    ))}
+                    <MenuCheckboxItem
+                      checked={listFilter.folders.includes(UNASSIGNED_FOLDER_FILTER)}
+                      closeOnClick={false}
+                      onCheckedChange={() => toggleFilterFolder(UNASSIGNED_FOLDER_FILTER)}
+                    >
+                      <T>Unassigned</T>
+                    </MenuCheckboxItem>
+                  </MenuGroup>
+                </>
+              ) : null}
+              {isFiltered ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem onClick={() => setListFilter(EMPTY_FILTER)}>
+                    <T>Clear filters</T>
+                  </MenuItem>
+                </>
+              ) : null}
+            </MenuPopup>
+          </Menu>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label={gt`Mark all as read`}
+            disabled={totalUnread === 0}
+            onClick={() => void markAllRead()}
+          >
+            <CheckCheckIcon aria-hidden />
+          </Button>
+        </div>
         {environments.length > 1 ? (
           <div className="flex flex-wrap gap-1.5">
             <Button
               size="xs-pill"
               variant={selected === undefined ? "default" : "outline"}
               aria-pressed={selected === undefined}
-              onClick={() => setFilter(null)}
+              onClick={() => setEnvFilter(null)}
             >
               <T context="show bots from every environment">All</T>
             </Button>
@@ -154,7 +583,7 @@ export function BotsSidebar() {
                 size="xs-pill"
                 variant={selected === environment ? "default" : "outline"}
                 aria-pressed={selected === environment}
-                onClick={() => setFilter(environment.environmentId)}
+                onClick={() => setEnvFilter(environment.environmentId)}
               >
                 <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
                 <span className="max-w-28 truncate">{environment.label}</span>
@@ -164,62 +593,211 @@ export function BotsSidebar() {
         ) : null}
       </div>
       <SidebarContent className="min-h-full">
-        <SidebarGroup>
-          <button
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
-            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <ChevronDownIcon
-              aria-hidden
-              className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")}
-            />
-            <BotIcon aria-hidden className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate text-left">
-              <T>Bots</T>
-            </span>
-            <span className="text-xs tabular-nums">{listed.length}</span>
-          </button>
-          {expanded ? (
-            <>
-              {failures.map(({ environment, message }) => (
-                <p key={environment.environmentId} className="px-2 py-1 text-xs text-destructive">
-                  {environment.label}: {message}
-                </p>
-              ))}
-              {listed.length === 0 && failures.length === 0 ? (
-                <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
-                  {loading ? <T>Loading bots…</T> : <T>No bots yet.</T>}
-                </p>
-              ) : (
-                <ul className="mt-1 flex flex-col gap-0.5">
-                  {listed.map(({ environment, bot, dms }) => (
-                    <BotCard
-                      key={`${environment.environmentId}:${bot.id}`}
-                      environment={environment}
-                      bot={bot}
-                      dms={dms}
-                    />
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : null}
-        </SidebarGroup>
-        <SidebarChannels shown={shown} createIn={createIn} />
+        {noFilterMatches ? (
+          <div className="grid gap-2 px-4 py-6 text-center">
+            <p className="text-xs text-sidebar-muted-foreground">
+              <T>No chats match these filters</T>
+            </p>
+            <div>
+              <Button size="xs" variant="outline" onClick={() => setListFilter(EMPTY_FILTER)}>
+                <T>Clear filters</T>
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {visibleFolders.map((folder, index) => {
+              const folderBots = visibleBots.filter(
+                (entry) => folderOf(entry.itemKey) === folder.id,
+              );
+              const folderChannels = visibleChannels.filter(
+                (entry) =>
+                  folderOf(channelItemKey(entry.environment.environmentId, entry.channel.id)) ===
+                  folder.id,
+              );
+              const count = folderBots.length + folderChannels.length;
+              if (isFiltered && count === 0) return null;
+              return (
+                <SidebarGroup key={folder.id}>
+                  <div className="group/folder flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-expanded={!folder.collapsed}
+                      onClick={() => toggleFolderCollapsed(folder.id)}
+                      onContextMenu={(event) =>
+                        void showFolderMenu(event, folder, index, folders.length)
+                      }
+                      onKeyDown={openContextMenuFromKeyboard}
+                      className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <ChevronDownIcon
+                        aria-hidden
+                        className={cn(
+                          "size-3.5 shrink-0 transition-transform",
+                          folder.collapsed && "-rotate-90",
+                        )}
+                      />
+                      <FolderIcon aria-hidden className="size-3.5 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate text-left">{folder.name}</span>
+                      <span className="text-xs tabular-nums">{count}</span>
+                    </button>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={gt`Folder actions for ${{ folder: folder.name }}`}
+                      onClick={(event) => void showFolderMenu(event, folder, index, folders.length)}
+                    >
+                      <MoreHorizontalIcon aria-hidden />
+                    </Button>
+                  </div>
+                  {folder.collapsed ? null : count === 0 ? (
+                    <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
+                      <T>Empty folder. Right-click a bot or channel to move it here.</T>
+                    </p>
+                  ) : (
+                    <ul className="mt-1 flex flex-col gap-0.5">
+                      {folderBots.map((entry) => (
+                        <BotCard
+                          key={entry.itemKey}
+                          entry={entry}
+                          allBotNames={allBots.map((item) => item.bot.name)}
+                          onDuplicate={duplicateOneBot}
+                        />
+                      ))}
+                      {folderChannels.map((entry) => (
+                        <ChannelRow
+                          key={`${entry.environment.environmentId}:${entry.channel.id}`}
+                          {...entry}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </SidebarGroup>
+              );
+            })}
+
+            {listFilter.show !== "channels" && (!isFiltered || unassignedBots.length > 0) ? (
+              <SidebarGroup>
+                <button
+                  type="button"
+                  aria-expanded={botsExpanded}
+                  onClick={() => setBotsExpanded((value) => !value)}
+                  className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <ChevronDownIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform",
+                      !botsExpanded && "-rotate-90",
+                    )}
+                  />
+                  <BotIcon aria-hidden className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate text-left">
+                    <T>Bots</T>
+                  </span>
+                  <span className="text-xs tabular-nums">{unassignedBots.length}</span>
+                </button>
+                {botsExpanded ? (
+                  <>
+                    {botFailures.map(({ environment, message }) => (
+                      <p
+                        key={environment.environmentId}
+                        className="px-2 py-1 text-xs text-destructive"
+                      >
+                        {environment.label}: {message}
+                      </p>
+                    ))}
+                    {unassignedBots.length === 0 && botFailures.length === 0 ? (
+                      <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
+                        {botsLoading ? <T>Loading bots…</T> : <T>No bots yet.</T>}
+                      </p>
+                    ) : (
+                      <ul className="mt-1 flex flex-col gap-0.5">
+                        {unassignedBots.map((entry) => (
+                          <BotCard
+                            key={entry.itemKey}
+                            entry={entry}
+                            allBotNames={allBots.map((item) => item.bot.name)}
+                            onDuplicate={duplicateOneBot}
+                          />
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                ) : null}
+              </SidebarGroup>
+            ) : null}
+
+            {listFilter.show !== "bots" && (!isFiltered || unassignedChannels.length > 0) ? (
+              <SidebarChannels
+                live={unassignedChannels}
+                archived={isFiltered ? [] : archivedChannels}
+                failures={channelFailures}
+                loading={channelsLoading}
+                createIn={createIn}
+              />
+            ) : null}
+
+            {!isFiltered && hiddenBots.length > 0 ? (
+              <SidebarGroup>
+                <button
+                  type="button"
+                  aria-expanded={hiddenExpanded}
+                  onClick={() => setHiddenExpanded((value) => !value)}
+                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-xs text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <ChevronDownIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3 shrink-0 transition-transform",
+                      !hiddenExpanded && "-rotate-90",
+                    )}
+                  />
+                  <EyeOffIcon aria-hidden className="size-3 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate text-left">
+                    <T>Hidden</T>
+                  </span>
+                  <span className="tabular-nums">
+                    <T>
+                      (<Var>{hiddenBots.length}</Var>)
+                    </T>
+                  </span>
+                </button>
+                {hiddenExpanded ? (
+                  <ul className="mt-1 flex flex-col gap-0.5 opacity-75">
+                    {hiddenBots.map((entry) => (
+                      <BotCard
+                        key={entry.itemKey}
+                        entry={entry}
+                        allBotNames={allBots.map((item) => item.bot.name)}
+                        onDuplicate={duplicateOneBot}
+                      />
+                    ))}
+                  </ul>
+                ) : null}
+              </SidebarGroup>
+            ) : null}
+          </>
+        )}
       </SidebarContent>
+      {folderDialog ? (
+        <SidebarFolderDialog request={folderDialog} onClose={() => setFolderDialog(null)} />
+      ) : null}
     </>
   );
 }
 
 function BotCard(props: {
-  readonly environment: OpenBotEnvironment;
-  readonly bot: OpenBotBot;
-  readonly dms: ReadonlyArray<ThreadShell>;
+  readonly entry: ListedBot;
+  readonly allBotNames: ReadonlyArray<string>;
+  readonly onDuplicate: (
+    environmentId: EnvironmentId,
+    bot: OpenBotBot,
+    existingNames: ReadonlyArray<string>,
+  ) => Promise<OpenBotBot | null>;
 }) {
   const gt = useGT();
-  const { environment, bot, dms } = props;
+  const { environment, bot, dms, itemKey, working, unread, muted, hidden } = props.entry;
   const environmentId: EnvironmentId = environment.environmentId;
   const navigate = useNavigate();
   const handleNewThread = useNewThreadHandler();
@@ -230,10 +808,21 @@ function BotCard(props: {
       ? routeTarget.threadRef.threadId
       : null;
   const active = dms.some((thread) => thread.id === activeThreadId);
+
+  const folders = useBotsSidebarStore((state) => state.folders);
+  const assignedFolderId = useBotsSidebarStore((state) => state.assignments[itemKey] ?? null);
+  const assignItem = useBotsSidebarStore((state) => state.assignItem);
+  const markUnread = useBotsSidebarStore((state) => state.markUnread);
+  const clearUnread = useBotsSidebarStore((state) => state.clearUnread);
+  const toggleMuteBot = useBotsSidebarStore((state) => state.toggleMuteBot);
+  const hideBot = useBotsSidebarStore((state) => state.hideBot);
+  const unhideBot = useBotsSidebarStore((state) => state.unhideBot);
+
   const close = () => {
     if (isMobile) setOpenMobile(false);
   };
   const startDm = () => {
+    clearUnread(itemKey);
     close();
     void handleNewThread(scopeProjectRef(environmentId, bot.projectId));
   };
@@ -250,41 +839,97 @@ function BotCard(props: {
     event.preventDefault();
     const api = readLocalApi();
     if (!api) return;
+    const moveToItem: ContextMenuItem | null =
+      !hidden && folders.length > 0
+        ? {
+            id: "move-to",
+            label: gt`Move to`,
+            icon: "folder",
+            children: [
+              ...folders.map((folder) => ({
+                id: `move:${folder.id}`,
+                label: folder.name,
+                checked: assignedFolderId === folder.id,
+              })),
+              ...(assignedFolderId !== null
+                ? [
+                    {
+                      id: "move:__none__",
+                      label: gt`Remove from folder`,
+                      separatorBefore: true,
+                    },
+                  ]
+                : []),
+            ],
+          }
+        : null;
+    const items: ContextMenuItem[] = [
+      { id: "message", label: gt`New message`, icon: "message-square-plus" },
+      unread
+        ? { id: "mark-read", label: gt`Mark read`, icon: "check-check" }
+        : { id: "mark-unread", label: gt`Mark unread`, icon: "circle-dot" },
+      muted
+        ? { id: "unmute", label: gt`Unmute bot`, icon: "bell" }
+        : { id: "mute", label: gt`Mute bot`, icon: "bell-off" },
+      { id: "edit", label: gt`Edit bot…`, icon: "pencil", separatorBefore: true },
+      { id: "duplicate", label: gt`Duplicate bot`, icon: "copy" },
+      ...(moveToItem ? [moveToItem] : []),
+      { id: "copy-path", label: gt`Copy path`, icon: "copy" },
+      { id: "settings", label: gt`Bot settings`, icon: "settings" },
+      hidden
+        ? { id: "unhide", label: gt`Show bot`, icon: "eye" }
+        : { id: "hide", label: gt`Hide bot`, icon: "eye-off" },
+      {
+        id: "remove",
+        label: gt`Remove bot`,
+        icon: "trash",
+        destructive: true,
+        separatorBefore: true,
+      },
+    ];
     const clicked = await settlePromise(() =>
       api.contextMenu.show(
-        [
-          { id: "message", label: gt`New message`, icon: "message-square-plus" },
-          { id: "edit", label: gt`Edit bot…`, icon: "pencil" },
-          { id: "copy-path", label: gt`Copy path`, icon: "copy" },
-          { id: "settings", label: gt`Bot settings`, icon: "settings" },
-          {
-            id: "remove",
-            label: gt`Remove bot`,
-            icon: "trash",
-            destructive: true,
-            separatorBefore: true,
-          },
-        ],
+        items,
         { x: event.clientX, y: event.clientY },
         contextMenuSourceOf(event),
       ),
     );
-    if (clicked._tag === "Failure") return;
-    switch (clicked.value) {
+    if (clicked._tag === "Failure" || clicked.value === null) return;
+    const choice = clicked.value;
+    if (choice.startsWith("move:")) {
+      const target = choice.slice("move:".length);
+      assignItem(itemKey, target === "__none__" ? null : target);
+      return;
+    }
+    switch (choice) {
       case "message":
         return startDm();
+      case "mark-read":
+        return clearUnread(itemKey);
+      case "mark-unread":
+        return markUnread(itemKey);
+      case "mute":
+      case "unmute":
+        return toggleMuteBot(itemKey);
       case "edit":
         return openBotDialog({ kind: "edit", environmentId, bot });
+      case "duplicate":
+        return void props.onDuplicate(environmentId, bot, props.allBotNames);
       case "copy-path":
         return copyToClipboard(bot.workspacePath);
       case "settings":
         close();
         return void navigate({ to: "/settings/bots" });
+      case "hide":
+        return hideBot(itemKey);
+      case "unhide":
+        return unhideBot(itemKey);
       case "remove":
         return void removeBot(environmentId, bot);
     }
   };
   const open = () => {
+    clearUnread(itemKey);
     const latest = dms[0];
     if (latest === undefined) return startDm();
     close();
@@ -293,6 +938,14 @@ function BotCard(props: {
       params: { environmentId, threadId: latest.id },
     });
   };
+
+  const latestDm = dms[0];
+  const time = latestDm ? (formatRelativeTime(latestDm.updatedAt)?.value ?? "") : "";
+  const preview = working
+    ? latestDm
+      ? gt`Working · ${{ preview: latestDm.title }}`
+      : gt`Working`
+    : latestDm?.title;
 
   return (
     <li className="group/bot relative">
@@ -307,15 +960,28 @@ function BotCard(props: {
           active ? "bg-background shadow-xs/5 dark:bg-input/40" : "hover:bg-sidebar-row-hover",
         )}
       >
-        <span
-          aria-hidden
-          className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary text-base font-semibold text-primary-foreground"
-        >
-          {Array.from(bot.name)[0]?.toUpperCase()}
+        <span className="relative shrink-0">
+          <span
+            aria-hidden
+            className="grid size-10 place-items-center rounded-xl bg-primary text-base font-semibold text-primary-foreground"
+          >
+            {Array.from(bot.name)[0]?.toUpperCase()}
+          </span>
+          {working ? (
+            <span
+              aria-hidden
+              className="absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-sidebar bg-success"
+            />
+          ) : null}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="max-w-full shrink-0 truncate text-base font-semibold text-sidebar-foreground">
+            <span
+              className={cn(
+                "max-w-full shrink-0 truncate text-base text-sidebar-foreground",
+                unread ? "font-bold" : "font-semibold",
+              )}
+            >
               {bot.name}
             </span>
             {bot.title.length > 0 ? (
@@ -323,11 +989,31 @@ function BotCard(props: {
                 {bot.title}
               </span>
             ) : null}
+            {muted ? (
+              <BellOffIcon
+                aria-label={gt`Muted`}
+                className="size-3 shrink-0 text-muted-foreground"
+              />
+            ) : null}
+            {time.length > 0 ? (
+              <span className="ms-auto shrink-0 text-xs text-sidebar-muted-foreground tabular-nums">
+                {time}
+              </span>
+            ) : null}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
-            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
-            <ServerIcon aria-hidden className="size-3 shrink-0" />
-            <span className="min-w-0 truncate">{environment.label}</span>
+            {preview ? (
+              <span className="min-w-0 flex-1 truncate">{preview}</span>
+            ) : (
+              <>
+                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
+                <ServerIcon aria-hidden className="size-3 shrink-0" />
+                <span className="min-w-0 truncate">{environment.label}</span>
+              </>
+            )}
+            {unread ? (
+              <span aria-label={gt`Unread`} className="size-2 shrink-0 rounded-full bg-primary" />
+            ) : null}
           </span>
         </span>
       </button>
