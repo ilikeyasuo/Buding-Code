@@ -60,6 +60,8 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as ChannelThreads from "../openbot/ChannelThreads.ts";
+import * as DeliveryRunner from "../openbot/DeliveryRunner.ts";
 import * as OpenBotChannels from "../openbot/OpenBotChannels.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -381,8 +383,17 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
     ),
   ),
 );
-const layerOpenBotChannelsProvided = OpenBotChannels.layer.pipe(
-  Layer.provide(TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer))),
+const layerOpenBotChannelsProvided = DeliveryRunner.layer.pipe(
+  Layer.provide(
+    ChannelThreads.layer.pipe(
+      Layer.provide(Layer.merge(layerThreadLaunchProvided, layerThreadManagementProvided)),
+    ),
+  ),
+  Layer.provideMerge(
+    OpenBotChannels.layer.pipe(
+      Layer.provide(TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer))),
+    ),
+  ),
 );
 const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
   Layer.provide(

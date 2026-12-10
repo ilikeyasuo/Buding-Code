@@ -63,7 +63,6 @@ export const make = Effect.gen(function* () {
     Effect.sync(() => new ChannelService(database, mailbox, images, hooks)),
     (channels) => channels.stop().pipe(Effect.ignore),
   );
-  yield* service.recover();
 
   return OpenBotChannels.of({
     service,

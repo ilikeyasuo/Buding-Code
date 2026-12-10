@@ -1,0 +1,226 @@
+// Channel turns as threads, the way `WorkflowAgentThreads` runs workflow steps: ids derive from a
+// key, so a start asked for again after a crash finds the turn it already started.
+import {
+  CommandId,
+  MessageId,
+  type ModelSelection,
+  ProjectId,
+  ProviderInstanceId,
+  type RunId,
+  type RuntimeMode,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import type { Bot } from "./BotRegistry.ts";
+
+export class ChannelThreadError extends Schema.TaggedError<ChannelThreadError>()(
+  "ChannelThreadError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
+/** An assistant message of a channel turn, as the channel layer reads replies. */
+export interface TurnMessage {
+  readonly id: string;
+  readonly turnId: string;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly streaming: boolean;
+}
+
+export interface TurnEnd {
+  readonly status: "completed" | "failed" | "interrupted";
+  readonly messages: ReadonlyArray<TurnMessage>;
+}
+
+export interface ChannelTurn {
+  readonly threadId: string;
+  readonly turnId: string;
+}
+
+export class ChannelThreads extends Context.Service<
+  ChannelThreads,
+  {
+    /** Start the delivery's turn. The same `key` is the same turn, however often it is asked for. */
+    readonly start: (input: {
+      readonly key: string;
+      /** The bot's thread for this channel, once it has one. */
+      readonly thread: string | undefined;
+      /** Names the thread a first turn creates, so a retried first start finds it. */
+      readonly threadKey: string;
+      readonly bot: Bot;
+      readonly title: string;
+      readonly prompt: string;
+    }) => Effect.Effect<ChannelTurn, ChannelThreadError>;
+    readonly wait: (turn: ChannelTurn) => Effect.Effect<TurnEnd, ChannelThreadError>;
+    /** Every assistant message on the thread, for snapshots after a restart. */
+    readonly read: (
+      threadId: string,
+    ) => Effect.Effect<ReadonlyArray<TurnMessage>, ChannelThreadError>;
+    readonly interrupt: (turn: ChannelTurn) => Effect.Effect<void, ChannelThreadError>;
+  }
+>()("t3/openbot/ChannelThreads") {}
+
+const WAIT_SLICE_MS = 10 * 60_000;
+
+const failed = (reason: string) => (cause: unknown) =>
+  new ChannelThreadError({
+    reason: `${reason}: ${cause instanceof Error ? cause.message : String(cause)}`,
+  });
+
+const turnMessage = (message: {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly text: string;
+  readonly createdAt: DateTime.Utc;
+  readonly streaming: boolean;
+}): TurnMessage => ({
+  id: message.id,
+  turnId: message.runId ?? "",
+  text: message.text,
+  createdAt: DateTime.formatIso(message.createdAt),
+  streaming: message.streaming,
+});
+
+export const make = Effect.gen(function* () {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const launches = yield* ThreadLaunch.ThreadLaunchService;
+  const digest = yield* Digest.Digest;
+
+  const idOf = Effect.fn("ChannelThreads.idOf")(function* (key: string) {
+    const hash = yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(key))
+      .pipe(Effect.mapError(failed("Could not derive the turn's id")));
+    return `openbot:${Hex.encode(hash)}`;
+  });
+
+  const shellOf = Effect.fn("ChannelThreads.shellOf")(function* (threadId: string) {
+    const shell = yield* threads
+      .getThreadShell(ThreadId.make(threadId))
+      .pipe(Effect.mapError(failed("Could not read the thread")));
+    if (shell === null || shell.deletedAt !== null) {
+      return yield* new ChannelThreadError({ reason: `Thread ${threadId} no longer exists.` });
+    }
+    return shell;
+  });
+
+  const assistantMessages = (threadId: string, runId: string | undefined) =>
+    threads
+      .getThreadRecords(ThreadId.make(threadId), ["messages"], {
+        messageRoles: ["assistant"],
+        ...(runId === undefined ? {} : { messageRunIds: [runId as RunId] }),
+      })
+      .pipe(
+        Effect.map((records) => records.messages.map(turnMessage)),
+        Effect.mapError(failed("Could not read the thread's replies")),
+      );
+
+  return ChannelThreads.of({
+    start: Effect.fn("ChannelThreads.start")(function* (input) {
+      const id = yield* idOf(input.key);
+      const commandId = CommandId.make(id);
+      const messageId = MessageId.make(id);
+      if (input.thread !== undefined) {
+        const shell = yield* shellOf(input.thread);
+        const sent = yield* threads
+          .sendToThread({
+            projectId: shell.projectId,
+            commandId,
+            threadId: shell.id,
+            messageId,
+            text: input.prompt,
+            attachments: [],
+            mode: "queue",
+            createdBy: "system",
+            creationSource: "server",
+          })
+          .pipe(Effect.mapError(failed("Could not send to the bot's thread")));
+        return { threadId: shell.id, turnId: sent.run.id };
+      }
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make(input.bot.providerInstanceId),
+        model: input.bot.model,
+        ...(input.bot.options ? { options: input.bot.options } : {}),
+      } as ModelSelection;
+      const launched = yield* launches
+        .launch({
+          commandId,
+          threadId: ThreadId.make(yield* idOf(input.threadKey)),
+          projectId: ProjectId.make(input.bot.projectId),
+          title: input.title,
+          titleRenamed: true,
+          modelSelection,
+          runtimeMode: input.bot.runtimeMode as RuntimeMode,
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          initialMessage: { messageId, text: input.prompt, attachments: [] },
+          createdBy: "system",
+          creationSource: "server",
+        })
+        .pipe(Effect.mapError(failed("Could not start the bot's thread")));
+      const run = launched.projection.runs.find(
+        (candidate) => candidate.userMessageId == messageId,
+      );
+      if (run === undefined) {
+        return yield* new ChannelThreadError({
+          reason: `Thread ${launched.threadId} started without a turn for the channel's message.`,
+        });
+      }
+      return { threadId: launched.threadId, turnId: run.id };
+    }),
+    wait: Effect.fn("ChannelThreads.wait")(function* (turn) {
+      const shell = yield* shellOf(turn.threadId);
+      while (true) {
+        const waited = yield* threads
+          .waitForThread({
+            projectId: shell.projectId,
+            threadId: shell.id,
+            runId: turn.turnId as RunId,
+            timeoutMs: WAIT_SLICE_MS,
+          })
+          .pipe(Effect.mapError(failed("Could not wait for the turn")));
+        if (waited.timedOut || waited.run === null) continue;
+        const status = waited.run.status;
+        return {
+          status:
+            status == "completed"
+              ? ("completed" as const)
+              : status == "failed"
+                ? ("failed" as const)
+                : ("interrupted" as const),
+          messages: yield* assistantMessages(turn.threadId, turn.turnId),
+        };
+      }
+    }),
+    read: Effect.fn("ChannelThreads.read")(function* (threadId) {
+      return yield* assistantMessages(threadId, undefined);
+    }),
+    interrupt: Effect.fn("ChannelThreads.interrupt")(function* (turn) {
+      const shell = yield* shellOf(turn.threadId);
+      yield* threads
+        .interruptThread({
+          projectId: shell.projectId,
+          threadId: shell.id,
+          commandId: CommandId.make(`openbot:interrupt:${turn.threadId}:${turn.turnId}`),
+          reason: "Its channel task was stopped",
+          runId: turn.turnId as RunId,
+          followRestart: true,
+        })
+        .pipe(Effect.mapError(failed("Could not stop the bot's turn")));
+    }),
+  });
+});
+
+export const layer = Layer.effect(ChannelThreads, make);

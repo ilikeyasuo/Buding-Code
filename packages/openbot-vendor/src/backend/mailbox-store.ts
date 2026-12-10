@@ -198,6 +198,13 @@ export class MailboxStore {
       .map(({ context }) => context);
   }
 
+  /** Deliveries a runner took and did not see end, oldest first. */
+  unfinished(): DeliveryContext[] {
+    return this.#rows("")
+      .filter(({ context }) => context.delivery.status === "starting" || context.delivery.status === "running")
+      .map(({ context }) => context);
+  }
+
   sourcePaths(deliveryId: string): string[] {
     return this.#stored(deliveryId)?.sourcePaths ?? [];
   }
