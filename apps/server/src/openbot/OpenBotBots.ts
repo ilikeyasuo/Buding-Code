@@ -1,4 +1,4 @@
-// What the person does with bots: each is a T3 project in the Bots space whose root holds its
+// What the person does with bots: each is a T3 project, hidden from the Code tab, whose root holds its
 // AGENTS.md, running on that project's model and permissions. Its DMs are the project's threads.
 import {
   type ApplicationStoredEvent,
@@ -30,7 +30,6 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
-import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -39,7 +38,6 @@ import { seedBotWorkspace } from "./BotWorkspace.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const BOTS_SPACE_ID = ProjectSpaceId.make("openbot-bots");
-const BOTS_SPACE_NAME = "Bots";
 
 const failure = (reason: OpenBotBotErrorReason, message: string) =>
   new OpenBotBotError({ reason, message });
@@ -192,7 +190,6 @@ const make = Effect.gen(function* () {
   const channels = yield* OpenBotChannels;
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettingsService;
-  const environment = yield* ServerEnvironment;
   const projects = yield* BotProjects;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -244,7 +241,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /** Puts the project in the Bots space and sets what the bot runs on, in one settings write. */
+  /** Sets what the bot runs on: its project's model and permission overrides. */
   const placeProject = Effect.fn("OpenBotBots.placeProject")(function* (
     projectId: ProjectId,
     defaults: {
@@ -252,44 +249,38 @@ const make = Effect.gen(function* () {
       readonly runtimeMode?: RuntimeMode | undefined;
     },
   ) {
+    if (defaults.modelSelection === undefined && defaults.runtimeMode === undefined) return;
     const settings = yield* settingsService.getSettings;
-    const environmentId = yield* environment.getEnvironmentId;
-    const now = DateTime.formatIso(yield* DateTime.now);
-    const { spaces, assignments } = settings.projectSpaces;
-    const spaceLive = spaces.some((space) => space.id == BOTS_SPACE_ID && space.deletedAt === null);
-    const order = Math.max(-1, ...spaces.map((space) => space.order)) + 1;
-    const hasDefaults = defaults.modelSelection !== undefined || defaults.runtimeMode !== undefined;
     yield* settingsService.updateSettings({
-      ...(hasDefaults
-        ? {
-            // A patch replaces the project's whole override set, so keep what is there.
-            projectSettingsOverrides: {
-              [projectId]: {
-                ...settings.projectSettingsOverrides[projectId],
-                ...(defaults.modelSelection === undefined
-                  ? {}
-                  : { defaultModelSelection: defaults.modelSelection }),
-                ...(defaults.runtimeMode === undefined
-                  ? {}
-                  : { defaultRuntimeMode: defaults.runtimeMode }),
-              },
-            },
-          }
-        : {}),
-      projectSpaces: {
-        spaces: spaceLive
-          ? spaces
-          : [
-              ...spaces.filter((space) => space.id != BOTS_SPACE_ID),
-              { id: BOTS_SPACE_ID, name: BOTS_SPACE_NAME, order, updatedAt: now, deletedAt: null },
-            ],
-        assignments: {
-          ...assignments,
-          [`${environmentId}:${projectId}`]: { spaceId: BOTS_SPACE_ID, updatedAt: now },
+      // A patch replaces the project's whole override set, so keep what is there.
+      projectSettingsOverrides: {
+        [projectId]: {
+          ...settings.projectSettingsOverrides[projectId],
+          ...(defaults.modelSelection === undefined
+            ? {}
+            : { defaultModelSelection: defaults.modelSelection }),
+          ...(defaults.runtimeMode === undefined
+            ? {}
+            : { defaultRuntimeMode: defaults.runtimeMode }),
         },
       },
     });
   });
+
+  // Earlier builds kept bot projects in a "Bots" space; bots now have the sidebar's Channels tab.
+  const retireBotsSpace = Effect.gen(function* () {
+    const { spaces } = (yield* settingsService.getSettings).projectSpaces;
+    const space = spaces.find((candidate) => candidate.id == BOTS_SPACE_ID);
+    if (space === undefined || space.deletedAt !== null) return;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    // Spaces merge by newest write, so only the space itself is updated.
+    yield* settingsService.updateSettings({
+      projectSpaces: { spaces: [{ ...space, updatedAt: now, deletedAt: now }], assignments: {} },
+    });
+  });
+  yield* retireBotsSpace.pipe(
+    Effect.catchCause((cause) => Effect.logWarning("could not retire the Bots space", { cause })),
+  );
 
   const ownerOf = (projectId: ProjectId) =>
     [...bots.all(), ...bots.removed()].find((bot) => bot.projectId == projectId);

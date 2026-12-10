@@ -1,10 +1,16 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { type OpenBotBotList, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  type OpenBotBotList,
+  ProjectSpaceId,
+  ProviderInstanceId,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -22,7 +28,7 @@ const until = (predicate: (list: OpenBotBotList) => boolean) =>
 const sonnet = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" };
 
 describe("OpenBotBots", () => {
-  it.effect("creating a bot makes its project, space and rules file", () =>
+  it.effect("creating a bot makes its project and rules file", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
@@ -74,12 +80,9 @@ describe("OpenBotBots", () => {
       expect(result.rules.text).toMatch(/^# Dana\n/);
       expect(result.saved.text).toMatch(/- Use tabs\.\n$/);
       expect(result.stale).toMatchObject({ _tag: "OpenBotBotError", reason: "changed" });
-      expect(result.spaces.spaces).toEqual([
-        expect.objectContaining({ id: "openbot-bots", name: "Bots", deletedAt: null }),
-      ]);
-      expect(result.spaces.assignments["env-local:project-1"]).toMatchObject({
-        spaceId: "openbot-bots",
-      });
+      // Bots live in the sidebar's Channels tab, not in a project space.
+      expect(result.spaces.spaces).toEqual([]);
+      expect(result.spaces.assignments).toEqual({});
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -245,6 +248,54 @@ describe("OpenBotBots", () => {
       expect(result.error).toMatchObject({ _tag: "OpenBotBotError", reason: "failed" });
       expect(result.listed).toEqual({ bots: [], removed: [] });
       expect(result.workspaceLeft).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a Bots space from earlier builds is retired on start", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
+      const earlier = {
+        projectSpaces: {
+          spaces: [
+            {
+              id: ProjectSpaceId.make("openbot-bots"),
+              name: "Bots",
+              order: 0,
+              updatedAt: "2026-12-01T00:00:00.000Z",
+              deletedAt: null,
+            },
+            {
+              id: ProjectSpaceId.make("work"),
+              name: "Work",
+              order: 1,
+              updatedAt: "2026-12-01T00:00:00.000Z",
+              deletedAt: null,
+            },
+          ],
+          assignments: {
+            "env-local:project-1": {
+              spaceId: ProjectSpaceId.make("openbot-bots"),
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+            "env-local:project-9": {
+              spaceId: ProjectSpaceId.make("work"),
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+          },
+        },
+      } satisfies ServerSettingsPatch;
+      yield* TestClock.setTime(Date.parse("2026-12-10T00:00:00.000Z"));
+      const spaces = yield* Effect.gen(function* () {
+        const settings = yield* ServerSettingsService;
+        yield* OpenBotBots;
+        return (yield* settings.getSettings).projectSpaces;
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, fakeProjects(), earlier)));
+
+      expect(spaces.spaces).toEqual([
+        expect.objectContaining({ id: "openbot-bots", deletedAt: expect.any(String) }),
+        expect.objectContaining({ id: "work", deletedAt: null }),
+      ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

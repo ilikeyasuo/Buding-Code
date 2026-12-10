@@ -5,6 +5,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type ServerSettings,
+  type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,31 +35,34 @@ export const designBot = {
 } as const;
 
 /** Test settings that tell subscribers about changes, as the real service does. */
-const settingsLayer = Layer.effect(
-  ServerSettingsModule.ServerSettingsService,
-  Effect.gen(function* () {
-    const base = yield* ServerSettingsModule.ServerSettingsService;
-    const changes = yield* PubSub.unbounded<ServerSettings>();
-    yield* base.updateSettings({
-      projectSettingsOverrides: {
-        [ProjectId.make(designBot.projectId)]: {
-          defaultModelSelection: {
-            instanceId: ProviderInstanceId.make("claudeAgent"),
-            model: "claude-haiku-5-5",
+/** `initial` is written before any service starts, like settings left by an earlier run. */
+const settingsLayer = (initial?: ServerSettingsPatch) =>
+  Layer.effect(
+    ServerSettingsModule.ServerSettingsService,
+    Effect.gen(function* () {
+      const base = yield* ServerSettingsModule.ServerSettingsService;
+      const changes = yield* PubSub.unbounded<ServerSettings>();
+      yield* base.updateSettings({
+        projectSettingsOverrides: {
+          [ProjectId.make(designBot.projectId)]: {
+            defaultModelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-haiku-5-5",
+            },
+            defaultRuntimeMode: "full-access",
           },
-          defaultRuntimeMode: "full-access",
         },
-      },
-    });
-    return ServerSettingsModule.ServerSettingsService.of({
-      ...base,
-      updateSettings: (patch) =>
-        base.updateSettings(patch).pipe(Effect.tap((next) => PubSub.publish(changes, next))),
-      streamChanges: Stream.fromPubSub(changes),
-      subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map(Stream.fromSubscription)),
-    });
-  }),
-).pipe(Layer.provide(ServerSettingsModule.layerTest()));
+      });
+      if (initial) yield* base.updateSettings(initial);
+      return ServerSettingsModule.ServerSettingsService.of({
+        ...base,
+        updateSettings: (patch) =>
+          base.updateSettings(patch).pipe(Effect.tap((next) => PubSub.publish(changes, next))),
+        streamChanges: Stream.fromPubSub(changes),
+        subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map(Stream.fromSubscription)),
+      });
+    }),
+  ).pipe(Layer.provide(ServerSettingsModule.layerTest()));
 
 /** T3's side of a channel turn: threads and runs that outlive any one runner. */
 export const fakeThreads = () => {
@@ -134,10 +138,10 @@ export const fakeThreads = () => {
   };
 };
 
-export const channelsAt = (baseDir: string) =>
+export const channelsAt = (baseDir: string, initial?: ServerSettingsPatch) =>
   openBotChannelsLayer.pipe(
     Layer.provide(Layer.mock(TextGeneration)({})),
-    Layer.provideMerge(settingsLayer),
+    Layer.provideMerge(settingsLayer(initial)),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
     Layer.provideMerge(NodeServices.layer),
   );
@@ -171,7 +175,11 @@ export const fakeProjects = (options?: { readonly failCreate?: boolean }) => {
   return { service, created, renamed, deleted, emit };
 };
 
-export const botsAt = (baseDir: string, projects: ReturnType<typeof fakeProjects>) =>
+export const botsAt = (
+  baseDir: string,
+  projects: ReturnType<typeof fakeProjects>,
+  initial?: ServerSettingsPatch,
+) =>
   openBotBotsLayer.pipe(
     Layer.provide(Layer.succeed(BotProjects, projects.service)),
     Layer.provide(
@@ -179,7 +187,7 @@ export const botsAt = (baseDir: string, projects: ReturnType<typeof fakeProjects
         getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local")),
       }),
     ),
-    Layer.provideMerge(channelsAt(baseDir)),
+    Layer.provideMerge(channelsAt(baseDir, initial)),
   );
 
 export const startRunner = (threads: ReturnType<typeof fakeThreads>) =>
