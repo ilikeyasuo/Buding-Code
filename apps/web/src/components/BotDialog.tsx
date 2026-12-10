@@ -9,6 +9,7 @@ import {
   OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_BOT_TITLE_MAX_LENGTH,
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
+  type OpenBotBackupModels,
   type OpenBotBot,
   OpenBotBotError,
   type OpenBotInstructions,
@@ -23,7 +24,12 @@ import { requestConfirmDialog } from "../confirmDialog";
 import { m } from "../i18n/messages";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
-import { BotModelControls, BotProviderGrid, useBotRuntime } from "./BotModelFields";
+import {
+  BotBackupModels,
+  BotModelControls,
+  BotProviderGrid,
+  useBotRuntime,
+} from "./BotModelFields";
 import { BotMemoriesDialogHost } from "./settings/BotMemoriesDialog";
 import { Button } from "./ui/button";
 import {
@@ -122,6 +128,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   // An edit loads the rules file first; a new bot has none yet.
   const [loaded, setLoaded] = useState<OpenBotInstructions | null>(null);
   const [stale, setStale] = useState(false);
+  const [pickedBackups, setPickedBackups] = useState<OpenBotBackupModels | null>(null);
   const [busy, setBusy] = useState(editing !== null);
 
   const fetchDuties = async (bot: OpenBotBot) => {
@@ -148,10 +155,13 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const identityChanged =
     editing !== null && (trimmedName !== editing.name || trimmedTitle !== editing.title);
   const runtimeChanged = runtime.modelChanged || runtime.modeChanged;
+  const backups = pickedBackups ?? editing?.backupModels ?? { automatic: true, order: [] };
+  const backupsChanged = pickedBackups !== null;
   const changed =
     editing === null ||
     identityChanged ||
     runtimeChanged ||
+    backupsChanged ||
     (loaded !== null && duties !== loaded.text);
   const canSubmit =
     !busy && !stale && trimmedName.length > 0 && changed && (editing === null || loaded !== null);
@@ -174,7 +184,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       if (result._tag === "Success") return close();
       return reportBotFailure(gt`Could not create ${{ bot: trimmedName }}`, result);
     }
-    if (identityChanged || runtimeChanged) {
+    if (identityChanged || runtimeChanged || backupsChanged) {
       const result = await updateBot({
         environmentId,
         input: {
@@ -185,6 +195,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
             ? { modelSelection: runtime.selection }
             : {}),
           ...(runtime.modeChanged ? { runtimeMode: runtime.runtimeMode } : {}),
+          ...(backupsChanged ? { backupModels: backups } : {}),
         },
       });
       if (result._tag !== "Success") {
@@ -246,6 +257,14 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         />
       </div>
       {editing !== null ? <BotModelControls runtime={runtime} /> : null}
+      {editing !== null ? (
+        <BotBackupModels
+          runtime={runtime}
+          botName={trimmedName || editing.name}
+          value={backups}
+          onChange={setPickedBackups}
+        />
+      ) : null}
       <div className="grid gap-1.5">
         <Label htmlFor={dutiesId}>
           {editing === null ? <T>Duties (optional)</T> : <T>Duties</T>}

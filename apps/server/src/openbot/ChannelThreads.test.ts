@@ -25,6 +25,7 @@ describe("ChannelThreads", () => {
       expect(ended).toEqual({
         status: "completed",
         messages: [expect.objectContaining({ turnId: "run-cut", text: "Done after restart." })],
+        usageLimit: null,
       });
     }).pipe(
       Effect.provide(
@@ -106,4 +107,78 @@ describe("ChannelThreads", () => {
       ),
     ),
   );
+
+  const threadsWith = (management: Partial<ThreadManagement.ThreadManagementService["Service"]>) =>
+    layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ThreadManagement.ThreadManagementService)(management),
+          Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+          NodeCrypto.layerDigest,
+        ),
+      ),
+    );
+
+  it.effect("a turn stopped at its usage limit says so, with when the limit ends", () =>
+    Effect.gen(function* () {
+      const ended = yield* (yield* ChannelThreads).wait({ threadId: "thread-1", turnId: "run-1" });
+      expect(ended.status).toBe("failed");
+      expect(ended.usageLimit).toEqual({ resetAt: "2026-12-11T05:00:00.000Z" });
+    }).pipe(
+      Effect.provide(
+        threadsWith({
+          getThreadShell: (threadId) =>
+            Effect.succeed({
+              id: threadId,
+              projectId: ProjectId.make("project-1"),
+              deletedAt: null,
+              lastErrorClass: "usage_limit",
+              usageLimitResetAt: "2026-12-11T05:00:00.000Z",
+            } as never),
+          waitForThread: () =>
+            Effect.succeed({
+              threadId: ThreadId.make("thread-1"),
+              run: { id: "run-1", status: "failed" },
+              timedOut: false,
+            } as never),
+          getThreadRecords: () => Effect.succeed({ messages: [] } as never),
+        }),
+      ),
+    ),
+  );
+
+  it.effect("a thread's session changes when it compacts or moves to another conversation", () => {
+    let reads = 0;
+    return Effect.gen(function* () {
+      const threads = yield* ChannelThreads;
+      const keys = [];
+      for (let i = 0; i < 3; i++) keys.push((yield* threads.session("thread-1")).key);
+      expect(new Set(keys).size).toBe(3);
+      expect(yield* threads.session("thread-1")).toMatchObject({
+        instanceId: "claudeAgent",
+        contextTokens: 200_000,
+      });
+    }).pipe(
+      Effect.provide(
+        threadsWith({
+          getThreadShell: (threadId) =>
+            Effect.succeed({
+              id: threadId,
+              projectId: ProjectId.make("project-1"),
+              deletedAt: null,
+              modelSelection: { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
+              activeProviderThreadId: reads < 2 ? "provider-1" : "provider-2",
+            } as never),
+          getThreadRecords: () =>
+            Effect.sync(() => {
+              reads += 1;
+              return {
+                turnItems: reads >= 2 ? [{ type: "compaction" }] : [],
+                providerTurns: [{ tokenUsage: { usedTokens: 10, maxTokens: 200_000 } }],
+              } as never;
+            }),
+        }),
+      ),
+    );
+  });
 });

@@ -23752,5 +23752,33 @@
   "6f3a9131f1518060": "Always-included memories are sent with every turn. Searchable memories are retrieved when relevant.",
   "a21ed4804ce55258": "Always-included budget",
   "091e4857cebbf0f8": "No memories yet. Save facts and preferences this bot should remember.",
-  "94735a5edc768378": "Memories…"
+  "94735a5edc768378": "Memories…",
+  "9c61fea13eda3101": "Backup models, in order",
+  "09963a9bb5939b3c": ["Move ", ["model"], " up"],
+  "d1daf34237a0cafa": ["Move ", ["model"], " down"],
+  "77dbdb1f4b8a0e94": ["Remove ", ["model"]],
+  "6e9211b1f6e06de6": "Add backup model",
+  "68ec89dbabe94e22": "A backup needs another provider than the bot's own model",
+  "1a64ca7a52c63b76": "Already a backup model",
+  "8de2f9c021eb2d5e": "Backup models",
+  "57ffeb0ee2f2dba2": [
+    "When ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " reaches its usage limit, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " continues channel work on the first backup that is not limited, and goes back to",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " when the limit ends."
+  ],
+  "82359ca82dbdffcf": "Switch automatically"
 }

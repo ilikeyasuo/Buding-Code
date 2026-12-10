@@ -1,6 +1,7 @@
 import type * as NodeSqlite from "node:sqlite";
 import {
   type ModelSelection,
+  type OpenBotBackupModels,
   ProjectId,
   type RuntimeMode,
   type ServerSettings,
@@ -17,6 +18,8 @@ export interface Bot {
   readonly projectId: string;
   /** Where its AGENTS.md lives; empty for bots made before bots had workspaces. */
   readonly workspacePath: string;
+  /** Unset on bots saved before bots had backup models. */
+  readonly backupModels?: OpenBotBackupModels | null;
 }
 
 export interface BotProfile extends Bot {
@@ -65,6 +68,7 @@ const botOf = (stored: StoredBot): Bot => {
     avatar: null,
     projectId: stored.projectId,
     workspacePath: stored.workspacePath ?? "",
+    backupModels: stored.backupModels ?? null,
   };
 };
 

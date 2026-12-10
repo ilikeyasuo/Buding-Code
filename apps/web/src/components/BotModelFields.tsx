@@ -1,18 +1,20 @@
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { useAtomValue } from "@effect/atom-react";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
-import type {
-  EnvironmentId,
-  ModelSelection,
-  OpenBotBot,
-  ProviderInstanceId,
-  RuntimeMode,
+import {
+  type EnvironmentId,
+  type ModelSelection,
+  OPENBOT_BACKUP_MODEL_LIMIT,
+  type OpenBotBackupModels,
+  type OpenBotBot,
+  type ProviderInstanceId,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, useMessages } from "gt-react";
-import { CheckIcon } from "lucide-react";
-import { useState } from "react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, XIcon } from "lucide-react";
+import { useId, useState } from "react";
 
 import { useEnvironmentSettings } from "../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../modelSelection";
@@ -33,6 +35,7 @@ import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settings/settingsLayout";
 import { Button } from "./ui/button";
 import { RadioGroup } from "./ui/radio-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
+import { Switch } from "./ui/switch";
 
 /**
  * What a bot runs on: its project's model and permissions. A new bot starts from the
@@ -238,6 +241,163 @@ export function BotModelControls({ runtime }: { readonly runtime: BotRuntime }) 
             })}
           </SelectPopup>
         </Select>
+      </div>
+    </div>
+  );
+}
+
+const sameModel = (a: ModelSelection, b: { instanceId: ProviderInstanceId; model: string }) =>
+  a.instanceId === b.instanceId && a.model === b.model;
+
+/** The models a bot's channel work moves to, in order, while its own model is at its usage limit. */
+export function BotBackupModels({
+  runtime,
+  botName,
+  value,
+  onChange,
+}: {
+  readonly runtime: BotRuntime;
+  readonly botName: string;
+  readonly value: OpenBotBackupModels;
+  readonly onChange: (next: OpenBotBackupModels) => void;
+}) {
+  const gt = useGT();
+  const switchId = useId();
+  const listId = useId();
+  const own = runtime.selection;
+  const addFrom =
+    runtime.readyEntries.find((entry) => entry.instanceId !== own?.instanceId) ??
+    runtime.readyEntries[0];
+  if (own === null || addFrom === undefined) return null;
+  const ownEntry = runtime.entries.find((entry) => entry.instanceId === own.instanceId);
+  const ownModel = ownEntry?.models.find((model) => model.slug === own.model)?.name ?? own.model;
+  const move = (from: number, to: number) => {
+    const order = [...value.order];
+    const [moved] = order.splice(from, 1);
+    if (moved === undefined) return;
+    order.splice(to, 0, moved);
+    onChange({ ...value, order });
+  };
+  return (
+    <div className="grid gap-2">
+      <div className="flex items-start justify-between gap-4">
+        <div className="grid gap-0.5">
+          <span id={listId} className="text-sm font-medium text-foreground">
+            <T>Backup models</T>
+          </span>
+          <p className="text-xs text-muted-foreground">
+            <T>
+              When <Var>{ownModel}</Var> reaches its usage limit, <Var>{botName}</Var> continues
+              channel work on the first backup that is not limited, and goes back to{" "}
+              <Var>{ownModel}</Var> when the limit ends.
+            </T>
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <label htmlFor={switchId} className="text-xs text-muted-foreground">
+            <T>Switch automatically</T>
+          </label>
+          <Switch
+            id={switchId}
+            checked={value.automatic}
+            onCheckedChange={(automatic) => onChange({ ...value, automatic })}
+          />
+        </div>
+      </div>
+      {value.order.length > 0 ? (
+        <ol
+          aria-label={gt`Backup models, in order`}
+          className="grid gap-1 rounded-lg bg-card p-1 ring-1 ring-black/5 dark:bg-white/3 dark:ring-white/5"
+        >
+          {value.order.map((choice, index) => {
+            const entry = runtime.entries.find((item) => item.instanceId === choice.instanceId);
+            const model =
+              entry?.models.find((option) => option.slug === choice.model)?.name ?? choice.model;
+            return (
+              <li
+                key={`${choice.instanceId}:${choice.model}`}
+                className="flex items-center gap-2 rounded-md px-2 py-1"
+              >
+                <span className="w-4 text-xs text-muted-foreground tabular-nums">{index + 1}</span>
+                {entry ? (
+                  <ProviderInstanceIcon
+                    driverKind={entry.driverKind}
+                    displayName={entry.displayName}
+                    accentColor={entry.accentColor}
+                    acpRegistryAgentId={entry.acpRegistryAgentId}
+                    acpRegistryIconUrl={entry.acpRegistryIconUrl}
+                    iconClassName="size-3.5"
+                  />
+                ) : null}
+                <span className="min-w-0 truncate text-sm">{model}</span>
+                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                  {entry?.displayName ?? choice.instanceId}
+                </span>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Move ${{ model }} up`}
+                  disabled={index === 0}
+                  onClick={() => move(index, index - 1)}
+                >
+                  <ArrowUpIcon aria-hidden />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Move ${{ model }} down`}
+                  disabled={index === value.order.length - 1}
+                  onClick={() => move(index, index + 1)}
+                >
+                  <ArrowDownIcon aria-hidden />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Remove ${{ model }}`}
+                  onClick={() =>
+                    onChange({ ...value, order: value.order.filter((_, at) => at !== index) })
+                  }
+                >
+                  <XIcon aria-hidden />
+                </Button>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+      <div>
+        <ProviderModelPicker
+          environmentId={runtime.environmentId}
+          activeInstanceId={addFrom.instanceId}
+          model={addFrom.models[0]?.slug ?? ""}
+          lockedProvider={null}
+          instanceEntries={runtime.entries}
+          modelOptionsByInstance={getCustomModelOptionsByInstance(
+            runtime.settings,
+            runtime.providers,
+            addFrom.instanceId,
+            null,
+          )}
+          disabled={value.order.length >= OPENBOT_BACKUP_MODEL_LIMIT}
+          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+          triggerLabel={gt`Add backup model`}
+          getModelDisabledReason={(instanceId, model) =>
+            instanceId === own.instanceId
+              ? gt`A backup needs another provider than the bot's own model`
+              : value.order.some((choice) => sameModel(choice, { instanceId, model }))
+                ? gt`Already a backup model`
+                : null
+          }
+          onInstanceModelChange={(instanceId, model) => {
+            if (instanceId === own.instanceId) return;
+            if (value.order.some((choice) => sameModel(choice, { instanceId, model }))) return;
+            onChange({ ...value, order: [...value.order, { instanceId, model }] });
+          }}
+        />
       </div>
     </div>
   );

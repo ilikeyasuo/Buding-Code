@@ -5,6 +5,7 @@ import {
   CommandId,
   IDLE_COMPACTION_TEXT,
   MessageId,
+  type ModelSelection,
   ProjectId,
   type RunId,
   ThreadId,
@@ -42,6 +43,17 @@ export interface TurnMessage {
 export interface TurnEnd {
   readonly status: "completed" | "failed" | "interrupted";
   readonly messages: ReadonlyArray<TurnMessage>;
+  /** Set when the turn failed at its model's usage limit; `resetAt` when the provider named it. */
+  readonly usageLimit: { readonly resetAt: string | null } | null;
+}
+
+/** The provider conversation a thread continues, as far as a channel's history is concerned. */
+export interface ThreadSession {
+  /** Changes when the thread moves to another provider conversation or compacts its context. */
+  readonly key: string;
+  readonly instanceId: string;
+  /** What the model can read of the conversation, when a turn reported it. */
+  readonly contextTokens: number | null;
 }
 
 export interface ChannelTurn {
@@ -60,12 +72,23 @@ export class ChannelThreads extends Context.Service<
       /** Names the thread a first turn creates, so a retried first start finds it. */
       readonly threadKey: string;
       readonly bot: BotProfile;
+      /**
+       * The bot's own model, or a backup while its own is at its usage limit. Null keeps the
+       * existing thread's model; a new thread needs one.
+       */
+      readonly modelSelection: ModelSelection | null;
       readonly title: string;
       readonly prompt: string;
       /** The files of the message the turn answers, already in T3's attachment store. */
       readonly attachments: ReadonlyArray<ChatAttachment>;
     }) => Effect.Effect<ChannelTurn, ChannelThreadError>;
     readonly wait: (turn: ChannelTurn) => Effect.Effect<TurnEnd, ChannelThreadError>;
+    readonly session: (threadId: string) => Effect.Effect<ThreadSession, ChannelThreadError>;
+    /** The channel runs a limited turn again itself, so T3 must not also resume it. */
+    readonly keepLimitedTurn: (input: {
+      readonly turn: ChannelTurn;
+      readonly resetAt: string;
+    }) => Effect.Effect<void, ChannelThreadError>;
     /** Every assistant message on the thread, for snapshots after a restart. */
     readonly read: (
       threadId: string,
@@ -158,6 +181,7 @@ const make = Effect.gen(function* () {
             messageId,
             text: input.prompt,
             attachments: input.attachments,
+            ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
             mode: "queue",
             createdBy: "system",
             creationSource: "server",
@@ -165,7 +189,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(failed("Could not send to the bot's thread")));
         return { threadId: shell.id, turnId: sent.run.id };
       }
-      const modelSelection = input.bot.modelSelection;
+      const modelSelection = input.modelSelection;
       if (modelSelection === null) {
         return yield* new ChannelThreadError({
           reason: `${input.bot.name} has no model. Choose one in its project settings.`,
@@ -212,7 +236,12 @@ const make = Effect.gen(function* () {
         const status = waited.run.status;
         // A restart or a steer answers the turn from another run; the channel still sees one turn.
         const replies = yield* assistantMessages(turn.threadId, [turn.turnId, waited.run.id]);
+        const failedShell = status == "failed" ? yield* shellOf(turn.threadId) : null;
         return {
+          usageLimit:
+            failedShell?.lastErrorClass == "usage_limit"
+              ? { resetAt: failedShell.usageLimitResetAt ?? null }
+              : null,
           status:
             status == "completed"
               ? ("completed" as const)
@@ -222,6 +251,30 @@ const make = Effect.gen(function* () {
           messages: replies.map((message) => ({ ...message, turnId: turn.turnId })),
         };
       }
+    }),
+    session: Effect.fn("ChannelThreads.session")(function* (threadId) {
+      const shell = yield* shellOf(threadId);
+      const records = yield* threads
+        .getThreadRecords(shell.id, ["turnItems", "providerTurns"], {
+          turnItemTypes: ["compaction"],
+          latestProviderTurnUsageOnly: true,
+        })
+        .pipe(Effect.mapError(failed("Could not read the thread's context")));
+      return {
+        key: `${shell.id}|${shell.activeProviderThreadId ?? ""}|${records.turnItems.length}`,
+        instanceId: shell.modelSelection.instanceId,
+        contextTokens: records.providerTurns[0]?.tokenUsage?.maxTokens ?? null,
+      };
+    }),
+    keepLimitedTurn: Effect.fn("ChannelThreads.keepLimitedTurn")(function* ({ turn, resetAt }) {
+      yield* threads
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`openbot:limit-kept:${turn.threadId}:${turn.turnId}`),
+          threadId: ThreadId.make(turn.threadId),
+          limitRecovery: { runId: turn.turnId as RunId, resetAt, autoResume: false },
+        })
+        .pipe(Effect.mapError(failed("Could not keep T3 from resuming the limited turn")));
     }),
     read: Effect.fn("ChannelThreads.read")(function* (threadId) {
       return yield* assistantMessages(threadId, undefined);

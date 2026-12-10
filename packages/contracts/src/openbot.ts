@@ -12,6 +12,16 @@ export const OPENBOT_INSTRUCTIONS_MAX_LENGTH = 32_000;
 const BotName = TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_BOT_NAME_MAX_LENGTH));
 const BotTitle = Schema.String.check(Schema.isMaxLength(OPENBOT_BOT_TITLE_MAX_LENGTH));
 
+/** OpenBot's limit on a bot's backup models. */
+export const OPENBOT_BACKUP_MODEL_LIMIT = 8;
+
+/** The models a bot moves to, in order, while its own model is at its usage limit. */
+export const OpenBotBackupModels = Schema.Struct({
+  automatic: Schema.Boolean,
+  order: Schema.Array(ModelSelection).check(Schema.isMaxLength(OPENBOT_BACKUP_MODEL_LIMIT)),
+});
+export type OpenBotBackupModels = typeof OpenBotBackupModels.Type;
+
 /** A persistent bot. Its model and permissions are its project's settings. */
 export const OpenBotBot = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -21,6 +31,7 @@ export const OpenBotBot = Schema.Struct({
   workspacePath: Schema.String,
   modelSelection: Schema.NullOr(ModelSelection),
   runtimeMode: RuntimeMode,
+  backupModels: Schema.NullOr(OpenBotBackupModels),
 });
 export type OpenBotBot = typeof OpenBotBot.Type;
 
@@ -55,6 +66,7 @@ export const OpenBotBotUpdateInput = Schema.Struct({
   title: Schema.optional(BotTitle),
   modelSelection: Schema.optional(ModelSelection),
   runtimeMode: Schema.optional(RuntimeMode),
+  backupModels: Schema.optional(Schema.NullOr(OpenBotBackupModels)),
 });
 export type OpenBotBotUpdateInput = typeof OpenBotBotUpdateInput.Type;
 

@@ -25,6 +25,7 @@ const dana: OpenBotBot = {
   workspacePath: "/state/bots/bot-dana",
   modelSelection: null,
   runtimeMode: "full-access",
+  backupModels: null,
 };
 const readyProvider = (driver: string, model: string, name: string): ServerProvider => ({
   instanceId: ProviderInstanceId.make(driver),
@@ -154,6 +155,42 @@ describe("BotDialog", () => {
     );
     expect(state.save).not.toHaveBeenCalled();
     await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps backup models for when the bot's own model reaches its usage limit", async () => {
+    const onSonnet: OpenBotBot = {
+      ...dana,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-5-5",
+      },
+    };
+    state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
+    state.update.mockReset().mockReturnValue(Effect.succeed(onSonnet));
+    state.save.mockReset();
+    await using screen = await render(<BotDialogHost />);
+    openBotDialog({ kind: "edit", environmentId, bot: onSonnet });
+
+    await expect.element(screen.getByRole("textbox", { name: "Duties" })).toHaveValue("# Dana\n");
+    await userEvent.click(screen.getByRole("button", { name: "Add backup model" }));
+    await userEvent.click(screen.getByRole("option", { name: /GPT-5.5/ }));
+    await expect
+      .element(screen.getByRole("list", { name: "Backup models, in order" }).getByText("GPT-5.5"))
+      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() =>
+      expect(state.update).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: {
+          botId: dana.id,
+          backupModels: {
+            automatic: true,
+            order: [{ instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" }],
+          },
+        },
+      }),
+    );
   });
 
   it("a stale duties save says so and reloads", async () => {

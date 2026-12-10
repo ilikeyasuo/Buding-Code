@@ -4,6 +4,7 @@ import {
   MailboxStore,
   OpenBotDatabase,
 } from "@t3tools/openbot-vendor";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { BotMemoryStore } from "./BotMemories.ts";
 import { BotRegistry } from "./BotRegistry.ts";
+import { BotUsageLimits } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ThreadLinks } from "./ThreadLinks.ts";
@@ -42,6 +44,7 @@ export class OpenBotChannels extends Context.Service<
     readonly database: OpenBotDatabase;
     readonly bots: BotRegistry;
     readonly links: ThreadLinks;
+    readonly limits: BotUsageLimits;
     /** Reads settings now, for a caller that just changed them and reads its bots next. */
     readonly refreshSettings: Effect.Effect<void, ServerSettingsError>;
     readonly events: PubSub.PubSub<ChannelEvent>;
@@ -80,6 +83,7 @@ const make = Effect.gen(function* () {
   const bots = new BotRegistry(database.connection, () => settings);
   const botMemories = new BotMemoryStore(database);
   const links = new ThreadLinks(database.connection);
+  const limits = new BotUsageLimits(() => runSync(Clock.currentTimeMillis));
   let delivery = idleDeliveryPort;
   let channelService!: ChannelService;
   const logError = (message: string, error: unknown) => runSync(Effect.logError(message, error));
@@ -92,6 +96,7 @@ const make = Effect.gen(function* () {
 
   const hooks = makeChannelHooks({
     bots,
+    limits,
     textGeneration,
     cwd: config.stateDir,
     delivery: () => delivery,
@@ -157,6 +162,7 @@ const make = Effect.gen(function* () {
     database,
     bots,
     links,
+    limits,
     refreshSettings: serverSettings.getSettings.pipe(
       Effect.map((next) => {
         settings = next;

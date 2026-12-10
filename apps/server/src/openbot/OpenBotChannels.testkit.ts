@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type ChatAttachment,
   EnvironmentId,
+  type ModelSelection,
   OpenBotBotError,
   ProjectId,
   type ProjectTrackedFolder,
@@ -20,7 +21,12 @@ import * as ServerConfig from "../config.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
-import { ChannelThreadError, ChannelThreads, type TurnEnd } from "./ChannelThreads.ts";
+import {
+  ChannelThreadError,
+  ChannelThreads,
+  type ThreadSession,
+  type TurnEnd,
+} from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
 import { BotProjects, layer as openBotBotsLayer, type ProjectChange } from "./OpenBotBots.ts";
 import { OpenBotChannels, layer as openBotChannelsLayer } from "./OpenBotChannels.ts";
@@ -34,6 +40,7 @@ export const designBot = {
   avatar: null,
   projectId: "project-dana",
   workspacePath: "",
+  backupModels: null,
 } as const;
 
 /** Test settings that tell subscribers about changes, as the real service does. */
@@ -76,6 +83,7 @@ export const fakeThreads = () => {
       threadKey: string;
       prompt: string;
       attachments: ReadonlyArray<ChatAttachment>;
+      modelSelection: ModelSelection | null;
     }
   >();
   const ends = new Map<string, Deferred.Deferred<TurnEnd, ChannelThreadError>>();
@@ -97,8 +105,11 @@ export const fakeThreads = () => {
   const compacted: string[] = [];
   const removed: string[] = [];
   const busyThreads = new Set<string>();
+  const kept: Array<{ readonly turnId: string; readonly resetAt: string }> = [];
+  /** What each thread's provider conversation looks like; a thread not set here never changes. */
+  const sessions = new Map<string, ThreadSession>();
   const service = ChannelThreads.of({
-    start: ({ key, thread, threadKey, prompt, attachments }) =>
+    start: ({ key, thread, threadKey, prompt, attachments, modelSelection }) =>
       Effect.gen(function* () {
         startCalls += 1;
         Deferred.doneUnsafe(entered, Effect.void);
@@ -112,6 +123,7 @@ export const fakeThreads = () => {
             threadKey,
             prompt,
             attachments,
+            modelSelection,
           };
           turns.set(key, turn);
           ends.set(turn.turnId, Deferred.makeUnsafe<TurnEnd, ChannelThreadError>());
@@ -125,6 +137,19 @@ export const fakeThreads = () => {
         });
       }),
     wait: ({ turnId }) => Deferred.await(ends.get(turnId)!),
+    session: (threadId) =>
+      Effect.sync(
+        () =>
+          sessions.get(threadId) ?? {
+            key: `${threadId}|provider-thread|0`,
+            instanceId: "claudeAgent",
+            contextTokens: null,
+          },
+      ),
+    keepLimitedTurn: ({ turn, resetAt }) =>
+      Effect.sync(() => {
+        kept.push({ turnId: turn.turnId, resetAt });
+      }),
     read: (threadId) =>
       Effect.sync(() =>
         [...turns.values()]
@@ -158,8 +183,17 @@ export const fakeThreads = () => {
       },
     ];
     replies.set(turnId, messages);
-    Deferred.doneUnsafe(ends.get(turnId)!, Effect.succeed({ status: "completed", messages }));
+    Deferred.doneUnsafe(
+      ends.get(turnId)!,
+      Effect.succeed({ status: "completed", messages, usageLimit: null }),
+    );
   };
+  /** The turn's model reaches its usage limit before it answers. */
+  const limit = (turnId: string, resetAt: string | null) =>
+    Deferred.doneUnsafe(
+      ends.get(turnId)!,
+      Effect.succeed({ status: "failed", messages: [], usageLimit: { resetAt } }),
+    );
   /** The T3 side loses the turn, e.g. its thread was deleted mid-turn. */
   const lose = (turnId: string, reason: string) =>
     Deferred.doneUnsafe(ends.get(turnId)!, Effect.fail(new ChannelThreadError({ reason })));
@@ -177,6 +211,9 @@ export const fakeThreads = () => {
     steered,
     entered,
     finish,
+    limit,
+    kept,
+    sessions,
     lose,
     holdStarts,
     startCalls: () => startCalls,
@@ -311,5 +348,5 @@ export const listen = (channelId = "channel-1", botId: string = designBot.id) =>
     const taskFailed = until(() =>
       service.store.tasks(channelId).some((task) => task.state === "failed"),
     );
-    return { replyLanded, turnRunning, taskFailed };
+    return { replyLanded, turnRunning, taskFailed, until };
   });

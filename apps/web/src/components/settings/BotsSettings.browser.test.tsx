@@ -24,6 +24,7 @@ const dana: OpenBotBot = {
   workspacePath: "/state/bots/bot-dana",
   modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-haiku" },
   runtimeMode: "full-access",
+  backupModels: null,
 };
 const rules = (text: string) => ({ fileName: "AGENTS.md" as const, exists: true, text });
 

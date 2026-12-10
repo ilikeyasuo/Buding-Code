@@ -27,6 +27,7 @@ const bot = (id: string, name: string): OpenBotBot => ({
   workspacePath: `/state/bots/${id}`,
   modelSelection: null,
   runtimeMode: "full-access",
+  backupModels: null,
 });
 const dana = bot("dana", "Dana");
 const otto = bot("otto", "Otto");

@@ -4,6 +4,7 @@ import {
   type ApplicationStoredEvent,
   CommandId,
   type ModelSelection,
+  type OpenBotBackupModels,
   type OpenBotBot,
   OpenBotBotError,
   type OpenBotBotList,
@@ -157,6 +158,7 @@ export class OpenBotBots extends Context.Service<
       readonly title?: string | undefined;
       readonly modelSelection?: ModelSelection | undefined;
       readonly runtimeMode?: RuntimeMode | undefined;
+      readonly backupModels?: OpenBotBackupModels | null | undefined;
     }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     /** Sets the bot aside until restored. Its project, threads and files stay. */
     readonly remove: (botId: string) => Effect.Effect<void, OpenBotBotError>;
@@ -222,6 +224,7 @@ const make = Effect.gen(function* () {
     workspacePath: workspaceOf(bot),
     modelSelection: bot.modelSelection,
     runtimeMode: bot.runtimeMode,
+    backupModels: bot.backupModels ?? null,
   });
   const list = (): OpenBotBotList => ({
     bots: bots.profiles().map(view),
@@ -414,7 +417,12 @@ const make = Effect.gen(function* () {
           Effect.mapError(failed("Could not read the bot's settings")),
         );
       }
-      bots.upsert({ ...bot, name, title });
+      bots.upsert({
+        ...bot,
+        name,
+        title,
+        ...(input.backupModels === undefined ? {} : { backupModels: input.backupModels }),
+      });
       yield* changed;
       return yield* viewOf(bot.id);
     }),

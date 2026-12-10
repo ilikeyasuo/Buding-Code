@@ -140,6 +140,28 @@ describe("OpenBotBots", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("an update keeps the bot's backup models, in order, until they are cleared", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
+      const opus = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" };
+      const backups = { automatic: true, order: [opus, sonnet] };
+
+      const result = yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const bot = yield* bots.create({ name: "Dana", modelSelection: sonnet });
+        yield* bots.update({ botId: bot.id, backupModels: backups });
+        const kept = bots.list().bots[0]?.backupModels;
+        yield* bots.update({ botId: bot.id, title: "Lead" });
+        const afterTitle = bots.list().bots[0]?.backupModels;
+        const cleared = yield* bots.update({ botId: bot.id, backupModels: null });
+        return { created: bot.backupModels, kept, afterTitle, cleared: cleared.backupModels };
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, fakeProjects())));
+
+      expect(result).toEqual({ created: null, kept: backups, afterTitle: backups, cleared: null });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("an update changes the model and permissions the bot runs on", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -9,15 +9,18 @@ import {
   type T3Threads,
   channelFailure,
 } from "@t3tools/openbot-vendor";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
-import { BOT_CHANNEL_TURN_LIMIT } from "./channelHooks.ts";
+import { BOT_CHANNEL_TURN_LIMIT, CHANNEL_CONTEXT_CHARACTERS } from "./channelHooks.ts";
 import {
   type ChannelThreadError,
   ChannelThreads,
   type ChannelTurn,
+  type ThreadSession,
   type TurnMessage,
 } from "./ChannelThreads.ts";
 import { toConversationSnapshot } from "./conversationSnapshot.ts";
@@ -42,13 +45,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   channels: OpenBotChannels["Service"],
   threads: ChannelThreads["Service"],
 ) {
-  const { service, mailbox, bots, database, links } = channels;
+  const { service, mailbox, bots, database, links, limits } = channels;
   const scope = yield* Effect.scope;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   // The channel layer reads conversations synchronously; T3 threads are read ahead into here.
   const snapshots = new Map<string, ConversationSnapshot>();
   const lanes = new Set<string>();
   const taking = yield* Semaphore.make(1);
+  // The provider conversation each bot thread continued when its channel history was last read.
+  const sessions = new Map<string, ThreadSession>();
+  const onBackup = new Set<string>();
+  const wakes = new Set<number>();
 
   const remember = (
     agentId: string,
@@ -79,8 +86,67 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         .at(-1);
       return latest?.turnId ?? null;
     },
-    activeProviderSession: () => null,
+    activeProviderSession: (threadId, provider) => {
+      const session = sessions.get(threadId);
+      return session === undefined
+        ? null
+        : {
+            id: session.key,
+            threadId,
+            provider,
+            externalSessionId: session.key,
+            model: "",
+            effort: "",
+            state: "active",
+            createdAt: "",
+            updatedAt: "",
+            resumeCursor: null,
+          };
+    },
   } satisfies T3Threads;
+
+  // Held work starts again when the limit it waits on ends; one timer per reset time.
+  const wakeAt = Effect.fn("DeliveryRunner.wakeAt")(function* (until: number) {
+    if (wakes.has(until)) return;
+    wakes.add(until);
+    const now = yield* Clock.currentTimeMillis;
+    yield* Effect.sleep(Duration.millis(Math.max(0, until - now))).pipe(
+      Effect.andThen(service.wake()),
+      Effect.andThen(Effect.suspend(() => scan)),
+      Effect.catch((failure) =>
+        Effect.logError("Held channel work could not start again.", failure),
+      ),
+      Effect.ensuring(Effect.sync(() => wakes.delete(until))),
+      Effect.forkIn(scope),
+    );
+  });
+
+  /** The bot's model is at its usage limit: run the task again on a backup, or once it ends. */
+  const holdForLimit = Effect.fn("DeliveryRunner.holdForLimit")(function* (
+    context: DeliveryContext,
+    detail: { readonly turnId?: string },
+  ) {
+    const agentId = context.delivery.recipientAgentId;
+    const bot = bots.profile(agentId);
+    const next = bot === undefined ? ({ _tag: "none" } as const) : limits.choose(bot);
+    if (next._tag !== "backup" && next._tag !== "held") return false;
+    if (!(yield* service.requeueForLimit(context.delivery.id))) return false;
+    mailbox.setStatus(context.delivery.id, "interrupted", {
+      ...detail,
+      error: "The bot's model reached its usage limit.",
+    });
+    if (next._tag === "backup") {
+      onBackup.add(agentId);
+      service.noteModelSwitch(
+        agentId,
+        `Usage limit reached. Switched to ${next.selection.model}.`,
+        "model-switch:usage-limit",
+      );
+    } else {
+      yield* wakeAt(next.until);
+    }
+    return true;
+  });
 
   const failDelivery = Effect.fn("DeliveryRunner.failDelivery")(function* (
     context: DeliveryContext,
@@ -96,9 +162,19 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     context: DeliveryContext,
     openbotThreadId: string | null,
     turn: ChannelTurn,
+    instanceId: string | null,
   ) {
     const agentId = context.delivery.recipientAgentId;
     const ended = yield* threads.wait(turn);
+    if (ended.usageLimit !== null && openbotThreadId !== null) {
+      const resetAt = ended.usageLimit.resetAt;
+      const ownInstance = instanceId ?? bots.profile(agentId)?.modelSelection?.instanceId;
+      const resetMs = resetAt === null ? Number.NaN : Date.parse(resetAt);
+      if (ownInstance !== undefined && Number.isFinite(resetMs)) limits.limit(ownInstance, resetMs);
+      // The channel runs the task again itself, so T3's own resume would answer it twice.
+      if (resetAt !== null) yield* threads.keepLimitedTurn({ turn, resetAt });
+      if (yield* holdForLimit(context, { turnId: turn.turnId })) return;
+    }
     if (openbotThreadId === null) {
       mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
       return;
@@ -132,18 +208,43 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (context.channelId === undefined) {
       const bot = bots.profile(agentId);
       if (bot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
+      // A returned answer goes into the bot's own thread, on the model chosen there.
       const turn = yield* threads.start({
         key: `openbot-delivery:${context.delivery.id}`,
         thread: context.taskId,
         threadKey: `openbot-return:${context.delivery.id}`,
         bot,
+        modelSelection: null,
         title: bot.name,
         prompt: context.delivery.text,
         attachments: [],
       });
       mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });
-      return { openbotThreadId: null as string | null, turn };
+      return { openbotThreadId: null as string | null, turn, instanceId: null as string | null };
     }
+    const agentBot = bots.profile(agentId);
+    if (agentBot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
+    const choice = limits.choose(agentBot);
+    if (choice._tag === "none") {
+      return yield* channelFailure(
+        `${agentBot.name} has no model. Choose one in its project settings.`,
+      );
+    }
+    if (choice._tag === "held") {
+      if (yield* holdForLimit(context, {})) return;
+      return yield* channelFailure(`${agentBot.name} is at its usage limit.`);
+    }
+    if (choice._tag === "own" && onBackup.delete(agentId)) {
+      service.noteModelSwitch(
+        agentId,
+        `Usage limit ended. Switched back to ${choice.selection.model}.`,
+        "model-switch:usage-limit-ended",
+      );
+    }
+    const contextThreadId = service.store.context(context.channelId, agentId).threadId;
+    const linked = links.get(contextThreadId)?.t3ThreadId;
+    if (linked === undefined) sessions.delete(contextThreadId);
+    else sessions.set(contextThreadId, yield* threads.session(linked));
     const packet = yield* service.prepare(context);
     if (packet === null) {
       mailbox.setStatus(context.delivery.id, "interrupted", {
@@ -151,36 +252,55 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       });
       return;
     }
-    const bot = bots.profile(agentId);
-    if (bot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
+    const bot = agentBot;
     const channel = context.channelId ? service.store.get(context.channelId) : null;
     const thread = links.get(packet.threadId)?.t3ThreadId;
     // A started-over thread keeps nothing from the T3 thread it left.
     if (thread === undefined) snapshots.delete(packet.threadId);
     const generation = links.generation(packet.threadId);
+    const before = sessions.get(packet.threadId);
+    // Only the provider conversation that read the earlier history can take just the new part.
+    const delta = service.delta(context.delivery.id);
+    const sendsDelta =
+      delta !== undefined &&
+      service.sendsDelta(
+        context.delivery.id,
+        before !== undefined && before.instanceId == choice.selection.instanceId ? before.key : "",
+      );
+    const text = sendsDelta ? delta.text : packet.text;
     const essentialMemories = channels.botMemories.essentialBlock(agentId);
-    const prompt =
-      essentialMemories === null ? packet.text : `${essentialMemories}\n\n${packet.text}`;
+    const prompt = essentialMemories === null ? text : `${essentialMemories}\n\n${text}`;
     const turn = yield* threads.start({
       key: `openbot-delivery:${context.delivery.id}`,
       thread,
       threadKey: `openbot-thread:${packet.threadId}${generation > 0 ? `:${generation}` : ""}`,
       bot,
+      modelSelection: choice.selection,
       title: channel ? `${bot.name} · #${channel.name}` : bot.name,
       prompt,
       attachments: mailbox.deliveryAttachments(context.delivery.id).map(toChatAttachment),
     });
     links.put({ openbotThreadId: packet.threadId, t3ThreadId: turn.threadId, agentId });
     mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });
-    yield* service.accepted(context.delivery.id, turn.threadId, turn.turnId);
-    return { openbotThreadId: packet.threadId, turn };
+    const after = yield* threads.session(turn.threadId);
+    sessions.set(packet.threadId, after);
+    yield* service.accepted(context.delivery.id, after.key, turn.turnId);
+    return {
+      openbotThreadId: packet.threadId,
+      turn,
+      instanceId: choice.selection.instanceId as string | null,
+    };
   });
 
   const resumable = (context: DeliveryContext) => {
     const turnId = context.delivery.turnId;
     if (context.channelId === undefined) {
       return context.delivery.status === "running" && turnId && context.taskId
-        ? { openbotThreadId: null as string | null, turn: { threadId: context.taskId, turnId } }
+        ? {
+            openbotThreadId: null as string | null,
+            turn: { threadId: context.taskId, turnId },
+            instanceId: null as string | null,
+          }
         : undefined;
     }
     const openbotThreadId = service.store
@@ -188,7 +308,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       .find((candidate) => candidate.agentId == context.delivery.recipientAgentId)?.threadId;
     const link = openbotThreadId === undefined ? undefined : links.get(openbotThreadId);
     return context.delivery.status === "running" && turnId && link
-      ? { openbotThreadId: link.openbotThreadId, turn: { threadId: link.t3ThreadId, turnId } }
+      ? {
+          openbotThreadId: link.openbotThreadId,
+          turn: { threadId: link.t3ThreadId, turnId },
+          instanceId: null,
+        }
       : undefined;
   };
 
@@ -202,7 +326,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     return (resumed ? Effect.succeed(resumed) : started).pipe(
       Effect.flatMap((started) =>
         started
-          ? follow(context, started.openbotThreadId, started.turn).pipe(
+          ? follow(context, started.openbotThreadId, started.turn, started.instanceId).pipe(
               Effect.catch((failure) => failDelivery(context, reasonOf(failure))),
             )
           : Effect.void,
@@ -248,6 +372,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   });
 
   channels.runWith({
+    // OpenBot's budget: twice the context window in characters, at most its default.
+    contextCharacters: (threadId) => {
+      const tokens = sessions.get(threadId)?.contextTokens ?? null;
+      return tokens === null || tokens <= 1
+        ? CHANNEL_CONTEXT_CHARACTERS
+        : Math.min(CHANNEL_CONTEXT_CHARACTERS, tokens * 2);
+    },
     schedule: () => {
       runFork(scan);
     },

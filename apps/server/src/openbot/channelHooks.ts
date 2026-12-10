@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 
 import type { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
+import type { BotUsageLimits } from "./BotUsageLimits.ts";
 
 export type ChannelEvent =
   | {
@@ -41,6 +42,8 @@ export interface DeliveryPort {
     messageId: string,
     text: string,
   ): Effect.Effect<"accepted" | "rejected" | "uncertain", ChannelOperationError>;
+  /** How much channel history fits the conversation on the bot's thread, in characters. */
+  contextCharacters(threadId: string): number;
 }
 
 export const idleDeliveryPort: DeliveryPort = {
@@ -48,7 +51,11 @@ export const idleDeliveryPort: DeliveryPort = {
   busy: () => false,
   interrupt: () => Effect.void,
   steer: () => Effect.succeed("rejected"),
+  contextCharacters: () => CHANNEL_CONTEXT_CHARACTERS,
 };
+
+/** OpenBot's history budget for a conversation whose context window it has not seen yet. */
+export const CHANNEL_CONTEXT_CHARACTERS = 120_000;
 
 /** How many channels one bot works in at once, as OpenBot's default per-agent task limit. */
 export const BOT_CHANNEL_TURN_LIMIT = 4;
@@ -58,6 +65,7 @@ const ANSWER_FRAME =
 
 export interface ChannelHookInputs {
   readonly bots: BotRegistry;
+  readonly limits: BotUsageLimits;
   readonly textGeneration: TextGeneration["Service"];
   readonly cwd: string;
   readonly delivery: () => DeliveryPort;
@@ -69,6 +77,7 @@ export interface ChannelHookInputs {
 
 export const makeChannelHooks = ({
   bots,
+  limits,
   textGeneration,
   cwd,
   delivery,
@@ -79,8 +88,16 @@ export const makeChannelHooks = ({
 }: ChannelHookInputs): ChannelHooks => {
   // Lead routing and summaries run without tools. T3 has no generic text call, so the one that
   // takes a free prompt carries it; it already falls back when the chosen model cannot run.
+  const choiceOf = (agentId: string) => {
+    const bot = bots.profile(agentId);
+    return bot ? limits.choose(bot) : ({ _tag: "none" } as const);
+  };
   const generateWith = (agent: AgentSummary, prompt: string) => {
-    const modelSelection = bots.profile(agent.id)?.modelSelection;
+    const choice = choiceOf(agent.id);
+    const modelSelection =
+      choice._tag === "own" || choice._tag === "backup"
+        ? choice.selection
+        : bots.profile(agent.id)?.modelSelection;
     return modelSelection
       ? textGeneration
           .generateTranscriptionPostProcessing({
@@ -106,16 +123,18 @@ export const makeChannelHooks = ({
     busy: (agentId, channelId) => delivery().busy(agentId, channelId),
     interrupt: (agentId, turnId, threadId) => delivery().interrupt(agentId, turnId, threadId),
     channelTurnLimit: () => BOT_CHANNEL_TURN_LIMIT,
-    // P3: T3's usage-limit state and backup models. Until then a limited turn fails like any other.
-    usageLimited: () => false,
-    usageLimitBackup: () => false,
+    usageLimited: (agentId) => choiceOf(agentId)._tag === "held",
+    usageLimitBackup: (agentId) => choiceOf(agentId)._tag === "backup",
+    // OpenBot moves a limited bot to its backup and routes again after the move; here each turn
+    // picks its model as it starts, so there is never a move to wait for.
     failedOver: () => false,
     // A follow-up to a running task goes into the bot's turn as a T3 steer instead of waiting.
     steersWhenBusy: () => true,
     steer: (_agentId, threadId, turnId, messageId, text) =>
       delivery().steer(threadId, turnId, messageId, text),
-    // P3: token usage and compaction events from the T3 thread.
-    reportsCompactions: () => false,
+    contextCharacters: (_agentId, threadId) => delivery().contextCharacters(threadId),
+    // A compaction changes the session key `DeliveryRunner` reports, so the next turn gets everything.
+    reportsCompactions: () => true,
     changed: (channelId, revision, messagesOnly) =>
       emit({ type: "changed", channelId, revision, messagesOnly: messagesOnly === true }),
     memoriesChanged: (channelId) => emit({ type: "memories", channelId }),
