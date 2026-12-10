@@ -1113,6 +1113,9 @@ importers:
       '@t3tools/issue-tracker-linear':
         specifier: workspace:*
         version: link:../../packages/issue-tracker-linear
+      '@t3tools/openbot-vendor':
+        specifier: workspace:*
+        version: link:../../packages/openbot-vendor
       '@t3tools/provider-acp':
         specifier: workspace:*
         version: link:../../packages/provider-acp

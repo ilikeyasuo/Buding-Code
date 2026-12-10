@@ -10,8 +10,9 @@ export {
   type ProviderSession,
   type T3Threads,
 } from "./src/backend/openbot-database";
+export { ChannelOperationError, channelFailure } from "./src/backend/channel-effects";
 export { StoredStateFailure } from "./src/backend/stored-state-effects";
-export type { AgentProviderId } from "./packages/contracts/src/agent-providers";
+export { AGENT_PROVIDERS, type AgentProviderId } from "./packages/contracts/src/agent-providers";
 export type {
   AgentEvent,
   AgentSummary,
