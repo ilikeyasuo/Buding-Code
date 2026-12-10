@@ -312,11 +312,17 @@ function BotCard(props: {
           {Array.from(bot.name)[0]?.toUpperCase()}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-base font-semibold text-sidebar-foreground">
-            {bot.name}
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="max-w-full shrink-0 truncate text-base font-semibold text-sidebar-foreground">
+              {bot.name}
+            </span>
+            {bot.title.length > 0 ? (
+              <span className="min-w-0 truncate rounded-md bg-muted px-1.5 py-px text-xs text-muted-foreground">
+                {bot.title}
+              </span>
+            ) : null}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
-            {bot.title.length > 0 ? <span className="min-w-0 truncate">{bot.title}</span> : null}
             <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
             <ServerIcon aria-hidden className="size-3 shrink-0" />
             <span className="min-w-0 truncate">{environment.label}</span>
