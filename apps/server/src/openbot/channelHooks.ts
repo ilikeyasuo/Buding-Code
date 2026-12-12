@@ -3,13 +3,16 @@ import {
   type ChannelHooks,
   type ChannelOperationError,
   type ChannelRoutineToolPort,
+  type ConversationSnapshot,
   channelFailure,
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 
 import type { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import type { BotUsageLimits } from "./BotUsageLimits.ts";
+import type { ChannelTurnState } from "./ChannelTurnState.ts";
 
 export type ChannelEvent =
   | {
@@ -28,6 +31,11 @@ export type ChannelEvent =
 
 /** What runs deliveries as thread turns. `DeliveryRunner` replaces the idle one at startup. */
 export interface DeliveryPort {
+  awaitDrain(agentId: string): Effect.Effect<void>;
+  settleUnconfirmedStart(deliveryId: string): Effect.Effect<void>;
+  loadedSnapshot(threadId: string): ConversationSnapshot | undefined;
+  forgetThread(threadId: string, keepChannel?: boolean): Effect.Effect<void, ChannelOperationError>;
+  releaseQuestions(agentId: string, threadId: string, turnId: string): void;
   schedule(agentId: string): void;
   busy(agentId: string, channelId: string): boolean;
   interrupt(
@@ -47,6 +55,11 @@ export interface DeliveryPort {
 }
 
 export const idleDeliveryPort: DeliveryPort = {
+  awaitDrain: () => Effect.void,
+  settleUnconfirmedStart: () => Effect.void,
+  loadedSnapshot: () => undefined,
+  forgetThread: () => Effect.fail(channelFailure("The channel runner has not started.")),
+  releaseQuestions: () => {},
   schedule: () => {},
   busy: () => false,
   interrupt: () => Effect.void,
@@ -66,6 +79,8 @@ const ANSWER_FRAME =
 export interface ChannelHookInputs {
   readonly bots: BotRegistry;
   readonly limits: BotUsageLimits;
+  readonly turns: ChannelTurnState;
+  readonly skipAtLimit: NonNullable<ChannelHooks["skipAtLimit"]>;
   readonly textGeneration: TextGeneration["Service"];
   readonly cwd: string;
   readonly delivery: () => DeliveryPort;
@@ -78,6 +93,8 @@ export interface ChannelHookInputs {
 export const makeChannelHooks = ({
   bots,
   limits,
+  turns,
+  skipAtLimit,
   textGeneration,
   cwd,
   delivery,
@@ -92,33 +109,67 @@ export const makeChannelHooks = ({
     const bot = bots.profile(agentId);
     return bot ? limits.choose(bot) : ({ _tag: "none" } as const);
   };
-  const generateWith = (agent: AgentSummary, prompt: string) => {
-    const choice = choiceOf(agent.id);
-    const modelSelection =
-      choice._tag === "own" || choice._tag === "backup"
-        ? choice.selection
-        : bots.profile(agent.id)?.modelSelection;
-    return modelSelection
-      ? textGeneration
-          .generateTranscriptionPostProcessing({
-            cwd,
-            prompt: ANSWER_FRAME + prompt,
-            modelSelection,
-          })
-          .pipe(
-            Effect.map((result) => result.transcription),
-            Effect.mapError(channelFailure),
-          )
-      : Effect.fail(channelFailure(`Bot ${agent.id} has no model to run on.`));
-  };
+  // OpenBot keeps one of its three profile generation slots free for foreground work.
+  const slots = Semaphore.makeUnsafe(3);
+  let generating = 0;
+  const generateWith = Effect.fn("OpenBotChannels.generate")(function* (
+    agent: AgentSummary,
+    prompt: string,
+    background: boolean,
+  ) {
+    const bot = bots.profile(agent.id);
+    if (!bot) return yield* channelFailure(`Bot ${agent.id} is not registered.`);
+    const choice = background ? limits.choose(bot, true) : limits.take(bot);
+    if (choice._tag === "held" || choice._tag === "none") {
+      return yield* channelFailure(`Bot ${agent.id} has no available model.`);
+    }
+    generating += 1;
+    return yield* textGeneration
+      .generateTranscriptionPostProcessing({
+        cwd,
+        prompt: ANSWER_FRAME + prompt,
+        modelSelection: choice.selection,
+      })
+      .pipe(
+        Effect.map((result) => result.transcription),
+        Effect.mapError(channelFailure),
+        Effect.ensuring(
+          Effect.sync(() => {
+            generating -= 1;
+          }),
+        ),
+      );
+  }, slots.withPermits(1));
 
   return {
     agents: () => bots.list(),
-    generate: (lead, prompt, fallbacks = []) =>
+    generate: (lead, prompt, fallbacks = [], background = false) =>
       fallbacks.reduce(
-        (attempt, fallback) => attempt.pipe(Effect.catch(() => generateWith(fallback, prompt))),
-        generateWith(lead, prompt),
+        (attempt, fallback) =>
+          attempt.pipe(Effect.catch(() => generateWith(fallback, prompt, background))),
+        generateWith(lead, prompt, background),
       ),
+    spareGeneration: () => generating < 2,
+    awaitDrain: (agentId) => delivery().awaitDrain(agentId),
+    settleUnconfirmedStart: (deliveryId) => delivery().settleUnconfirmedStart(deliveryId),
+    loadedSnapshot: (threadId) => delivery().loadedSnapshot(threadId),
+    forgetThread: (threadId) => delivery().forgetThread(threadId),
+    releaseQuestions: (agentId, threadId, turnId) =>
+      delivery().releaseQuestions(agentId, threadId, turnId),
+    quietTurn: turns.quietTurn,
+    channelNote: turns.channelNote,
+    provisionalAnswers: (agentId) => {
+      const choice = choiceOf(agentId);
+      return (
+        (choice._tag === "own" || choice._tag === "backup") &&
+        bots.provisionalAnswers(choice.selection.instanceId)
+      );
+    },
+    retry: (agentId) => {
+      const bot = bots.profile(agentId);
+      if (bot) limits.retry(bot);
+    },
+    skipAtLimit,
     schedule: (agentId) => delivery().schedule(agentId),
     busy: (agentId, channelId) => delivery().busy(agentId, channelId),
     interrupt: (agentId, turnId, threadId) => delivery().interrupt(agentId, turnId, threadId),
@@ -130,8 +181,10 @@ export const makeChannelHooks = ({
     failedOver: () => false,
     // A follow-up to a running task goes into the bot's turn as a T3 steer instead of waiting.
     steersWhenBusy: () => true,
-    steer: (_agentId, threadId, turnId, messageId, text) =>
-      delivery().steer(threadId, turnId, messageId, text),
+    steer: (_agentId, threadId, turnId, messageId, text) => {
+      turns.steer(turnId);
+      return delivery().steer(threadId, turnId, messageId, text);
+    },
     contextCharacters: (_agentId, threadId) => delivery().contextCharacters(threadId),
     // A compaction changes the session key `DeliveryRunner` reports, so the next turn gets everything.
     reportsCompactions: () => true,

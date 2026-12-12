@@ -179,6 +179,7 @@ const step = <A>(run: () => A) =>
 
 export interface ChannelRoutineHost {
   readonly service: () => ChannelService;
+  readonly usageLimited: (channelId: string) => boolean;
   readonly changed: (channelId: string) => void;
   readonly logError: (message: string, error: unknown) => void;
   readonly randomUuid: () => string;
@@ -251,6 +252,21 @@ export class ChannelRoutines {
     return run !== null && quietRoutineRun(run);
   }
 
+  skipAtLimit(channelId: string, requestMessageId: string): boolean {
+    const run = this.#store
+      .openRuns(channelId)
+      .find((item) => item.requestMessageId === requestMessageId);
+    if (!run || this.#store.getRecord(channelId, run.routineId)?.limitPolicy !== "skip")
+      return false;
+    this.#settle(run, { status: "cancelled", error: null });
+    this.#host.changed(channelId);
+    return true;
+  }
+
+  skipMissed(now: Date): void {
+    this.#store.skipMissed(now);
+  }
+
   readonly test = Effect.fn("ChannelRoutines.test")(function* (
     this: ChannelRoutines,
     channelId: string,
@@ -263,7 +279,15 @@ export class ChannelRoutines {
       return stored;
     });
     const now = DateTime.formatIso(yield* DateTime.now);
-    const run = yield* this.#fire(routine, null, now);
+    const run =
+      routine.limitPolicy === "skip" && this.#host.usageLimited(channelId)
+        ? yield* step(() =>
+            this.#store.updateRunStatus(
+              this.#store.createRun(routine, null, "test", now).id,
+              "cancelled",
+            ),
+          )
+        : yield* this.#fire(routine, null, now);
     this.#host.changed(routine.channelId);
     return run;
   }, Effect.uninterruptible);
@@ -292,7 +316,7 @@ export class ChannelRoutines {
           changed.add(due.routine.channelId);
           if (due.schedule.kind == "once") {
             this.#store.completeTrigger(due.routine.id, due.triggerId, instant);
-            return this.#hasLiveRun(current.channelId, current.id)
+            return this.#skipReason(current)
               ? null
               : { routine: current, scheduledFor: due.nextRunAt };
           }
@@ -303,13 +327,14 @@ export class ChannelRoutines {
             dueAt,
             instant,
           );
-          if (this.#hasLiveRun(current.channelId, current.id)) {
+          const skipReason = this.#skipReason(current);
+          if (skipReason) {
             this.#store.skipOccurrences(
               current,
               dueAt,
               occurrence.scheduledFor,
               occurrence.nextRunAt,
-              "Skipped because the earlier run is still open.",
+              skipReason,
             );
             return null;
           }
@@ -389,6 +414,15 @@ export class ChannelRoutines {
 
   reconcileAll(): void {
     for (const channelId of this.#store.channelsWithOpenRuns()) this.reconcile(channelId);
+  }
+
+  #skipReason(routine: ChannelRoutine): string | null {
+    if (this.#hasLiveRun(routine.channelId, routine.id))
+      return "Skipped: the last run had not finished";
+    if (routine.limitPolicy === "skip" && this.#host.usageLimited(routine.channelId)) {
+      return "Skipped: usage limit reached";
+    }
+    return null;
   }
 
   #hasLiveRun(channelId: string, routineId: string): boolean {

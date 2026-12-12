@@ -1,3 +1,11 @@
+import { leadingAddress, expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
+import {
+  appendOpenBotMention,
+  editOpenBotMentionDraft,
+  emptyOpenBotMentionDraft,
+  serializeOpenBotMentionDraft,
+} from "@t3tools/shared/openbotMentionDraft";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { OpenBotChannelMessage, OpenBotChannelTask } from "@t3tools/contracts";
@@ -33,10 +41,11 @@ export function OpenBotChannelScreen() {
   );
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
 
-  const [draft, setDraft] = useState("");
+  const [body, setBody] = useState(emptyOpenBotMentionDraft);
+  const draft = body.text;
+  const setDraft = (text: string) => setBody((current) => editOpenBotMentionDraft(current, text));
   const [inputResetKey, setInputResetKey] = useState(0);
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
-  const [recipientAgentId, setRecipientAgentId] = useState<string | null>(null);
   const [olderMessages, setOlderMessages] = useState<OpenBotChannelMessage[]>([]);
   const [olderCursor, setOlderCursor] = useState<number | null | undefined>(undefined);
   const [sending, setSending] = useState(false);
@@ -72,15 +81,14 @@ export function OpenBotChannelScreen() {
   const messageById = new Map(allMessages.map((entry) => [entry.id, entry]));
 
   const appendMention = (agentId: string | null, label: string) => {
-    setRecipientAgentId((prev) => (agentId !== null && prev === agentId ? null : agentId));
-    if (!draft.includes(`@${label}`)) {
-      setDraft((prev) => `${prev}${prev.length > 0 && !prev.endsWith(" ") ? " " : ""}@${label} `);
-      setInputResetKey((k) => k + 1);
-    }
+    const next = appendOpenBotMention(body, agentId == null ? null : { id: agentId, name: label });
+    if (next === body) return;
+    setBody(next);
+    setInputResetKey((k) => k + 1);
   };
 
   const handleSend = async () => {
-    const text = draft.trim();
+    const text = serializeOpenBotMentionDraft(body).trim();
     if (!text || sending || channel?.archived) return;
     setSending(true);
     const outcome = await runAtomCommand(
@@ -91,17 +99,16 @@ export function OpenBotChannelScreen() {
         input: {
           channelId,
           text,
-          recipientAgentId,
+          recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
           replyToMessageId: replyTo?.id ?? null,
           attachments: [],
         },
       },
     ).finally(() => setSending(false));
     if (!reportOpenBotFailure(m(msg("Could not send message")), outcome, m)) {
-      setDraft("");
+      setBody(emptyOpenBotMentionDraft);
       setInputResetKey((k) => k + 1);
       setReplyTo(null);
-      setRecipientAgentId(null);
     }
   };
 
@@ -138,7 +145,7 @@ export function OpenBotChannelScreen() {
   const handleDeleteMessage = async (entry: OpenBotChannelMessage) => {
     const confirmed = await confirmAlert({
       title: m(msg("Delete message")),
-      message: entry.message.text.slice(0, 140),
+      message: expandChatTagReferences(entry.message.text).slice(0, 140),
       confirmTitle: m(msg("Delete")),
       destructive: true,
     });
@@ -366,11 +373,11 @@ export function OpenBotChannelScreen() {
                   </View>
                   {quoted ? (
                     <Text fontSize={12} color={theme.tertiary} numberOfLines={2}>
-                      {`> ${quoted.author.name}: ${quoted.message.text}`}
+                      {`> ${quoted.author.name}: ${openBotQuoteText(quoted.message.text)}`}
                     </Text>
                   ) : null}
                   <Text fontSize={15} color={theme.foreground} numberOfLines={0}>
-                    {entry.message.text}
+                    {expandChatTagReferences(entry.message.text)}
                   </Text>
                   {attachmentCount > 0 ? (
                     <Text fontSize={12} color={theme.secondary}>
@@ -405,7 +412,7 @@ export function OpenBotChannelScreen() {
               }}
             >
               <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
-                {`${m(msg("Replying to"))} ${replyTo.author.name}: ${replyTo.message.text}`}
+                {`${m(msg("Replying to"))} ${replyTo.author.name}: ${openBotQuoteText(replyTo.message.text)}`}
               </Text>
               <Pressable onPress={() => setReplyTo(null)}>
                 <Text fontSize={12} color={theme.primaryText}>
@@ -428,7 +435,7 @@ export function OpenBotChannelScreen() {
               </Pressable>
               {channel.members.map((member) => {
                 const name = botById.get(member.agentId)?.name ?? member.agentId;
-                const selected = recipientAgentId === member.agentId;
+                const selected = body.mentions.some(({ id }) => id == member.agentId);
                 return (
                   <Pressable
                     key={member.agentId}

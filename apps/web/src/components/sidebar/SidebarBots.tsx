@@ -1,15 +1,8 @@
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
-import {
-  type ContextMenuItem,
-  type EnvironmentId,
-  isListedThreadLineage,
-  isOpenBotWorkThreadId,
-  type OpenBotBot,
-} from "@t3tools/contracts";
+import { type ContextMenuItem, type EnvironmentId, type OpenBotBot } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -26,23 +19,25 @@ import {
   FolderPlusIcon,
   HashIcon,
   MoreHorizontalIcon,
+  PinIcon,
   PlusIcon,
   ServerIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { type MouseEvent, useState } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useBotDirectMessages } from "./botDirectMessages";
+import { useBotLayoutMenu } from "./useBotLayoutMenu";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
-import { useQuietThreadShells } from "../../state/entities";
+import { threadEnvironment } from "../../state/threads";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -106,7 +101,21 @@ export function useSidebarSection() {
     "code",
     SidebarSection,
   );
-  const showTabs = useOpenBotEnvironments().length > 0;
+  const environments = useOpenBotEnvironments();
+  const showTabs = environments.length > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile persisted layout with complete server snapshots, including deletions on other devices.
+  useEffect(() => {
+    for (const { environmentId, channels } of environments) {
+      if (channels._tag != "Success" || channels.waiting) continue;
+      const prefix = channelItemKey(environmentId, "");
+      const listed = new Set(
+        channels.value.channels.map((channel) => channelItemKey(environmentId, channel.id)),
+      );
+      useBotsSidebarStore
+        .getState()
+        .removeChannels((key) => key.startsWith(prefix) && !listed.has(key));
+    }
+  }, [environments]);
   return { section: showTabs ? stored : "code", setSection, showTabs } as const;
 }
 
@@ -140,7 +149,7 @@ export function SidebarSectionTabs(props: {
   );
 }
 
-type ThreadShell = ReturnType<typeof useQuietThreadShells>[number];
+type ThreadShell = ReturnType<ReturnType<typeof useBotDirectMessages>["list"]>[number];
 
 interface ListedBot {
   readonly environment: OpenBotEnvironment;
@@ -174,41 +183,24 @@ export function BotsSidebar() {
   const duplicateFolder = useBotsSidebarStore((state) => state.duplicateFolder);
   const deleteFolder = useBotsSidebarStore((state) => state.deleteFolder);
   const assignItem = useBotsSidebarStore((state) => state.assignItem);
-  const clearAllUnread = useBotsSidebarStore((state) => state.clearAllUnread);
+  const clearUnreadItems = useBotsSidebarStore((state) => state.clearUnreadItems);
+  const pinnedKeys = useBotsSidebarStore((state) => state.pinnedKeys);
+  const folderPinnedKeys = useBotsSidebarStore((state) => state.folderPinnedKeys);
+  const movePin = useBotsSidebarStore((state) => state.movePin);
+  const visitThread = useAtomCommand(threadEnvironment.visit);
 
   const markChannelRead = useAtomCommand(serverEnvironment.markOpenBotChannelRead, {
     reportFailure: false,
   });
   const createBot = useAtomCommand(serverEnvironment.createOpenBotBot, { reportFailure: false });
-  const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions, {
-    reportFailure: false,
-  });
-  const saveInstructions = useAtomCommand(serverEnvironment.saveOpenBotInstructions, {
-    reportFailure: false,
-  });
-
   const selected = environments.find((environment) => environment.environmentId === envFilter);
   const shown = selected === undefined ? environments : [selected];
   const createIn = selected ?? environments[0];
 
-  const threads = useQuietThreadShells();
-  const dmsByProject = new Map<string, ThreadShell[]>();
-  for (const thread of threads) {
-    if (
-      thread.archivedAt !== null ||
-      !isListedThreadLineage(thread.lineage) ||
-      isOpenBotWorkThreadId(thread.id)
-    )
-      continue;
-    const key = `${thread.environmentId}:${thread.projectId}`;
-    dmsByProject.set(key, [...(dmsByProject.get(key) ?? []), thread]);
-  }
-
+  const { list, open: openDm } = useBotDirectMessages();
   const allBots: ListedBot[] = shown.flatMap((environment) =>
     (AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? []).map((bot) => {
-      const dms = (
-        dmsByProject.get(`${environment.environmentId}:${bot.projectId}`) ?? []
-      ).toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      const dms = list(environment.environmentId, bot);
       const itemKey = botItemKey(environment.environmentId, bot.id);
       const working = dms.some((thread) => resolveThreadWorkingStartedAt(thread) !== null);
       const unread =
@@ -229,7 +221,12 @@ export function BotsSidebar() {
   const allChannelsListed: ListedChannel[] = shown.flatMap((environment) => {
     const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
     const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];
-    return channels.map((channel) => ({ environment, channel, bots }));
+    return channels.map((channel) => ({
+      environment,
+      channel,
+      bots,
+      itemKey: channelItemKey(environment.environmentId, channel.id),
+    }));
   });
   const channelOrder = sortChannels(allChannelsListed.map((entry) => entry.channel));
   const byChannel = new Map(allChannelsListed.map((entry) => [entry.channel, entry]));
@@ -289,7 +286,7 @@ export function BotsSidebar() {
 
   const visibleChannels = allLiveChannels.filter((entry) => {
     if (listFilter.show === "bots") return false;
-    const key = channelItemKey(entry.environment.environmentId, entry.channel.id);
+    const key = entry.itemKey;
     const unread = entry.channel.unreadCount > 0 || unreadKeys.includes(key);
     if (listFilter.unread && !unread) return false;
     if (listFilter.working && entry.channel.activeTasks === 0) return false;
@@ -306,9 +303,7 @@ export function BotsSidebar() {
       environmentId,
       input: {
         name: copyName,
-        title: bot.title,
-        ...(bot.modelSelection ? { modelSelection: bot.modelSelection } : {}),
-        runtimeMode: bot.runtimeMode,
+        copyFromBotId: bot.id,
       },
     });
     if (created._tag !== "Success") {
@@ -317,18 +312,6 @@ export function BotsSidebar() {
         title: gt`Could not duplicate ${{ bot: bot.name }}`,
       });
       return null;
-    }
-    const rules = await readInstructions({ environmentId, input: { botId: bot.id } });
-    if (rules._tag === "Success" && rules.value.exists && rules.value.text.length > 0) {
-      const targetRules = await readInstructions({
-        environmentId,
-        input: { botId: created.value.id },
-      });
-      const expected = targetRules._tag === "Success" ? targetRules.value.text : "";
-      await saveInstructions({
-        environmentId,
-        input: { botId: created.value.id, text: rules.value.text, expected },
-      });
     }
     return created.value;
   };
@@ -400,22 +383,31 @@ export function BotsSidebar() {
     }
   };
 
-  const unreadChannels = allLiveChannels.filter((entry) => entry.channel.unreadCount > 0);
-  const totalUnread =
-    unreadChannels.reduce((sum, entry) => sum + entry.channel.unreadCount, 0) +
-    unreadKeys.length +
-    allBots.filter((entry) => entry.unread && !unreadKeys.includes(entry.itemKey)).length;
-
-  const markAllRead = async () => {
-    clearAllUnread();
-    await Promise.all(
-      unreadChannels.map((entry) =>
-        markChannelRead({
+  const unreadChannels = allLiveChannels.filter(
+    (entry) => entry.channel.unreadCount > 0 || unreadKeys.includes(entry.itemKey),
+  );
+  const unreadBots = allBots.filter((entry) => entry.unread);
+  const markBotRead = (entry: ListedBot) => {
+    for (const dm of entry.dms) {
+      if (hasUnseenCompletion(dm)) {
+        void visitThread({
+          environmentId: dm.environmentId,
+          input: { threadId: dm.id, visitedAt: dm.updatedAt },
+        });
+      }
+    }
+  };
+  const markAllRead = () => {
+    clearUnreadItems(new Set([...unreadBots, ...unreadChannels].map((entry) => entry.itemKey)));
+    for (const entry of unreadBots) markBotRead(entry);
+    for (const entry of unreadChannels) {
+      if (entry.channel.unreadCount > 0) {
+        void markChannelRead({
           environmentId: entry.environment.environmentId,
           input: { channelId: entry.channel.id, throughSequence: Number.MAX_SAFE_INTEGER },
-        }),
-      ),
-    );
+        });
+      }
+    }
   };
 
   const toggleFilterFolder = (id: string) => {
@@ -427,10 +419,31 @@ export function BotsSidebar() {
     }));
   };
 
-  const unassignedBots = visibleBots.filter((entry) => folderOf(entry.itemKey) === null);
-  const unassignedChannels = visibleChannels.filter(
-    (entry) => folderOf(channelItemKey(entry.environment.environmentId, entry.channel.id)) === null,
-  );
+  const pinned = new Set(pinnedKeys);
+  const unassigned = (entry: ListedBot | ListedChannel) =>
+    !pinned.has(entry.itemKey) && folderOf(entry.itemKey) === null;
+  const unassignedBots = visibleBots.filter(unassigned);
+  const unassignedChannels = visibleChannels.filter(unassigned);
+  const chats = [...visibleBots, ...visibleChannels];
+  const byKey = new Map(chats.map((entry) => [entry.itemKey, entry]));
+  const pinnedChats = pinnedKeys.flatMap((key) => {
+    const entry = byKey.get(key);
+    return entry ? [entry] : [];
+  });
+  const allBotNames = allBots.map((entry) => entry.bot.name);
+  const renderChat = (entry: ListedBot | ListedChannel) =>
+    "bot" in entry ? (
+      <BotCard
+        key={entry.itemKey}
+        entry={entry}
+        onOpen={openDm}
+        onMarkRead={markBotRead}
+        allBotNames={allBotNames}
+        onDuplicate={duplicateOneBot}
+      />
+    ) : (
+      <ChannelRow key={entry.itemKey} {...entry} />
+    );
   const visibleFolders = folders.filter((folder) => !isFiltered || matchesFolder(folder.id));
   const noFilterMatches = isFiltered && visibleBots.length === 0 && visibleChannels.length === 0;
 
@@ -573,8 +586,8 @@ export function BotsSidebar() {
             variant="outline"
             size="icon-sm"
             aria-label={gt`Mark all as read`}
-            disabled={totalUnread === 0}
-            onClick={() => void markAllRead()}
+            disabled={unreadChannels.length === 0 && unreadBots.length === 0}
+            onClick={markAllRead}
           >
             <CheckCheckIcon aria-hidden />
           </Button>
@@ -618,16 +631,55 @@ export function BotsSidebar() {
           </div>
         ) : (
           <>
+            {pinnedChats.length > 0 ? (
+              <SidebarGroup>
+                <div className="flex h-8 items-center gap-2 px-2 text-sm text-sidebar-muted-foreground">
+                  <PinIcon aria-hidden className="size-3.5" />
+                  {gt`Pinned`}
+                </div>
+                <ul className="flex flex-col gap-0.5" aria-label={gt`Pinned`}>
+                  {pinnedChats.map((entry, index) => (
+                    <li
+                      key={entry.itemKey}
+                      draggable={!isFiltered}
+                      onDragStart={(event) =>
+                        event.dataTransfer.setData("application/x-t3-bot-pin", entry.itemKey)
+                      }
+                      onDragOver={(event) => {
+                        if (event.dataTransfer.types.includes("application/x-t3-bot-pin"))
+                          event.preventDefault();
+                      }}
+                      onDrop={(event) => {
+                        const source = event.dataTransfer.getData("application/x-t3-bot-pin");
+                        if (!source || isFiltered) return;
+                        event.preventDefault();
+                        movePin(source, entry.itemKey);
+                      }}
+                      onKeyDown={(event) => {
+                        if (!event.altKey || isFiltered) return;
+                        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                        event.preventDefault();
+                        const neighbor = pinnedChats[index + (event.key === "ArrowLeft" ? -1 : 1)];
+                        if (neighbor) movePin(entry.itemKey, neighbor.itemKey);
+                      }}
+                    >
+                      <ul>{renderChat(entry)}</ul>
+                    </li>
+                  ))}
+                </ul>
+              </SidebarGroup>
+            ) : null}
             {visibleFolders.map((folder, index) => {
-              const folderBots = visibleBots.filter(
-                (entry) => folderOf(entry.itemKey) === folder.id,
-              );
-              const folderChannels = visibleChannels.filter(
-                (entry) =>
-                  folderOf(channelItemKey(entry.environment.environmentId, entry.channel.id)) ===
-                  folder.id,
-              );
-              const count = folderBots.length + folderChannels.length;
+              const folderChats = chats
+                .filter(
+                  (entry) => !pinned.has(entry.itemKey) && folderOf(entry.itemKey) === folder.id,
+                )
+                .sort(
+                  (left, right) =>
+                    Number(folderPinnedKeys.includes(right.itemKey)) -
+                    Number(folderPinnedKeys.includes(left.itemKey)),
+                );
+              const count = folderChats.length;
               if (isFiltered && count === 0) return null;
               return (
                 <SidebarGroup key={folder.id}>
@@ -667,22 +719,7 @@ export function BotsSidebar() {
                       <T>Empty folder. Right-click a bot or channel to move it here.</T>
                     </p>
                   ) : (
-                    <ul className="mt-1 flex flex-col gap-0.5">
-                      {folderBots.map((entry) => (
-                        <BotCard
-                          key={entry.itemKey}
-                          entry={entry}
-                          allBotNames={allBots.map((item) => item.bot.name)}
-                          onDuplicate={duplicateOneBot}
-                        />
-                      ))}
-                      {folderChannels.map((entry) => (
-                        <ChannelRow
-                          key={`${entry.environment.environmentId}:${entry.channel.id}`}
-                          {...entry}
-                        />
-                      ))}
-                    </ul>
+                    <ul className="mt-1 flex flex-col gap-0.5">{folderChats.map(renderChat)}</ul>
                   )}
                 </SidebarGroup>
               );
@@ -725,14 +762,7 @@ export function BotsSidebar() {
                       </p>
                     ) : (
                       <ul className="mt-1 flex flex-col gap-0.5">
-                        {unassignedBots.map((entry) => (
-                          <BotCard
-                            key={entry.itemKey}
-                            entry={entry}
-                            allBotNames={allBots.map((item) => item.bot.name)}
-                            onDuplicate={duplicateOneBot}
-                          />
-                        ))}
+                        {unassignedBots.map(renderChat)}
                       </ul>
                     )}
                   </>
@@ -777,14 +807,7 @@ export function BotsSidebar() {
                 </button>
                 {hiddenExpanded ? (
                   <ul className="mt-1 flex flex-col gap-0.5 opacity-75">
-                    {hiddenBots.map((entry) => (
-                      <BotCard
-                        key={entry.itemKey}
-                        entry={entry}
-                        allBotNames={allBots.map((item) => item.bot.name)}
-                        onDuplicate={duplicateOneBot}
-                      />
-                    ))}
+                    {hiddenBots.map(renderChat)}
                   </ul>
                 ) : null}
               </SidebarGroup>
@@ -801,6 +824,8 @@ export function BotsSidebar() {
 
 function BotCard(props: {
   readonly entry: ListedBot;
+  readonly onOpen: ReturnType<typeof useBotDirectMessages>["open"];
+  readonly onMarkRead: (entry: ListedBot) => void;
   readonly allBotNames: ReadonlyArray<string>;
   readonly onDuplicate: (
     environmentId: EnvironmentId,
@@ -812,7 +837,7 @@ function BotCard(props: {
   const { environment, bot, dms, itemKey, working, unread, muted, hidden } = props.entry;
   const environmentId: EnvironmentId = environment.environmentId;
   const navigate = useNavigate();
-  const handleNewThread = useNewThreadHandler();
+  const [expanded, setExpanded] = useState<boolean | null>(null);
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const routeTarget = useThreadRouteTarget();
   const activeThreadId =
@@ -821,9 +846,7 @@ function BotCard(props: {
       : null;
   const active = dms.some((thread) => thread.id === activeThreadId);
 
-  const folders = useBotsSidebarStore((state) => state.folders);
-  const assignedFolderId = useBotsSidebarStore((state) => state.assignments[itemKey] ?? null);
-  const assignItem = useBotsSidebarStore((state) => state.assignItem);
+  const layoutMenu = useBotLayoutMenu(itemKey, hidden);
   const markUnread = useBotsSidebarStore((state) => state.markUnread);
   const clearUnread = useBotsSidebarStore((state) => state.clearUnread);
   const toggleMuteBot = useBotsSidebarStore((state) => state.toggleMuteBot);
@@ -834,9 +857,8 @@ function BotCard(props: {
     if (isMobile) setOpenMobile(false);
   };
   const startDm = () => {
-    clearUnread(itemKey);
     close();
-    void handleNewThread(scopeProjectRef(environmentId, bot.projectId));
+    void props.onOpen(environmentId, bot, true);
   };
   const removeBot = useRemoveBot();
   const { copyToClipboard } = useCopyToClipboard<void>({
@@ -851,32 +873,9 @@ function BotCard(props: {
     event.preventDefault();
     const api = readLocalApi();
     if (!api) return;
-    const moveToItem: ContextMenuItem | null =
-      !hidden && folders.length > 0
-        ? {
-            id: "move-to",
-            label: gt`Move to`,
-            icon: "folder",
-            children: [
-              ...folders.map((folder) => ({
-                id: `move:${folder.id}`,
-                label: folder.name,
-                checked: assignedFolderId === folder.id,
-              })),
-              ...(assignedFolderId !== null
-                ? [
-                    {
-                      id: "move:__none__",
-                      label: gt`Remove from folder`,
-                      separatorBefore: true,
-                    },
-                  ]
-                : []),
-            ],
-          }
-        : null;
     const items: ContextMenuItem[] = [
-      { id: "message", label: gt`New message`, icon: "message-square-plus" },
+      ...(!hidden ? [{ id: "message", label: gt`New message`, icon: "message-square-plus" }] : []),
+      ...layoutMenu.items,
       unread
         ? { id: "mark-read", label: gt`Mark read`, icon: "check-check" }
         : { id: "mark-unread", label: gt`Mark unread`, icon: "circle-dot" },
@@ -886,7 +885,6 @@ function BotCard(props: {
       { id: "edit", label: gt`Edit bot…`, icon: "pencil", separatorBefore: true },
       { id: "memories", label: gt`Memories…`, icon: "book-open" },
       { id: "duplicate", label: gt`Duplicate bot`, icon: "copy" },
-      ...(moveToItem ? [moveToItem] : []),
       { id: "copy-path", label: gt`Copy path`, icon: "copy" },
       { id: "settings", label: gt`Bot settings`, icon: "settings" },
       hidden
@@ -909,16 +907,12 @@ function BotCard(props: {
     );
     if (clicked._tag === "Failure" || clicked.value === null) return;
     const choice = clicked.value;
-    if (choice.startsWith("move:")) {
-      const target = choice.slice("move:".length);
-      assignItem(itemKey, target === "__none__" ? null : target);
-      return;
-    }
     switch (choice) {
       case "message":
         return startDm();
       case "mark-read":
-        return clearUnread(itemKey);
+        clearUnread(itemKey);
+        return props.onMarkRead(props.entry);
       case "mark-unread":
         return markUnread(itemKey);
       case "mute":
@@ -941,18 +935,15 @@ function BotCard(props: {
         return unhideBot(itemKey);
       case "remove":
         return void removeBot(environmentId, bot);
+      default:
+        return layoutMenu.select(choice);
     }
   };
   const open = () => {
-    clearUnread(itemKey);
-    const latest = dms[0];
-    if (latest === undefined) return startDm();
     close();
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId, threadId: latest.id },
-    });
+    void props.onOpen(environmentId, bot);
   };
+  const showThreads = expanded ?? active;
 
   const latestDm = dms[0];
   const time = latestDm ? (formatRelativeTime(latestDm.updatedAt)?.value ?? "") : "";
@@ -999,6 +990,9 @@ function BotCard(props: {
             >
               {bot.name}
             </span>
+            {layoutMenu.showFolderPin ? (
+              <PinIcon aria-label={gt`Pinned`} className="size-3 shrink-0 text-muted-foreground" />
+            ) : null}
             {bot.title.length > 0 ? (
               <span className="min-w-0 truncate rounded-md bg-muted px-1.5 py-px text-xs text-muted-foreground">
                 {bot.title}
@@ -1032,7 +1026,7 @@ function BotCard(props: {
           </span>
         </span>
       </button>
-      <span className="absolute end-1.5 top-4 opacity-0 group-hover/bot:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+      <span className="absolute end-1.5 top-1 flex flex-col opacity-0 group-hover/bot:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
         <Button
           size="icon-xs"
           variant="ghost"
@@ -1041,15 +1035,29 @@ function BotCard(props: {
         >
           <SquarePenIcon aria-hidden />
         </Button>
+        {dms.length > 0 ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-expanded={showThreads}
+            aria-label={gt`Threads with ${{ bot: bot.name }}`}
+            onClick={() => setExpanded(!showThreads)}
+          >
+            <ChevronDownIcon aria-hidden className={cn(!showThreads && "-rotate-90")} />
+          </Button>
+        ) : null}
       </span>
-      {active ? (
+      {showThreads && dms.length > 0 ? (
         <ul className="ms-7 mt-0.5 mb-1 flex flex-col gap-0.5 border-s border-sidebar-border ps-2">
           {dms.map((thread) => (
             <li key={thread.id}>
               <Link
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId: thread.id }}
-                onClick={close}
+                onClick={() => {
+                  clearUnread(itemKey);
+                  close();
+                }}
                 aria-current={thread.id === activeThreadId ? "page" : undefined}
                 className={cn(
                   "flex h-7 items-center rounded-md px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -1058,7 +1066,16 @@ function BotCard(props: {
                     : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
                 )}
               >
-                <span className="truncate">{thread.title}</span>
+                {hasUnseenCompletion(thread) ? (
+                  <span
+                    aria-label={gt`Unread`}
+                    className="me-1.5 size-1.5 shrink-0 rounded-full bg-primary"
+                  />
+                ) : null}
+                <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+                <span aria-hidden className="ms-2 shrink-0 tabular-nums">
+                  {formatRelativeTime(thread.updatedAt)?.value}
+                </span>
               </Link>
             </li>
           ))}

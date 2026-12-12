@@ -1,3 +1,4 @@
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { OpenBotChannelSummary } from "@t3tools/contracts";
@@ -151,7 +152,9 @@ function EnvironmentOpenBotSection({
                     ) : null}
                   </View>
                   <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-                    {channel.lastMessage?.text || channel.title || m(msg("No messages yet"))}
+                    {channel.lastMessage?.text
+                      ? expandChatTagReferences(channel.lastMessage.text)
+                      : channel.title || m(msg("No messages yet"))}
                   </Text>
                 </View>
                 {channel.unreadCount > 0 ? (

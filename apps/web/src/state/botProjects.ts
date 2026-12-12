@@ -24,7 +24,7 @@ export interface OpenBotEnvironment {
 }
 
 /** Connected environments whose server runs OpenBot, in catalog order, with their live bots and channels. */
-const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnvironment> => {
+export const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnvironment> => {
   const next: OpenBotEnvironment[] = [];
   for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
     if (!runsOpenBot(presentation)) continue;

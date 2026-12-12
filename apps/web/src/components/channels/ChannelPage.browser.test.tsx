@@ -242,12 +242,12 @@ vi.mock(import("../../state/server"), async (original) => {
   };
 });
 
-const mockEnvironment = (unreadCount: number) =>
+const mockEnvironment = (unreadCount: number, members = [dana, otto]) =>
   vi.mocked(useOpenBotEnvironments).mockReturnValue([
     {
       environmentId: laptop,
       label: "Laptop",
-      bots: AsyncResult.success({ bots: [dana, otto], removed: [] }),
+      bots: AsyncResult.success({ bots: members, removed: [] }),
       channels: AsyncResult.success({
         channels: [
           {
@@ -281,8 +281,49 @@ describe("ChannelPage", () => {
     );
   });
 
-  it("sends a reply to a member picked with @", async () => {
+  it("keeps both assignments and the earlier answer when a reply continues one bot's task", async () => {
     mockEnvironment(0);
+    const live = state.live;
+    const agent = { kind: "agent" as const, id: otto.id, name: otto.name };
+    const assigned = entry("otto-route", agent, {
+      author: "system",
+      itemType: "channel-routing-event:assigned:otto",
+    });
+    const original = entry("otto-first", agent, { text: "现在是北京时间 **23:40:35**。" });
+    state.live = pageAtom({
+      ...channelPage,
+      messages: [
+        ...channelPage.messages.slice(0, 2),
+        { ...assigned, superseded: true },
+        { ...original, superseded: true },
+        channelPage.messages[2]!,
+        entry("follow-up", you, { text: "现在呢", replyToMessageId: original.id }),
+        entry("otto-next", agent, { text: "现在是北京时间 **23:42:17**。" }),
+      ],
+      throughSequence: sequence,
+    });
+    onTestFinished(() => {
+      state.live = live;
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+    await expect.element(screen.getByText("现在呢")).toBeVisible();
+    const answer = document.getElementById("channel-row-" + original.id);
+    expect.soft(answer?.textContent).toContain("现在是北京时间 23:40:35。");
+    expect
+      .soft(document.getElementById("channel-row-entry-m-route")?.textContent)
+      .toContain("Otto");
+    const quote = screen.getByRole("button", { name: /Otto.*23:40:35/ });
+    expect(quote.element().querySelector("strong")?.textContent).toBe("23:40:35");
+    await userEvent.click(quote);
+    expect(document.activeElement).toBe(answer);
+    await userEvent.click(screen.getByRole("button", { name: "Reply" }).first());
+    await expect.element(screen.getByText(/Replying to/)).toBeVisible();
+    expect(document.body.textContent).not.toContain("**23:40:35**");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel reply" }));
+  });
+
+  it("addresses the selected member by ID even when names match", async () => {
+    mockEnvironment(0, [{ ...dana, name: otto.name }, otto]);
     state.read.mockReset();
     state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
@@ -290,7 +331,7 @@ describe("ChannelPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Reply" }).last());
     await expect.element(screen.getByText(/Replying to/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Mention a member" }));
-    await userEvent.click(browserPage.getByRole("menuitem", { name: /Otto/ }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: /Otto/ }).last());
     await userEvent.type(
       screen.getByRole("combobox", { name: "Message the channel" }),
       "check the dates{Enter}",
@@ -301,9 +342,9 @@ describe("ChannelPage", () => {
         environmentId: laptop,
         input: {
           channelId: "launch",
-          text: "@Otto check the dates",
-          recipientAgentId: null,
-          replyToMessageId: "m-2",
+          text: "@[Otto](agent:otto) check the dates",
+          recipientAgentId: otto.id,
+          replyToMessageId: "entry-m-2",
           attachments: [],
         },
       }),
@@ -381,7 +422,10 @@ describe("ChannelPage", () => {
       expect(state.send).toHaveBeenCalledExactlyOnceWith(
         expect.anything(),
         expect.objectContaining({
-          input: expect.objectContaining({ text: "@Otto ship it" }),
+          input: expect.objectContaining({
+            text: "@[Otto](agent:otto) ship it",
+            recipientAgentId: otto.id,
+          }),
         }),
       ),
     );
@@ -582,6 +626,9 @@ describe("ChannelPage", () => {
           change: {
             _tag: "create",
             name: "Weekly retro",
+            limitPolicy: "wait",
+            missedPolicy: "skip",
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             instruction: "Review the week's releases.",
             active: true,
             schedule: { kind: "daily", time: "09:00" },

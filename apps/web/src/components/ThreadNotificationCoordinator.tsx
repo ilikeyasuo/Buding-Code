@@ -12,7 +12,7 @@ import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3too
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -22,6 +22,8 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { openBotEnvironmentsAtom } from "../state/botProjects";
+import { useBotsSidebarStore, botItemKey } from "./sidebar/botsSidebarStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
@@ -163,6 +165,18 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     const { thread, status } = state;
+    const { mutedBotKeys } = useBotsSidebarStore.getState();
+    if (mutedBotKeys.length) {
+      const environment = registry
+        .get(openBotEnvironmentsAtom)
+        .find((entry) => entry.environmentId == environmentId);
+      const bot =
+        environment &&
+        AsyncResult.getOrElse(environment.bots, () => null)?.bots.find(
+          (entry) => entry.projectId == thread.projectId,
+        );
+      if (bot && mutedBotKeys.includes(botItemKey(environmentId, bot.id))) return;
+    }
     if (
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)

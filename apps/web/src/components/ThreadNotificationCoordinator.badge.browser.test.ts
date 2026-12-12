@@ -2,8 +2,9 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import { useBotsSidebarStore, botItemKey } from "./sidebar/botsSidebarStore";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, vi, onTestFinished } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
@@ -89,6 +90,18 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+vi.mock(import("../state/botProjects"), async (original) => {
+  const { Atom, AsyncResult } = await import("effect/reactivity");
+  return {
+    ...(await original()),
+    openBotEnvironmentsAtom: Atom.make(
+      ["one", "two"].map((environmentId) => ({
+        environmentId,
+        bots: AsyncResult.success({ bots: [{ id: "bot", projectId: "project" }] }),
+      })),
+    ) as never,
+  };
+});
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
@@ -389,6 +402,23 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
     ]);
   },
 );
+
+it("mutes bot completions only in the environment where the bot was muted", async () => {
+  await using app = setup();
+  const prior = useBotsSidebarStore.getState().mutedBotKeys;
+  onTestFinished(() => {
+    useBotsSidebarStore.setState({ mutedBotKeys: prior });
+  });
+  useBotsSidebarStore.setState({ mutedBotKeys: [botItemKey(EnvironmentId.make("one"), "bot")] });
+  app.start();
+  const completed = shell({
+    latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
+  });
+  state.shells.set("one", completed);
+  expect(TestNotification.sent).toHaveLength(0);
+  state.shells.set("two", completed);
+  expect(TestNotification.sent).toHaveLength(1);
+});
 
 it("closes a completion notification once the thread is read on another client", async () => {
   await using app = setup();

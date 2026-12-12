@@ -7,6 +7,8 @@ import {
   MessageId,
   type ModelSelection,
   OPENBOT_ID_PREFIX,
+  isOpenBotWorkThreadId,
+  type OrchestrationV2TurnItem,
   ProjectId,
   type RunId,
   ThreadId,
@@ -18,10 +20,12 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type { BotProfile } from "./BotRegistry.ts";
+import { releaseChannelQuestions } from "./channelQuestions.ts";
 
 export class ChannelThreadError extends Schema.TaggedError<ChannelThreadError>()(
   "ChannelThreadError",
@@ -39,6 +43,8 @@ export interface TurnMessage {
   readonly text: string;
   readonly createdAt: string;
   readonly streaming: boolean;
+  /** Role of the assistant's text in the provider turn. */
+  readonly phase?: "commentary" | "partial_answer" | "final_answer" | undefined;
 }
 
 export interface TurnEnd {
@@ -84,6 +90,8 @@ export class ChannelThreads extends Context.Service<
       readonly attachments: ReadonlyArray<ChatAttachment>;
     }) => Effect.Effect<ChannelTurn, ChannelThreadError>;
     readonly wait: (turn: ChannelTurn) => Effect.Effect<TurnEnd, ChannelThreadError>;
+    readonly updates: Stream.Stream<OrchestrationV2TurnItem, ChannelThreadError>;
+    readonly releaseQuestions: (turn: ChannelTurn) => Effect.Effect<void, ChannelThreadError>;
     readonly session: (threadId: string) => Effect.Effect<ThreadSession, ChannelThreadError>;
     /** The channel runs a limited turn again itself, so T3 must not also resume it. */
     readonly keepLimitedTurn: (input: {
@@ -158,16 +166,43 @@ const make = Effect.gen(function* () {
 
   const assistantMessages = (threadId: string, runIds: ReadonlyArray<string> | undefined) =>
     threads
-      .getThreadRecords(ThreadId.make(threadId), ["messages"], {
+      .getThreadRecords(ThreadId.make(threadId), ["messages", "turnItems"], {
         messageRoles: ["assistant"],
-        ...(runIds === undefined ? {} : { messageRunIds: runIds as ReadonlyArray<RunId> }),
+        turnItemTypes: ["assistant_message"],
+        ...(runIds === undefined
+          ? {}
+          : {
+              messageRunIds: runIds as ReadonlyArray<RunId>,
+              turnItemRunIds: runIds as ReadonlyArray<RunId>,
+            }),
       })
       .pipe(
-        Effect.map((records) => records.messages.map(turnMessage)),
+        Effect.map((records) => {
+          const phases = new Map(
+            records.turnItems.flatMap((item) =>
+              item.type === "assistant_message" ? [[item.messageId, item.phase] as const] : [],
+            ),
+          );
+          return records.messages.map((message) => ({
+            ...turnMessage(message),
+            phase: phases.get(message.id),
+          }));
+        }),
         Effect.mapError(failed("Could not read the thread's replies")),
       );
 
   return ChannelThreads.of({
+    updates: Stream.suspend(() => threads.streamDomainEvents).pipe(
+      Stream.filter((event) => event.type === "turn-item.updated"),
+      Stream.filter((event) => isOpenBotWorkThreadId(event.threadId)),
+      Stream.map((event) => event.payload),
+      Stream.mapError(failed("Could not follow channel turns")),
+    ),
+    releaseQuestions: Effect.fn("ChannelThreads.releaseQuestions")((turn) =>
+      releaseChannelQuestions(threads, turn).pipe(
+        Effect.mapError(failed("Could not release channel questions")),
+      ),
+    ),
     start: Effect.fn("ChannelThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
       const commandId = CommandId.make(id);

@@ -1,16 +1,21 @@
 import type { EnvironmentId, OpenBotBot, OpenBotChannelMessage } from "@t3tools/contracts";
+import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts";
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { T, useGT, useLocale } from "gt-react";
 import { ChevronRightIcon, CornerUpLeftIcon, Trash2Icon } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatShortTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
+import { Badge } from "../ui/badge";
+import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
 import { Button } from "../ui/button";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { MemberAvatar } from "./ChannelAvatar";
+import { ChannelQuote } from "./ChannelQuote";
 import { type ChannelRow, memberHue } from "./channelPresentation";
 
 export interface ChannelTimelineActions {
@@ -25,16 +30,18 @@ export function ChannelTimeline(props: {
   readonly rows: ReadonlyArray<ChannelRow>;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly waits: ReadonlyMap<string, ReactNode[]>;
   readonly unreadFromId: string | null;
   readonly archived: boolean;
   readonly actions: ChannelTimelineActions;
 }) {
   const { rows, bots } = props;
+  const statusLabel = useRunStatusLabel();
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
   return (
     <ol className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-4 py-4">
       {rows.map((row) => (
-        <li key={row.key}>
+        <li key={row.key} id={`channel-row-${row.key}`} tabIndex={-1}>
           {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
           {row.kind === "day" ? (
             <DaySeparator at={row.at} />
@@ -45,13 +52,25 @@ export function ChannelTimeline(props: {
               ) : (
                 <T context="this bot keeps working on the channel request">Continuing with</T>
               )}
-              <MemberAvatar
-                id={row.routing.agentId}
-                name={botName(row.routing.agentId)}
-                className="size-4 text-3xs"
-              />
-              <span className="font-medium text-foreground">{botName(row.routing.agentId)}</span>
+              {row.routing.agentIds.map((agentId) => (
+                <Fragment key={agentId}>
+                  <MemberAvatar id={agentId} name={botName(agentId)} className="size-4 text-3xs" />
+                  <span className="font-medium text-foreground">{botName(agentId)}</span>
+                </Fragment>
+              ))}
             </p>
+          ) : row.kind == "routine" ? (
+            <details className="mx-auto w-fit max-w-full py-1 text-xs text-muted-foreground">
+              <summary className="cursor-pointer">
+                <span className="me-2 font-medium text-foreground">{row.entry.author.name}</span>
+                <Badge size="sm" variant={runStatusVariant(row.status)}>
+                  {statusLabel(row.status)}
+                </Badge>
+              </summary>
+              <p className="mt-1 whitespace-pre-wrap">
+                {expandChatTagReferences(row.entry.message.text)}
+              </p>
+            </details>
           ) : row.kind === "reset" ? (
             <div className="flex items-center gap-3 py-2 text-xs text-muted-foreground">
               <span className="h-px flex-1 bg-border" />
@@ -78,6 +97,7 @@ export function ChannelTimeline(props: {
               actions={props.actions}
             />
           )}
+          {props.waits.get(row.key)}
         </li>
       ))}
     </ol>
@@ -152,35 +172,38 @@ function MessageRow(props: {
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { entry, continued } = props;
   const message = entry.message;
-  const own = entry.author.kind === "member";
+  const own = entry.author.kind == "member" && entry.author.id == OPENBOT_LOCAL_MEMBER_ID;
+  const text = expandChatTagReferences(message.text);
   const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
   const quoted =
     message.replyToMessageId != null
-      ? props.messages.find((candidate) => candidate.message.id == message.replyToMessageId)
+      ? props.messages.find((candidate) => candidate.id == message.replyToMessageId)
       : undefined;
   const time = formatShortTimestamp(message.createdAt, timestampFormat);
   const streaming = message.status === "streaming";
-  const tools = props.archived ? null : (
+  const tools = (
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        aria-label={gt`Reply`}
-        onClick={() => props.actions.onReply(entry)}
-      >
-        <CornerUpLeftIcon aria-hidden />
-      </Button>
-      {message.text.length > 0 ? (
-        <MessageCopyButton text={message.text} size="icon-xs" variant="ghost" />
-      ) : null}
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        aria-label={gt`Delete message`}
-        onClick={() => props.actions.onDelete(entry)}
-      >
-        <Trash2Icon aria-hidden />
-      </Button>
+      {props.archived ? null : (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Reply`}
+          onClick={() => props.actions.onReply(entry)}
+        >
+          <CornerUpLeftIcon aria-hidden />
+        </Button>
+      )}
+      {text.length > 0 ? <MessageCopyButton text={text} size="icon-xs" variant="ghost" /> : null}
+      {props.archived || streaming ? null : (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Delete message`}
+          onClick={() => props.actions.onDelete(entry)}
+        >
+          <Trash2Icon aria-hidden />
+        </Button>
+      )}
     </div>
   );
   const status =
@@ -194,10 +217,20 @@ function MessageRow(props: {
       </span>
     ) : null;
   const quote = quoted ? (
-    <div className="mb-1 max-w-full border-s-2 border-border ps-2 text-xs text-muted-foreground">
+    <button
+      type="button"
+      className="mb-1 max-w-full border-s-2 border-border ps-2 text-start text-xs text-muted-foreground hover:border-primary"
+      onClick={() => {
+        const target = document.getElementById(`channel-row-${quoted.id}`);
+        target?.scrollIntoView({ block: "center" });
+        target?.focus({ preventScroll: true });
+      }}
+    >
       <span className="font-medium">{quoted.author.name}</span>{" "}
-      <span className="line-clamp-2">{quoted.message.text}</span>
-    </div>
+      <span className="line-clamp-2">
+        <ChannelQuote text={quoted.message.text} />
+      </span>
+    </button>
   ) : null;
   const attachments =
     message.attachments && message.attachments.length > 0 ? (
@@ -212,7 +245,7 @@ function MessageRow(props: {
         {message.text.trim().length > 0 ? (
           <div className="max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
             <ChatMarkdown
-              text={message.text}
+              text={text}
               cwd={undefined}
               className="text-message-foreground user-message-markdown"
               lineBreaks
@@ -256,7 +289,7 @@ function MessageRow(props: {
         )}
         {quote}
         <ChatMarkdown
-          text={message.text}
+          text={text}
           cwd={bot?.workspacePath}
           isStreaming={streaming}
           streamingId={message.id}

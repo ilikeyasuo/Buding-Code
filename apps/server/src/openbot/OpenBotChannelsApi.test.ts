@@ -217,7 +217,13 @@ describe("OpenBotChannelsApi", () => {
           attachments: [],
         });
         yield* second.turnRunning;
-        return Option.getOrThrow(yield* Stream.runHead(api.page("channel-1")));
+        const next = [...threads.turns.values()][1]!;
+        threads.finish(next.turnId, "Draft two.");
+        yield* second.replyLanded;
+        const page = Option.getOrThrow(yield* Stream.runHead(api.page("channel-1")));
+        yield* api.context({ channelId: "channel-1", action: "delete-history" });
+        expect(threads.removed).toEqual([turn.threadId, next.threadId]);
+        return page;
       }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
 
       const [first, second] = [...threads.turns.values()];

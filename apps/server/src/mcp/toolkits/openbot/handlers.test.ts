@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Crypto from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -147,8 +148,85 @@ describe("OpenBot channel tools", () => {
         const { turn } = yield* runningTurn(threads);
         const listed = yield* callChannelTool(channels, turn.threadId, "channel_list_routines", {});
         expect(listed).toEqual({ routines: [] });
+        const refused = yield* callChannelTool(
+          channels,
+          turn.threadId,
+          "routine_no_update",
+          {},
+        ).pipe(Effect.asVoid, Effect.flip);
+        expect(refused.message).toContain("only in a routine run");
       }),
     ),
+  );
+
+  it.effect(
+    "only a scheduled routine can suppress its answer, and a failure must stay visible",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const threads = fakeThreads();
+          yield* startRunner(threads);
+          const watch = yield* listen();
+          yield* openChannel("channel-1", { quiet: true });
+          const { routines } = channels;
+          const routine = routines.create({
+            channelId: "channel-1",
+            name: "Digest",
+            active: true,
+            instruction: "@Dana Check today's changes.",
+            timezone: "UTC",
+            schedule: { kind: "daily", time: "09:00" },
+          });
+          const run = Effect.gen(function* () {
+            yield* watch.turnRunning;
+            const turn = yield* Queue.take(threads.startedTurns);
+            const answer = yield* callChannelTool(channels, turn.threadId, "routine_no_update", {});
+            return { ...turn, answer };
+          });
+
+          yield* routines.test("channel-1", routine.id);
+          const manual = yield* run;
+          expect(manual.answer).toMatchObject({ status: "shown" });
+          threads.finish(manual.turnId, "Test report");
+          yield* watch.replyLanded;
+
+          yield* routines.processDue(
+            DateTime.toDateUtc(DateTime.makeUnsafe(routine.trigger.nextRunAt)),
+          );
+          const scheduled = yield* run;
+          expect(scheduled.answer).toMatchObject({ status: "quiet" });
+          threads.finish(scheduled.turnId, "Nothing new");
+          const replies = yield* watch.replyLanded;
+          expect(replies.map(({ message }) => [message.text, message.itemType])).toEqual([
+            ["Test report", "agentMessage"],
+            ["Nothing new", "commentary"],
+          ]);
+
+          yield* routines.processDue(
+            DateTime.toDateUtc(
+              DateTime.makeUnsafe(routines.list("channel-1")[0]!.trigger.nextRunAt),
+            ),
+          );
+          const failed = yield* run;
+          expect(failed.answer).toMatchObject({ status: "quiet" });
+          yield* callChannelTool(channels, failed.threadId, "routine_report_failure", {
+            reason: "The data source is offline.",
+          });
+          threads.finish(failed.turnId, "I could not fetch the data.");
+          yield* watch.taskFailed;
+          const reports = channels.service.store
+            .messages("channel-1")
+            .filter((entry) => entry.author.id == designBot.id);
+          expect(reports.at(-1)?.message.itemType).toBe("agentMessage");
+          yield* watch.until(
+            () => routines.listRuns("channel-1", routine.id)[0]?.status == "failed",
+          );
+          expect(routines.listRuns("channel-1", routine.id)[0]?.error).toBe(
+            "The data source is offline.",
+          );
+        }),
+      ),
   );
 
   it.effect(

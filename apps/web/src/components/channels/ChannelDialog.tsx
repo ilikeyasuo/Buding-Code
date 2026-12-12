@@ -1,3 +1,4 @@
+import { clearChannelDraft } from "./channelDraftStore";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type AtomCommandResult,
@@ -13,7 +14,7 @@ import {
   type OpenBotChannel,
   type OpenBotChannelDraft,
 } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, Var } from "gt-react";
 import { CrownIcon, XIcon } from "lucide-react";
@@ -25,6 +26,7 @@ import { m } from "../../i18n/messages";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { channelItemKey, useBotsSidebarStore } from "../sidebar/botsSidebarStore";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
@@ -77,7 +79,7 @@ export const draftOf = (channel: OpenBotChannel): OpenBotChannelDraft => ({
 /** A deleted channel stays in Deleted channels until it is restored or removed for good. */
 export function useChannelLifecycle() {
   const gt = useGT();
-  const navigate = useNavigate();
+  const router = useRouter();
   const archive = useAtomCommand(serverEnvironment.archiveOpenBotChannel, { reportFailure: false });
   const restore = useAtomCommand(serverEnvironment.restoreOpenBotChannel, { reportFailure: false });
   const remove = useAtomCommand(serverEnvironment.deleteOpenBotChannel, { reportFailure: false });
@@ -102,7 +104,21 @@ export function useChannelLifecycle() {
         window.confirm(message);
       if (!confirmed) return;
       const result = await remove({ environmentId, input: { channelId: channel.id } });
-      if (result._tag === "Success") return void navigate({ to: "/" });
+      if (result._tag == "Success") {
+        clearChannelDraft(environmentId, channel.id);
+        const deleted = channelItemKey(environmentId, channel.id);
+        useBotsSidebarStore.getState().removeChannels((key) => key === deleted);
+        const params = router.state.matches.at(-1)?.params;
+        if (
+          params &&
+          "channelId" in params &&
+          params.environmentId == environmentId &&
+          params.channelId == channel.id
+        ) {
+          await router.navigate({ to: "/" });
+        }
+        return;
+      }
       reportChannelFailure(gt`Could not delete the channel.`, result);
     },
   };

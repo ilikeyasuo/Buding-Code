@@ -9,6 +9,8 @@ import {
   type OpenBotChannelRoutineInput,
   type OpenBotChannelRoutineRunStatus,
   type OpenBotRoutineIntervalUnit,
+  type OpenBotRoutineLimitPolicy,
+  type OpenBotRoutineMissedPolicy,
   type OpenBotRoutineSchedule,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -141,7 +143,7 @@ function useScheduleSummary() {
   };
 }
 
-function useRunStatusLabel() {
+export function useRunStatusLabel() {
   const gt = useGT();
   return (status: OpenBotChannelRoutineRunStatus) => {
     switch (status) {
@@ -161,7 +163,7 @@ function useRunStatusLabel() {
   };
 }
 
-function runStatusVariant(
+export function runStatusVariant(
   status: OpenBotChannelRoutineRunStatus,
 ): "default" | "outline" | "secondary" | "success" | "warning" | "error" {
   switch (status) {
@@ -230,12 +232,9 @@ function RoutineRunsList(props: {
 function RoutineEditor(props: {
   readonly initial: OpenBotChannelRoutine | null;
   readonly saving: boolean;
-  readonly onSave: (draft: {
-    readonly name: string;
-    readonly instruction: string;
-    readonly active: boolean;
-    readonly schedule: OpenBotRoutineSchedule;
-  }) => Promise<boolean>;
+  readonly onSave: (
+    draft: Omit<Extract<RoutineChange, { _tag: "create" }>, "_tag" | "timezone">,
+  ) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
@@ -243,10 +242,18 @@ function RoutineEditor(props: {
   const nameId = useId();
   const instructionId = useId();
   const activeId = useId();
+  const limitPolicyId = useId();
+  const missedPolicyId = useId();
 
   const [name, setName] = useState(props.initial?.name ?? "");
   const [instruction, setInstruction] = useState(props.initial?.instruction ?? "");
   const [active, setActive] = useState(props.initial?.active ?? true);
+  const [limitPolicy, setLimitPolicy] = useState<OpenBotRoutineLimitPolicy>(
+    props.initial?.limitPolicy ?? "wait",
+  );
+  const [missedPolicy, setMissedPolicy] = useState<OpenBotRoutineMissedPolicy>(
+    props.initial?.missedPolicy ?? "skip",
+  );
   const [schedule, setSchedule] = useState<OpenBotRoutineSchedule>(
     () => props.initial?.trigger.schedule ?? defaultSchedule("daily"),
   );
@@ -297,6 +304,8 @@ function RoutineEditor(props: {
           name: trimmedName,
           instruction: trimmedInstruction,
           active,
+          limitPolicy,
+          missedPolicy,
           schedule: normalizedSchedule,
         });
       }}
@@ -335,7 +344,9 @@ function RoutineEditor(props: {
           <Select
             value={kind}
             onValueChange={(next) => {
-              if (next) setSchedule(defaultSchedule(next as ScheduleKind));
+              if (!next || next == kind) return;
+              if (next == "once") setMissedPolicy("run-once");
+              setSchedule(defaultSchedule(next as ScheduleKind));
             }}
           >
             <SelectTrigger size="sm" className="w-36" aria-label={gt`Frequency`}>
@@ -546,6 +557,54 @@ function RoutineEditor(props: {
           ) : null}
         </div>
       </div>
+      {kind != "once" ? (
+        <div className="grid gap-1.5">
+          <Label htmlFor={limitPolicyId}>
+            <T>If the account is at its limit</T>
+          </Label>
+          <Select
+            value={limitPolicy}
+            onValueChange={(value) => {
+              if (value) setLimitPolicy(value);
+            }}
+          >
+            <SelectTrigger id={limitPolicyId} size="sm">
+              <SelectValue>
+                {(value: string) =>
+                  value == "wait" ? gt`Wait and run after the reset` : gt`Skip this run`
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="start" alignItemWithTrigger={false}>
+              <SelectItem value="wait">{gt`Wait and run after the reset`}</SelectItem>
+              <SelectItem value="skip">{gt`Skip this run`}</SelectItem>
+            </SelectPopup>
+          </Select>
+        </div>
+      ) : null}
+      <div className="grid gap-1.5">
+        <Label htmlFor={missedPolicyId}>
+          <T>If the server was offline at the scheduled time</T>
+        </Label>
+        <Select
+          value={missedPolicy}
+          onValueChange={(value) => {
+            if (value) setMissedPolicy(value);
+          }}
+        >
+          <SelectTrigger id={missedPolicyId} size="sm">
+            <SelectValue>
+              {(value: string) =>
+                value == "skip" ? gt`Skip this run` : gt`Run once when the server starts`
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="start" alignItemWithTrigger={false}>
+            <SelectItem value="skip">{gt`Skip this run`}</SelectItem>
+            <SelectItem value="run-once">{gt`Run once when the server starts`}</SelectItem>
+          </SelectPopup>
+        </Select>
+      </div>
       <div className="flex items-center justify-between gap-4">
         <Label htmlFor={activeId}>
           <T>Active</T>
@@ -684,10 +743,8 @@ export function ChannelRoutines(props: {
                         ? await run(
                             {
                               _tag: "create",
-                              name: draft.name,
-                              instruction: draft.instruction,
-                              active: draft.active,
-                              schedule: draft.schedule,
+                              ...draft,
+                              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                             },
                             gt`Could not create the routine.`,
                           )
@@ -695,10 +752,7 @@ export function ChannelRoutines(props: {
                             {
                               _tag: "update",
                               routineId: editing.id,
-                              name: draft.name,
-                              instruction: draft.instruction,
-                              active: draft.active,
-                              schedule: draft.schedule,
+                              ...draft,
                             },
                             gt`Could not update the routine.`,
                           );

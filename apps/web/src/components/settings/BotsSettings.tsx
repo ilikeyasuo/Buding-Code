@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -12,7 +11,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 
-import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -58,6 +57,7 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
   );
   const canOperate = useAtomValue(serverEnvironment.createOpenBotBot.permissionAtom(environmentId));
   const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
+  const { open } = useBotDirectMessages();
   const bots = query.data?.bots ?? [];
   const removed = query.data?.removed ?? [];
   return (
@@ -85,7 +85,13 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
         />
       ) : (
         bots.map((bot) => (
-          <BotRow key={bot.id} environmentId={environmentId} bot={bot} canOperate={canOperate} />
+          <BotRow
+            key={bot.id}
+            environmentId={environmentId}
+            bot={bot}
+            canOperate={canOperate}
+            onMessage={() => void open(environmentId, bot)}
+          />
         ))
       )}
       {removed.map((bot) => (
@@ -123,14 +129,15 @@ function BotRow({
   environmentId,
   bot,
   canOperate,
+  onMessage,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: OpenBotBot;
   readonly canOperate: boolean;
+  readonly onMessage: () => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const handleNewThread = useNewThreadHandler();
   const removeBot = useRemoveBot();
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
@@ -163,11 +170,7 @@ function BotRow({
       description={`${modelName} · ${messages(runtimeModeConfig[bot.runtimeMode].label)}`}
       control={
         <div className="flex items-center gap-1">
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void handleNewThread(scopeProjectRef(environmentId, bot.projectId))}
-          >
+          <Button size="xs" variant="ghost" onClick={onMessage}>
             <MessageSquareIcon className="size-3" aria-hidden />
             <T context="start a direct conversation with the bot">Message</T>
           </Button>

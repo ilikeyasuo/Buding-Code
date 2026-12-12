@@ -12,6 +12,11 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_thread_links (
   agent_id TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS t3_thread_links_t3 ON t3_thread_links(t3_thread_id);
+CREATE TABLE IF NOT EXISTS t3_retired_threads (
+  openbot_thread_id TEXT NOT NULL,
+  t3_thread_id TEXT NOT NULL,
+  PRIMARY KEY (openbot_thread_id, t3_thread_id)
+);
 CREATE TABLE IF NOT EXISTS t3_thread_generations (
   openbot_thread_id TEXT PRIMARY KEY,
   generation INTEGER NOT NULL
@@ -61,6 +66,12 @@ export class ThreadLinks {
   /** Ends the T3 thread's run of this OpenBot thread; its next turn starts a new T3 thread. */
   retire(openbotThreadId: string): void {
     this.#connection
+      .prepare(
+        `INSERT OR IGNORE INTO t3_retired_threads (openbot_thread_id, t3_thread_id)
+       SELECT openbot_thread_id, t3_thread_id FROM t3_thread_links WHERE openbot_thread_id = ?`,
+      )
+      .run(openbotThreadId);
+    this.#connection
       .prepare("DELETE FROM t3_thread_links WHERE openbot_thread_id = ?")
       .run(openbotThreadId);
     this.#connection
@@ -77,5 +88,30 @@ export class ThreadLinks {
         "INSERT OR REPLACE INTO t3_thread_links (openbot_thread_id, t3_thread_id, agent_id) VALUES (?, ?, ?)",
       )
       .run(link.openbotThreadId, link.t3ThreadId, link.agentId);
+  }
+
+  workThreads(openbotThreadId: string): string[] {
+    return this.#connection
+      .prepare(
+        `SELECT t3_thread_id FROM t3_retired_threads WHERE openbot_thread_id = ?
+       UNION ALL SELECT t3_thread_id FROM t3_thread_links WHERE openbot_thread_id = ?`,
+      )
+      .all(openbotThreadId, openbotThreadId)
+      .map((row) => String(row.t3_thread_id));
+  }
+
+  forget(openbotThreadId: string, keepChannel: boolean): void {
+    if (keepChannel) this.retire(openbotThreadId);
+    else {
+      this.#connection
+        .prepare("DELETE FROM t3_thread_links WHERE openbot_thread_id = ?")
+        .run(openbotThreadId);
+      this.#connection
+        .prepare("DELETE FROM t3_thread_generations WHERE openbot_thread_id = ?")
+        .run(openbotThreadId);
+    }
+    this.#connection
+      .prepare("DELETE FROM t3_retired_threads WHERE openbot_thread_id = ?")
+      .run(openbotThreadId);
   }
 }

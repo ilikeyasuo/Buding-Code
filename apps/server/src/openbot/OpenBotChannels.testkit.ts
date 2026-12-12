@@ -3,6 +3,7 @@ import {
   type ChatAttachment,
   EnvironmentId,
   type ModelSelection,
+  type OrchestrationV2TurnItem,
   OpenBotBotError,
   ProjectId,
   type ProjectTrackedFolder,
@@ -98,6 +99,7 @@ export const fakeThreads = () => {
       prompt: string;
     }>(),
   );
+  const released: { threadId: string; turnId: string }[] = [];
   const steered = Deferred.makeUnsafe<{ threadId: string; text: string }>();
   const entered = Deferred.makeUnsafe<void>();
   const gate = Deferred.makeUnsafe<void>();
@@ -110,7 +112,13 @@ export const fakeThreads = () => {
   const kept: Array<{ readonly turnId: string; readonly resetAt: string }> = [];
   /** What each thread's provider conversation looks like; a thread not set here never changes. */
   const sessions = new Map<string, ThreadSession>();
+  const updates = Effect.runSync(Queue.unbounded<OrchestrationV2TurnItem>());
   const service = ChannelThreads.of({
+    updates: Stream.fromQueue(updates),
+    releaseQuestions: (turn) =>
+      Effect.sync(() => {
+        released.push(turn);
+      }),
     start: ({ key, thread, threadKey, prompt, attachments, modelSelection }) =>
       Effect.gen(function* () {
         startCalls += 1;
@@ -210,7 +218,9 @@ export const fakeThreads = () => {
     turns,
     started,
     startedTurns,
+    updates,
     steered,
+    released,
     entered,
     finish,
     limit,
@@ -229,9 +239,10 @@ export const channelsAt = (
   baseDir: string,
   initial?: ServerSettingsPatch,
   providers: ReadonlyArray<ServerProvider> = [],
+  generation: Partial<TextGeneration["Service"]> = {},
 ) =>
   openBotChannelsLayer.pipe(
-    Layer.provide(Layer.mock(TextGeneration)({})),
+    Layer.provide(Layer.mock(TextGeneration)(generation)),
     Layer.provide(
       Layer.mock(ProviderRegistry)({
         getProviders: Effect.succeed(providers),

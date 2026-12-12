@@ -3,6 +3,8 @@ import {
   type ChatAttachment,
   type EnvironmentId,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
+  OPENBOT_LOCAL_MEMBER_ID,
+  type OpenBotChannelTaskWait,
   type OpenBotBot,
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
@@ -10,12 +12,14 @@ import {
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
 } from "@t3tools/contracts";
+import { leadingAddress, expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { Link } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { CircleStopIcon, Settings2Icon, UsersRoundIcon } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -27,12 +31,18 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ChannelAvatar } from "./ChannelAvatar";
+import { ChannelRequests } from "./ChannelRequests";
 import { ChannelComposer } from "./ChannelComposer";
 import { reportChannelFailure, useChannelLifecycle, useEnvironmentBots } from "./ChannelDialog";
 import { ChannelSettingsSheet } from "./ChannelSettingsSheet";
 import { ChannelTimeline } from "./ChannelTimeline";
-import { channelRows } from "./channelPresentation";
-import { openChannelSettings, useChannelSettingsOpen } from "./channelSettingsStore";
+import { useChannelReplyId, updateChannelDraft } from "./channelDraftStore";
+import { channelRows, stoppedChannelTasks, awaitingChannelReplies } from "./channelPresentation";
+import {
+  closeChannelSettings,
+  openChannelSettings,
+  useChannelSettingsOpen,
+} from "./channelSettingsStore";
 
 export function ChannelPage(props: {
   readonly environmentId: EnvironmentId;
@@ -103,27 +113,39 @@ function ChannelView(props: {
   const deleteMessage = useAtomCommand(serverEnvironment.deleteOpenBotChannelMessage, {
     reportFailure: false,
   });
-  const [older, setOlder] = useState<{
-    readonly messages: ReadonlyArray<OpenBotChannelMessage>;
-    readonly cursor: number | null;
-  } | null>(null);
+  const [older, setOlder] = useState<OpenBotChannelPage | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [reply, setReply] = useState<OpenBotChannelMessage | null>(null);
+  const draftKey = JSON.stringify([environmentId, channel.id]);
+  const replyId = useChannelReplyId(draftKey);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const locale = useLocale();
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
 
-  const liveIds = new Set(page.messages.map((entry) => entry.id));
-  const allMessages = [
-    ...(older?.messages.filter((entry) => !liveIds.has(entry.id)) ?? []),
-    ...page.messages,
-  ];
-  const rows = channelRows(allMessages);
-  const olderCursor = older ? older.cursor : page.olderCursor;
+  const history = page.olderCursor == null ? null : older;
+  const allMessages = history
+    ? [
+        ...history.messages.filter((entry) => entry.sequence < page.messages[0]!.sequence),
+        ...page.messages,
+      ]
+    : page.messages;
+  const reply = allMessages.find((entry) => entry.id == replyId) ?? null;
+  const rows = channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks);
+  const olderCursor = history ? history.olderCursor : page.olderCursor;
+  const olderCount = history ? history.olderCount : page.olderCount;
   const unreadFromId =
     unreadAtOpen > 0
       ? (rows
-          .filter((row) => row.kind === "message" && row.entry.author.kind !== "member")
-          .at(-unreadAtOpen)?.key ?? null)
+          .filter(
+            (row) =>
+              row.kind == "message" &&
+              !(
+                row.entry.author.kind == "member" && row.entry.author.id == OPENBOT_LOCAL_MEMBER_ID
+              ),
+          )
+          .at(-unreadAtOpen)?.key ??
+        rows.find((row) => row.kind != "day")?.key ??
+        null)
       : null;
   const memberIds = channel.members.map((member) => member.agentId);
   const members = memberIds.flatMap((id) => bots.filter((bot) => bot.id === id));
@@ -141,6 +163,11 @@ function ChannelView(props: {
     });
   }, [unread, page.throughSequence, environmentId, channel.id, markRead]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- archived channels close the shared settings sheet, including when another client archives them
+  useEffect(() => {
+    if (channel.archived && settingsOpen) closeChannelSettings();
+  }, [channel.archived, settingsOpen]);
+
   const loadOlder = async () => {
     if (olderCursor === null || loadingOlder) return;
     setLoadingOlder(true);
@@ -151,10 +178,17 @@ function ChannelView(props: {
     if (result._tag !== "Success") {
       return reportChannelFailure(gt`Could not load older messages.`, result);
     }
-    setOlder((current) => ({
-      messages: [...result.value.messages, ...(current?.messages ?? [])],
-      cursor: result.value.olderCursor,
-    }));
+    const ids = new Set(allMessages.map((entry) => entry.id));
+    const added = result.value.messages.filter((entry) => !ids.has(entry.id));
+    setOlder({
+      ...result.value,
+      messages: [...added, ...allMessages],
+      tasks: [...result.value.tasks, ...(history?.tasks ?? [])].filter(
+        (task) =>
+          (task.state == "completed" || task.state == "cancelled") &&
+          !page.tasks.some((current) => current.id == task.id),
+      ),
+    });
   };
   const onSend = async (text: string, attachments: ReadonlyArray<ChatAttachment>) => {
     const result = await send({
@@ -162,8 +196,8 @@ function ChannelView(props: {
       input: {
         channelId: channel.id,
         text,
-        recipientAgentId: null,
-        replyToMessageId: reply?.message.id ?? null,
+        recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
+        replyToMessageId: reply?.id ?? null,
         attachments,
       },
     });
@@ -171,7 +205,6 @@ function ChannelView(props: {
       reportChannelFailure(gt`Could not send the message.`, result);
       return false;
     }
-    setReply(null);
     return true;
   };
   const onTask = async (
@@ -184,23 +217,75 @@ function ChannelView(props: {
       input: { channelId: channel.id, taskId, action, recipientAgentId },
     });
     reportChannelFailure(gt`The channel action failed.`, result);
+    return result._tag == "Success";
+  };
+  const activeRuns = openBotChannelActiveRuns(page);
+  const [stopping, setStopping] = useState(false);
+  const stop = async (ids: ReadonlyArray<string>) => {
+    if (stopping) return;
+    setStopping(true);
+    for (const id of ids) {
+      if (!(await onTask(id, "stop"))) break;
+    }
+    setStopping(false);
   };
   const onDelete = async (entry: OpenBotChannelMessage) => {
+    const message = `${gt`Delete this message?`}\n${gt`This removes the message for everyone in this chat. Bots can still remember it.`}`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
+    if (!confirmed) return;
     const result = await deleteMessage({
       environmentId,
-      input: { channelId: channel.id, messageId: entry.message.id },
+      input: { channelId: channel.id, messageId: entry.id },
     });
     reportChannelFailure(gt`Could not delete the message.`, result);
+    if (result._tag != "Success") return;
+    setOlder(
+      (current) =>
+        current && { ...current, messages: current.messages.filter((item) => item.id != entry.id) },
+    );
+    if (replyId == entry.id) updateChannelDraft(draftKey, () => ({ replyId: null }));
   };
 
-  const stopped = page.tasks.filter((task) => task.state === "paused");
-  const working = openBotChannelWorkerIds(page);
+  const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
+  const working = channel.archived ? [] : openBotChannelWorkerIds(page);
+  const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
+  const waits = new Map<string, ReactNode[]>();
+  const notes = new Set<string>();
+  const waitText = useWaitText(channel.id, bots);
+  for (const wait of channel.archived ? [] : (page.waits ?? [])) {
+    const text = waitText(wait);
+    if (!text) continue;
+    const id = page.tasks.find((task) => task.id == wait.taskId)?.requestMessageId;
+    if (!id || !rows.some((row) => row.key == id)) {
+      notes.add(text);
+      continue;
+    }
+    const items = waits.get(id) ?? [];
+    items.push(
+      <div
+        key={wait.taskId}
+        className="flex items-center justify-end gap-2 text-xs text-muted-foreground"
+      >
+        <span role="status">{text}</span>
+        {wait.reason == "agent-busy" ? (
+          <ReassignMenu
+            busy
+            members={members.filter((member) => member.id != wait.agentId)}
+            onPick={(agentId) => void onTask(wait.taskId, "reassign", agentId)}
+          />
+        ) : null}
+      </div>,
+    );
+    waits.set(id, items);
+  }
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
       <WorkspacePageHeader electron={isElectron} className="border-b border-border">
         <button
           type="button"
+          disabled={channel.archived}
           onClick={() => openChannelSettings(environmentId, channel.id)}
           className="flex min-w-0 items-center gap-2.5 rounded-md text-start outline-none [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
@@ -236,6 +321,7 @@ function ChannelView(props: {
             size="icon-sm"
             variant="ghost"
             aria-label={gt`Channel settings`}
+            disabled={channel.archived}
             onClick={() => openChannelSettings(environmentId, channel.id)}
           >
             <Settings2Icon aria-hidden />
@@ -253,9 +339,9 @@ function ChannelView(props: {
                 disabled={loadingOlder}
                 onClick={() => void loadOlder()}
               >
-                {page.olderCount !== undefined && older === null ? (
+                {olderCount != undefined ? (
                   <T>
-                    Load <Var>{page.olderCount}</Var> older messages
+                    Load <Var>{olderCount}</Var> older messages
                   </T>
                 ) : (
                   <T>Load older messages</T>
@@ -275,18 +361,10 @@ function ChannelView(props: {
                   />
                 </EmptyMedia>
                 <EmptyTitle>{channel.name}</EmptyTitle>
-                <EmptyDescription>
-                  {memberIds.length === 0 ? (
-                    <T>Add bots in the channel settings to start working.</T>
-                  ) : lead ? (
-                    <T>
-                      Send a message to start. <Var>{lead.name}</Var> leads and hands work to the
-                      others; @ a member to ask them directly.
-                    </T>
-                  ) : (
-                    <T>Send a message to start; @ a member to ask them directly.</T>
-                  )}
-                </EmptyDescription>
+                {channel.title ? <EmptyDescription>{channel.title}</EmptyDescription> : null}
+                {channel.instructions ? (
+                  <EmptyDescription>{channel.instructions}</EmptyDescription>
+                ) : null}
               </EmptyHeader>
             </Empty>
           ) : (
@@ -297,51 +375,110 @@ function ChannelView(props: {
               bots={bots}
               unreadFromId={unreadFromId}
               archived={channel.archived}
-              actions={{ onReply: setReply, onDelete: (entry) => void onDelete(entry) }}
+              waits={waits}
+              actions={{
+                onReply: (entry) => {
+                  updateChannelDraft(draftKey, () => ({ replyId: entry.id }));
+                  inputRef.current?.focus();
+                },
+                onDelete: (entry) => void onDelete(entry),
+              }}
             />
           )}
         </div>
       </div>
 
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 empty:hidden">
-        {working.length > 0 ? (
+        {!channel.archived && memberIds.length == 0 ? (
+          <p className="text-xs text-muted-foreground">
+            <T>Add bots in the channel settings to start working.</T>
+          </p>
+        ) : null}
+        {awaiting.length > 0 ? (
+          <details open className="max-h-40 overflow-auto rounded-xl border px-3 py-2 text-xs">
+            <summary className="cursor-pointer font-medium">
+              <T>Waiting for replies</T> · {awaiting.filter((item) => item.finished).length}/
+              {awaiting.length}
+            </summary>
+            {awaiting.map(({ task, parent, finished }) => (
+              <div key={task.id} className="mt-1 flex items-center gap-2">
+                <span className="font-medium">{nameOf(task.ownerAgentId)}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {expandChatTagReferences(task.instruction).slice(0, 160)}
+                </span>
+                {task.state == "queued" ? (
+                  <T>Asked</T>
+                ) : task.state == "completed" ? (
+                  <T>Replied</T>
+                ) : finished ? (
+                  <T>Failed</T>
+                ) : (
+                  <T>Working</T>
+                )}
+                {task.state == "completed" && parent.ownerAgentId ? (
+                  <span>
+                    <T>
+                      <Var>{nameOf(parent.ownerAgentId)}</Var> reads it next
+                    </T>
+                  </span>
+                ) : null}
+                {!finished ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={stopping}
+                    onClick={() => void stop([task.id])}
+                  >
+                    <T>Stop</T>
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </details>
+        ) : null}
+        {working.length > 0 || activeRuns.length > 0 ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span aria-hidden className="size-1.5 rounded-full bg-success" />
-            <span className="min-w-0 flex-1 truncate">
-              {working.map((agentId, index) => {
-                const threadId = summary?.threads?.find(
-                  (thread) => thread.agentId == agentId,
-                )?.threadId;
-                return (
-                  <Fragment key={agentId}>
-                    {index > 0 ? ", " : null}
-                    {threadId ? (
-                      <Link
-                        to="/$environmentId/$threadId"
-                        params={{ environmentId, threadId }}
-                        className="font-medium text-foreground underline-offset-2 hover:underline"
-                      >
-                        {nameOf(agentId)}
-                      </Link>
-                    ) : (
-                      <span className="font-medium text-foreground">{nameOf(agentId)}</span>
-                    )}
-                  </Fragment>
-                );
-              })}{" "}
-              {working.length === 1 ? (
-                <T context="after a bot's name">is working</T>
-              ) : (
-                <T context="after several bots' names">are working</T>
-              )}
-            </span>
-            {channel.archived ? null : (
+            {working.length > 0 ? (
+              <>
+                <span aria-hidden className="size-1.5 rounded-full bg-success" />
+                <span className="min-w-0 flex-1 truncate">
+                  {working.map((agentId, index) => {
+                    const threadId = summary?.threads?.find(
+                      (thread) => thread.agentId == agentId,
+                    )?.threadId;
+                    return (
+                      <Fragment key={agentId}>
+                        {index > 0 ? ", " : null}
+                        {threadId ? (
+                          <Link
+                            to="/$environmentId/$threadId"
+                            params={{ environmentId, threadId }}
+                            className="font-medium text-foreground underline-offset-2 hover:underline"
+                          >
+                            {nameOf(agentId)}
+                          </Link>
+                        ) : (
+                          <span className="font-medium text-foreground">{nameOf(agentId)}</span>
+                        )}
+                      </Fragment>
+                    );
+                  })}{" "}
+                  {working.length === 1 ? (
+                    <T context="after a bot's name">is working</T>
+                  ) : (
+                    <T context="after several bots' names">are working</T>
+                  )}
+                </span>
+              </>
+            ) : (
+              <span className="flex-1" />
+            )}
+            {activeRuns.length == 0 ? null : (
               <Button
                 size="xs"
                 variant="ghost-muted"
-                onClick={() => {
-                  for (const taskId of openBotChannelActiveRuns(page)) void onTask(taskId, "stop");
-                }}
+                disabled={stopping}
+                onClick={() => void stop(activeRuns)}
               >
                 <CircleStopIcon aria-hidden />
                 <T>Stop</T>
@@ -349,34 +486,47 @@ function ChannelView(props: {
             )}
           </div>
         ) : null}
-        {(page.waits ?? []).map((wait) => (
-          <p key={wait.taskId} className="text-xs text-muted-foreground">
-            <WaitLine wait={wait} nameOf={nameOf} />
+        {[...notes].map((note) => (
+          <p key={note} role="status" className="text-xs text-muted-foreground">
+            {note}
           </p>
         ))}
-        {stopped.map((task) => (
-          <section
-            key={task.id}
-            aria-label={gt`${{ name: nameOf(task.ownerAgentId) }}'s task stopped`}
-            className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2"
-          >
-            <div className="min-w-0 flex-1 text-xs">
-              <p className="truncate">
-                <span className="font-semibold">{nameOf(task.ownerAgentId)}</span>{" "}
-                {task.instruction}
-              </p>
-              {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
-                <p className="text-muted-foreground">
-                  <T>
-                    Members handed this task to each other too many times. It stopped so it does not
-                    loop.
-                  </T>
+        {stopped.map((task) => {
+          const owners = new Set(
+            page.tasks.flatMap((item) =>
+              item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
+            ),
+          );
+          return (
+            <section
+              key={task.id}
+              aria-label={gt`${{ name: nameOf(task.ownerAgentId) }}'s task stopped`}
+              className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2"
+            >
+              <div className="min-w-0 flex-1 text-xs">
+                <p className="truncate">
+                  <span className="font-semibold">{nameOf(task.ownerAgentId)}</span>{" "}
+                  {expandChatTagReferences(task.instruction)}
                 </p>
-              ) : task.error ? (
-                <p className="truncate text-muted-foreground">{task.error}</p>
-              ) : null}
-            </div>
-            {channel.archived ? null : (
+                {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
+                  <p className="text-muted-foreground">
+                    {owners.size > 1 ? (
+                      <T>
+                        <Var>{new Intl.ListFormat(locale).format([...owners].map(nameOf))}</Var>{" "}
+                        handed this task to each other too many times. It stopped so it does not
+                        loop.
+                      </T>
+                    ) : (
+                      <T>
+                        Members handed this task to each other too many times. It stopped so it does
+                        not loop.
+                      </T>
+                    )}
+                  </p>
+                ) : task.error ? (
+                  <p className="truncate text-muted-foreground">{task.error}</p>
+                ) : null}
+              </div>
               <>
                 {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
                   <Button size="xs" onClick={() => void onTask(task.id, "resume")}>
@@ -391,11 +541,18 @@ function ChannelView(props: {
                   <T>Cancel task</T>
                 </Button>
               </>
-            )}
-          </section>
-        ))}
+            </section>
+          );
+        })}
       </div>
 
+      {!channel.archived && summary?.threads?.length ? (
+        <ChannelRequests
+          environmentId={environmentId}
+          threads={summary.threads}
+          members={members}
+        />
+      ) : null}
       {channel.archived ? (
         <div className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-4">
           <p className="min-w-0 flex-1 text-sm text-muted-foreground">
@@ -415,13 +572,14 @@ function ChannelView(props: {
           members={members}
           lead={lead}
           reply={reply}
-          onCancelReply={() => setReply(null)}
+          draftKey={draftKey}
+          inputRef={inputRef}
           onSend={onSend}
         />
       )}
 
       <ChannelSettingsSheet
-        open={settingsOpen}
+        open={!channel.archived && settingsOpen}
         environmentId={environmentId}
         channel={channel}
         bots={bots}
@@ -431,6 +589,7 @@ function ChannelView(props: {
 }
 
 function ReassignMenu(props: {
+  readonly busy?: boolean;
   readonly members: ReadonlyArray<OpenBotBot>;
   readonly onPick: (agentId: string) => void;
 }) {
@@ -438,7 +597,7 @@ function ReassignMenu(props: {
   return (
     <Menu>
       <MenuTrigger render={<Button size="xs" variant="ghost" />}>
-        <T>Reassign</T>
+        {props.busy ? <T>Ask someone else</T> : <T>Reassign</T>}
       </MenuTrigger>
       <MenuPopup align="end" side="top">
         {props.members.map((member) => (
@@ -451,42 +610,32 @@ function ReassignMenu(props: {
   );
 }
 
-function WaitLine(props: {
-  readonly wait: NonNullable<OpenBotChannelPage["waits"]>[number];
-  readonly nameOf: (id: string | null) => string;
-}) {
-  const { wait, nameOf } = props;
-  const name = nameOf(wait.agentId);
-  switch (wait.reason) {
-    case "channel-full":
-      return (
-        <T>
-          Waiting - <Var>{name}</Var> starts when a running task ends
-        </T>
-      );
-    case "resource":
-      return wait.resource === "browser" ? (
-        <T>
-          Waiting - <Var>{nameOf(wait.holderAgentId ?? null)}</Var> uses the browser before{" "}
-          <Var>{name}</Var>
-        </T>
-      ) : (
-        <T>
-          Waiting - <Var>{nameOf(wait.holderAgentId ?? null)}</Var> uses the folder{" "}
-          <Var>{wait.folderName ?? ""}</Var> before <Var>{name}</Var>
-        </T>
-      );
-    case "agent-working":
-      return (
-        <T>
-          Waiting - <Var>{name}</Var> starts after its current work
-        </T>
-      );
-    case "agent-busy":
-      return (
-        <T>
-          Waiting - <Var>{name}</Var> finishes another task first
-        </T>
-      );
-  }
+function useWaitText(channelId: string, bots: ReadonlyArray<OpenBotBot>) {
+  const gt = useGT();
+  const locale = useLocale();
+  const nameOf = (id: string | undefined) => bots.find((bot) => bot.id == id)?.name;
+  return (wait: OpenBotChannelTaskWait) => {
+    const name = nameOf(wait.agentId);
+    if (!name) return null;
+    if (wait.reason == "resource") {
+      const holder = nameOf(wait.holderAgentId);
+      if (holder && wait.resource == "browser")
+        return gt`Waiting - ${{ holder }} uses the browser before ${{ name }}`;
+      if (holder && wait.folderName)
+        return gt`Waiting - ${{ holder }} uses the folder ${{ folder: wait.folderName }} before ${{ name }}`;
+    }
+    if (wait.reason == "channel-full") {
+      const names = (wait.workingAgentIds ?? []).flatMap((id) => nameOf(id) ?? []);
+      if (names.length)
+        return gt`Waiting - ${{ name }} starts when a place is free. Working now: ${{ working: new Intl.ListFormat(locale).format(names) }}`;
+    }
+    if (wait.reason == "agent-working")
+      return gt`Waiting - ${{ name }} starts after its current work`;
+    if (wait.reason == "agent-busy") {
+      return wait.channelId != channelId && wait.channelName
+        ? gt`Waiting - ${{ name }} is working in ${{ channel: wait.channelName }}`
+        : gt`Waiting - ${{ name }} finishes another task first`;
+    }
+    return gt`Waiting - ${{ name }} starts when a running task ends`;
+  };
 }

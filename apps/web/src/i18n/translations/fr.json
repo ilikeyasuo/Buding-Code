@@ -23463,74 +23463,10 @@
   ],
   "3974a1c8d27fb8b9": "Load older messages",
   "91f0bd918e28360c": "Add bots in the channel settings to start working.",
-  "30f8d4198f202a88": [
-    "Send a message to start. ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " leads and hands work to the others; @ a member to ask them directly."
-  ],
-  "efd755ce5a8c002e": "Send a message to start; @ a member to ask them directly.",
   "766923ff627e34ea": "Cancel task",
   "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
   "a2e519e640f1b4eb": "Restore channel",
   "3f22cfb1c73188f2": "Reassign",
-  "d9cd3022b421be8e": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts when a running task ends"
-  ],
-  "39af0ce50a4b42f6": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the browser before",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "3a73b88df333f4cd": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the folder",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " before ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "5fd74940cc3e043d": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts after its current work"
-  ],
-  "f30aa29a5c15b59f": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " finishes another task first"
-  ],
   "055397924b82a7fb": "Could not update the channel.",
   "a80f74a7d7b1c09d": "Who may use the browser",
   "3574d9bb808c0b57": "Every member",
@@ -23887,5 +23823,59 @@
     },
     " when the limit ends."
   ],
-  "82359ca82dbdffcf": "Switch automatically"
+  "82359ca82dbdffcf": "Switch automatically",
+  "80fadefb65d2df0a": "Supprimer ce message ?",
+  "f16cb3ad6e902577": "Le message sera supprimé pour tous les participants. Les bots peuvent encore s’en souvenir.",
+  "b527b1ae2229fe09": ["En attente – ", ["holder"], " utilise le navigateur avant ", ["name"]],
+  "a03c5f9ff1a5a723": [
+    "En attente – ",
+    ["holder"],
+    " utilise le dossier ",
+    ["folder"],
+    " avant ",
+    ["name"]
+  ],
+  "6ed6fc093da7a328": [
+    "En attente – ",
+    ["name"],
+    " démarrera dès qu’une place sera libre. En activité : ",
+    ["working"]
+  ],
+  "65ebf5e2a7585562": ["En attente – ", ["name"], " terminera d’abord son travail en cours"],
+  "4282cd3414eb467a": ["En attente – ", ["name"], " travaille dans ", ["channel"]],
+  "d9cd1846bae62c65": ["En attente – ", ["name"], " termine d’abord une autre tâche"],
+  "d9b6e348f62ecbea": [
+    "En attente – ",
+    ["name"],
+    " démarrera quand une tâche en cours sera terminée"
+  ],
+  "e56f5e52c713b460": "En attente de réponses",
+  "c69da6dbee24f395": "Demandé",
+  "0570276d70b3b001": "Répondu",
+  "1168d0b54232a485": "Échec",
+  "cdeda3431cb47bb9": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " lira ce message ensuite"
+  ],
+  "4f1f93ad9ab6349d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " se sont renvoyé cette tâche trop souvent. Elle a été arrêtée pour éviter une boucle."
+  ],
+  "e2759e67c9c6c4eb": "Demander à quelqu’un d’autre",
+  "bb6ee920ba8251cf": "Attendre la réinitialisation du quota puis exécuter",
+  "1f31d675930c6906": "Ignorer cette exécution",
+  "5dcf8c9e4f3bc8ce": "Exécuter une fois au démarrage du serveur",
+  "795e698f0b074a4f": "Si le compte a atteint sa limite",
+  "ff67b7b89d17e261": "Si le serveur était hors ligne à l’heure prévue",
+  "48cf011c8cb21dc3": "Ouvrir un bot…",
+  "3dbdbf12048dbc7e": ["Fils avec ", ["bot"]],
+  "b3b87fb870e58948": "Désépingler",
+  "2feef41379b0000b": "Désépingler du dossier",
+  "ebe2f6033aab9588": "Épingler dans le dossier"
 }

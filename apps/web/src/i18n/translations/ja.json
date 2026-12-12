@@ -22329,74 +22329,10 @@
   ],
   "3974a1c8d27fb8b9": "Load older messages",
   "91f0bd918e28360c": "Add bots in the channel settings to start working.",
-  "30f8d4198f202a88": [
-    "Send a message to start. ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " leads and hands work to the others; @ a member to ask them directly."
-  ],
-  "efd755ce5a8c002e": "Send a message to start; @ a member to ask them directly.",
   "766923ff627e34ea": "Cancel task",
   "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
   "a2e519e640f1b4eb": "Restore channel",
   "3f22cfb1c73188f2": "Reassign",
-  "d9cd3022b421be8e": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts when a running task ends"
-  ],
-  "39af0ce50a4b42f6": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the browser before",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "3a73b88df333f4cd": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the folder",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " before ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "5fd74940cc3e043d": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts after its current work"
-  ],
-  "f30aa29a5c15b59f": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " finishes another task first"
-  ],
   "055397924b82a7fb": "Could not update the channel.",
   "a80f74a7d7b1c09d": "Who may use the browser",
   "3574d9bb808c0b57": "Every member",
@@ -22753,5 +22689,64 @@
     },
     " when the limit ends."
   ],
-  "82359ca82dbdffcf": "Switch automatically"
+  "82359ca82dbdffcf": "Switch automatically",
+  "80fadefb65d2df0a": "このメッセージを削除しますか？",
+  "f16cb3ad6e902577": "このチャットの全員からメッセージが削除されます。ボットは覚えている場合があります。",
+  "b527b1ae2229fe09": [
+    "待機中 - ",
+    ["holder"],
+    " が ",
+    ["name"],
+    " より先にブラウザーを使用します"
+  ],
+  "a03c5f9ff1a5a723": [
+    "待機中 - ",
+    ["holder"],
+    " が ",
+    ["name"],
+    " より先にフォルダー ",
+    ["folder"],
+    " を使用します"
+  ],
+  "6ed6fc093da7a328": [
+    "待機中 - 空きができると ",
+    ["name"],
+    " が開始します。作業中は ",
+    ["working"],
+    " です"
+  ],
+  "65ebf5e2a7585562": ["待機中 - ", ["name"], " は現在の作業を終えてから開始します"],
+  "4282cd3414eb467a": ["待機中 - ", ["name"], " は ", ["channel"], " で作業中です"],
+  "d9cd1846bae62c65": ["待機中 - ", ["name"], " は別のタスクを先に終えます"],
+  "d9b6e348f62ecbea": ["待機中 - 実行中のタスクが終わると ", ["name"], " が開始します"],
+  "e56f5e52c713b460": "返信待ち",
+  "c69da6dbee24f395": "質問済み",
+  "0570276d70b3b001": "返信済み",
+  "1168d0b54232a485": "失敗",
+  "cdeda3431cb47bb9": [
+    "次に ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " が読みます"
+  ],
+  "4f1f93ad9ab6349d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " がこのタスクを何度も互いに引き渡したため、ループを防ぐ目的で停止しました。"
+  ],
+  "e2759e67c9c6c4eb": "他の人に尋ねる",
+  "bb6ee920ba8251cf": "リセットを待って実行",
+  "1f31d675930c6906": "今回の実行をスキップ",
+  "5dcf8c9e4f3bc8ce": "サーバーの起動時に一度実行",
+  "795e698f0b074a4f": "アカウントが上限に達した場合",
+  "ff67b7b89d17e261": "予定時刻にサーバーがオフラインだった場合",
+  "48cf011c8cb21dc3": "ボットを開く…",
+  "3dbdbf12048dbc7e": [["bot"], " とのスレッド"],
+  "b3b87fb870e58948": "ピン留めを解除",
+  "2feef41379b0000b": "フォルダー内のピン留めを解除",
+  "ebe2f6033aab9588": "フォルダー内でピン留め"
 }

@@ -4,6 +4,7 @@ import {
   MailboxStore,
   OpenBotDatabase,
 } from "@t3tools/openbot-vendor";
+import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -25,6 +26,7 @@ import { BotRegistry } from "./BotRegistry.ts";
 import { BotUsageLimits } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
+import { ChannelTurnState } from "./ChannelTurnState.ts";
 import { ThreadLinks } from "./ThreadLinks.ts";
 import {
   type ChannelEvent,
@@ -45,7 +47,9 @@ export class OpenBotChannels extends Context.Service<
     readonly database: OpenBotDatabase;
     readonly bots: BotRegistry;
     readonly links: ThreadLinks;
+    readonly clearThreadHistory: (threadId: string) => ReturnType<DeliveryPort["forgetThread"]>;
     readonly limits: BotUsageLimits;
+    readonly turns: ChannelTurnState;
     /** Reads settings now, for a caller that just changed them and reads its bots next. */
     readonly refreshSettings: Effect.Effect<void, ServerSettingsError>;
     readonly events: PubSub.PubSub<ChannelEvent>;
@@ -100,11 +104,17 @@ const make = Effect.gen(function* () {
   const botMemories = new BotMemoryStore(database);
   const links = new ThreadLinks(database.connection);
   const limits = new BotUsageLimits(() => runSync(Clock.currentTimeMillis));
+  const turns = new ChannelTurnState();
   let delivery = idleDeliveryPort;
   let channelService!: ChannelService;
   const logError = (message: string, error: unknown) => runSync(Effect.logError(message, error));
   const routines = new ChannelRoutines(database, {
     service: () => channelService,
+    usageLimited: (channelId) => {
+      const lead = channelService.store.get(channelId).leadAgentId;
+      const bot = lead === null ? undefined : bots.profile(lead);
+      return bot !== undefined && limits.limited(bot);
+    },
     changed: (channelId) => runSync(PubSub.publish(events, { type: "routines", channelId })),
     logError,
     randomUuid: () => runSync(random.uuidV4()),
@@ -113,10 +123,12 @@ const make = Effect.gen(function* () {
   const hooks = makeChannelHooks({
     bots,
     limits,
+    turns,
     textGeneration,
     cwd: config.stateDir,
     delivery: () => delivery,
     routines: routines.toolPort,
+    skipAtLimit: (task) => routines.skipAtLimit(task.channelId, task.requestMessageId),
     quietRoutineRequest: (requestMessageId) => routines.quietRun(requestMessageId),
     emit: (event) => runSync(PubSub.publish(events, event)),
     logError,
@@ -160,9 +172,10 @@ const make = Effect.gen(function* () {
       "openbot-channel-routines",
       Effect.gen(function* () {
         if (!recovered) {
-          recovered = true;
+          routines.skipMissed(DateTime.toDateUtc(yield* DateTime.now));
           yield* routines.resumePendingRuns();
           routines.reconcileAll();
+          recovered = true;
         }
         yield* routines.processDue();
       }),
@@ -178,7 +191,11 @@ const make = Effect.gen(function* () {
     database,
     bots,
     links,
+    clearThreadHistory: Effect.fn("OpenBotChannels.clearThreadHistory")((threadId) =>
+      delivery.forgetThread(threadId, true),
+    ),
     limits,
+    turns,
     refreshSettings: serverSettings.getSettings.pipe(
       Effect.map((next) => {
         settings = next;

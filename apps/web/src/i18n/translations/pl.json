@@ -24989,74 +24989,10 @@
   ],
   "3974a1c8d27fb8b9": "Load older messages",
   "91f0bd918e28360c": "Add bots in the channel settings to start working.",
-  "30f8d4198f202a88": [
-    "Send a message to start. ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " leads and hands work to the others; @ a member to ask them directly."
-  ],
-  "efd755ce5a8c002e": "Send a message to start; @ a member to ask them directly.",
   "766923ff627e34ea": "Cancel task",
   "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
   "a2e519e640f1b4eb": "Restore channel",
   "3f22cfb1c73188f2": "Reassign",
-  "d9cd3022b421be8e": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts when a running task ends"
-  ],
-  "39af0ce50a4b42f6": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the browser before",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "3a73b88df333f4cd": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the folder",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " before ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "5fd74940cc3e043d": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts after its current work"
-  ],
-  "f30aa29a5c15b59f": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " finishes another task first"
-  ],
   "055397924b82a7fb": "Could not update the channel.",
   "a80f74a7d7b1c09d": "Who may use the browser",
   "3574d9bb808c0b57": "Every member",
@@ -25413,5 +25349,55 @@
     },
     " when the limit ends."
   ],
-  "82359ca82dbdffcf": "Switch automatically"
+  "82359ca82dbdffcf": "Switch automatically",
+  "80fadefb65d2df0a": "Usunąć tę wiadomość?",
+  "f16cb3ad6e902577": "Wiadomość zostanie usunięta u wszystkich uczestników czatu. Boty mogą ją nadal pamiętać.",
+  "b527b1ae2229fe09": ["Oczekiwanie – ", ["holder"], " użyje przeglądarki przed ", ["name"]],
+  "a03c5f9ff1a5a723": [
+    "Oczekiwanie – ",
+    ["holder"],
+    " użyje folderu ",
+    ["folder"],
+    " przed ",
+    ["name"]
+  ],
+  "6ed6fc093da7a328": [
+    "Oczekiwanie – ",
+    ["name"],
+    " zacznie, gdy zwolni się miejsce. Teraz pracują: ",
+    ["working"]
+  ],
+  "65ebf5e2a7585562": ["Oczekiwanie – ", ["name"], " zacznie po zakończeniu bieżącej pracy"],
+  "4282cd3414eb467a": ["Oczekiwanie – ", ["name"], " pracuje w kanale ", ["channel"]],
+  "d9cd1846bae62c65": ["Oczekiwanie – ", ["name"], " kończy najpierw inne zadanie"],
+  "d9b6e348f62ecbea": ["Oczekiwanie – ", ["name"], " zacznie po zakończeniu aktywnego zadania"],
+  "e56f5e52c713b460": "Oczekiwanie na odpowiedzi",
+  "c69da6dbee24f395": "Zapytano",
+  "0570276d70b3b001": "Odpowiedziano",
+  "1168d0b54232a485": "Niepowodzenie",
+  "cdeda3431cb47bb9": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " przeczyta to jako następne"
+  ],
+  "4f1f93ad9ab6349d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " zbyt wiele razy przekazywali sobie to zadanie. Zatrzymano je, aby uniknąć pętli."
+  ],
+  "e2759e67c9c6c4eb": "Zapytaj kogoś innego",
+  "bb6ee920ba8251cf": "Poczekaj na odnowienie limitu i uruchom",
+  "1f31d675930c6906": "Pomiń to uruchomienie",
+  "5dcf8c9e4f3bc8ce": "Uruchom raz przy starcie serwera",
+  "795e698f0b074a4f": "Jeśli osiągnięto limit konta",
+  "ff67b7b89d17e261": "Jeśli serwer był offline o zaplanowanej godzinie",
+  "48cf011c8cb21dc3": "Otwórz bota…",
+  "3dbdbf12048dbc7e": ["Wątki z ", ["bot"]],
+  "b3b87fb870e58948": "Odepnij",
+  "2feef41379b0000b": "Odepnij w folderze",
+  "ebe2f6033aab9588": "Przypnij w folderze"
 }

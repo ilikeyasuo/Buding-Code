@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 
@@ -16,6 +17,10 @@ const PersistedStateSchema = Schema.Struct({
   folders: Schema.Array(SidebarFolderSchema),
   assignments: Schema.Record(Schema.String, Schema.String),
   unreadKeys: Schema.Array(Schema.String),
+  pinnedKeys: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  folderPinnedKeys: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   mutedBotKeys: Schema.Array(Schema.String),
   hiddenBotKeys: Schema.Array(Schema.String),
 });
@@ -25,6 +30,8 @@ const EMPTY_PERSISTED: PersistedState = {
   folders: [],
   assignments: {},
   unreadKeys: [],
+  pinnedKeys: [],
+  folderPinnedKeys: [],
   mutedBotKeys: [],
   hiddenBotKeys: [],
 };
@@ -89,7 +96,10 @@ interface BotsSidebarStoreState extends PersistedState {
   readonly assignItem: (key: string, folderId: string | null) => void;
   readonly markUnread: (key: string) => void;
   readonly clearUnread: (key: string) => void;
-  readonly clearAllUnread: () => void;
+  readonly clearUnreadItems: (keys: ReadonlySet<string>) => void;
+  readonly removeChannels: (matches: (key: string) => boolean) => void;
+  readonly togglePin: (key: string, scope: "global" | "folder") => void;
+  readonly movePin: (key: string, before: string) => void;
   readonly toggleMuteBot: (key: string) => void;
   readonly hideBot: (key: string) => void;
   readonly unhideBot: (key: string) => void;
@@ -106,6 +116,8 @@ function persistPatch(
     folders: next.folders,
     assignments: next.assignments,
     unreadKeys: next.unreadKeys,
+    pinnedKeys: next.pinnedKeys,
+    folderPinnedKeys: next.folderPinnedKeys,
     mutedBotKeys: next.mutedBotKeys,
     hiddenBotKeys: next.hiddenBotKeys,
   });
@@ -188,9 +200,44 @@ export const useBotsSidebarStore = create<BotsSidebarStoreState>((set, get) => (
     if (!current.includes(key)) return;
     persistPatch(set, get, { unreadKeys: current.filter((item) => item !== key) });
   },
-  clearAllUnread: () => {
-    if (get().unreadKeys.length === 0) return;
-    persistPatch(set, get, { unreadKeys: [] });
+  clearUnreadItems: (keys) => {
+    const current = get().unreadKeys;
+    const unreadKeys = current.filter((key) => !keys.has(key));
+    if (current.length !== unreadKeys.length) persistPatch(set, get, { unreadKeys });
+  },
+  removeChannels: (matches) => {
+    const { assignments, unreadKeys, pinnedKeys, folderPinnedKeys } = get();
+    const removed = new Set(
+      [...Object.keys(assignments), ...unreadKeys, ...pinnedKeys, ...folderPinnedKeys].filter(
+        (key) => key.startsWith("channel:") && matches(key),
+      ),
+    );
+    if (!removed.size) return;
+    const remaining = { ...assignments };
+    for (const key of removed) delete remaining[key];
+    const keep = (key: string) => !removed.has(key);
+    persistPatch(set, get, {
+      assignments: remaining,
+      unreadKeys: unreadKeys.filter(keep),
+      pinnedKeys: pinnedKeys.filter(keep),
+      folderPinnedKeys: folderPinnedKeys.filter(keep),
+    });
+  },
+  togglePin: (key, scope) => {
+    const field = scope === "global" ? "pinnedKeys" : "folderPinnedKeys";
+    const current = get()[field];
+    persistPatch(set, get, {
+      [field]: current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
+    });
+  },
+  movePin: (key, before) => {
+    const pinnedKeys = [...get().pinnedKeys];
+    const source = pinnedKeys.indexOf(key);
+    const target = pinnedKeys.indexOf(before);
+    if (source < 0 || target < 0 || source === target) return;
+    pinnedKeys.splice(source, 1);
+    pinnedKeys.splice(target, 0, key);
+    persistPatch(set, get, { pinnedKeys });
   },
   toggleMuteBot: (key) => {
     const current = get().mutedBotKeys;

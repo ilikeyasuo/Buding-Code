@@ -28,6 +28,7 @@ export const seedBotWorkspace = Effect.fn("BotWorkspace.seed")(function* (
   workspace: string,
   identity: { readonly name: string; readonly title: string },
   duties = "",
+  copiedRules?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -42,7 +43,10 @@ export const seedBotWorkspace = Effect.fn("BotWorkspace.seed")(function* (
   });
   yield* Effect.gen(function* () {
     yield* fs.makeDirectory(workspace, { recursive: true });
-    yield* writeMissing("AGENTS.md", botRulesText(identity, duties));
+    yield* writeMissing(
+      "AGENTS.md",
+      copiedRules === undefined ? botRulesText(identity, duties) : copiedRules,
+    );
     yield* writeMissing("CLAUDE.md", "@AGENTS.md\n");
   }).pipe(Effect.mapError(failed));
 });

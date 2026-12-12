@@ -20,8 +20,13 @@ import { useQuietThreadShells } from "../../state/entities";
 import { makeThreadFixture } from "../../test-fixtures";
 import { openBotDialog } from "../BotDialog";
 import { SidebarProvider } from "../ui/sidebar";
-import { resetBotsSidebarStore } from "./botsSidebarStore";
-import { BotsSidebar } from "./SidebarBots";
+import {
+  botItemKey,
+  channelItemKey,
+  resetBotsSidebarStore,
+  useBotsSidebarStore,
+} from "./botsSidebarStore";
+import { BotsSidebar, useSidebarSection } from "./SidebarBots";
 
 const laptop = EnvironmentId.make("laptop");
 const vps = EnvironmentId.make("vps");
@@ -120,6 +125,28 @@ describe("BotsSidebar", () => {
     expect(startThread).toHaveBeenCalledExactlyOnceWith(scopeProjectRef(laptop, otto.projectId));
   });
 
+  it("opens a pending request before the latest DM and never offers channel work", async () => {
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([environment(laptop, "Laptop", [dana])]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      {
+        ...dm("question", dana.projectId, "Question", "2026-12-01T00:00:00.000Z"),
+        hasPendingUserInput: true,
+      },
+      dm("latest", dana.projectId, "Other DM", "2026-12-02T00:00:00.000Z"),
+      {
+        ...dm("openbot:work", dana.projectId, "Channel task", "2026-12-03T00:00:00.000Z"),
+        hasPendingApprovals: true,
+      },
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    await using screen = await renderSidebar();
+    await userEvent.click(screen.getByRole("button", { name: "Threads with Dana" }));
+    await expect.element(screen.getByRole("link", { name: "Other DM" })).toBeVisible();
+    expect(screen.getByText("Channel task").query()).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^Dana/ }));
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/laptop/question"));
+  });
+
   it("lists the open bot's DMs under it", async () => {
     vi.mocked(useOpenBotEnvironments).mockReturnValue([environment(laptop, "Laptop", [dana])]);
     vi.mocked(useQuietThreadShells).mockReturnValue([
@@ -182,6 +209,7 @@ describe("BotsSidebar", () => {
     );
     expect(show.mock.calls[0]![0].map((item: { id: string }) => item.id)).toEqual([
       "message",
+      "pin",
       "mark-unread",
       "mute",
       "edit",
@@ -192,6 +220,52 @@ describe("BotsSidebar", () => {
       "hide",
       "remove",
     ]);
+  });
+
+  it("keeps pins and unread marks on other servers when a channel disappears", async () => {
+    resetBotsSidebarStore();
+    using _sidebar = { [Symbol.dispose]: resetBotsSidebarStore };
+    const store = useBotsSidebarStore.getState();
+    const folder = store.createFolder("Design");
+    const deleted = channelItemKey(laptop, "gone");
+    const archived = channelItemKey(laptop, "old");
+    const remote = channelItemKey(vps, "gone");
+    const bot = botItemKey(laptop, dana.id);
+    for (const key of [deleted, archived, remote, bot]) {
+      store.assignItem(key, folder);
+      store.markUnread(key);
+      store.togglePin(key, "global");
+      store.togglePin(key, "folder");
+    }
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([
+      environment(
+        laptop,
+        "Laptop",
+        [dana],
+        [channel("old", "Archived", "2026-12-02T00:00:00.000Z", { archived: true })],
+      ),
+      { ...environment(vps, "VPS", []), channels: AsyncResult.initial() },
+    ]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    function Sidebar() {
+      useSidebarSection();
+      return (
+        <SidebarProvider>
+          <BotsSidebar />
+        </SidebarProvider>
+      );
+    }
+    await using screen = await render(<Sidebar />);
+    const expected = [archived, remote, bot];
+    await vi.waitFor(() => expect(useBotsSidebarStore.getState().pinnedKeys).toEqual(expected));
+    const current = useBotsSidebarStore.getState();
+    expect(current.folderPinnedKeys).toEqual(expected);
+    expect(Object.keys(current.assignments)).toEqual(expected);
+    expect(current.unreadKeys).toEqual(expected);
+    await userEvent.click(screen.getByRole("button", { name: "Laptop" }));
+    await userEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+    expect(useBotsSidebarStore.getState().unreadKeys).toEqual([archived, remote]);
   });
 
   it("lists channels by latest activity and folds deleted ones away", async () => {

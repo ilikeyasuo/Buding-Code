@@ -25,7 +25,7 @@ import {
   isChannelIconName,
   tint,
 } from "./ChannelAvatar";
-import { draftOf, reportChannelFailure } from "./ChannelDialog";
+import { reportChannelFailure } from "./ChannelDialog";
 
 const PICTURE_EDGE = 512;
 
@@ -104,6 +104,7 @@ export function ChannelPictureEditor(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: OpenBotChannel;
   readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly onSelectIcon: (icon: OpenBotChannelIcon | null) => Promise<boolean>;
 }) {
   const gt = useGT();
   const hueNames = useHueNames();
@@ -111,7 +112,6 @@ export function ChannelPictureEditor(props: {
   const { environmentId, channel } = props;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const save = useAtomCommand(serverEnvironment.saveOpenBotChannel, { reportFailure: false });
   const setImage = useAtomCommand(serverEnvironment.setOpenBotChannelImage, {
     reportFailure: false,
   });
@@ -126,12 +126,7 @@ export function ChannelPictureEditor(props: {
     return result._tag === "Success";
   };
   const changeIcon = async (next: OpenBotChannelIcon | null) => {
-    const result = await save({
-      environmentId,
-      input: { channelId: channel.id, draft: { ...draftOf(channel), icon: next } },
-    });
-    reportChannelFailure(gt`Could not change the channel picture.`, result);
-    if (result._tag === "Success" && hasImage) await changeImage(null);
+    if ((await props.onSelectIcon(next)) && hasImage) await changeImage(null);
   };
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);

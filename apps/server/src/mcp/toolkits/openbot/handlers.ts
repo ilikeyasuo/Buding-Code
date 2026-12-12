@@ -9,6 +9,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
@@ -16,16 +17,20 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { createChannel, sendToChannel, showChannel } from "../../../openbot/OpenBotAdmin.ts";
 import {
+  NoUpdateInput,
   OPENBOT_READ_ACTIONS,
   OpenBotAdminToolkit,
   OpenBotBotToolkit,
   OpenBotToolkit,
+  ReportFailureInput,
 } from "./tools.ts";
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 const stated = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+const decodeNoUpdate = Schema.decodeUnknownEffect(NoUpdateInput);
+const decodeFailure = Schema.decodeUnknownEffect(ReportFailureInput, { onExcessProperty: "error" });
 
 /**
  * Runs a channel tool as the bot whose channel thread calls it. As in OpenBot, the runtime says
@@ -51,6 +56,21 @@ export const callChannelTool = Effect.fn("OpenBotTools.call")(function* (
     );
   const turnId = running?.delivery.turnId;
   if (!turnId) return yield* invalid(`${name} works only while a channel task is running here.`);
+  if (name == "routine_no_update" || name == "routine_report_failure") {
+    const reason =
+      name == "routine_report_failure"
+        ? yield* decodeFailure(args).pipe(
+            Effect.map((input) => input.reason),
+            Effect.mapError(() => invalid("Give a reason of 1 to 500 characters.")),
+          )
+        : yield* decodeNoUpdate(args).pipe(
+            Effect.as(undefined),
+            Effect.mapError(() => invalid("routine_no_update takes no arguments.")),
+          );
+    return yield* channels.turns
+      .routineOutcome(channels.service, channelId, link.agentId, turnId, reason)
+      .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+  }
   const parsed = parseChannelToolArguments(name, args);
   if (!parsed.ok) return yield* invalid(parsed.message);
   const callId = yield* (yield* SecureRandom.SecureRandom).uuidV4();

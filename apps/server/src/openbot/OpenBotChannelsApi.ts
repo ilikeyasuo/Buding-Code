@@ -29,7 +29,6 @@ import {
   type ChannelCommand,
   type ChannelDraft,
   type RoutineSchedule,
-  channelFailure,
   channelFolderCoverage,
   folderInside,
 } from "@t3tools/openbot-vendor";
@@ -558,15 +557,9 @@ const make = Effect.gen(function* () {
           .deleteHistory(channelId, {
             busy: () => busy,
             forget: (forgotten) =>
-              Effect.forEach(
-                memberThreads(forgotten),
-                (thread) =>
-                  threads.remove(thread.t3ThreadId).pipe(
-                    Effect.andThen(Effect.sync(() => channels.links.retire(thread.threadId))),
-                    Effect.mapError((error) => channelFailure(error.reason)),
-                  ),
-                { discard: true },
-              ),
+              Effect.forEach(forgotten, (thread) => channels.clearThreadHistory(thread.threadId), {
+                discard: true,
+              }),
           })
           .pipe(Effect.mapError(failed));
       }

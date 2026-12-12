@@ -61,6 +61,8 @@ export const OpenBotBotList = Schema.Struct({
 export type OpenBotBotList = typeof OpenBotBotList.Type;
 
 export const OpenBotBotCreateInput = Schema.Struct({
+  /** Copy this bot's rules, title, runtime and models into the new workspace. */
+  copyFromBotId: Schema.optional(TrimmedNonEmptyString),
   name: BotName,
   title: Schema.optional(BotTitle),
   modelSelection: Schema.optional(ModelSelection),

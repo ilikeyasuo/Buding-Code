@@ -1,3 +1,11 @@
+import { leadingAddress, expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
+import {
+  appendOpenBotMention,
+  editOpenBotMentionDraft,
+  emptyOpenBotMentionDraft,
+  serializeOpenBotMentionDraft,
+} from "@t3tools/shared/openbotMentionDraft";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import type { EnvironmentId, OpenBotChannelMessage, OpenBotChannelTask } from "@t3tools/contracts";
@@ -52,9 +60,11 @@ export function OpenBotChannelRouteScreen() {
     reportFailure: false,
   });
 
-  const [draft, setDraft] = useState("");
+  const [body, setBody] = useState(emptyOpenBotMentionDraft);
+  const draft = body.text;
+  const setDraft = (text: string) => setBody((current) => editOpenBotMentionDraft(current, text));
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
-  const [recipientAgentId, setRecipientAgentId] = useState<string | null>(null);
+  const replyText = replyTo && openBotQuoteText(replyTo.message.text);
   const [olderMessages, setOlderMessages] = useState<OpenBotChannelMessage[]>([]);
   const [olderCursor, setOlderCursor] = useState<number | null | undefined>(undefined);
   const [sending, setSending] = useState(false);
@@ -90,15 +100,14 @@ export function OpenBotChannelRouteScreen() {
   const stoppedTasks = (page?.tasks ?? []).filter((task) => task.state === "paused");
   const waits = page?.waits ?? [];
 
-  const toggleMention = (agentId: string, label: string) => {
-    setRecipientAgentId((prev) => (prev === agentId ? null : agentId));
-    if (!draft.includes(`@${label}`)) {
-      setDraft((prev) => `${prev}${prev.length > 0 && !prev.endsWith(" ") ? " " : ""}@${label} `);
-    }
+  const appendMention = (agentId: string | null, label: string) => {
+    const next = appendOpenBotMention(body, agentId == null ? null : { id: agentId, name: label });
+    if (next === body) return;
+    setBody(next);
   };
 
   const handleSend = async () => {
-    const text = draft.trim();
+    const text = serializeOpenBotMentionDraft(body).trim();
     if (!text || sending || channel?.archived) return;
     setSending(true);
     const outcome = await sendMessage({
@@ -106,15 +115,14 @@ export function OpenBotChannelRouteScreen() {
       input: {
         channelId,
         text,
-        recipientAgentId,
+        recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
         replyToMessageId: replyTo?.id ?? null,
         attachments: [],
       },
     }).finally(() => setSending(false));
     if (!reportOpenBotFailure(gt`Could not send message`, outcome)) {
-      setDraft("");
+      setBody(emptyOpenBotMentionDraft);
       setReplyTo(null);
-      setRecipientAgentId(null);
     }
   };
 
@@ -151,7 +159,7 @@ export function OpenBotChannelRouteScreen() {
   const handleMessageActions = (entry: OpenBotChannelMessage) => {
     Dialog.confirm({
       title: entry.author.name,
-      message: entry.message.text.slice(0, 140),
+      message: expandChatTagReferences(entry.message.text).slice(0, 140),
       confirmText: gt`Delete message`,
       cancelText: gt`Reply`,
       destructive: true,
@@ -335,11 +343,13 @@ export function OpenBotChannelRouteScreen() {
                 {quoted ? (
                   <View className="border-l-2 border-primary/50 pl-2">
                     <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-                      {quoted.author.name}: {quoted.message.text}
+                      {quoted.author.name}: {openBotQuoteText(quoted.message.text)}
                     </Text>
                   </View>
                 ) : null}
-                <Text className="text-sm text-foreground">{entry.message.text}</Text>
+                <Text className="text-sm text-foreground">
+                  {expandChatTagReferences(entry.message.text)}
+                </Text>
                 {attachmentCount > 0 ? (
                   <Text className="text-xs text-foreground-muted">
                     <T>
@@ -359,7 +369,7 @@ export function OpenBotChannelRouteScreen() {
             <View className="flex-row items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-1.5">
               <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
                 <T>
-                  Replying to <Var>{replyTo.author.name}</Var>: <Var>{replyTo.message.text}</Var>
+                  Replying to <Var>{replyTo.author.name}</Var>: <Var>{replyText}</Var>
                 </T>
               </Text>
               <Pressable onPress={() => setReplyTo(null)}>
@@ -372,23 +382,18 @@ export function OpenBotChannelRouteScreen() {
           {channel.members.length > 0 ? (
             <View className="flex-row flex-wrap gap-1.5">
               <Pressable
-                onPress={() => {
-                  setRecipientAgentId(null);
-                  if (!draft.includes("@everyone")) {
-                    setDraft((prev) => `${prev}${prev.length > 0 ? " " : ""}@everyone `);
-                  }
-                }}
+                onPress={() => appendMention(null, "everyone")}
                 className="rounded-full bg-subtle px-2.5 py-1"
               >
                 <Text className="text-xs text-foreground-muted">@everyone</Text>
               </Pressable>
               {channel.members.map((member) => {
                 const name = botById.get(member.agentId)?.name ?? member.agentId;
-                const selected = recipientAgentId === member.agentId;
+                const selected = body.mentions.some(({ id }) => id == member.agentId);
                 return (
                   <Pressable
                     key={member.agentId}
-                    onPress={() => toggleMention(member.agentId, name)}
+                    onPress={() => appendMention(member.agentId, name)}
                     className={cn(
                       "rounded-full px-2.5 py-1",
                       selected ? "bg-primary/20" : "bg-subtle",

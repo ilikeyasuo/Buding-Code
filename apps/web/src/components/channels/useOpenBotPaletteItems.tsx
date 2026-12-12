@@ -1,9 +1,12 @@
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { BotIcon, HashIcon, ServerIcon } from "lucide-react";
 
 import { useOpenBotEnvironments } from "../../state/botProjects";
+import { useBotDirectMessages } from "../sidebar/botDirectMessages";
+import { channelItemKey, useBotsSidebarStore } from "../sidebar/botsSidebarStore";
 import { openBotDialog } from "../BotDialog";
 import {
   ADDON_ICON_CLASS,
@@ -21,6 +24,7 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
   const gt = useGT();
   const navigate = useNavigate();
   const environments = useOpenBotEnvironments();
+  const { open } = useBotDirectMessages();
   if (environments.length === 0) return [];
 
   const items: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
@@ -99,6 +103,38 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
     });
   }
 
+  const bots = environments.flatMap((environment) =>
+    (AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? []).map((bot) => ({
+      environment,
+      bot,
+    })),
+  );
+  if (bots.length > 0) {
+    items.push({
+      kind: "submenu",
+      value: "action:openbot:open-bot",
+      searchTerms: ["open bot", "bot", "openbot", "agent", "message"],
+      title: gt`Open bot…`,
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <BotIcon className={ADDON_ICON_CLASS} />,
+      groups: [
+        {
+          value: "openbot:bots",
+          label: gt`Bots`,
+          items: bots.map(({ environment, bot }) => ({
+            kind: "action",
+            value: `action:openbot:bot:${environment.environmentId}:${bot.id}`,
+            searchTerms: ["bot", bot.name, bot.title, environment.label],
+            title: bot.name,
+            description: [bot.title, multiEnv ? environment.label : ""].filter(Boolean).join(" · "),
+            icon: <BotIcon className={ITEM_ICON_CLASS} />,
+            run: () => open(environment.environmentId, bot),
+          })),
+        },
+      ],
+    });
+  }
+
   const allChannels = environments.flatMap((environment) =>
     (AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? []).map((channel) => ({
       environment,
@@ -132,15 +168,23 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
               ...(multiEnv ? [environment.label] : []),
             ],
             title: channel.name,
-            ...(channel.title || multiEnv
+            ...(channel.lastMessage || multiEnv
               ? {
-                  description: [channel.title, multiEnv ? environment.label : ""]
+                  description: [
+                    channel.lastMessage
+                      ? `${channel.lastMessage.authorName}: ${expandChatTagReferences(channel.lastMessage.text)}`
+                      : "",
+                    multiEnv ? environment.label : "",
+                  ]
                     .filter(Boolean)
                     .join(" · "),
                 }
               : {}),
             icon: <HashIcon className={ITEM_ICON_CLASS} />,
             run: async () => {
+              useBotsSidebarStore
+                .getState()
+                .clearUnread(channelItemKey(environment.environmentId, channel.id));
               await navigate({
                 to: "/channels/$environmentId/$channelId",
                 params: {

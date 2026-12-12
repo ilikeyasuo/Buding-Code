@@ -6,6 +6,8 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as PubSub from "effect/PubSub";
@@ -15,6 +17,41 @@ import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
 
 describe("OpenBotChannels", () => {
+  it.effect("background summaries leave a generation slot free and cannot spend a user retry", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-" });
+      const release = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const { service, bots, limits } = yield* OpenBotChannels;
+        bots.upsert(designBot);
+        const hooks = service.hooks;
+        const agent = hooks.agents()[0]!;
+        const generate = hooks.generate(agent, "Summarize", [], true);
+        const first = yield* generate.pipe(Effect.forkScoped({ startImmediately: true }));
+        expect(hooks.spareGeneration!()).toBe(true);
+        const second = yield* generate.pipe(Effect.forkScoped({ startImmediately: true }));
+        expect(hooks.spareGeneration!()).toBe(false);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        expect(hooks.spareGeneration!()).toBe(true);
+        limits.limit("claudeAgent", 60_000);
+        hooks.retry!(agent.id);
+        expect(yield* Effect.isFailure(generate)).toBe(true);
+        expect(yield* hooks.generate(agent, "Route")).toBe("ok");
+        expect(hooks.usageLimited!(agent.id)).toBe(true);
+      }).pipe(
+        Effect.provide(
+          channelsAt(baseDir, undefined, [], {
+            generateTranscriptionPostProcessing: () =>
+              Deferred.await(release).pipe(Effect.as({ transcription: "ok" })),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("starts, recovers, and lists bots", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -108,6 +145,9 @@ describe("OpenBotChannels", () => {
         const resolved = yield* Effect.gen(function* () {
           const { service, bots } = yield* OpenBotChannels;
           bots.upsert(designBot);
+          expect(service.hooks.provisionalAnswers!(designBot.id)).toBe(false);
+          expect(bots.provisionalAnswers("pi")).toBe(true);
+          expect(bots.provisionalAnswers("opencode")).toBe(true);
           return {
             profile: bots.profile(designBot.id)?.modelSelection,
             agents: service.hooks.agents().map((agent) => [agent.provider, agent.model]),
@@ -118,7 +158,12 @@ describe("OpenBotChannels", () => {
             channelsAt(
               baseDir,
               { projectSettingsOverrides: { [ProjectId.make(designBot.projectId)]: null } },
-              [provider("codex", "error"), provider("claudeAgent", "ready")],
+              [
+                provider("codex", "error"),
+                provider("claudeAgent", "ready"),
+                provider("pi", "ready"),
+                provider("opencode", "ready"),
+              ],
             ),
           ),
         );

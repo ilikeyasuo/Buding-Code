@@ -19,6 +19,7 @@ import {
   AuthSourceControlWriteScope,
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
+  clientRpcRequiredScopes,
   CommandId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -42,6 +43,18 @@ import * as RpcAuthorization from "./RpcAuthorization.ts";
 describe("RPC authorization scopes", () => {
   it("declares exactly one scope for every RPC in the server group", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
+  });
+
+  it("copying a bot also requires permission to read its workspace rules", () => {
+    expect(clientRpcRequiredScopes(WS_METHODS.openbotBotsCreate, { name: "New" })).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotBotsCreate, {
+        name: "Copy",
+        copyFromBotId: "bot-source",
+      }),
+    ).toEqual([AuthOrchestrationOperateScope, AuthFilesystemReadScope]);
   });
 
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {

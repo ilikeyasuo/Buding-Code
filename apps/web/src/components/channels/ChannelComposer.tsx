@@ -5,6 +5,13 @@ import {
   type OpenBotBot,
   type OpenBotChannelMessage,
 } from "@t3tools/contracts";
+import { ChannelQuote } from "./ChannelQuote";
+import {
+  editOpenBotMentionDraft,
+  emptyOpenBotMentionDraft,
+  insertOpenBotMention,
+  serializeOpenBotMentionDraft,
+} from "@t3tools/shared/openbotMentionDraft";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -17,7 +24,7 @@ import {
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
-import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
+import { type StagedAttachment, useChannelDraft, updateChannelDraft } from "./channelDraftStore";
 import { useTheme } from "../../hooks/useTheme";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import {
@@ -41,14 +48,6 @@ import { toastManager } from "../ui/toast";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { MemberAvatar } from "./ChannelAvatar";
 
-/** OpenBot routes by the names at the start of a message, so mentions go in front. */
-function withLeadingMention(text: string, name: string): string {
-  const mention = `@${name}`;
-  const trimmed = text.trimStart();
-  if (trimmed.toLowerCase().startsWith(mention.toLowerCase())) return text;
-  return `${mention} ${trimmed}`;
-}
-
 /** The `@name` being typed right before the caret, if any. */
 function typedMention(text: string, caret: number) {
   const match = /(?:^|\s)@([^\s@]{0,40})$/u.exec(text.slice(0, caret));
@@ -56,8 +55,6 @@ function typedMention(text: string, caret: number) {
 }
 
 const EVERYONE = "everyone";
-
-type StagedAttachment = ComposerImageAttachment | ComposerFileAttachment;
 
 function stageAttachment(picked: File): StagedAttachment {
   if (classifyComposerAttachmentFile(picked) === "image") {
@@ -84,20 +81,21 @@ function stageAttachment(picked: File): StagedAttachment {
 
 export function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
+  readonly draftKey: string;
+  readonly inputRef: React.RefObject<HTMLTextAreaElement | null>;
   readonly members: ReadonlyArray<OpenBotBot>;
   readonly lead: OpenBotBot | undefined;
   readonly reply: OpenBotChannelMessage | null;
-  readonly onCancelReply: () => void;
   readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
 }) {
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
   const { resolvedTheme } = useTheme();
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { inputRef, draftKey } = props;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [text, setText] = useState("");
-  const [staged, setStaged] = useState<ReadonlyArray<StagedAttachment>>([]);
+  const { body, files: staged, replyId } = useChannelDraft(draftKey);
+  const { text } = body;
   const uploads = useAttachmentUploadStore((store) => store.uploadsByImageId);
   const [sending, setSending] = useState(false);
   const [caret, setCaret] = useState(0);
@@ -117,10 +115,9 @@ export function ChannelComposer(props: {
   const highlighted = Math.min(active, options.length - 1);
   const choose = (member: OpenBotBot | null) => {
     if (typed === null) return;
-    const inserted = `@${member?.name ?? EVERYONE} `;
-    const next = text.slice(0, typed.start) + inserted + text.slice(caret);
-    const at = typed.start + inserted.length;
-    setText(next);
+    const next = insertOpenBotMention(body, member, typed.start, caret);
+    const at = caret + next.text.length - text.length;
+    updateChannelDraft(draftKey, () => ({ body: next }));
     setCaret(at);
     setActive(0);
     requestAnimationFrame(() => inputRef.current?.setSelectionRange(at, at));
@@ -129,12 +126,14 @@ export function ChannelComposer(props: {
   const attach = (picked: ReadonlyArray<File>) => {
     const added = picked.map(stageAttachment);
     for (const image of added) startAttachmentUpload({ environmentId: props.environmentId, image });
-    setStaged((current) => [...current, ...added]);
+    updateChannelDraft(draftKey, (current) => ({ files: [...current.files, ...added] }));
   };
   const detach = (attachment: StagedAttachment) => {
     releaseDraftAttachment(attachment);
     if (attachment.type === "image") URL.revokeObjectURL(attachment.previewUrl);
-    setStaged((current) => current.filter((candidate) => candidate !== attachment));
+    updateChannelDraft(draftKey, (current) => ({
+      files: current.files.filter((candidate) => candidate !== attachment),
+    }));
   };
 
   const send = async () => {
@@ -154,15 +153,24 @@ export function ChannelComposer(props: {
       });
       return;
     }
-    const sent = await props.onSend(text.trim(), attachments).finally(() => setSending(false));
+    const sent = await props.onSend(serializeOpenBotMentionDraft(body).trim(), attachments);
+    setSending(false);
     if (sent) {
-      setText("");
+      updateChannelDraft(draftKey, (current) => ({
+        body: current.body == body ? emptyOpenBotMentionDraft : current.body,
+        replyId: current.replyId == replyId ? null : current.replyId,
+      }));
       for (const attachment of sending) detach(attachment);
     }
     inputRef.current?.focus();
   };
-  const mention = (name: string) => {
-    setText((current) => withLeadingMention(current, name));
+  const mention = (member: OpenBotBot | null) => {
+    const first = body.mentions[0];
+    if (member ? first?.start == 0 && first.id == member.id : /^@everyone(?:\s|$)/iu.test(text))
+      return;
+    updateChannelDraft(draftKey, () => ({
+      body: insertOpenBotMention(body, member, 0, text.length - text.trimStart().length),
+    }));
     inputRef.current?.focus();
   };
 
@@ -232,12 +240,14 @@ export function ChannelComposer(props: {
                 </span>
               </T>
             </span>
-            <span className="min-w-0 flex-1 truncate">{props.reply.message.text}</span>
+            <span className="min-w-0 flex-1 truncate">
+              <ChannelQuote text={props.reply.message.text} />
+            </span>
             <Button
               size="icon-xs"
               variant="ghost"
               aria-label={gt`Cancel reply`}
-              onClick={props.onCancelReply}
+              onClick={() => updateChannelDraft(draftKey, () => ({ replyId: null }))}
             >
               <XIcon aria-hidden />
             </Button>
@@ -285,6 +295,7 @@ export function ChannelComposer(props: {
                     </SharedTooltipTrigger>
                   ) : null}
                   <Button
+                    disabled={sending}
                     size="icon-xs"
                     variant="ghost"
                     aria-label={gt`Remove ${{ name: attachment.name }}`}
@@ -315,7 +326,9 @@ export function ChannelComposer(props: {
           value={text}
           maxLength={OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH}
           onChange={(event) => {
-            setText(event.target.value);
+            const value = event.target.value;
+            updateChannelDraft(draftKey, () => ({ body: editOpenBotMentionDraft(body, value) }));
+            setDismissedAt(null);
             setCaret(event.target.selectionStart);
             setActive(0);
           }}
@@ -380,7 +393,7 @@ export function ChannelComposer(props: {
             </MenuTrigger>
             <MenuPopup align="start" side="top">
               {props.members.map((member) => (
-                <MenuItem key={member.id} onClick={() => mention(member.name)}>
+                <MenuItem key={member.id} onClick={() => mention(member)}>
                   <MemberAvatar id={member.id} name={member.name} className="size-5 text-3xs" />
                   <span className="min-w-0 truncate">{member.name}</span>
                   {member.id === props.lead?.id ? (
@@ -393,7 +406,7 @@ export function ChannelComposer(props: {
               {props.members.length > 1 ? (
                 <>
                   <MenuSeparator />
-                  <MenuItem onClick={() => mention("everyone")}>
+                  <MenuItem onClick={() => mention(null)}>
                     <UsersIcon aria-hidden />
                     <T context="mention every member of the channel">Everyone</T>
                   </MenuItem>

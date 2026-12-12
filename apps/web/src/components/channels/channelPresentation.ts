@@ -1,6 +1,8 @@
 import type {
   OpenBotChannelMessage,
   OpenBotChannelSummary,
+  OpenBotChannelTask,
+  OpenBotChannelRoutineRunStatus,
   OpenBotConversationMessage,
 } from "@t3tools/contracts";
 
@@ -23,7 +25,7 @@ export function memberInitial(name: string): string {
 
 export interface ChannelRouting {
   readonly action: "assigned" | "continued";
-  readonly agentId: string;
+  readonly agentIds: string[];
 }
 
 /** OpenBot marks who a request went to with a system row named `channel-routing-event:<action>:<agent>`. */
@@ -33,12 +35,18 @@ function channelRouting(message: OpenBotConversationMessage): ChannelRouting | n
   if (extra.length > 0 || !agentId || (action !== "assigned" && action !== "continued")) {
     return null;
   }
-  return { action, agentId };
+  return { action, agentIds: [agentId] };
 }
 
 export type ChannelRow =
   | { readonly kind: "day"; readonly key: string; readonly at: string }
   | { readonly kind: "routing"; readonly key: string; readonly routing: ChannelRouting }
+  | {
+      readonly kind: "routine";
+      readonly key: string;
+      readonly entry: OpenBotChannelMessage;
+      readonly status: OpenBotChannelRoutineRunStatus;
+    }
   | { readonly kind: "notice"; readonly key: string; readonly entry: OpenBotChannelMessage }
   | { readonly kind: "reset"; readonly key: string; readonly entry: OpenBotChannelMessage }
   | { readonly kind: "commentary"; readonly key: string; readonly entry: OpenBotChannelMessage }
@@ -56,22 +64,44 @@ const dayOf = (iso: string) => {
 };
 
 /** The transcript as rows: day separators, routing markers, notices and grouped messages. */
-export function channelRows(messages: ReadonlyArray<OpenBotChannelMessage>): ChannelRow[] {
+export function channelRows(
+  messages: ReadonlyArray<OpenBotChannelMessage>,
+  tasks: ReadonlyArray<OpenBotChannelTask>,
+): ChannelRow[] {
   const rows: ChannelRow[] = [];
   let day: string | null = null;
   let previousAuthor: string | null = null;
   for (const entry of messages) {
     const message = entry.message;
-    if (entry.superseded || HIDDEN_ITEM_TYPES.has(message.itemType ?? "")) continue;
+    // A follow-up supersedes a task's result, but its messages and assignments stay in the transcript.
+    if (HIDDEN_ITEM_TYPES.has(message.itemType ?? "")) continue;
+    const routing = channelRouting(message);
+    if (
+      !routing &&
+      !message.text.trim() &&
+      !message.attachments?.length &&
+      message.itemType != "context-reset"
+    )
+      continue;
     const entryDay = dayOf(message.createdAt);
     if (entryDay !== day) {
       day = entryDay;
       previousAuthor = null;
       rows.push({ kind: "day", key: `day:${entry.id}`, at: message.createdAt });
     }
-    const routing = channelRouting(message);
-    if (routing !== null) {
-      rows.push({ kind: "routing", key: entry.id, routing });
+    if (routing != null) {
+      const last = rows.at(-1);
+      if (last?.kind == "routing" && last.routing.action == routing.action) {
+        const id = routing.agentIds[0]!;
+        if (!last.routing.agentIds.includes(id)) last.routing.agentIds.push(id);
+      } else {
+        rows.push({ kind: "routing", key: entry.id, routing });
+      }
+      continue;
+    }
+    if (entry.author.kind == "member" && entry.author.id.startsWith("routine:")) {
+      previousAuthor = null;
+      rows.push({ kind: "routine", key: entry.id, entry, status: routineStatus(entry, tasks) });
       continue;
     }
     if (message.itemType === "context-reset") {
@@ -93,6 +123,64 @@ export function channelRows(messages: ReadonlyArray<OpenBotChannelMessage>): Cha
     previousAuthor = author;
   }
   return rows;
+}
+
+function routineStatus(
+  entry: OpenBotChannelMessage,
+  tasks: ReadonlyArray<OpenBotChannelTask>,
+): OpenBotChannelRoutineRunStatus {
+  const owned = tasks.filter((task) => task.requestMessageId == entry.id);
+  if (!owned.length) return tasks.some((task) => task.id == entry.taskId) ? "cancelled" : "queued";
+  if (owned.some((task) => task.state == "running")) return "running";
+  function stoppedBlocker(
+    task: OpenBotChannelTask,
+    seen = new Set<string>(),
+  ): "failed" | "paused" | null {
+    for (const id of task.dependencies) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const dependency = owned.find((candidate) => candidate.id == id);
+      if (!dependency) continue;
+      if (dependency.state == "failed" || dependency.state == "paused") return dependency.state;
+      const blocked = stoppedBlocker(dependency, seen);
+      if (blocked) return blocked;
+    }
+    return null;
+  }
+  const open = owned.filter((task) => task.state == "queued" || task.state == "waiting");
+  if (open.length) {
+    const blocked = open.map((task) => stoppedBlocker(task));
+    if (blocked.includes(null)) return "queued";
+    return blocked.includes("failed") ? "failed" : "needs-attention";
+  }
+  if (owned.some((task) => task.state == "failed")) return "failed";
+  if (owned.some((task) => task.state == "paused")) return "needs-attention";
+  if (owned.some((task) => task.parentTaskId == null && task.state == "cancelled"))
+    return "cancelled";
+  return owned.some((task) => task.state == "completed" && task.error) ? "failed" : "succeeded";
+}
+
+export function stoppedChannelTasks(tasks: ReadonlyArray<OpenBotChannelTask>) {
+  const roots = new Map<string, OpenBotChannelTask>();
+  for (const task of tasks) {
+    if (!task.error || (task.state != "paused" && task.state != "failed")) continue;
+    if (!roots.has(task.rootTaskId) || task.id == task.rootTaskId) roots.set(task.rootTaskId, task);
+  }
+  return [...roots.values()];
+}
+
+export function awaitingChannelReplies(tasks: ReadonlyArray<OpenBotChannelTask>) {
+  const waiting = new Map(
+    tasks.filter((task) => task.state == "waiting").map((task) => [task.id, task]),
+  );
+  return tasks.flatMap((task) => {
+    const parent = task.parentTaskId ? waiting.get(task.parentTaskId) : undefined;
+    if (!parent || task.state == "paused") return [];
+    const finished =
+      task.state == "completed" || task.state == "failed" || task.state == "cancelled";
+    if (finished && parent.seenDependencies?.includes(task.id)) return [];
+    return [{ task, parent, finished }];
+  });
 }
 
 /** Live channels first, most recent activity on top; deleted ones in their own list. */

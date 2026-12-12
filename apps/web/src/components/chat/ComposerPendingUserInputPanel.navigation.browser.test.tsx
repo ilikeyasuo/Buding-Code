@@ -9,6 +9,9 @@ import {
 } from "@t3tools/contracts";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
+import { Atom } from "effect/reactivity";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { ChannelRequests } from "../channels/ChannelRequests";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -79,6 +82,27 @@ function questionProjection(threadId: ThreadId, requestIds = ["first", "second"]
     })),
   } satisfies OrchestrationV2ThreadProjection;
 }
+
+it("shows the channel member’s question without opening its work thread", async () => {
+  const shell = Atom.make({ hasPendingUserInput: true });
+  const projection = questionProjection(threadRef.threadId, ["channel-question"]);
+  using _shell = vi
+    .spyOn(environmentThreadShells, "quietThreadShellAtom")
+    .mockReturnValue(shell as never);
+  using detail = vi
+    .spyOn(environmentThreadDetails, "quietThreadAtom")
+    .mockReturnValue(Atom.make({ environmentId: threadRef.environmentId, projection }) as never);
+  await using screen = await render(
+    <ChannelRequests
+      environmentId={threadRef.environmentId}
+      threads={[{ agentId: "dana", threadId: threadRef.threadId }]}
+      members={[{ id: "dana", name: "Dana", workspacePath: "/work/dana" }]}
+    />,
+  );
+  await expect.element(screen.getByText("Dana")).toBeVisible();
+  await expect.element(screen.getByText("Choose for question 1")).toBeVisible();
+  expect(detail).toHaveBeenCalledWith(threadRef);
+});
 
 interface ProbeProps {
   environmentId: EnvironmentId;

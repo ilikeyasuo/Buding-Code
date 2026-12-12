@@ -23055,74 +23055,10 @@
   ],
   "3974a1c8d27fb8b9": "Load older messages",
   "91f0bd918e28360c": "Add bots in the channel settings to start working.",
-  "30f8d4198f202a88": [
-    "Send a message to start. ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " leads and hands work to the others; @ a member to ask them directly."
-  ],
-  "efd755ce5a8c002e": "Send a message to start; @ a member to ask them directly.",
   "766923ff627e34ea": "Cancel task",
   "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
   "a2e519e640f1b4eb": "Restore channel",
   "3f22cfb1c73188f2": "Reassign",
-  "d9cd3022b421be8e": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts when a running task ends"
-  ],
-  "39af0ce50a4b42f6": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the browser before",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "3a73b88df333f4cd": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the folder",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " before ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "5fd74940cc3e043d": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts after its current work"
-  ],
-  "f30aa29a5c15b59f": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " finishes another task first"
-  ],
   "055397924b82a7fb": "Could not update the channel.",
   "a80f74a7d7b1c09d": "Who may use the browser",
   "3574d9bb808c0b57": "Every member",
@@ -23479,5 +23415,56 @@
     },
     " when the limit ends."
   ],
-  "82359ca82dbdffcf": "Switch automatically"
+  "82359ca82dbdffcf": "Switch automatically",
+  "80fadefb65d2df0a": "Delete this message?",
+  "f16cb3ad6e902577": "This removes the message for everyone in this chat. Bots can still remember it.",
+  "b527b1ae2229fe09": ["Waiting - ", ["holder"], " uses the browser before ", ["name"]],
+  "a03c5f9ff1a5a723": [
+    "Waiting - ",
+    ["holder"],
+    " uses the folder ",
+    ["folder"],
+    " before ",
+    ["name"]
+  ],
+  "6ed6fc093da7a328": [
+    "Waiting - ",
+    ["name"],
+    " starts when a place is free. Working now: ",
+    ["working"]
+  ],
+  "65ebf5e2a7585562": ["Waiting - ", ["name"], " starts after its current work"],
+  "4282cd3414eb467a": ["Waiting - ", ["name"], " is working in ", ["channel"]],
+  "d9cd1846bae62c65": ["Waiting - ", ["name"], " finishes another task first"],
+  "d9b6e348f62ecbea": ["Waiting - ", ["name"], " starts when a running task ends"],
+  "e56f5e52c713b460": "Waiting for replies",
+  "c69da6dbee24f395": "Asked",
+  "0570276d70b3b001": "Replied",
+  "1168d0b54232a485": "Failed",
+  "cdeda3431cb47bb9": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " reads it next"
+  ],
+  "4f1f93ad9ab6349d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "handed this task to each other too many times. It stopped so it does not loop."
+  ],
+  "e2759e67c9c6c4eb": "Ask someone else",
+  "bb6ee920ba8251cf": "Wait and run after the reset",
+  "1f31d675930c6906": "Skip this run",
+  "5dcf8c9e4f3bc8ce": "Run once when the server starts",
+  "795e698f0b074a4f": "If the account is at its limit",
+  "ff67b7b89d17e261": "If the server was offline at the scheduled time",
+  "48cf011c8cb21dc3": "Open bot…",
+  "3dbdbf12048dbc7e": ["Threads with ", ["bot"]],
+  "b3b87fb870e58948": "Unpin",
+  "2feef41379b0000b": "Unpin from folder",
+  "ebe2f6033aab9588": "Pin in folder"
 }

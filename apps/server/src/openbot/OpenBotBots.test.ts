@@ -154,6 +154,16 @@ describe("OpenBotBots", () => {
         const kept = bots.list().bots[0]?.backupModels;
         yield* bots.update({ botId: bot.id, title: "Lead" });
         const afterTitle = bots.list().bots[0]?.backupModels;
+        const copy = yield* bots.create({ name: "Dana 2", copyFromBotId: bot.id });
+        expect(copy).toMatchObject({
+          title: "Lead",
+          modelSelection: sonnet,
+          backupModels: backups,
+        });
+        expect(copy.workspacePath).not.toBe(bot.workspacePath);
+        expect((yield* bots.readInstructions(copy.id)).text).toBe(
+          (yield* bots.readInstructions(bot.id)).text,
+        );
         const cleared = yield* bots.update({ botId: bot.id, backupModels: null });
         return { created: bot.backupModels, kept, afterTitle, cleared: cleared.backupModels };
       }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, fakeProjects())));

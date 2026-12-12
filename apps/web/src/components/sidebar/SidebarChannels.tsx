@@ -5,9 +5,10 @@ import type {
   OpenBotBot,
   OpenBotChannelSummary,
 } from "@t3tools/contracts";
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { ChevronDownIcon, HashIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { ChevronDownIcon, HashIcon, PinIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type MouseEvent, useState } from "react";
 
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
@@ -22,9 +23,11 @@ import { openChannelDialog, useChannelLifecycle } from "../channels/ChannelDialo
 import { openChannelSettings } from "../channels/channelSettingsStore";
 import { Button } from "../ui/button";
 import { SidebarGroup, useSidebarMobile } from "../ui/sidebar";
-import { channelItemKey, useBotsSidebarStore } from "./botsSidebarStore";
+import { useBotLayoutMenu } from "./useBotLayoutMenu";
+import { useBotsSidebarStore } from "./botsSidebarStore";
 
 export interface ListedChannel {
+  readonly itemKey: string;
   readonly environment: OpenBotEnvironment;
   readonly channel: OpenBotChannelSummary;
   readonly bots: ReadonlyArray<OpenBotBot>;
@@ -140,7 +143,7 @@ export function SidebarChannels(props: {
   );
 }
 
-export function ChannelRow({ environment, channel, bots }: ListedChannel) {
+export function ChannelRow({ environment, channel, bots, itemKey }: ListedChannel) {
   const gt = useGT();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -149,11 +152,8 @@ export function ChannelRow({ environment, channel, bots }: ListedChannel) {
     reportFailure: false,
   });
   const environmentId: EnvironmentId = environment.environmentId;
-  const itemKey = channelItemKey(environmentId, channel.id);
-  const folders = useBotsSidebarStore((state) => state.folders);
-  const assignedFolderId = useBotsSidebarStore((state) => state.assignments[itemKey] ?? null);
+  const layoutMenu = useBotLayoutMenu(itemKey);
   const manuallyUnread = useBotsSidebarStore((state) => state.unreadKeys.includes(itemKey));
-  const assignItem = useBotsSidebarStore((state) => state.assignItem);
   const markUnread = useBotsSidebarStore((state) => state.markUnread);
   const clearUnread = useBotsSidebarStore((state) => state.clearUnread);
 
@@ -175,30 +175,6 @@ export function ChannelRow({ environment, channel, bots }: ListedChannel) {
     event.preventDefault();
     const api = readLocalApi();
     if (!api) return;
-    const moveToItem: ContextMenuItem | null =
-      !channel.archived && folders.length > 0
-        ? {
-            id: "move-to",
-            label: gt`Move to`,
-            icon: "folder",
-            children: [
-              ...folders.map((folder) => ({
-                id: `move:${folder.id}`,
-                label: folder.name,
-                checked: assignedFolderId === folder.id,
-              })),
-              ...(assignedFolderId !== null
-                ? [
-                    {
-                      id: "move:__none__",
-                      label: gt`Remove from folder`,
-                      separatorBefore: true,
-                    },
-                  ]
-                : []),
-            ],
-          }
-        : null;
     const items: ContextMenuItem[] = channel.archived
       ? [
           { id: "restore", label: gt`Restore channel`, icon: "refresh-cw" },
@@ -211,14 +187,16 @@ export function ChannelRow({ environment, channel, bots }: ListedChannel) {
           },
         ]
       : [
+          { id: "new", label: gt`New channel`, icon: "hash" },
+          ...layoutMenu.items,
           { id: "edit", label: gt`Edit channel`, icon: "pencil" },
           hasUnread
             ? { id: "mark-read", label: gt`Mark read`, icon: "check-check" }
             : { id: "mark-unread", label: gt`Mark unread`, icon: "circle-dot" },
-          ...(moveToItem ? [moveToItem] : []),
           {
             id: "archive",
             label: gt`Delete channel`,
+            disabled: channel.activeTasks > 0,
             icon: "trash",
             destructive: true,
             separatorBefore: true,
@@ -233,12 +211,9 @@ export function ChannelRow({ environment, channel, bots }: ListedChannel) {
     );
     if (clicked._tag === "Failure" || clicked.value === null) return;
     const choice = clicked.value;
-    if (choice.startsWith("move:")) {
-      const target = choice.slice("move:".length);
-      assignItem(itemKey, target === "__none__" ? null : target);
-      return;
-    }
     switch (choice) {
+      case "new":
+        return openChannelDialog(environmentId);
       case "edit":
         open();
         return openChannelSettings(environmentId, channel.id);
@@ -259,11 +234,15 @@ export function ChannelRow({ environment, channel, bots }: ListedChannel) {
         return void lifecycle.restore(environmentId, channel);
       case "remove":
         return void lifecycle.removeForever(environmentId, channel);
+      default:
+        return layoutMenu.select(choice);
     }
   };
 
   const last = channel.lastMessage;
-  const lastText = last ? `${last.authorName}: ${last.text}` : gt`No messages yet`;
+  const lastText = last
+    ? `${last.authorName}: ${expandChatTagReferences(last.text)}`
+    : gt`No messages yet`;
   const preview = channel.activeTasks > 0 ? gt`Working · ${{ preview: lastText }}` : lastText;
   const time = formatRelativeTime(last?.at ?? channel.createdAt)?.value ?? "";
 
@@ -301,6 +280,9 @@ export function ChannelRow({ environment, channel, bots }: ListedChannel) {
             >
               {channel.name}
             </span>
+            {!channel.archived && layoutMenu.showFolderPin ? (
+              <PinIcon aria-label={gt`Pinned`} className="size-3 shrink-0 text-muted-foreground" />
+            ) : null}
             {channel.title.length > 0 ? (
               <span className="min-w-0 truncate rounded-md bg-muted px-1.5 py-px text-xs text-muted-foreground">
                 {channel.title}

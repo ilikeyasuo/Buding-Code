@@ -151,6 +151,7 @@ export class OpenBotBots extends Context.Service<
       readonly modelSelection?: ModelSelection | undefined;
       readonly runtimeMode?: RuntimeMode | undefined;
       readonly duties?: string | undefined;
+      readonly copyFromBotId?: string | undefined;
     }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     readonly update: (input: {
       readonly botId: string;
@@ -369,7 +370,14 @@ const make = Effect.gen(function* () {
     ),
     create: Effect.fn("OpenBotBots.create")(function* (input) {
       const name = input.name.trim();
-      const title = input.title?.trim() ?? "";
+      const source =
+        input.copyFromBotId === undefined ? undefined : yield* viewOf(input.copyFromBotId);
+      const rules = source
+        ? yield* readAgentInstructionsFile(source.workspacePath).pipe(
+            Effect.mapError(instructionsFailure),
+          )
+        : undefined;
+      const title = source ? source.title : (input.title?.trim() ?? "");
       const id = yield* freeId(name);
       const workspacePath = path.join(config.stateDir, "bots", id);
       // A failed create takes back what it made, so a retry starts clean.
@@ -381,7 +389,12 @@ const make = Effect.gen(function* () {
         );
       const removeWorkspace = undo("workspace", fs.remove(workspacePath, { recursive: true }));
       const projectId = yield* Effect.gen(function* () {
-        yield* seedBotWorkspace(workspacePath, { name, title }, input.duties).pipe(
+        yield* seedBotWorkspace(
+          workspacePath,
+          { name, title },
+          input.duties,
+          rules?.exists ? rules.text : undefined,
+        ).pipe(
           Effect.mapError(failed("Could not prepare the bot's workspace")),
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
@@ -389,9 +402,15 @@ const make = Effect.gen(function* () {
         return yield* projects.create({ workspaceRoot: workspacePath, title: name });
       }).pipe(Effect.onError(() => removeWorkspace));
       yield* Effect.gen(function* () {
-        yield* placeProject(projectId, input).pipe(
-          Effect.mapError(failed("Could not save the bot's settings")),
-        );
+        yield* placeProject(
+          projectId,
+          source
+            ? {
+                modelSelection: source.modelSelection ?? undefined,
+                runtimeMode: source.runtimeMode,
+              }
+            : input,
+        ).pipe(Effect.mapError(failed("Could not save the bot's settings")));
         yield* channels.refreshSettings.pipe(
           Effect.mapError(failed("Could not read the bot's settings")),
         );
@@ -400,7 +419,15 @@ const make = Effect.gen(function* () {
           Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace),
         ),
       );
-      bots.upsert({ id, name, title, avatar: null, projectId, workspacePath });
+      bots.upsert({
+        id,
+        name,
+        title,
+        avatar: null,
+        projectId,
+        workspacePath,
+        ...(source ? { backupModels: source.backupModels } : {}),
+      });
       yield* changed;
       return yield* viewOf(id);
     }),

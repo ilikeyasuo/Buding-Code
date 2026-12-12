@@ -10,10 +10,13 @@ import {
   channelFailure,
 } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import { BOT_CHANNEL_TURN_LIMIT, CHANNEL_CONTEXT_CHARACTERS } from "./channelHooks.ts";
 import {
@@ -45,12 +48,16 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   channels: OpenBotChannels["Service"],
   threads: ChannelThreads["Service"],
 ) {
-  const { service, mailbox, bots, database, links, limits } = channels;
+  const { service, mailbox, bots, database, links, limits, turns } = channels;
   const scope = yield* Effect.scope;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   // The channel layer reads conversations synchronously; T3 threads are read ahead into here.
   const snapshots = new Map<string, ConversationSnapshot>();
+  // A progress update only captures the active turn. Merge it into history once on completion.
+  const progress = new Map<string, ConversationSnapshot>();
   const lanes = new Set<string>();
+  const starts = new Map<string, { agentId: string; done: Deferred.Deferred<void> }>();
+  const active = new Map<string, { agentId: string; threadId: string; turnId: string }>();
   const taking = yield* Semaphore.make(1);
   // The provider conversation each bot thread continued when its channel history was last read.
   const sessions = new Map<string, ThreadSession>();
@@ -104,6 +111,57 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           };
     },
   } satisfies T3Threads;
+
+  yield* threads.updates.pipe(
+    Stream.runForEach((item) =>
+      Effect.sync(() => {
+        const running = active.get(item.threadId);
+        if (!running || running.turnId !== item.runId) return;
+        const { agentId, threadId, turnId } = running;
+        turns.observe(turnId, item);
+        if (item.type === "assistant_message") {
+          const incoming = toConversationSnapshot(
+            agentId,
+            threadId,
+            [
+              {
+                id: item.messageId,
+                turnId,
+                text: item.text,
+                createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+                streaming: item.streaming,
+                phase: item.phase,
+              },
+            ],
+            turnId,
+          );
+          const previous = progress.get(threadId);
+          const message = incoming.messages[0]!;
+          const messages = previous?.messages.slice() ?? [];
+          const index = messages.findIndex((entry) => entry.id === message.id);
+          if (index < 0) messages.push(message);
+          else messages[index] = message;
+          progress.set(threadId, {
+            ...incoming,
+            messages,
+            revision: (previous?.revision ?? 0) + 1,
+          });
+        }
+        if (item.type === "assistant_message" || item.type === "dynamic_tool") {
+          service.event({
+            type: "turn-progress",
+            running: true,
+            agentId,
+            threadId,
+            turnId,
+            detail: "",
+          });
+        }
+      }),
+    ),
+    Effect.catch((failure) => Effect.logError("Channel progress stopped.", failure)),
+    Effect.forkIn(scope, { startImmediately: true }),
+  );
 
   // Held work starts again when the limit it waits on ends; one timer per reset time.
   const wakeAt = Effect.fn("DeliveryRunner.wakeAt")(function* (until: number) {
@@ -166,6 +224,9 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   ) {
     const agentId = context.delivery.recipientAgentId;
     const ended = yield* threads.wait(turn);
+    const failure = turns.finish(turn.turnId, ended.status);
+    if (openbotThreadId !== null && links.get(openbotThreadId)?.t3ThreadId !== turn.threadId)
+      return;
     if (ended.usageLimit !== null && openbotThreadId !== null) {
       const resetAt = ended.usageLimit.resetAt;
       const ownInstance = instanceId ?? bots.profile(agentId)?.modelSelection?.instanceId;
@@ -179,20 +240,21 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
       return;
     }
-    const kept = snapshots.get(openbotThreadId)?.messages ?? [];
-    const earlier = kept
-      .filter((message) => message.turnId != turn.turnId)
-      .map((message) => ({
-        id: message.id,
-        turnId: message.turnId ?? "",
-        text: message.text,
-        createdAt: message.createdAt,
-        streaming: false,
-      }));
-    service.event({
-      type: "conversation",
-      snapshot: remember(agentId, openbotThreadId, [...earlier, ...ended.messages]),
-    });
+    const previous = snapshots.get(openbotThreadId);
+    const earlier = previous?.messages.filter((message) => message.turnId !== turn.turnId) ?? [];
+    const completed = toConversationSnapshot(agentId, openbotThreadId, ended.messages);
+    const snapshot = {
+      ...completed,
+      messages: [...earlier, ...completed.messages],
+      revision: (previous?.revision ?? 0) + 1,
+    };
+    progress.delete(openbotThreadId);
+    snapshots.set(openbotThreadId, snapshot);
+    service.event({ type: "conversation", snapshot });
+    if (failure !== undefined) {
+      yield* failDelivery(context, failure);
+      return;
+    }
     mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
     service.event({
       type: "turn-completed",
@@ -224,7 +286,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     }
     const agentBot = bots.profile(agentId);
     if (agentBot === undefined) return yield* channelFailure(`Bot ${agentId} is not registered.`);
-    const choice = limits.choose(agentBot);
+    const choice = limits.take(agentBot);
     if (choice._tag === "none") {
       return yield* channelFailure(`${agentBot.name} has no model. Choose one in its settings.`);
     }
@@ -314,7 +376,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       : undefined;
   };
 
-  const run = (context: DeliveryContext): Effect.Effect<void> => {
+  const run = (context: DeliveryContext, done: Deferred.Deferred<void>): Effect.Effect<void> => {
     const resumed = resumable(context);
     const started = startTurn(context).pipe(
       Effect.catch((failure) =>
@@ -322,13 +384,35 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       ),
     );
     return (resumed ? Effect.succeed(resumed) : started).pipe(
-      Effect.flatMap((started) =>
-        started
-          ? follow(context, started.openbotThreadId, started.turn, started.instanceId).pipe(
-              Effect.catch((failure) => failDelivery(context, reasonOf(failure))),
-            )
-          : Effect.void,
+      Effect.ensuring(
+        Effect.sync(() => {
+          starts.delete(context.delivery.id);
+          Deferred.doneUnsafe(done, Effect.void);
+        }),
       ),
+      Effect.flatMap((started) => {
+        if (!started) return Effect.void;
+        const { turn, openbotThreadId, instanceId } = started;
+        if (openbotThreadId !== null) {
+          active.set(turn.threadId, {
+            agentId: context.delivery.recipientAgentId,
+            threadId: openbotThreadId,
+            turnId: turn.turnId,
+          });
+        }
+        return follow(context, openbotThreadId, turn, instanceId).pipe(
+          Effect.catch((failure) => {
+            turns.finish(turn.turnId, "failed");
+            return failDelivery(context, reasonOf(failure));
+          }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              active.delete(turn.threadId);
+              if (openbotThreadId !== null) progress.delete(openbotThreadId);
+            }),
+          ),
+        );
+      }),
       Effect.catch((failure) =>
         Effect.logError("A channel delivery's failure could not be recorded.", failure),
       ),
@@ -341,13 +425,15 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     );
   };
 
-  const take = (context: DeliveryContext) => {
+  const take = Effect.fn("DeliveryRunner.take")((context: DeliveryContext) => {
     const lane = laneOf(context.delivery.recipientAgentId, context.channelId);
     if (lanes.has(lane)) return Effect.void;
     lanes.add(lane);
     if (context.delivery.status === "queued") mailbox.setStatus(context.delivery.id, "starting");
-    return Effect.forkIn(run(context), scope).pipe(Effect.asVoid);
-  };
+    const done = Deferred.makeUnsafe<void>();
+    starts.set(context.delivery.id, { agentId: context.delivery.recipientAgentId, done });
+    return Effect.forkIn(run(context, done), scope).pipe(Effect.asVoid);
+  });
 
   const scan: Effect.Effect<void> = taking.withPermits(1)(
     Effect.suspend(() => Effect.forEach(mailbox.queued(), take, { discard: true })),
@@ -369,7 +455,48 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     yield* scan;
   });
 
+  const releaseQuestions = Effect.fn("DeliveryRunner.releaseQuestions")(
+    (threadId: string, turnId: string) =>
+      threads
+        .releaseQuestions({ threadId, turnId })
+        .pipe(
+          Effect.catch((failure) =>
+            Effect.logError("Could not release a channel question.", failure),
+          ),
+        ),
+  );
+
   channels.runWith({
+    loadedSnapshot: (threadId) => progress.get(threadId) ?? snapshots.get(threadId),
+    // Only wait for acceptance. Waiting for completion here would block deletion on a running bot.
+    awaitDrain: (agentId) =>
+      Effect.forEach(
+        [...starts.values()].filter((start) => start.agentId === agentId),
+        (start) => Deferred.await(start.done),
+        { discard: true },
+      ),
+    settleUnconfirmedStart: (deliveryId) => {
+      const start = starts.get(deliveryId);
+      return start ? Deferred.await(start.done) : Effect.void;
+    },
+    forgetThread: Effect.fn("DeliveryRunner.forgetThread")(function* (
+      threadId,
+      keepChannel = false,
+    ) {
+      for (const id of links.workThreads(threadId)) {
+        yield* threads.remove(id).pipe(Effect.mapError(channelFailure));
+        active.delete(id);
+      }
+      links.forget(threadId, keepChannel);
+      sessions.delete(threadId);
+      progress.delete(threadId);
+      snapshots.delete(threadId);
+    }),
+    releaseQuestions: (agentId, threadId, turnId) => {
+      const link = links.get(threadId);
+      if (link?.agentId !== agentId) return;
+      runFork(releaseQuestions(link.t3ThreadId, turnId));
+    },
     // OpenBot's budget: twice the context window in characters, at most its default.
     contextCharacters: (threadId) => {
       const tokens = sessions.get(threadId)?.contextTokens ?? null;
@@ -392,18 +519,25 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             .interrupt({ threadId: link.t3ThreadId, turnId })
             .pipe(Effect.mapError(channelFailure));
     },
-    steer: (threadId, turnId, messageId, text) => {
+    steer: Effect.fn("DeliveryRunner.steer")(function* (threadId, turnId, messageId, text) {
       const link = links.get(threadId);
-      return link === undefined
-        ? Effect.succeed("rejected" as const)
-        : threads
-            .steer({
-              key: `openbot-steer:${turnId}:${messageId}:${text}`,
-              threadId: link.t3ThreadId,
-              text,
-            })
-            .pipe(Effect.mapError(channelFailure));
-    },
+      if (!link) return "rejected" as const;
+      const session = sessions.get(threadId);
+      const release = releaseQuestions(link.t3ThreadId, turnId);
+      const steer = threads
+        .steer({
+          key: `openbot-steer:${turnId}:${messageId}:${text}`,
+          threadId: link.t3ThreadId,
+          text,
+        })
+        .pipe(Effect.mapError(channelFailure));
+      // Claude needs the correction before its pending question is cancelled.
+      if (session && bots.driverOf(session.instanceId) == "claudeAgent") {
+        return yield* steer.pipe(Effect.ensuring(release));
+      }
+      yield* release;
+      return yield* steer;
+    }),
   });
 
   return { scan, recover };

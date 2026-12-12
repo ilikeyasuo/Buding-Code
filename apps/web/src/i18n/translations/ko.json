@@ -22162,74 +22162,10 @@
   ],
   "3974a1c8d27fb8b9": "Load older messages",
   "91f0bd918e28360c": "Add bots in the channel settings to start working.",
-  "30f8d4198f202a88": [
-    "Send a message to start. ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " leads and hands work to the others; @ a member to ask them directly."
-  ],
-  "efd755ce5a8c002e": "Send a message to start; @ a member to ask them directly.",
   "766923ff627e34ea": "Cancel task",
   "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
   "a2e519e640f1b4eb": "Restore channel",
   "3f22cfb1c73188f2": "Reassign",
-  "d9cd3022b421be8e": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts when a running task ends"
-  ],
-  "39af0ce50a4b42f6": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the browser before",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "3a73b88df333f4cd": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " uses the folder",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " before ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "5fd74940cc3e043d": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " starts after its current work"
-  ],
-  "f30aa29a5c15b59f": [
-    "Waiting - ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " finishes another task first"
-  ],
   "055397924b82a7fb": "Could not update the channel.",
   "a80f74a7d7b1c09d": "Who may use the browser",
   "3574d9bb808c0b57": "Every member",
@@ -22586,5 +22522,64 @@
     },
     " when the limit ends."
   ],
-  "82359ca82dbdffcf": "Switch automatically"
+  "82359ca82dbdffcf": "Switch automatically",
+  "80fadefb65d2df0a": "이 메시지를 삭제할까요?",
+  "f16cb3ad6e902577": "이 채팅의 모든 참여자에게서 메시지가 삭제됩니다. 봇은 여전히 기억할 수 있습니다.",
+  "b527b1ae2229fe09": [
+    "대기 중 - ",
+    ["holder"],
+    "이(가) ",
+    ["name"],
+    "보다 먼저 브라우저를 사용합니다"
+  ],
+  "a03c5f9ff1a5a723": [
+    "대기 중 - ",
+    ["holder"],
+    "이(가) ",
+    ["name"],
+    "보다 먼저 ",
+    ["folder"],
+    " 폴더를 사용합니다"
+  ],
+  "6ed6fc093da7a328": [
+    "대기 중 - 자리가 나면 ",
+    ["name"],
+    "이(가) 시작합니다. 현재 작업 중인 봇은 ",
+    ["working"],
+    "입니다"
+  ],
+  "65ebf5e2a7585562": ["대기 중 - ", ["name"], "이(가) 현재 작업을 마친 후 시작합니다"],
+  "4282cd3414eb467a": ["대기 중 - ", ["name"], "이(가) ", ["channel"], "에서 작업 중입니다"],
+  "d9cd1846bae62c65": ["대기 중 - ", ["name"], "이(가) 다른 작업을 먼저 마칩니다"],
+  "d9b6e348f62ecbea": ["대기 중 - 실행 중인 작업이 끝나면 ", ["name"], "이(가) 시작합니다"],
+  "e56f5e52c713b460": "답변 대기 중",
+  "c69da6dbee24f395": "질문함",
+  "0570276d70b3b001": "답변함",
+  "1168d0b54232a485": "실패",
+  "cdeda3431cb47bb9": [
+    "다음으로 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "이(가) 읽습니다"
+  ],
+  "4f1f93ad9ab6349d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 간에 이 작업을 너무 많이 주고받아 반복을 방지하기 위해 중단했습니다."
+  ],
+  "e2759e67c9c6c4eb": "다른 사람에게 질문",
+  "bb6ee920ba8251cf": "한도 초기화 후 실행",
+  "1f31d675930c6906": "이번 실행 건너뛰기",
+  "5dcf8c9e4f3bc8ce": "서버 시작 시 한 번 실행",
+  "795e698f0b074a4f": "계정이 한도에 도달한 경우",
+  "ff67b7b89d17e261": "예정된 시간에 서버가 오프라인이었던 경우",
+  "48cf011c8cb21dc3": "봇 열기…",
+  "3dbdbf12048dbc7e": [["bot"], "과의 스레드"],
+  "b3b87fb870e58948": "고정 해제",
+  "2feef41379b0000b": "폴더에서 고정 해제",
+  "ebe2f6033aab9588": "폴더에 고정"
 }

@@ -35,8 +35,32 @@ const channelTool = (tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
     // Only a bot's thread in a channel has a channel; every other caller is offered none.
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotChannel);
 
+export const NoUpdateInput = Schema.Record(Schema.String, Schema.Never);
+export const ReportFailureInput = Schema.Struct({
+  reason: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500)).annotate({
+    description: "Why the task could not be done, in one short sentence.",
+  }),
+});
+
 /** OpenBot's channel tools, including routines, for the bot thread a channel delivery runs in. */
-export const OpenBotToolkit = Toolkit.make(...CHANNEL_TOOL_SCHEMAS.map(channelTool));
+export const OpenBotToolkit = Toolkit.make(
+  ...CHANNEL_TOOL_SCHEMAS.map(channelTool),
+  channelTool({
+    name: "routine_no_update",
+    description:
+      "Only when nothing is for the user: a scheduled, script or webhook routine run with nothing to report, or a teammate's update with nothing new. Write no text before or with it; OpenBot sends no notification. A requested reminder, message or result is a report, unless the task's notification conditions say to send nothing. A Test run shows your answer.",
+    inputSchema: { ...Schema.toJsonSchemaDocument(NoUpdateInput).schema, properties: {} },
+  }),
+  channelTool({
+    name: "routine_report_failure",
+    description:
+      "Only in a routine run whose task could not be done, such as when a server, file or service it needs is not available. OpenBot ends the run as failed with your reason. Still give your answer. Not when the task was done, also when its result is bad news.",
+    inputSchema: {
+      ...Schema.toJsonSchemaDocument(ReportFailureInput).schema,
+      additionalProperties: false,
+    },
+  }),
+);
 
 const BotView = Schema.Struct({
   id: Schema.String,

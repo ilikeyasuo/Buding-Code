@@ -152,6 +152,16 @@ export class BotRegistry {
     return bot ? this.#resolve(bot, this.#settings()) : undefined;
   }
 
+  driverOf(instanceId: string) {
+    return this.#providers().find((provider) => provider.instanceId == instanceId)?.driver;
+  }
+
+  /** Pi and OpenCode can turn streamed answer text into a work note when a tool follows. */
+  provisionalAnswers(instanceId: string): boolean {
+    const driver = this.driverOf(instanceId);
+    return driver == "pi" || driver == "opencode";
+  }
+
   list(): AgentSummary[] {
     return this.profiles().map(agentSummaryOf);
   }

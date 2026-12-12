@@ -158,6 +158,8 @@ export const OpenBotChannelTask = Schema.Struct({
   instruction: Schema.String,
   expectedResult: Schema.String,
   dependencies: Schema.Array(Schema.String),
+  /** Dependencies the parent has already read when it resumes. */
+  seenDependencies: Schema.optional(Schema.Array(Schema.String)),
   resources: Schema.Array(Schema.String),
   state: OpenBotChannelTaskState,
   revision: Schema.Number,

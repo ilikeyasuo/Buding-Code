@@ -15,6 +15,7 @@ export type BotModelChoice =
  */
 export class BotUsageLimits {
   readonly #until = new Map<string, number>();
+  readonly #tries = new Map<string, { instanceId: string; model: string; until: number }>();
   readonly #now: () => number;
 
   constructor(now: () => number) {
@@ -25,19 +26,50 @@ export class BotUsageLimits {
     if (resetAt > this.#now()) this.#until.set(instanceId, resetAt);
   }
 
+  limited(bot: BotProfile): boolean {
+    return bot.modelSelection !== null && this.#limited(bot.modelSelection.instanceId) !== null;
+  }
+
+  retry(bot: BotProfile): void {
+    const own = bot.modelSelection;
+    if (!own) return;
+    const until = this.#limited(own.instanceId);
+    if (until !== null)
+      this.#tries.set(bot.id, { instanceId: own.instanceId, model: own.model, until });
+  }
+
+  /** A fresh user request allows one attempt without lifting the limit for the whole account. */
+  take(bot: BotProfile): BotModelChoice {
+    const choice = this.choose(bot);
+    this.#tries.delete(bot.id);
+    return choice;
+  }
+
   #limited(instanceId: string): number | null {
     const until = this.#until.get(instanceId);
     if (until === undefined) return null;
     if (until > this.#now()) return until;
     this.#until.delete(instanceId);
+    for (const [id, instance] of this.#tries) {
+      if (instance.instanceId === instanceId) this.#tries.delete(id);
+    }
     return null;
   }
 
-  choose(bot: BotProfile): BotModelChoice {
+  choose(bot: BotProfile, background = false): BotModelChoice {
     const own = bot.modelSelection;
     if (own === null) return { _tag: "none" };
     const until = this.#limited(own.instanceId);
-    if (until === null) return { _tag: "own", selection: own };
+    const retry = this.#tries.get(bot.id);
+    if (
+      until === null ||
+      (!background &&
+        retry?.instanceId == own.instanceId &&
+        retry.model == own.model &&
+        retry.until == until)
+    ) {
+      return { _tag: "own", selection: own };
+    }
     const backups = bot.backupModels;
     const backup = backups?.automatic
       ? backups.order.find(

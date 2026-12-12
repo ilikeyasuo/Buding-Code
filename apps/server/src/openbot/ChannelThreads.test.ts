@@ -47,6 +47,7 @@ describe("ChannelThreads", () => {
                   } as never),
                 getThreadRecords: (_threadId, _fields, filter) =>
                   Effect.succeed({
+                    turnItems: [],
                     messages: [reply("run-continued", "Done after restart.")].filter(
                       (message) => filter?.messageRunIds?.includes(message.runId as never) ?? true,
                     ),
@@ -119,6 +120,58 @@ describe("ChannelThreads", () => {
       ),
     );
 
+  it.effect("a new channel request releases only live questions on the delivery's run", () => {
+    const commands: unknown[] = [];
+    return Effect.gen(function* () {
+      const threads = yield* ChannelThreads;
+      yield* threads.releaseQuestions({ threadId: "thread-1", turnId: "run-1" });
+      expect(commands).toEqual([
+        expect.objectContaining({
+          type: "runtime-request.respond",
+          threadId: "thread-1",
+          requestId: "waiting",
+          decision: "cancel",
+        }),
+      ]);
+    }).pipe(
+      Effect.provide(
+        threadsWith({
+          getThreadRecords: (_threadId, _fields, filter) => {
+            const question = {
+              id: "waiting",
+              providerTurnId: "turn-1",
+              kind: "user_input",
+              responseCapability: { type: "live" },
+              status: "pending",
+            };
+            return Effect.succeed({
+              runs: [{ id: "run-1", activeAttemptId: "attempt-1" }].filter((run) =>
+                filter?.runIds?.includes(run.id as never),
+              ),
+              runtimeRequests: [
+                question,
+                { ...question, id: "approval", kind: "command" },
+                { ...question, id: "form", kind: "mcp-elicitation" },
+                { ...question, id: "detached", responseCapability: { type: "message" } },
+                { ...question, id: "other-run", providerTurnId: "turn-2" },
+              ],
+              providerTurns: [
+                { id: "turn-1", status: "running", runAttemptId: "attempt-1" },
+                { id: "turn-2", status: "running", runAttemptId: "attempt-2" },
+              ].filter((turn) =>
+                filter?.providerTurnAttemptIds?.includes(turn.runAttemptId as never),
+              ),
+            } as never);
+          },
+          dispatch: (command) => {
+            commands.push(command);
+            return Effect.succeed({} as never);
+          },
+        }),
+      ),
+    );
+  });
+
   it.effect("a turn stopped at its usage limit says so, with when the limit ends", () =>
     Effect.gen(function* () {
       const ended = yield* (yield* ChannelThreads).wait({ threadId: "thread-1", turnId: "run-1" });
@@ -141,7 +194,7 @@ describe("ChannelThreads", () => {
               run: { id: "run-1", status: "failed" },
               timedOut: false,
             } as never),
-          getThreadRecords: () => Effect.succeed({ messages: [] } as never),
+          getThreadRecords: () => Effect.succeed({ messages: [], turnItems: [] } as never),
         }),
       ),
     ),
