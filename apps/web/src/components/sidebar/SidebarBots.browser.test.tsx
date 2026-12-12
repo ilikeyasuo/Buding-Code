@@ -39,6 +39,8 @@ const bot = (id: string, name: string, title: string): OpenBotBot => ({
   modelSelection: null,
   runtimeMode: "full-access",
   backupModels: null,
+  avatarUrl: null,
+  avatarHue: null,
 });
 const dana = bot("dana", "Dana", "Designer");
 const otto = bot("otto", "Otto", "Ops");

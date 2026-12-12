@@ -30,7 +30,7 @@ import { reportChannelFailure } from "./ChannelDialog";
 const PICTURE_EDGE = 512;
 
 /** Shrinks a picked picture to an avatar's size before it goes over the socket. */
-async function shrinkPicture(
+export async function shrinkPicture(
   file: File,
 ): Promise<NonNullable<OpenBotChannelImageInput["image"]> | null> {
   // A file the browser cannot decode is not a picture; say so instead of failing silently.
@@ -57,7 +57,7 @@ async function shrinkPicture(
   };
 }
 
-function useHueNames(): Record<(typeof CHANNEL_ICON_HUES)[number], string> {
+export function useHueNames(): Record<(typeof CHANNEL_ICON_HUES)[number], string> {
   const gt = useGT();
   return {
     0: gt`Red`,

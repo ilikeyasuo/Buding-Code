@@ -30,7 +30,8 @@ const frontendBot = {
   id: "bot-frontend",
   name: "Frontend",
   title: "Engineer",
-  avatar: null,
+  avatarUrl: null,
+  avatarHue: null,
   projectId: "project-frontend",
   workspacePath: "",
 };

@@ -30,6 +30,8 @@ import {
   BotProviderGrid,
   useBotRuntime,
 } from "./BotModelFields";
+import { BotPictureEditor } from "./channels/BotPictureEditor";
+import { useEnvironmentBots } from "./channels/ChannelDialog";
 import { BotMemoriesDialogHost } from "./settings/BotMemoriesDialog";
 import { Button } from "./ui/button";
 import {
@@ -115,6 +117,8 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const { environmentId } = request;
   const editing = request.kind === "edit" ? request.bot : null;
   const runtime = useBotRuntime(environmentId, editing);
+  // The picture saves on its own, so show it as the server has it now.
+  const liveBot = useEnvironmentBots(environmentId).find((bot) => bot.id === editing?.id);
   const createBot = useAtomCommand(serverEnvironment.createOpenBotBot, { reportFailure: false });
   const updateBot = useAtomCommand(serverEnvironment.updateOpenBotBot, { reportFailure: false });
   const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions);
@@ -231,6 +235,9 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         void submit();
       }}
     >
+      {editing !== null ? (
+        <BotPictureEditor environmentId={environmentId} bot={liveBot ?? editing} />
+      ) : null}
       <div className="grid gap-1.5">
         <Label htmlFor={nameId}>
           <T>Name</T>

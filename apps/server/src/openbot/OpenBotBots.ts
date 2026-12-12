@@ -4,6 +4,8 @@ import {
   type ApplicationStoredEvent,
   CommandId,
   type ModelSelection,
+  type OpenBotAvatarHue,
+  type OpenBotAvatarImage,
   type OpenBotBackupModels,
   type OpenBotBot,
   OpenBotBotError,
@@ -39,7 +41,8 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { BOT_ESSENTIAL_MEMORY_BUDGET_BYTES } from "./BotMemories.ts";
 import type { Bot, BotProfile } from "./BotRegistry.ts";
-import { seedBotWorkspace } from "./BotWorkspace.ts";
+import { copyBotWorkspace, seedBotWorkspace } from "./BotWorkspace.ts";
+import { removePictures, resolvePicture, writePicture } from "./ChannelPictures.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const BOTS_SPACE_ID = ProjectSpaceId.make("openbot-bots");
@@ -160,6 +163,8 @@ export class OpenBotBots extends Context.Service<
       readonly modelSelection?: ModelSelection | undefined;
       readonly runtimeMode?: RuntimeMode | undefined;
       readonly backupModels?: OpenBotBackupModels | null | undefined;
+      readonly avatarHue?: OpenBotAvatarHue | null | undefined;
+      readonly avatarImage?: OpenBotAvatarImage | null | undefined;
     }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     /** Sets the bot aside until restored. Its project, threads and files stay. */
     readonly remove: (botId: string) => Effect.Effect<void, OpenBotBotError>;
@@ -226,6 +231,29 @@ const make = Effect.gen(function* () {
     modelSelection: bot.modelSelection,
     runtimeMode: bot.runtimeMode,
     backupModels: bot.backupModels ?? null,
+    avatarUrl: bot.avatarUrl,
+    avatarHue: bot.avatarHue,
+  });
+  const pictureKey = (botId: string) => `bot-${botId}`;
+  const savePicture = (
+    botId: string,
+    image: { readonly mimeType: OpenBotAvatarImage["mimeType"]; readonly bytes: Uint8Array },
+  ) =>
+    writePicture(config.attachmentsDir)(pictureKey(botId), image).pipe(
+      Effect.mapError(failed("Could not save the bot's picture")),
+    );
+  /** OpenBot copies the source's picture file, so the copy keeps it after the source changes. */
+  const copyPicture = Effect.fn("OpenBotBots.copyPicture")(function* (
+    url: string | null,
+    botId: string,
+  ) {
+    const picture = resolvePicture(config.attachmentsDir, url);
+    if (picture === null) return null;
+    const bytes = yield* fs
+      .readFile(picture.path)
+      .pipe(Effect.mapError(failed("Could not read the bot's picture")));
+    const mimeType = picture.mimeType as OpenBotAvatarImage["mimeType"];
+    return (yield* savePicture(botId, { mimeType, bytes })).url;
   });
   const list = (): OpenBotBotList => ({
     bots: bots.profiles().map(view),
@@ -346,7 +374,7 @@ const make = Effect.gen(function* () {
       if (bot === undefined) return Effect.void;
       if (change.type == "deleted") {
         bots.forget(bot.id);
-        return changed;
+        return Effect.andThen(removePictures(config.attachmentsDir, pictureKey(bot.id)), changed);
       }
       if (change.title == bot.name) return Effect.void;
       bots.rename(bot.id, change.title);
@@ -388,7 +416,16 @@ const make = Effect.gen(function* () {
           ),
         );
       const removeWorkspace = undo("workspace", fs.remove(workspacePath, { recursive: true }));
+      const removePicture = removePictures(config.attachmentsDir, pictureKey(id));
       const projectId = yield* Effect.gen(function* () {
+        if (
+          source &&
+          (yield* fs.exists(source.workspacePath).pipe(Effect.orElseSucceed(() => false)))
+        ) {
+          yield* copyBotWorkspace(source.workspacePath, workspacePath).pipe(
+            Effect.mapError(failed("Could not copy the bot's workspace")),
+          );
+        }
         yield* seedBotWorkspace(
           workspacePath,
           { name, title },
@@ -401,6 +438,15 @@ const make = Effect.gen(function* () {
         );
         return yield* projects.create({ workspaceRoot: workspacePath, title: name });
       }).pipe(Effect.onError(() => removeWorkspace));
+      const avatarUrl = source
+        ? yield* copyPicture(source.avatarUrl, id).pipe(
+            Effect.onError(() =>
+              Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
+                Effect.andThen(removePicture),
+              ),
+            ),
+          )
+        : null;
       yield* Effect.gen(function* () {
         yield* placeProject(
           projectId,
@@ -416,14 +462,17 @@ const make = Effect.gen(function* () {
         );
       }).pipe(
         Effect.onError(() =>
-          Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace),
+          Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
+            Effect.andThen(removePicture),
+          ),
         ),
       );
       bots.upsert({
         id,
         name,
         title,
-        avatar: null,
+        avatarUrl,
+        avatarHue: source?.avatarHue ?? null,
         projectId,
         workspacePath,
         ...(source ? { backupModels: source.backupModels } : {}),
@@ -444,12 +493,30 @@ const make = Effect.gen(function* () {
           Effect.mapError(failed("Could not read the bot's settings")),
         );
       }
+      const previous =
+        input.avatarImage === undefined
+          ? null
+          : resolvePicture(config.attachmentsDir, bot.avatarUrl);
+      const avatarUrl =
+        input.avatarImage === undefined
+          ? bot.avatarUrl
+          : input.avatarImage === null
+            ? null
+            : (yield* savePicture(bot.id, {
+                mimeType: input.avatarImage.mimeType,
+                bytes: Buffer.from(input.avatarImage.base64, "base64"),
+              })).url;
       bots.upsert({
         ...bot,
         name,
         title,
+        avatarUrl,
+        avatarHue: input.avatarHue === undefined ? bot.avatarHue : input.avatarHue,
         ...(input.backupModels === undefined ? {} : { backupModels: input.backupModels }),
       });
+      if (previous !== null) {
+        yield* fs.remove(previous.path, { force: true }).pipe(Effect.ignore);
+      }
       yield* changed;
       return yield* viewOf(bot.id);
     }),

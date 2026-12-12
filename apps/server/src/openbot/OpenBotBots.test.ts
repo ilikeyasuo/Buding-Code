@@ -172,6 +172,93 @@ describe("OpenBotBots", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("a copy takes the whole workspace and its own copy of the picture", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
+      const projects = fakeProjects();
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]).toString(
+        "base64",
+      );
+
+      const result = yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const config = yield* ServerConfig.ServerConfig;
+        const bot = yield* bots.create({ name: "Dana" });
+        yield* fs.makeDirectory(path.join(bot.workspacePath, "notes"));
+        yield* fs.writeFileString(path.join(bot.workspacePath, "notes", "plan.md"), "ship it");
+        const pictured = yield* bots.update({
+          botId: bot.id,
+          avatarHue: 150,
+          avatarImage: { mimeType: "image/png", base64: png },
+        });
+        const copy = yield* bots.create({ name: "Dana copy", copyFromBotId: bot.id });
+        const copiedNote = yield* fs.readFileString(
+          path.join(copy.workspacePath, "notes", "plan.md"),
+        );
+        // The copy's id starts with the source's, so deleting the source must spare its picture.
+        yield* projects.emit({ type: "deleted", projectId: bot.projectId });
+        yield* until((list) => list.bots.length == 1);
+        return {
+          pictured,
+          copy,
+          copiedNote,
+          files: yield* fs.readDirectory(config.attachmentsDir),
+          listed: bots.list().bots,
+        };
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+
+      expect(result.pictured.avatarUrl).toMatch(/^t3-attachment:/);
+      expect(result.copiedNote).toBe("ship it");
+      expect(result.copy.avatarHue).toBe(150);
+      expect(result.copy.avatarUrl).toMatch(/^t3-attachment:/);
+      expect(result.copy.avatarUrl).not.toBe(result.pictured.avatarUrl);
+      expect(result.files).toEqual([
+        `${result.copy.avatarUrl?.slice("t3-attachment:".length)}.png`,
+      ]);
+      expect(result.listed.map((bot) => bot.avatarUrl)).toEqual([result.copy.avatarUrl]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a new picture replaces the old file, and clearing it goes back to the initial", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]).toString(
+        "base64",
+      );
+
+      const result = yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const config = yield* ServerConfig.ServerConfig;
+        const bot = yield* bots.create({ name: "Dana" });
+        const image = { mimeType: "image/png" as const, base64: png };
+        yield* bots.update({ botId: bot.id, avatarImage: image });
+        const second = yield* bots.update({ botId: bot.id, avatarImage: image });
+        const filesAfterSecond = yield* fs.readDirectory(config.attachmentsDir);
+        const notImage = yield* bots
+          .update({ botId: bot.id, avatarImage: { mimeType: "image/png", base64: "aGVsbG8=" } })
+          .pipe(Effect.flip);
+        const cleared = yield* bots.update({ botId: bot.id, avatarImage: null });
+        return {
+          second,
+          filesAfterSecond,
+          notImage,
+          cleared,
+          filesAfterClear: yield* fs.readDirectory(config.attachmentsDir),
+        };
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, fakeProjects())));
+
+      expect(result.filesAfterSecond).toEqual([
+        `${result.second.avatarUrl?.slice("t3-attachment:".length)}.png`,
+      ]);
+      expect(result.notImage).toMatchObject({ _tag: "OpenBotBotError", reason: "failed" });
+      expect(result.cleared.avatarUrl).toBeNull();
+      expect(result.filesAfterClear).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("an update changes the model and permissions the bot runs on", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

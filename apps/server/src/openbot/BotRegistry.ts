@@ -2,6 +2,7 @@ import type * as NodeSqlite from "node:sqlite";
 import {
   isProviderAvailable,
   type ModelSelection,
+  type OpenBotAvatarHue,
   type OpenBotBackupModels,
   ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -17,7 +18,9 @@ export interface Bot {
   readonly id: string;
   readonly name: string;
   readonly title: string;
-  readonly avatar: null;
+  /** A T3 attachment url; null shows the bot's initial. */
+  readonly avatarUrl: string | null;
+  readonly avatarHue: OpenBotAvatarHue | null;
   readonly projectId: string;
   /** Where its AGENTS.md lives; empty for bots made before bots had workspaces. */
   readonly workspacePath: string;
@@ -57,18 +60,20 @@ const agentSummaryOf = (bot: BotProfile): AgentSummary => ({
   preview: "",
   updatedAt: null,
   avatarSeed: bot.id,
-  avatarHue: null,
-  avatarUrl: null,
+  avatarHue: bot.avatarHue,
+  avatarUrl: bot.avatarUrl,
 });
 
-type StoredBot = Partial<Bot> & Omit<Bot, "workspacePath"> & { readonly removedAt?: string };
+type StoredBot = Partial<Bot> &
+  Omit<Bot, "workspacePath" | "avatarUrl" | "avatarHue"> & { readonly removedAt?: string };
 
 const botOf = (stored: StoredBot): Bot => {
   return {
     id: stored.id,
     name: stored.name,
     title: stored.title,
-    avatar: null,
+    avatarUrl: stored.avatarUrl ?? null,
+    avatarHue: stored.avatarHue ?? null,
     projectId: stored.projectId,
     workspacePath: stored.workspacePath ?? "",
     backupModels: stored.backupModels ?? null,

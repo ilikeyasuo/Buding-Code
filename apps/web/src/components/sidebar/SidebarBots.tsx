@@ -44,6 +44,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTime } from "../../timestampFormat";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
+import { MemberAvatar } from "../channels/ChannelAvatar";
 import { openChannelDialog } from "../channels/ChannelDialog";
 import { sortChannels } from "../channels/channelPresentation";
 import { Button } from "../ui/button";
@@ -967,12 +968,14 @@ function BotCard(props: {
         )}
       >
         <span className="relative shrink-0">
-          <span
-            aria-hidden
-            className="grid size-10 place-items-center rounded-xl bg-primary text-base font-semibold text-primary-foreground"
-          >
-            {Array.from(bot.name)[0]?.toUpperCase()}
-          </span>
+          <MemberAvatar
+            id={bot.id}
+            name={bot.name}
+            environmentId={environmentId}
+            avatarUrl={bot.avatarUrl}
+            avatarHue={bot.avatarHue}
+            className="size-10 rounded-xl text-base"
+          />
           {working ? (
             <span
               aria-hidden

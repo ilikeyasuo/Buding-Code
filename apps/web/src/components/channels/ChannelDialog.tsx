@@ -129,6 +129,7 @@ export function useChannelLifecycle() {
  * addressed in; the first member picked leads until another is chosen.
  */
 export function ChannelMembersField(props: {
+  readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly members: ReadonlyArray<string>;
   readonly leadAgentId: string | null;
@@ -186,7 +187,14 @@ export function ChannelMembersField(props: {
                   checked={checked}
                   onCheckedChange={(next) => toggle(bot.id, next === true)}
                 />
-                <MemberAvatar id={bot.id} name={bot.name} className="size-6 text-xs" />
+                <MemberAvatar
+                  id={bot.id}
+                  name={bot.name}
+                  environmentId={props.environmentId}
+                  avatarUrl={bot.avatarUrl}
+                  avatarHue={bot.avatarHue}
+                  className="size-6 text-xs"
+                />
                 <span className="min-w-0 truncate text-sm">{bot.name}</span>
                 {bot.title.length > 0 ? (
                   <span className="min-w-0 truncate text-xs text-muted-foreground">
@@ -359,6 +367,7 @@ function NewChannelDialog({ environmentId }: { readonly environmentId: Environme
                 <T>Members</T>
               </span>
               <ChannelMembersField
+                environmentId={environmentId}
                 bots={bots}
                 members={members}
                 leadAgentId={leadAgentId}

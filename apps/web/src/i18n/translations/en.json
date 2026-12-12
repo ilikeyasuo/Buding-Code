@@ -23466,5 +23466,10 @@
   "3dbdbf12048dbc7e": ["Threads with ", ["bot"]],
   "b3b87fb870e58948": "Unpin",
   "2feef41379b0000b": "Unpin from folder",
-  "ebe2f6033aab9588": "Pin in folder"
+  "ebe2f6033aab9588": "Pin in folder",
+  "ab5c2af703f37112": "Could not change the bot's picture.",
+  "64058c02cf535ed5": "Edit bot picture",
+  "02f9269b75a70abc": "Pick a color automatically",
+  "acad014b87311033": "Bot color",
+  "696323813e02e99f": "Bot picture"
 }

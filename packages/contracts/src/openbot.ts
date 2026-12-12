@@ -32,6 +32,11 @@ export const OpenBotBackupModels = Schema.Struct({
 });
 export type OpenBotBackupModels = typeof OpenBotBackupModels.Type;
 
+/** OpenBot's avatar hues. */
+export const OPENBOT_AVATAR_HUES = [0, 30, 55, 100, 150, 185, 215, 245, 280, 320] as const;
+export const OpenBotAvatarHue = Schema.Literals(OPENBOT_AVATAR_HUES);
+export type OpenBotAvatarHue = typeof OpenBotAvatarHue.Type;
+
 /** A persistent bot. Its model and permissions are its project's settings. */
 export const OpenBotBot = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -42,8 +47,19 @@ export const OpenBotBot = Schema.Struct({
   modelSelection: Schema.NullOr(ModelSelection),
   runtimeMode: RuntimeMode,
   backupModels: Schema.NullOr(OpenBotBackupModels),
+  /** The bot's picture: a T3 attachment named like a channel picture's `imageUrl`. */
+  avatarUrl: Schema.NullOr(Schema.String),
+  /** OpenBot's avatar color; null picks one from the bot's id. */
+  avatarHue: Schema.NullOr(OpenBotAvatarHue),
 });
 export type OpenBotBot = typeof OpenBotBot.Type;
+
+/** Clients shrink a picture before sending it; this bounds the encoded bytes. */
+export const OpenBotAvatarImage = Schema.Struct({
+  mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp"]),
+  base64: Schema.String.check(Schema.isMaxLength(2_000_000)),
+});
+export type OpenBotAvatarImage = typeof OpenBotAvatarImage.Type;
 
 /** A bot set aside by Remove. Its project and rules file stay, so Restore brings it back. */
 export const OpenBotRemovedBot = Schema.Struct({
@@ -61,7 +77,7 @@ export const OpenBotBotList = Schema.Struct({
 export type OpenBotBotList = typeof OpenBotBotList.Type;
 
 export const OpenBotBotCreateInput = Schema.Struct({
-  /** Copy this bot's rules, title, runtime and models into the new workspace. */
+  /** Copy this bot's workspace, picture, title, runtime and models into the new bot. */
   copyFromBotId: Schema.optional(TrimmedNonEmptyString),
   name: BotName,
   title: Schema.optional(BotTitle),
@@ -79,6 +95,10 @@ export const OpenBotBotUpdateInput = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   runtimeMode: Schema.optional(RuntimeMode),
   backupModels: Schema.optional(Schema.NullOr(OpenBotBackupModels)),
+  /** Null goes back to the color picked from the bot's id. */
+  avatarHue: Schema.optional(Schema.NullOr(OpenBotAvatarHue)),
+  /** Null removes the picture. */
+  avatarImage: Schema.optional(Schema.NullOr(OpenBotAvatarImage)),
 });
 export type OpenBotBotUpdateInput = typeof OpenBotBotUpdateInput.Type;
 

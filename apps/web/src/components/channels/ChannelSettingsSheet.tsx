@@ -182,6 +182,7 @@ function ChannelSettingsForm(props: {
           <T>Members</T>
         </span>
         <ChannelMembersField
+          environmentId={environmentId}
           bots={bots}
           members={members}
           leadAgentId={draft.leadAgentId}

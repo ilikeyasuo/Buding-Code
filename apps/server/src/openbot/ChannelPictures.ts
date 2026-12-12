@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX } from "@t3tools/contracts";
-import { ChannelImages, channelFailure } from "@t3tools/openbot-vendor";
+import { ChannelImages, channelFailure, isValidAvatarImage } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 
 import {
@@ -15,16 +15,20 @@ import {
 
 const EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 type PictureMimeType = keyof typeof EXTENSIONS;
+const UUID_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z]+$/u;
 
-const segmentOf = (channelId: string) => toSafeThreadAttachmentSegment(`openbot-${channelId}`);
+const segmentOf = (key: string) => toSafeThreadAttachmentSegment(`openbot-${key}`);
 
-const writePicture = (attachmentsDir: string) =>
+/** Saves a picture as a T3 attachment under `key`, returning its file and its prefixed url. */
+export const writePicture = (attachmentsDir: string) =>
   Effect.fn("ChannelPictures.write")(function* (
-    channelId: string,
+    key: string,
     image: Parameters<ChannelImages["write"]>[1],
   ) {
-    const id = createAttachmentId(`openbot-${channelId}`);
-    if (id === null) return yield* channelFailure(`No picture for channel ${channelId}.`);
+    if (!isValidAvatarImage(image.mimeType, image.bytes))
+      return yield* channelFailure("The picture is not a PNG, JPEG or WebP image.");
+    const id = createAttachmentId(`openbot-${key}`);
+    if (id === null) return yield* channelFailure(`No picture for ${key}.`);
     const path = NodePath.join(attachmentsDir, `${id}.${EXTENSIONS[image.mimeType]}`);
     yield* Effect.tryPromise({
       try: async () => {
@@ -34,6 +38,36 @@ const writePicture = (attachmentsDir: string) =>
       catch: channelFailure,
     });
     return { path, url: `${OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX}${id}` };
+  });
+
+/** The file and type of a picture `writePicture` saved, or null for any other url. */
+export const resolvePicture = (attachmentsDir: string, url: string | null | undefined) => {
+  if (!url?.startsWith(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX)) return null;
+  const id = url.slice(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX.length);
+  const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: id });
+  if (path === null) return null;
+  const extension = NodePath.extname(path).slice(1);
+  const mimeType =
+    (Object.keys(EXTENSIONS) as PictureMimeType[]).find((type) => EXTENSIONS[type] === extension) ??
+    "image/png";
+  return { path, mimeType, version: id };
+};
+
+/** Deletes every picture saved under `key`. */
+export const removePictures = (attachmentsDir: string, key: string) =>
+  Effect.promise(async () => {
+    const segment = segmentOf(key);
+    if (segment === null || !NodeFS.existsSync(attachmentsDir)) return;
+    const files = await NodeFSP.readdir(attachmentsDir);
+    await Promise.all(
+      files
+        // The uuid must follow at once, so bot-a never claims bot-a-2's pictures.
+        .filter(
+          (file) =>
+            file.startsWith(`${segment}-`) && UUID_FILE.test(file.slice(segment.length + 1)),
+        )
+        .map((file) => NodeFSP.rm(NodePath.join(attachmentsDir, file), { force: true })),
+    );
   });
 
 /**
@@ -51,37 +85,14 @@ export class ChannelPictures extends ChannelImages {
   }
 
   override resolve(channel: Parameters<ChannelImages["resolve"]>[0]) {
-    const url = channel.imageUrl;
-    if (!url?.startsWith(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX)) return super.resolve(channel);
-    const id = url.slice(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX.length);
-    const path = resolveAttachmentPathById({
-      attachmentsDir: this.#attachmentsDir,
-      attachmentId: id,
-    });
-    if (path === null) return null;
-    const extension = NodePath.extname(path).slice(1);
-    const mimeType =
-      (Object.keys(EXTENSIONS) as PictureMimeType[]).find(
-        (type) => EXTENSIONS[type] === extension,
-      ) ?? "image/png";
-    return { path, mimeType, version: id };
+    if (!channel.imageUrl?.startsWith(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX))
+      return super.resolve(channel);
+    return resolvePicture(this.#attachmentsDir, channel.imageUrl);
   }
 
   override removeAll(channelId: string): Effect.Effect<void> {
-    const segment = segmentOf(channelId);
-    const directory = this.#attachmentsDir;
-    return super.removeAll(channelId).pipe(
-      Effect.andThen(
-        Effect.promise(async () => {
-          if (segment === null || !NodeFS.existsSync(directory)) return;
-          const files = await NodeFSP.readdir(directory);
-          await Promise.all(
-            files
-              .filter((file) => file.startsWith(`${segment}-`))
-              .map((file) => NodeFSP.rm(NodePath.join(directory, file), { force: true })),
-          );
-        }),
-      ),
-    );
+    return super
+      .removeAll(channelId)
+      .pipe(Effect.andThen(removePictures(this.#attachmentsDir, channelId)));
   }
 }

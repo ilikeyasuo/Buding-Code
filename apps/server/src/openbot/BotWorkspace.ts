@@ -1,5 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off
 // A bot's workspace is its T3 project root. Every CLI reads AGENTS.md there; Claude reads only
 // CLAUDE.md, which points at AGENTS.md, so the bot's identity and rules reach every provider.
+import * as NodeFSP from "node:fs/promises";
+
 import { openBotIdentity } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -50,3 +53,17 @@ export const seedBotWorkspace = Effect.fn("BotWorkspace.seed")(function* (
     yield* writeMissing("CLAUDE.md", "@AGENTS.md\n");
   }).pipe(Effect.mapError(failed));
 });
+
+/** OpenBot's copy: every file of the source workspace, links kept as written. */
+export const copyBotWorkspace = (from: string, to: string) =>
+  Effect.tryPromise({
+    try: () =>
+      NodeFSP.cp(from, to, {
+        recursive: true,
+        dereference: false,
+        errorOnExist: true,
+        force: false,
+        verbatimSymlinks: true,
+      }),
+    catch: (cause) => new BotWorkspaceError({ path: to, cause }),
+  });

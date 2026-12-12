@@ -212,7 +212,14 @@ export function ChannelComposer(props: {
               >
                 {member ? (
                   <>
-                    <MemberAvatar id={member.id} name={member.name} className="size-5 text-3xs" />
+                    <MemberAvatar
+                      id={member.id}
+                      name={member.name}
+                      environmentId={props.environmentId}
+                      avatarUrl={member.avatarUrl}
+                      avatarHue={member.avatarHue}
+                      className="size-5 text-3xs"
+                    />
                     <span className="min-w-0 truncate">{member.name}</span>
                     {member.title.length > 0 ? (
                       <span className="min-w-0 truncate text-xs text-muted-foreground">
@@ -394,7 +401,14 @@ export function ChannelComposer(props: {
             <MenuPopup align="start" side="top">
               {props.members.map((member) => (
                 <MenuItem key={member.id} onClick={() => mention(member)}>
-                  <MemberAvatar id={member.id} name={member.name} className="size-5 text-3xs" />
+                  <MemberAvatar
+                    id={member.id}
+                    name={member.name}
+                    environmentId={props.environmentId}
+                    avatarUrl={member.avatarUrl}
+                    avatarHue={member.avatarHue}
+                    className="size-5 text-3xs"
+                  />
                   <span className="min-w-0 truncate">{member.name}</span>
                   {member.id === props.lead?.id ? (
                     <span className="ms-auto text-xs text-muted-foreground">

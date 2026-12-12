@@ -14,7 +14,7 @@ import { Badge } from "../ui/badge";
 import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
 import { Button } from "../ui/button";
 import { ChannelAttachments } from "./ChannelAttachments";
-import { MemberAvatar } from "./ChannelAvatar";
+import { botLook, MemberAvatar } from "./ChannelAvatar";
 import { ChannelQuote } from "./ChannelQuote";
 import { type ChannelRow, memberHue } from "./channelPresentation";
 
@@ -23,7 +23,9 @@ export interface ChannelTimelineActions {
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
 }
 
-const nameTint = (id: string) => ({ color: `oklch(0.55 0.14 ${memberHue(id)})` });
+const nameTint = (id: string, hue?: number | null) => ({
+  color: `oklch(0.55 0.14 ${hue ?? memberHue(id)})`,
+});
 
 export function ChannelTimeline(props: {
   readonly environmentId: EnvironmentId;
@@ -54,7 +56,12 @@ export function ChannelTimeline(props: {
               )}
               {row.routing.agentIds.map((agentId) => (
                 <Fragment key={agentId}>
-                  <MemberAvatar id={agentId} name={botName(agentId)} className="size-4 text-3xs" />
+                  <MemberAvatar
+                    id={agentId}
+                    name={botName(agentId)}
+                    {...botLook(props.environmentId, bots, agentId)}
+                    className="size-4 text-3xs"
+                  />
                   <span className="font-medium text-foreground">{botName(agentId)}</span>
                 </Fragment>
               ))}
@@ -85,7 +92,10 @@ export function ChannelTimeline(props: {
               {row.entry.message.text}
             </p>
           ) : row.kind === "commentary" ? (
-            <Commentary entry={row.entry} />
+            <Commentary
+              entry={row.entry}
+              hue={bots.find((bot) => bot.id === row.entry.author.id)?.avatarHue}
+            />
           ) : (
             <MessageRow
               environmentId={props.environmentId}
@@ -131,7 +141,13 @@ function DaySeparator({ at }: { readonly at: string }) {
 }
 
 /** A bot's working notes between replies, folded to one line. */
-function Commentary({ entry }: { readonly entry: OpenBotChannelMessage }) {
+function Commentary({
+  entry,
+  hue,
+}: {
+  readonly entry: OpenBotChannelMessage;
+  readonly hue: number | null | undefined;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div className="ps-10">
@@ -145,7 +161,7 @@ function Commentary({ entry }: { readonly entry: OpenBotChannelMessage }) {
           aria-hidden
           className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
         />
-        <span className="font-medium" style={nameTint(entry.author.id)}>
+        <span className="font-medium" style={nameTint(entry.author.id, hue)}>
           {entry.author.name}
         </span>
         {open ? null : <span className="min-w-0 truncate">{entry.message.text}</span>}
@@ -269,6 +285,7 @@ function MessageRow(props: {
           <MemberAvatar
             id={entry.author.id}
             name={entry.author.name}
+            {...botLook(props.environmentId, props.bots, entry.author.id)}
             className="size-7.5 text-sm"
           />
         )}
@@ -276,7 +293,10 @@ function MessageRow(props: {
       <div className="min-w-0 flex-1">
         {continued ? null : (
           <div className="flex items-baseline gap-2">
-            <span className="text-sm font-semibold" style={nameTint(entry.author.id)}>
+            <span
+              className="text-sm font-semibold"
+              style={nameTint(entry.author.id, bot?.avatarHue)}
+            >
               {entry.author.name}
             </span>
             {bot && bot.title.length > 0 ? (

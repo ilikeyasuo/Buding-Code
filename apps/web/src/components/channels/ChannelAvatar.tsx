@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  OPENBOT_AVATAR_HUES,
   OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX,
   type OpenBotBot,
   type OpenBotChannel,
@@ -59,7 +60,7 @@ const CHANNEL_ICONS = {
 export type ChannelIconName = keyof typeof CHANNEL_ICONS;
 export const CHANNEL_ICON_NAMES = Object.keys(CHANNEL_ICONS) as ChannelIconName[];
 /** OpenBot's avatar hues; a new icon starts blue. */
-export const CHANNEL_ICON_HUES = [0, 30, 55, 100, 150, 185, 215, 245, 280, 320] as const;
+export const CHANNEL_ICON_HUES = OPENBOT_AVATAR_HUES;
 export const DEFAULT_CHANNEL_ICON_HUE = 215;
 
 export const isChannelIconName = (name: string): name is ChannelIconName =>
@@ -70,23 +71,66 @@ export const tint = (hue: number) => ({
   color: `oklch(0.35 0.1 ${hue})`,
 });
 
+/** What MemberAvatar needs to draw bot `id` as it was set up. */
+export const botLook = (
+  environmentId: EnvironmentId,
+  bots: ReadonlyArray<Pick<OpenBotBot, "id" | "avatarUrl" | "avatarHue">>,
+  id: string,
+) => {
+  const bot = bots.find((candidate) => candidate.id === id);
+  return { environmentId, avatarUrl: bot?.avatarUrl, avatarHue: bot?.avatarHue };
+};
+
+/** The picture a bot was given, else its initial on its color. */
 export function MemberAvatar(props: {
   readonly id: string;
   readonly name: string;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly avatarUrl?: string | null | undefined;
+  readonly avatarHue?: number | null | undefined;
   readonly className?: string;
 }) {
+  const imageUrl = useAttachmentPicture(props.environmentId ?? null, props.avatarUrl ?? null);
+  const box = cn("shrink-0 rounded-full", props.className);
+  if (imageUrl.url) {
+    return (
+      <img
+        src={imageUrl.url}
+        alt=""
+        aria-hidden
+        draggable={false}
+        className={cn(box, "object-cover")}
+        onError={imageUrl.failed}
+      />
+    );
+  }
   return (
     <span
       aria-hidden
-      className={cn(
-        "grid shrink-0 place-items-center rounded-full font-semibold leading-none",
-        props.className,
-      )}
-      style={tint(memberHue(props.id))}
+      className={cn(box, "grid place-items-center font-semibold leading-none")}
+      style={tint(props.avatarHue ?? memberHue(props.id))}
     >
       {memberInitial(props.name)}
     </span>
   );
+}
+
+/** Loads a picture stored as a T3 attachment; OpenBot's own app urls load nowhere here. */
+function useAttachmentPicture(environmentId: EnvironmentId | null, url: string | null) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const attachmentId =
+    environmentId !== null && url?.startsWith(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX)
+      ? url.slice(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX.length)
+      : null;
+  const asset = useAssetUrlState(
+    attachmentId === null ? null : environmentId,
+    attachmentId === null ? null : { _tag: "attachment", attachmentId, disposition: "inline" },
+  );
+  const source = attachmentId === null ? null : asset._tag === "Success" ? asset.url : null;
+  return {
+    url: source && source !== failedUrl ? source : null,
+    failed: () => setFailedUrl(source),
+  };
 }
 
 export function ChannelIconTile(props: {
@@ -114,17 +158,8 @@ export function ChannelAvatar(props: {
   readonly className?: string;
 }) {
   const { channel, bots } = props;
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const attachmentId = channel.imageUrl?.startsWith(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX)
-    ? channel.imageUrl.slice(OPENBOT_CHANNEL_IMAGE_ATTACHMENT_PREFIX.length)
-    : null;
-  const asset = useAssetUrlState(
-    attachmentId === null ? null : props.environmentId,
-    attachmentId === null ? null : { _tag: "attachment", attachmentId, disposition: "inline" },
-  );
-  // Pictures from OpenBot itself use its app's own scheme, which nothing here can load.
-  const source = attachmentId === null ? null : asset._tag === "Success" ? asset.url : null;
-  const imageUrl = source && source !== failedUrl ? source : null;
+  const picture = useAttachmentPicture(props.environmentId, channel.imageUrl ?? null);
+  const imageUrl = picture.url;
   const box = cn("size-10 shrink-0", props.className);
   if (imageUrl) {
     return (
@@ -133,7 +168,7 @@ export function ChannelAvatar(props: {
         alt=""
         draggable={false}
         className={cn(box, "rounded-xl object-cover")}
-        onError={() => setFailedUrl(imageUrl)}
+        onError={picture.failed}
       />
     );
   }
@@ -160,6 +195,7 @@ export function ChannelAvatar(props: {
           key={id}
           id={id}
           name={bots.find((bot) => bot.id === id)?.name ?? id}
+          {...botLook(props.environmentId, bots, id)}
           className={cn(
             "size-full text-3xs",
             members.length === 1 && "col-span-2 row-span-2 text-sm",

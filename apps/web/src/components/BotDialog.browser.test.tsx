@@ -26,6 +26,8 @@ const dana: OpenBotBot = {
   modelSelection: null,
   runtimeMode: "full-access",
   backupModels: null,
+  avatarUrl: null,
+  avatarHue: null,
 };
 const readyProvider = (driver: string, model: string, name: string): ServerProvider => ({
   instanceId: ProviderInstanceId.make(driver),

@@ -9,6 +9,7 @@ export {
 } from "./tool-schemas";
 export type { ChannelTextModel } from "./src/backend/channel-history";
 export { ChannelImages } from "./src/backend/channel-images";
+export { isValidAvatarImage } from "@openbot/contracts/avatar-images";
 export {
   AgentInstructionsFileFailed,
   AgentInstructionsFileRefused,
