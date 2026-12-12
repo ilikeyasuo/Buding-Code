@@ -22,9 +22,17 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { type StagedAttachment, useChannelDraft, updateChannelDraft } from "./channelDraftStore";
+import {
+  readChannelDraft,
+  stageAttachment,
+  type StagedAttachment,
+  useChannelDraft,
+  updateChannelDraft,
+} from "./channelDraftStore";
+import { readAloudController } from "../../speech/readAloud";
+import { TextFieldSpeechControls, useTextFieldSpeech } from "../../speech/useTextFieldSpeech";
 import { useTheme } from "../../hooks/useTheme";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import {
@@ -34,13 +42,10 @@ import {
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
-import { cn, randomUUID } from "../../lib/utils";
-import {
-  classifyComposerAttachmentFile,
-  composerFileAttachmentMimeType,
-  normalizeComposerImageFileMimeType,
-} from "../chat/composerAttachmentFiles";
+import { cn } from "../../lib/utils";
+import { ComposerBanner } from "../chat/ComposerBanner";
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
+import { ReadAloudBar } from "../chat/ReadAloudBar";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
@@ -56,29 +61,6 @@ function typedMention(text: string, caret: number) {
 
 const EVERYONE = "everyone";
 
-function stageAttachment(picked: File): StagedAttachment {
-  if (classifyComposerAttachmentFile(picked) === "image") {
-    const file = normalizeComposerImageFileMimeType(picked);
-    return {
-      type: "image",
-      id: randomUUID(),
-      name: file.name,
-      mimeType: file.type,
-      sizeBytes: file.size,
-      file,
-      previewUrl: URL.createObjectURL(file),
-    };
-  }
-  return {
-    type: "file",
-    id: randomUUID(),
-    name: picked.name,
-    mimeType: composerFileAttachmentMimeType(picked),
-    sizeBytes: picked.size,
-    file: picked,
-  };
-}
-
 export function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly draftKey: string;
@@ -86,23 +68,43 @@ export function ChannelComposer(props: {
   readonly members: ReadonlyArray<OpenBotBot>;
   readonly lead: OpenBotBot | undefined;
   readonly reply: OpenBotChannelMessage | null;
-  readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
+  readonly onSend: (
+    text: string,
+    attachments: ReadonlyArray<ChatAttachment>,
+    dictated: boolean,
+  ) => Promise<boolean>;
 }) {
   const gt = useGT();
-  const m = useMessages();
-  const locale = useFormattingLocale();
-  const { resolvedTheme } = useTheme();
   const { inputRef, draftKey } = props;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { body, files: staged, replyId } = useChannelDraft(draftKey);
+  const { body, files: staged } = useChannelDraft(draftKey);
   const { text } = body;
-  const uploads = useAttachmentUploadStore((store) => store.uploadsByImageId);
   const [sending, setSending] = useState(false);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const listId = useId();
-  const canSend = !sending && (text.trim().length > 0 || staged.length > 0);
+  const speech = useTextFieldSpeech({
+    environmentId: props.environmentId,
+    ownerKey: JSON.stringify(["openbot-channel", draftKey]),
+    text,
+    textareaRef: inputRef,
+    onTextChange: (value) =>
+      updateChannelDraft(draftKey, (current) => ({
+        body: editOpenBotMentionDraft(current.body, value),
+        dictated: true,
+      })),
+    disabled: sending,
+  });
+  const recording = speech.state.phase === "recording";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- OpenBot stops a reply being read aloud when the user dictates again
+  useEffect(() => {
+    if (recording) readAloudController.stop();
+  }, [recording]);
+  const canSend =
+    !sending &&
+    !speech.preparing &&
+    (text.trim().length > 0 || staged.length > 0 || speech.blocksSubmission);
   const typed = typedMention(text, caret);
   const needle = typed?.query.toLowerCase() ?? "";
   const options =
@@ -137,13 +139,15 @@ export function ChannelComposer(props: {
   };
 
   const send = async () => {
-    if (!canSend) return;
+    // Dictation may have written into the draft since this render.
+    const draft = readChannelDraft(draftKey);
+    if (sending || (draft.body.text.trim().length === 0 && draft.files.length === 0)) return;
     setSending(true);
-    const sending = staged;
-    await awaitAttachmentUploads(sending.map((attachment) => attachment.id));
+    const outgoing = draft.files;
+    await awaitAttachmentUploads(outgoing.map((attachment) => attachment.id));
     const attachments = getUploadedAttachments({
       environmentId: props.environmentId,
-      images: sending,
+      images: outgoing,
     });
     if (attachments === null) {
       setSending(false);
@@ -153,14 +157,18 @@ export function ChannelComposer(props: {
       });
       return;
     }
-    const sent = await props.onSend(serializeOpenBotMentionDraft(body).trim(), attachments);
+    const sent = await props.onSend(
+      serializeOpenBotMentionDraft(draft.body).trim(),
+      attachments,
+      draft.dictated === true,
+    );
     setSending(false);
     if (sent) {
       updateChannelDraft(draftKey, (current) => ({
-        body: current.body == body ? emptyOpenBotMentionDraft : current.body,
-        replyId: current.replyId == replyId ? null : current.replyId,
+        body: current.body == draft.body ? emptyOpenBotMentionDraft : current.body,
+        replyId: current.replyId == draft.replyId ? null : current.replyId,
       }));
-      for (const attachment of sending) detach(attachment);
+      for (const attachment of outgoing) detach(attachment);
     }
     inputRef.current?.focus();
   };
@@ -175,7 +183,12 @@ export function ChannelComposer(props: {
   };
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pb-4">
+    <div className="mx-auto w-full max-w-3xl px-4 pb-4 [--chat-composer-drawer-inset:1.375rem]">
+      <ComposerBanner.Dock>
+        <ComposerBanner.Column>
+          <ReadAloudBar />
+        </ComposerBanner.Column>
+      </ComposerBanner.Dock>
       <div
         className="relative rounded-2xl border bg-card shadow-xs/5 focus-within:border-ring"
         onDragOver={(event) => {
@@ -260,61 +273,12 @@ export function ChannelComposer(props: {
             </Button>
           </div>
         ) : null}
-        {staged.length > 0 ? (
-          <ul className="flex flex-wrap gap-2 px-3 pt-3" aria-label={gt`Attached files`}>
-            {staged.map((attachment) => {
-              const upload = uploads[attachment.id];
-              return (
-                <li
-                  key={attachment.id}
-                  className={cn(
-                    "relative flex h-12 min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-background/70 pe-1",
-                    upload?.status === "failed" && "border-destructive",
-                  )}
-                >
-                  {attachment.type === "image" ? (
-                    <img
-                      alt={attachment.name}
-                      src={attachment.previewUrl}
-                      className="size-12 shrink-0 object-cover"
-                    />
-                  ) : (
-                    <span className="flex min-w-0 items-center gap-2 ps-2 text-sm">
-                      <PierreEntryIcon
-                        pathValue={attachment.name}
-                        kind="file"
-                        theme={resolvedTheme}
-                      />
-                      <span className="max-w-40 truncate">{attachment.name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {formatAttachmentSize(attachment.sizeBytes, m, locale)}
-                      </span>
-                    </span>
-                  )}
-                  {upload?.status === "uploading" ? (
-                    <Spinner aria-hidden className="size-3.5 shrink-0" />
-                  ) : upload?.status === "failed" ? (
-                    <SharedTooltipTrigger
-                      render={<span className="flex shrink-0 text-destructive" />}
-                      label={upload.reason}
-                    >
-                      <CircleAlertIcon aria-label={upload.reason} className="size-3.5" />
-                    </SharedTooltipTrigger>
-                  ) : null}
-                  <Button
-                    disabled={sending}
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={gt`Remove ${{ name: attachment.name }}`}
-                    onClick={() => detach(attachment)}
-                  >
-                    <XIcon aria-hidden />
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
+        <StagedAttachmentList
+          attachments={staged}
+          disabled={sending}
+          onRemove={detach}
+          className="px-3 pt-3"
+        />
         <textarea
           ref={inputRef}
           aria-label={gt`Message the channel`}
@@ -330,6 +294,7 @@ export function ChannelComposer(props: {
           aria-autocomplete="list"
           className="field-sizing-content max-h-60 min-h-11 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm outline-none placeholder:text-muted-foreground/72"
           rows={1}
+          readOnly={speech.freezesEditor}
           value={text}
           maxLength={OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH}
           onChange={(event) => {
@@ -367,7 +332,7 @@ export function ChannelComposer(props: {
             }
             if (event.key !== "Enter" || event.shiftKey) return;
             event.preventDefault();
-            void send();
+            if (!event.repeat) speech.submitAfterDictation(() => void send());
           }}
         />
         <div className="flex items-center gap-1 px-2 pb-2">
@@ -429,16 +394,83 @@ export function ChannelComposer(props: {
             </MenuPopup>
           </Menu>
           <span className="min-w-0 flex-1" />
+          <TextFieldSpeechControls speech={speech} disabled={sending} />
           <Button
             size="icon-sm"
             aria-label={gt`Send`}
             disabled={!canSend}
-            onClick={() => void send()}
+            onClick={() => speech.submitAfterDictation(() => void send())}
           >
             <ArrowUpIcon aria-hidden />
           </Button>
         </div>
       </div>
     </div>
+  );
+}
+
+/** Picked files waiting to send, each with its upload state and a remove button. */
+export function StagedAttachmentList(props: {
+  readonly attachments: ReadonlyArray<StagedAttachment>;
+  readonly disabled: boolean;
+  readonly onRemove: (attachment: StagedAttachment) => void;
+  readonly className?: string;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const { resolvedTheme } = useTheme();
+  const uploads = useAttachmentUploadStore((store) => store.uploadsByImageId);
+  if (props.attachments.length === 0) return null;
+  return (
+    <ul className={cn("flex flex-wrap gap-2", props.className)} aria-label={gt`Attached files`}>
+      {props.attachments.map((attachment) => {
+        const upload = uploads[attachment.id];
+        return (
+          <li
+            key={attachment.id}
+            className={cn(
+              "relative flex h-12 min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-background/70 pe-1",
+              upload?.status === "failed" && "border-destructive",
+            )}
+          >
+            {attachment.type === "image" ? (
+              <img
+                alt={attachment.name}
+                src={attachment.previewUrl}
+                className="size-12 shrink-0 object-cover"
+              />
+            ) : (
+              <span className="flex min-w-0 items-center gap-2 ps-2 text-sm">
+                <PierreEntryIcon pathValue={attachment.name} kind="file" theme={resolvedTheme} />
+                <span className="max-w-40 truncate">{attachment.name}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {formatAttachmentSize(attachment.sizeBytes, m, locale)}
+                </span>
+              </span>
+            )}
+            {upload?.status === "uploading" ? (
+              <Spinner aria-hidden className="size-3.5 shrink-0" />
+            ) : upload?.status === "failed" ? (
+              <SharedTooltipTrigger
+                render={<span className="flex shrink-0 text-destructive" />}
+                label={upload.reason}
+              >
+                <CircleAlertIcon aria-label={upload.reason} className="size-3.5" />
+              </SharedTooltipTrigger>
+            ) : null}
+            <Button
+              disabled={props.disabled}
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Remove ${{ name: attachment.name }}`}
+              onClick={() => props.onRemove(attachment)}
+            >
+              <XIcon aria-hidden />
+            </Button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

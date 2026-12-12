@@ -25404,5 +25404,7 @@
   "64058c02cf535ed5": "Edytuj obraz bota",
   "02f9269b75a70abc": "Wybierz kolor automatycznie",
   "acad014b87311033": "Kolor bota",
-  "696323813e02e99f": "Obraz bota"
+  "696323813e02e99f": "Obraz bota",
+  "ff8fb65849d17b46": "Czytaj odpowiedzi na głos",
+  "14704b1ed9060f49": "Gdy wyślesz wiadomość na kanale dyktowaniem, odpowiedź zostanie odczytana na głos. Zacznij dyktować ponownie, aby przerwać czytanie."
 }

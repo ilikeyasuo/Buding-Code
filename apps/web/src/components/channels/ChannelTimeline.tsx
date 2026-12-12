@@ -10,13 +10,14 @@ import { cn } from "../../lib/utils";
 import { formatShortTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
+import { ReadAloudButton } from "../chat/ReadAloudButton";
 import { Badge } from "../ui/badge";
 import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
 import { Button } from "../ui/button";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { botLook, MemberAvatar } from "./ChannelAvatar";
 import { ChannelQuote } from "./ChannelQuote";
-import { type ChannelRow, memberHue } from "./channelPresentation";
+import { type ChannelRow, channelReadAloudId, memberHue } from "./channelPresentation";
 
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
@@ -209,6 +210,9 @@ function MessageRow(props: {
           <CornerUpLeftIcon aria-hidden />
         </Button>
       )}
+      {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
+        <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
+      ) : null}
       {text.length > 0 ? <MessageCopyButton text={text} size="icon-xs" variant="ghost" /> : null}
       {props.archived || streaming ? null : (
         <Button

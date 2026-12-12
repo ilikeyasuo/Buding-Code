@@ -11,6 +11,7 @@ import {
   type OpenBotChannelTaskAction,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
+  openBotDictatedReply,
 } from "@t3tools/contracts";
 import { leadingAddress, expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { Link } from "@tanstack/react-router";
@@ -21,6 +22,8 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
+import { useClientSettings } from "../../hooks/useSettings";
+import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -37,12 +40,20 @@ import { reportChannelFailure, useChannelLifecycle, useEnvironmentBots } from ".
 import { ChannelSettingsSheet } from "./ChannelSettingsSheet";
 import { ChannelTimeline } from "./ChannelTimeline";
 import { useChannelReplyId, updateChannelDraft } from "./channelDraftStore";
-import { channelRows, stoppedChannelTasks, awaitingChannelReplies } from "./channelPresentation";
+import {
+  awaitingChannelReplies,
+  channelReadAloudId,
+  channelRows,
+  stoppedChannelTasks,
+} from "./channelPresentation";
 import {
   closeChannelSettings,
   openChannelSettings,
   useChannelSettingsOpen,
 } from "./channelSettingsStore";
+
+/** OpenBot's DICTATION_LIFETIME_MS: a reply after this long is not read aloud. */
+const DICTATED_REPLY_LIFETIME_MS = 10 * 60_000;
 
 export function ChannelPage(props: {
   readonly environmentId: EnvironmentId;
@@ -121,6 +132,38 @@ function ChannelView(props: {
   const locale = useLocale();
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
+  const readAloud = useClientSettings((settings) => settings.readAloud);
+  // A message sent by dictation, found among the person's own once it lands, whose reply is read.
+  const [dictated, setDictated] = useState<{
+    readonly afterSequence: number;
+    readonly sentAt: number;
+  } | null>(null);
+  const dictatedMessage =
+    dictated === null
+      ? undefined
+      : page.messages.find(
+          (entry) =>
+            entry.sequence > dictated.afterSequence &&
+            entry.author.kind == "member" &&
+            entry.author.id == OPENBOT_LOCAL_MEMBER_ID,
+        );
+  const dictatedReply = dictatedMessage ? openBotDictatedReply(page, dictatedMessage.id) : null;
+  const dictatedAnswer = dictatedReply?.answer ?? null;
+  const dictatedSentAt = dictatedReply === null ? null : (dictated?.sentAt ?? null);
+  // Each dictated message has its reply read once, even as the page keeps changing.
+  const readDictation = useRef<number | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the reply aloud once its task ends, as OpenBot's "Read replies aloud" does
+  useEffect(() => {
+    if (dictatedSentAt === null || readDictation.current === dictatedSentAt) return;
+    readDictation.current = dictatedSentAt;
+    if (dictatedAnswer && Date.now() - dictatedSentAt < DICTATED_REPLY_LIFETIME_MS) {
+      void readAloudController.start(
+        channelReadAloudId(dictatedAnswer),
+        dictatedAnswer.message.text,
+        readAloud,
+      );
+    }
+  }, [dictatedSentAt, dictatedAnswer, readAloud]);
 
   const history = page.olderCursor == null ? null : older;
   const allMessages = history
@@ -190,7 +233,12 @@ function ChannelView(props: {
       ),
     });
   };
-  const onSend = async (text: string, attachments: ReadonlyArray<ChatAttachment>) => {
+  const onSend = async (
+    text: string,
+    attachments: ReadonlyArray<ChatAttachment>,
+    byDictation: boolean,
+  ) => {
+    const afterSequence = page.messages.at(-1)?.sequence ?? 0;
     const result = await send({
       environmentId,
       input: {
@@ -205,6 +253,11 @@ function ChannelView(props: {
       reportChannelFailure(gt`Could not send the message.`, result);
       return false;
     }
+    setDictated(
+      byDictation && readAloud.readReplies && readAloud.provider !== "off"
+        ? { afterSequence, sentAt: Date.now() }
+        : null,
+    );
     return true;
   };
   const onTask = async (

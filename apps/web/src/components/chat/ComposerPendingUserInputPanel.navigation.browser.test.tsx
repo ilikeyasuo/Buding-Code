@@ -104,6 +104,60 @@ it("shows the channel member’s question without opening its work thread", asyn
   expect(detail).toHaveBeenCalledWith(threadRef);
 });
 
+it("shows the channel member’s request for a secret", async () => {
+  const shell = Atom.make({ hasPendingUserInput: true });
+  const base = makeThreadProjectionFixture();
+  const item = {
+    id: TurnItemId.make("secret"),
+    threadId: threadRef.threadId,
+    runId: null,
+    nodeId: NodeId.make("secret"),
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed" as const,
+    title: null,
+    startedAt: base.updatedAt,
+    completedAt: base.updatedAt,
+    updatedAt: base.updatedAt,
+    type: "secret_request" as const,
+    label: "Stripe API key",
+    reason: "To check last month's refunds",
+    secretStatus: "pending" as const,
+  };
+  const projection = {
+    ...base,
+    thread: { ...base.thread, id: threadRef.threadId },
+    turnItems: [item],
+    visibleTurnItems: [
+      {
+        position: 0,
+        visibility: "local" as const,
+        sourceThreadId: threadRef.threadId,
+        sourceItemId: item.id,
+        item,
+      },
+    ],
+  } satisfies OrchestrationV2ThreadProjection;
+  using _shell = vi
+    .spyOn(environmentThreadShells, "quietThreadShellAtom")
+    .mockReturnValue(shell as never);
+  using _detail = vi
+    .spyOn(environmentThreadDetails, "quietThreadAtom")
+    .mockReturnValue(Atom.make({ environmentId: threadRef.environmentId, projection }) as never);
+  await using screen = await render(
+    <ChannelRequests
+      environmentId={threadRef.environmentId}
+      threads={[{ agentId: "dana", threadId: threadRef.threadId }]}
+      members={[{ id: "dana", name: "Dana", workspacePath: "/work/dana" }]}
+    />,
+  );
+  await expect.element(screen.getByText("Dana")).toBeVisible();
+  await expect.element(screen.getByText("Stripe API key")).toBeVisible();
+});
+
 interface ProbeProps {
   environmentId: EnvironmentId;
   projection: OrchestrationV2ThreadProjection;

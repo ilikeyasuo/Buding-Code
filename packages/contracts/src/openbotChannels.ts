@@ -198,6 +198,45 @@ export type OpenBotChannelPage = typeof OpenBotChannelPage.Type;
 const isActiveTask = (task: OpenBotChannelPage["tasks"][number] | undefined) =>
   task?.state === "queued" || task?.state === "running" || task?.state === "waiting";
 
+const OPEN_TASK_STATES = new Set<OpenBotChannelTaskState>(["queued", "running", "waiting"]);
+
+/** Item types OpenBot shows in a reply that are not its answer. */
+const NOT_ANSWER_ITEM_TYPES = new Set([
+  "commentary",
+  "question_prompt",
+  "plan",
+  "subagents",
+  "routine_quiet_answer",
+]);
+
+/** OpenBot's `isAgentAnswer`: what a bot said as its reply, not a note or a question. */
+const isOpenBotAgentAnswer = (message: OpenBotConversationMessage): boolean =>
+  message.author === "assistant" &&
+  !NOT_ANSWER_ITEM_TYPES.has(message.itemType ?? "") &&
+  message.text.trim().length > 0;
+
+/**
+ * OpenBot's `followDictatedChannelReply`: nothing yet while the dictated message's task works,
+ * then the answer to read aloud, or null when the task ended without one.
+ */
+export const openBotDictatedReply = (
+  page: Pick<OpenBotChannelPage, "messages" | "tasks">,
+  sentMessageId: string,
+): { readonly answer: OpenBotChannelMessage | null } | null => {
+  const sent = page.messages.find((entry) => entry.id == sentMessageId);
+  const task = sent?.taskId ? page.tasks.find((entry) => entry.id == sent.taskId) : undefined;
+  if (!sent || !task || OPEN_TASK_STATES.has(task.state)) return null;
+  const answer = page.messages.findLast(
+    (entry) =>
+      entry.sequence > sent.sequence &&
+      entry.taskId == task.id &&
+      !entry.superseded &&
+      entry.author.kind == "agent" &&
+      isOpenBotAgentAnswer(entry.message),
+  );
+  return { answer: answer?.message.status == "completed" ? answer : null };
+};
+
 /**
  * The bots a channel shows as working, as OpenBot's `channelWorkers`: owners of running or
  * starting tasks, bots still writing, and the lead while it picks who answers a request.

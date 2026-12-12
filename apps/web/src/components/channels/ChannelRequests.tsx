@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { SecretRequestItem } from "@t3tools/client-runtime/secret-request";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -10,20 +11,28 @@ import {
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
+import { PaperclipIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { releaseDraftAttachment, startAttachmentUpload } from "../../lib/attachmentUploadQueue";
+import { questionAttachmentDraftId } from "../../questionAttachments";
+import { useEnvironments } from "../../state/environments";
 import { useQuietThreadProjection } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
+import { SecretRequestCard } from "../chat/SecretRequestCard";
 import {
   usePendingThreadRequests,
   usePendingUserInputDraft,
 } from "../chat/usePendingThreadRequests";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { toastManager } from "../ui/toast";
+import { StagedAttachmentList } from "./ChannelComposer";
+import { stageAttachment, type StagedAttachment } from "./channelDraftStore";
 
 type Member = Pick<OpenBotBot, "id" | "name" | "workspacePath">;
 
@@ -67,7 +76,10 @@ function MemberRequest({
   const [error, setError] = useState<string | null>(null);
   const promptRef = useRef("");
   const composerRef = useRef(null);
-  const scope = { environmentId, activeThreadId: threadId, supportsQuestionAttachments: false };
+  const supportsQuestionAttachments =
+    useEnvironments().environments.find((entry) => entry.environmentId === environmentId)
+      ?.serverConfig != null;
+  const scope = { environmentId, activeThreadId: threadId, supportsQuestionAttachments };
   const requests = usePendingThreadRequests({
     ...scope,
     serverProjection: projection?.projection ?? null,
@@ -84,8 +96,54 @@ function MemberRequest({
   });
   const approval = requests.activePendingApproval;
   const question = progress?.activeQuestion;
-  if (!approval && !question) return null;
+  const pendingInput = requests.activePendingUserInput;
+  // T3 sends what is in the question's own draft with the answer, as the chat composer does.
+  const attachTarget =
+    pendingInput && question
+      ? questionAttachmentDraftId(environmentId, threadId, pendingInput.requestId, question.id)
+      : null;
+  const attachDraft = useComposerDraftStore((store) =>
+    attachTarget === null ? undefined : store.draftsByThreadKey[attachTarget],
+  );
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  // OpenBot asks for a secret in the channel; T3's request_secret card is its equivalent.
+  const secret = projection?.projection.visibleTurnItems.findLast(
+    (entry): entry is typeof entry & { readonly item: SecretRequestItem } =>
+      entry.item.type === "secret_request" && entry.item.secretStatus === "pending",
+  );
+  if (!approval && !question && !secret) return null;
   const disabled = !canRespond || requests.activePendingIsResponding;
+  const attachments = attachDraft ? [...attachDraft.images, ...attachDraft.files] : [];
+  const canAttach =
+    attachTarget !== null && supportsQuestionAttachments && question?.allowCustomAnswer !== false;
+  const attach = (picked: ReadonlyArray<File>) => {
+    if (attachTarget === null) return;
+    const staged = picked.map(stageAttachment);
+    const store = useComposerDraftStore.getState();
+    const images = staged.filter((attachment) => attachment.type === "image");
+    const files = staged.filter((attachment) => attachment.type === "file");
+    const added = new Set([
+      ...(images.length > 0 ? store.addImages(attachTarget, images) : []),
+      ...(files.length > 0 ? store.addFiles(attachTarget, files).addedIds : []),
+    ]);
+    for (const attachment of staged) {
+      if (added.has(attachment.id)) {
+        startAttachmentUpload({ environmentId, image: attachment, draftTarget: attachTarget });
+      } else if (attachment.type === "image") {
+        URL.revokeObjectURL(attachment.previewUrl);
+      }
+    }
+    if (added.size < staged.length) {
+      toastManager.add({ type: "error", title: gt`The attachment limit has been reached.` });
+    }
+  };
+  const detach = (attachment: StagedAttachment) => {
+    if (attachTarget === null) return;
+    releaseDraftAttachment(attachment);
+    const store = useComposerDraftStore.getState();
+    if (attachment.type === "image") store.removeImage(attachTarget, attachment.id);
+    else store.removeFile(attachTarget, attachment.id);
+  };
   return (
     <div className="mx-auto max-h-[45vh] w-full max-w-3xl shrink-0 overflow-y-auto px-4 py-2">
       {approval ? (
@@ -108,6 +166,14 @@ function MemberRequest({
             onAdvance={requests.onAdvanceActivePendingUserInput}
             onDismiss={requests.onDismissUserInput}
           />
+          {canAttach ? (
+            <StagedAttachmentList
+              attachments={attachments}
+              disabled={disabled}
+              onRemove={detach}
+              className="mt-2"
+            />
+          ) : null}
           <form
             className="mt-2 flex items-center justify-end gap-2"
             onSubmit={(event) => {
@@ -128,6 +194,32 @@ function MemberRequest({
                   )
                 }
               />
+            ) : null}
+            {canAttach ? (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label={gt`Files to attach`}
+                  onChange={(event) => {
+                    const picked = [...(event.target.files ?? [])];
+                    event.target.value = "";
+                    attach(picked);
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt`Attach files`}
+                  disabled={disabled}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <PaperclipIcon aria-hidden />
+                </Button>
+              </>
             ) : null}
             {progress.questionIndex > 0 ? (
               <Button
@@ -154,6 +246,15 @@ function MemberRequest({
                 : gt({ context: "button that goes to the next question" })`Next`}
             </Button>
           </form>
+        </>
+      ) : secret ? (
+        <>
+          <div className="mb-1 text-xs font-medium">{bot.name}</div>
+          <SecretRequestCard
+            environmentId={environmentId}
+            item={secret.item}
+            visibility={secret.visibility}
+          />
         </>
       ) : null}
       {error ? (

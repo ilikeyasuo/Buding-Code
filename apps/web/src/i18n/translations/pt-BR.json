@@ -23783,5 +23783,7 @@
   "64058c02cf535ed5": "Editar imagem do bot",
   "02f9269b75a70abc": "Escolher uma cor automaticamente",
   "acad014b87311033": "Cor do bot",
-  "696323813e02e99f": "Imagem do bot"
+  "696323813e02e99f": "Imagem do bot",
+  "ff8fb65849d17b46": "Ler respostas em voz alta",
+  "14704b1ed9060f49": "Quando você envia uma mensagem de canal por ditado, a resposta é lida em voz alta. Dite novamente para parar a leitura."
 }

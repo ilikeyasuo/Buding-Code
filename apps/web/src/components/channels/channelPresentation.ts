@@ -192,3 +192,7 @@ export function sortChannels(channels: ReadonlyArray<OpenBotChannelSummary>) {
     archived: sorted.filter((channel) => channel.archived),
   };
 }
+
+/** One id per channel message for read-aloud, shared by its button and a reply read on its own. */
+export const channelReadAloudId = (entry: Pick<OpenBotChannelMessage, "channelId" | "id">) =>
+  `openbot-channel:${entry.channelId}:${entry.id}`;

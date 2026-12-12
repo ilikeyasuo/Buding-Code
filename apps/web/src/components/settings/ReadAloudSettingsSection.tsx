@@ -946,6 +946,17 @@ export function ReadAloudSettingsSection() {
             }
           />
           <SettingsRow
+            title={gt`Read replies aloud`}
+            description={gt`When you send a channel message by dictation, its reply is read aloud. Dictate again to stop the reading.`}
+            control={
+              <Switch
+                aria-label={gt`Read replies aloud`}
+                checked={settings.readReplies}
+                onCheckedChange={(readReplies) => change({ readReplies })}
+              />
+            }
+          />
+          <SettingsRow
             title={gt({ context: "noun, a sample of the voice" })`Preview`}
             description={
               state.id === "read-aloud-preview" && state.error
