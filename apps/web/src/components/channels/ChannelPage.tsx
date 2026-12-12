@@ -45,7 +45,7 @@ import {
   channelReadAloudId,
   channelRows,
   stoppedChannelTasks,
-} from "./channelPresentation";
+} from "@t3tools/shared/openbotChannelPresentation";
 import {
   closeChannelSettings,
   openChannelSettings,

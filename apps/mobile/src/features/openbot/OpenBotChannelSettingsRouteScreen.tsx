@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
-import type { EnvironmentId, OpenBotChannelBrowser } from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotChannel } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
@@ -17,6 +17,9 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { ChannelFoldersSection } from "./OpenBotChannelFolders";
+import { ChannelRoutinesSection } from "./OpenBotChannelRoutines";
+import { ChannelPictureSection } from "./OpenBotPictureEditors";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 export interface OpenBotChannelSettingsParams {
@@ -55,17 +58,7 @@ function ChannelSettingsForm({
 }: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string | null;
-  readonly existing: {
-    readonly id: string;
-    readonly name: string;
-    readonly title: string;
-    readonly instructions: string;
-    readonly members: ReadonlyArray<{ readonly agentId: string }>;
-    readonly leadAgentId: string | null;
-    readonly isolated?: boolean | undefined;
-    readonly browser?: OpenBotChannelBrowser | undefined;
-    readonly archived?: boolean | undefined;
-  } | null;
+  readonly existing: OpenBotChannel | null;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -126,6 +119,7 @@ function ChannelSettingsForm({
           leadAgentId: leadAgentId && memberIds.includes(leadAgentId) ? leadAgentId : memberIds[0]!,
           isolated,
           browser: { kind: browserKind },
+          ...(existing ? { icon: existing.icon ?? null } : {}),
         },
       },
     }).finally(() => setSaving(false));
@@ -145,13 +139,9 @@ function ChannelSettingsForm({
       message: confirmMessage,
       confirmText: gt`Confirm`,
       destructive: action === "delete-history",
-      onConfirm: () => {
-        void changeContext({
-          environmentId,
-          input: { channelId, action },
-        }).then((outcome) => {
-          reportOpenBotFailure(gt`Action failed`, outcome);
-        });
+      onConfirm: async () => {
+        const outcome = await changeContext({ environmentId, input: { channelId, action } });
+        reportOpenBotFailure(gt`Action failed`, outcome);
       },
     });
   };
@@ -159,6 +149,10 @@ function ChannelSettingsForm({
   return (
     <SettingsScreen title={channelId ? gt`Channel settings` : gt`New channel`}>
       <ScrollView contentContainerClassName="gap-6 px-4 py-4">
+        {existing ? (
+          <ChannelPictureSection environmentId={environmentId} channel={existing} bots={bots} />
+        ) : null}
+
         <SettingsSection title={gt`Details`}>
           <View className="gap-3 px-4 py-3">
             <TextInput
@@ -263,6 +257,9 @@ function ChannelSettingsForm({
         {channelId ? (
           <>
             <ChannelMemoriesSection environmentId={environmentId} channelId={channelId} />
+            {existing ? (
+              <ChannelFoldersSection environmentId={environmentId} channel={existing} />
+            ) : null}
             <ChannelRoutinesSection environmentId={environmentId} channelId={channelId} />
 
             <SettingsSection title={gt`Conversation`}>
@@ -318,15 +315,14 @@ function ChannelSettingsForm({
                         title: gt`Archive channel?`,
                         message: gt`You can restore archived channels later.`,
                         confirmText: gt`Archive`,
-                        onConfirm: () => {
-                          void archiveChannel({
+                        onConfirm: async () => {
+                          const outcome = await archiveChannel({
                             environmentId,
                             input: { channelId },
-                          }).then((outcome) => {
-                            if (!reportOpenBotFailure(gt`Could not archive channel`, outcome)) {
-                              navigation.goBack();
-                            }
                           });
+                          if (!reportOpenBotFailure(gt`Could not archive channel`, outcome)) {
+                            navigation.goBack();
+                          }
                         },
                       })
                     }
@@ -342,15 +338,14 @@ function ChannelSettingsForm({
                       message: gt`This cannot be undone.`,
                       confirmText: gt`Delete`,
                       destructive: true,
-                      onConfirm: () => {
-                        void deleteChannel({
+                      onConfirm: async () => {
+                        const outcome = await deleteChannel({
                           environmentId,
                           input: { channelId },
-                        }).then((outcome) => {
-                          if (!reportOpenBotFailure(gt`Could not delete channel`, outcome)) {
-                            navigation.goBack();
-                          }
                         });
+                        if (!reportOpenBotFailure(gt`Could not delete channel`, outcome)) {
+                          navigation.goBack();
+                        }
                       },
                     })
                   }
@@ -391,6 +386,14 @@ function ChannelMemoriesSection({
     if (!reportOpenBotFailure(gt`Could not save memory`, outcome)) setText("");
   };
 
+  const handleDelete = async (memoryId: string) => {
+    const outcome = await change({
+      environmentId,
+      input: { channelId, change: { _tag: "delete", memoryId } },
+    });
+    reportOpenBotFailure(gt`Could not delete memory`, outcome);
+  };
+
   return (
     <SettingsSection title={gt`Memories`}>
       <View className="gap-2 border-b border-border-subtle px-4 py-3">
@@ -418,14 +421,7 @@ function ChannelMemoriesSection({
             size="compact"
             tone="text"
             label={gt`Delete`}
-            onPress={() =>
-              void change({
-                environmentId,
-                input: { channelId, change: { _tag: "delete", memoryId: memory.id } },
-              }).then((outcome) => {
-                reportOpenBotFailure(gt`Could not delete memory`, outcome);
-              })
-            }
+            onPress={() => void handleDelete(memory.id)}
           />
         </View>
       ))}
@@ -441,143 +437,18 @@ function ChannelMemoriesSection({
                 message: gt`This removes all ${{ count: memories.length }} memories in this channel.`,
                 confirmText: gt`Clear`,
                 destructive: true,
-                onConfirm: () => {
-                  void change({
+                onConfirm: async () => {
+                  const outcome = await change({
                     environmentId,
                     input: { channelId, change: { _tag: "clear" } },
-                  }).then((outcome) => {
-                    reportOpenBotFailure(gt`Could not clear memories`, outcome);
                   });
+                  reportOpenBotFailure(gt`Could not clear memories`, outcome);
                 },
               })
             }
           />
         </View>
       ) : null}
-    </SettingsSection>
-  );
-}
-
-function ChannelRoutinesSection({
-  environmentId,
-  channelId,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly channelId: string;
-}) {
-  const gt = useGT();
-  const result = useAtomValue(
-    serverEnvironment.openbotChannelRoutinesLive({ environmentId, input: { channelId } }),
-  );
-  const change = useAtomCommand(serverEnvironment.changeOpenBotChannelRoutine, {
-    reportFailure: false,
-  });
-  const [name, setName] = useState("");
-  const [time, setTime] = useState("09:00");
-  const [instruction, setInstruction] = useState("");
-  const routines = AsyncResult.getOrElse(result, () => null)?.routines ?? [];
-
-  const handleCreate = async () => {
-    if (!name.trim() || !instruction.trim()) return;
-    const outcome = await change({
-      environmentId,
-      input: {
-        channelId,
-        change: {
-          _tag: "create",
-          name: name.trim(),
-          instruction: instruction.trim(),
-          active: true,
-          schedule: { kind: "daily", time: /^\d{2}:\d{2}$/.test(time) ? time : "09:00" },
-        },
-      },
-    });
-    if (!reportOpenBotFailure(gt`Could not create routine`, outcome)) {
-      setName("");
-      setInstruction("");
-    }
-  };
-
-  return (
-    <SettingsSection title={gt`Routines`}>
-      {routines.map((routine) => (
-        <View key={routine.id} className="gap-2 border-b border-border-subtle px-4 py-3">
-          <View className="flex-row items-center justify-between gap-2">
-            <View className="min-w-0 flex-1">
-              <Text className="font-t3-medium text-sm text-foreground">{routine.name}</Text>
-              <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-                {routine.instruction}
-              </Text>
-            </View>
-            <ThemedSwitch
-              value={routine.active}
-              onValueChange={(active) =>
-                void change({
-                  environmentId,
-                  input: {
-                    channelId,
-                    change: { _tag: "update", routineId: routine.id, active },
-                  },
-                })
-              }
-            />
-          </View>
-          <View className="flex-row gap-2">
-            <Button
-              size="compact"
-              tone="secondary"
-              label={gt`Run now`}
-              onPress={() =>
-                void change({
-                  environmentId,
-                  input: { channelId, change: { _tag: "test", routineId: routine.id } },
-                }).then((outcome) => {
-                  reportOpenBotFailure(gt`Could not run routine`, outcome);
-                })
-              }
-            />
-            <Button
-              size="compact"
-              tone="text"
-              label={gt`Delete`}
-              onPress={() =>
-                void change({
-                  environmentId,
-                  input: { channelId, change: { _tag: "delete", routineId: routine.id } },
-                })
-              }
-            />
-          </View>
-        </View>
-      ))}
-      <View className="gap-2 px-4 py-3">
-        <TextInput
-          value={name}
-          onChangeText={setName}
-          placeholder={gt`New daily routine name`}
-          className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-        />
-        <TextInput
-          value={time}
-          onChangeText={setTime}
-          placeholder="09:00"
-          className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-        />
-        <TextInput
-          value={instruction}
-          onChangeText={setInstruction}
-          placeholder={gt`Instruction for each run`}
-          multiline
-          className="min-h-16 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-        />
-        <Button
-          size="compact"
-          tone="secondary"
-          label={gt`Add routine`}
-          disabled={!name.trim() || !instruction.trim()}
-          onPress={() => void handleCreate()}
-        />
-      </View>
     </SettingsSection>
   );
 }

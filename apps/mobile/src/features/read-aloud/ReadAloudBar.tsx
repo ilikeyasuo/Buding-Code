@@ -1,4 +1,4 @@
-import { READ_ALOUD_SPEEDS, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { READ_ALOUD_SPEEDS, type EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { memo, useEffect, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
@@ -41,7 +41,8 @@ const BAR_SHAPE = { borderRadius: 22, borderCurve: "circular", overflow: "hidden
  */
 export function ReadAloudBar(props: {
   readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
+  /** A thread, or any scope whose read-aloud ids start with `<environment>:<scope>:`. */
+  readonly threadId: string;
 }) {
   const state = useSyncExternalStore(
     readAloudController.subscribe,

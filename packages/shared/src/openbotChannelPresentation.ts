@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off -- Day separators group messages by the viewer's local calendar day.
 import type {
   OpenBotChannelMessage,
   OpenBotChannelSummary,
@@ -186,7 +187,7 @@ export function awaitingChannelReplies(tasks: ReadonlyArray<OpenBotChannelTask>)
 /** Live channels first, most recent activity on top; deleted ones in their own list. */
 export function sortChannels(channels: ReadonlyArray<OpenBotChannelSummary>) {
   const at = (channel: OpenBotChannelSummary) => channel.lastMessage?.at ?? channel.createdAt;
-  const sorted = channels.toSorted((left, right) => at(right).localeCompare(at(left)));
+  const sorted = [...channels].sort((left, right) => at(right).localeCompare(at(left)));
   return {
     live: sorted.filter((channel) => !channel.archived),
     archived: sorted.filter((channel) => channel.archived),
@@ -196,3 +197,20 @@ export function sortChannels(channels: ReadonlyArray<OpenBotChannelSummary>) {
 /** One id per channel message for read-aloud, shared by its button and a reply read on its own. */
 export const channelReadAloudId = (entry: Pick<OpenBotChannelMessage, "channelId" | "id">) =>
   `openbot-channel:${entry.channelId}:${entry.id}`;
+
+/** OpenBot names a copy "X copy", then "X copy 2" and on, never taking a name in use. */
+export function openBotCopyName(
+  sourceName: string,
+  existingNames: Iterable<string>,
+  maxLength: number,
+): string {
+  const taken = new Set([...existingNames].map((name) => name.toLocaleLowerCase()));
+  const sourceBase =
+    /^(.*?)(?: copy(?: \d+)?)$/iu.exec(sourceName)?.[1]?.trim() || sourceName.trim();
+  for (let index = 1; ; index += 1) {
+    const suffix = index === 1 ? " copy" : ` copy ${index}`;
+    const base = sourceBase.slice(0, Math.max(1, maxLength - suffix.length)).trimEnd();
+    const candidate = `${base}${suffix}`;
+    if (!taken.has(candidate.toLocaleLowerCase())) return candidate;
+  }
+}

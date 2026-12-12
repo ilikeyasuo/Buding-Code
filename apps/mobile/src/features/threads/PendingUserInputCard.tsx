@@ -364,6 +364,8 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               {question.allowCustomAnswer !== false ? (
                 <QuestionAttachments
                   key={`${props.pendingUserInput.requestId}:${question.id}`}
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
                   requestId={props.pendingUserInput.requestId}
                   question={question}
                   questions={props.pendingUserInput.questions}

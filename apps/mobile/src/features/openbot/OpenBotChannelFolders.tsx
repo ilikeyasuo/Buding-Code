@@ -1,0 +1,187 @@
+import {
+  OPENBOT_CHANNEL_FOLDER_LIMIT,
+  type EnvironmentId,
+  type OpenBotChannel,
+  type OpenBotChannelFolderChange,
+  type OpenBotChannelFolderList,
+} from "@t3tools/contracts";
+import { T, useGT, Var } from "gt-react-native";
+import { useState } from "react";
+import { View } from "react-native";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { SettingsSection } from "../settings/components/SettingsSection";
+import { reportOpenBotFailure } from "./openbotHelpers";
+
+function folderName(folderPath: string): string {
+  const trimmed = folderPath.replace(/[\\/]+$/u, "");
+  return trimmed.split(/[\\/]/u).at(-1) || folderPath;
+}
+
+type FolderEdit =
+  | { readonly _tag: "add"; readonly path: string }
+  | { readonly _tag: "remove"; readonly path: string };
+
+/** OpenBot's channel folders: host folders every member can change files and run commands in. */
+export function ChannelFoldersSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly channel: OpenBotChannel;
+}) {
+  const gt = useGT();
+  const { environmentId, channel } = props;
+  const query = useEnvironmentQuery(
+    serverEnvironment.openbotChannelFolders({ environmentId, input: { channelId: channel.id } }),
+  );
+  const changeFolder = useAtomCommand(serverEnvironment.changeOpenBotChannelFolder, {
+    reportFailure: false,
+  });
+  const [saving, setSaving] = useState(false);
+  const [latest, setLatest] = useState<OpenBotChannelFolderList | null>(null);
+  const folders =
+    latest?.folders ??
+    query.data?.folders ??
+    (channel.folders ?? []).map((path) => ({ path, found: true }));
+  const name = channel.name;
+
+  const mutate = async (change: FolderEdit): Promise<OpenBotChannelFolderChange | null> => {
+    setSaving(true);
+    const result = await changeFolder({
+      environmentId,
+      input: { channelId: channel.id, change },
+    }).finally(() => setSaving(false));
+    if (reportOpenBotFailure(gt`Could not change the folders.`, result)) return null;
+    if (result._tag !== "Success") return null;
+    setLatest(result.value.list);
+    query.refresh();
+    return result.value;
+  };
+
+  const report = (change: OpenBotChannelFolderChange) => {
+    const folder = folderName(change.path);
+    switch (change._tag) {
+      case "added":
+        Dialog.confirm({
+          title: gt`Members of ${{ channel: name }} can now change files in ${{ folder }}`,
+          confirmText: gt`Undo`,
+          cancelText: gt`OK`,
+          onConfirm: async () => {
+            await mutate({ _tag: "remove", path: change.path });
+            for (const previous of change.replaced) await mutate({ _tag: "add", path: previous });
+          },
+        });
+        return;
+      case "removed":
+        Dialog.confirm({
+          title: gt`Members of ${{ channel: name }} can no longer change files in ${{ folder }}`,
+          confirmText: gt`Undo`,
+          cancelText: gt`OK`,
+          onConfirm: () => void mutate({ _tag: "add", path: change.path }),
+        });
+        return;
+      case "covered":
+        Dialog.alert(
+          change.folder === change.path
+            ? gt`${{ folder }} is already added`
+            : gt`${{ folder }} is in ${{ parent: folderName(change.folder) }}, which is already added`,
+        );
+        return;
+      case "refused":
+        Dialog.alert(
+          change.refusal === "limit"
+            ? gt`You can add at most ${{ count: OPENBOT_CHANNEL_FOLDER_LIMIT }} folders`
+            : change.refusal === "protected"
+              ? gt`You cannot add ${{ folder }}: it holds app data or member workspaces`
+              : gt`${{ folder }} is not a folder on this computer`,
+        );
+        return;
+    }
+  };
+
+  const edit = async (change: FolderEdit) => {
+    const outcome = await mutate(change);
+    if (outcome !== null) report(outcome);
+  };
+
+  const add = () =>
+    Dialog.prompt({
+      title: gt`Add folder`,
+      message: gt`Choose a folder on this machine to share with every member of the channel.`,
+      placeholder: gt`Folder path`,
+      initialValue: "",
+      confirmText: gt`Add folder`,
+      onConfirm: (value) => {
+        const folderPath = value.trim();
+        if (folderPath) void edit({ _tag: "add", path: folderPath });
+      },
+    });
+
+  return (
+    <SettingsSection title={gt`Folders`}>
+      <View className="border-b border-border-subtle px-4 py-3">
+        <Text className="text-xs text-foreground-muted">
+          <T>
+            All members of <Var>{name}</Var> can change files and run commands in these folders.
+          </T>
+        </Text>
+      </View>
+      {folders.length === 0 ? (
+        <View className="border-b border-border-subtle px-4 py-3">
+          <Text className="text-sm text-foreground-muted">
+            <T>No folders added yet.</T>
+          </Text>
+        </View>
+      ) : (
+        folders.map((folder) => {
+          const label = folderName(folder.path);
+          return (
+            <View
+              key={folder.path}
+              className="flex-row items-center gap-2 border-b border-border-subtle px-4 py-2.5"
+            >
+              <SymbolView name="folder" size={16} tintColorClassName="accent-foreground-muted" />
+              <View className="min-w-0 flex-1">
+                <View className="flex-row items-center gap-2">
+                  <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
+                    {label}
+                  </Text>
+                  {folder.found ? null : (
+                    <Text className="text-xs text-warning-foreground">
+                      <T>Not found</T>
+                    </Text>
+                  )}
+                </View>
+                <Text className="font-mono text-xs text-foreground-muted" numberOfLines={1}>
+                  {folder.path}
+                </Text>
+              </View>
+              <Button
+                size="compact"
+                tone="text"
+                label={gt`Remove`}
+                accessibilityLabel={gt`Remove ${{ folder: label }}`}
+                disabled={saving}
+                onPress={() => void edit({ _tag: "remove", path: folder.path })}
+              />
+            </View>
+          );
+        })
+      )}
+      <View className="px-4 py-3">
+        <Button
+          size="compact"
+          tone="secondary"
+          icon="plus"
+          label={gt`Add folder…`}
+          disabled={saving || folders.length >= OPENBOT_CHANNEL_FOLDER_LIMIT}
+          onPress={add}
+        />
+      </View>
+    </SettingsSection>
+  );
+}

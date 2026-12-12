@@ -32,7 +32,7 @@ import { useState } from "react";
 
 import { useAssetUrlState } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
-import { memberHue, memberInitial } from "./channelPresentation";
+import { memberHue, memberInitial } from "@t3tools/shared/openbotChannelPresentation";
 
 /** OpenBot's channel icon names, so a channel picked there keeps its picture here. */
 const CHANNEL_ICONS = {

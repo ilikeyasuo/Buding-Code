@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import { openBotCopyName } from "@t3tools/shared/openbotChannelPresentation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
@@ -65,15 +66,7 @@ export const channelItemKey = (environmentId: EnvironmentId, channelId: string) 
   `channel:${environmentId}:${channelId}`;
 
 export function duplicateFolderName(sourceName: string, existingNames: Iterable<string>): string {
-  const taken = new Set([...existingNames].map((name) => name.toLocaleLowerCase()));
-  const sourceBase =
-    /^(.*?)(?: copy(?: \d+)?)$/iu.exec(sourceName)?.[1]?.trim() || sourceName.trim();
-  for (let index = 1; ; index += 1) {
-    const suffix = index === 1 ? " copy" : ` copy ${index}`;
-    const base = sourceBase.slice(0, Math.max(1, FOLDER_NAME_MAX_LENGTH - suffix.length)).trimEnd();
-    const candidate = `${base}${suffix}`;
-    if (!taken.has(candidate.toLocaleLowerCase())) return candidate;
-  }
+  return openBotCopyName(sourceName, existingNames, FOLDER_NAME_MAX_LENGTH);
 }
 
 let nextFolderNumber = 0;

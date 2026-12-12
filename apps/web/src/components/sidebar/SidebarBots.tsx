@@ -46,7 +46,7 @@ import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
 import { MemberAvatar } from "../channels/ChannelAvatar";
 import { openChannelDialog } from "../channels/ChannelDialog";
-import { sortChannels } from "../channels/channelPresentation";
+import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { Button } from "../ui/button";
 import {
   Menu,

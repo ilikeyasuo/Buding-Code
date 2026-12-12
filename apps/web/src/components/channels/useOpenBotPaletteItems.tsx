@@ -15,7 +15,7 @@ import {
   ITEM_ICON_CLASS,
 } from "../CommandPalette.logic";
 import { openChannelDialog } from "./ChannelDialog";
-import { sortChannels } from "./channelPresentation";
+import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 
 /** Command palette entries for creating bots/channels and jumping to any open channel. */
 export function useOpenBotPaletteItems(): ReadonlyArray<

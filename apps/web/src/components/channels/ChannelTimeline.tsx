@@ -17,7 +17,11 @@ import { Button } from "../ui/button";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { botLook, MemberAvatar } from "./ChannelAvatar";
 import { ChannelQuote } from "./ChannelQuote";
-import { type ChannelRow, channelReadAloudId, memberHue } from "./channelPresentation";
+import {
+  type ChannelRow,
+  channelReadAloudId,
+  memberHue,
+} from "@t3tools/shared/openbotChannelPresentation";
 
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;

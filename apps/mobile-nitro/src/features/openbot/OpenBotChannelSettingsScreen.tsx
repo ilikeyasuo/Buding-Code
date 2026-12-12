@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, OpenBotChannelBrowser } from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotChannel } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -17,7 +17,10 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
-import { SettingsPage, Switch, ToggleRow } from "../settings/controls.tsx";
+import { SettingsPage, ToggleRow } from "../settings/controls.tsx";
+import { ChannelFoldersSection } from "./OpenBotChannelFolders.tsx";
+import { ChannelRoutinesSection } from "./OpenBotChannelRoutines.tsx";
+import { ChannelPictureSection } from "./OpenBotPictureEditors.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
@@ -50,17 +53,7 @@ function ChannelSettingsForm({
 }: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string | null;
-  readonly existing: {
-    readonly id: string;
-    readonly name: string;
-    readonly title: string;
-    readonly instructions: string;
-    readonly members: ReadonlyArray<{ readonly agentId: string }>;
-    readonly leadAgentId: string | null;
-    readonly isolated?: boolean | undefined;
-    readonly browser?: OpenBotChannelBrowser | undefined;
-    readonly archived?: boolean | undefined;
-  } | null;
+  readonly existing: OpenBotChannel | null;
 }) {
   const m = useMessages();
   const theme = useTheme();
@@ -109,6 +102,7 @@ function ChannelSettingsForm({
           leadAgentId: leadAgentId && memberIds.includes(leadAgentId) ? leadAgentId : memberIds[0]!,
           isolated,
           browser: { kind: browserKind },
+          ...(existing ? { icon: existing.icon ?? null } : {}),
         },
       },
     }).finally(() => setSaving(false));
@@ -140,6 +134,9 @@ function ChannelSettingsForm({
 
   return (
     <SettingsPage>
+      {existing ? (
+        <ChannelPictureSection environmentId={environmentId} channel={existing} bots={bots} />
+      ) : null}
       <GroupedSection title={m(msg("Details"))}>
         <View
           layout={{ gap: 10, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}
@@ -249,6 +246,9 @@ function ChannelSettingsForm({
       {channelId ? (
         <>
           <ChannelMemoriesSection environmentId={environmentId} channelId={channelId} />
+          {existing ? (
+            <ChannelFoldersSection environmentId={environmentId} channel={existing} />
+          ) : null}
           <ChannelRoutinesSection environmentId={environmentId} channelId={channelId} />
 
           <GroupedSection title={m(msg("Conversation"))}>
@@ -469,161 +469,6 @@ function ChannelMemoriesSection({
           />
         </View>
       ) : null}
-    </GroupedSection>
-  );
-}
-
-function ChannelRoutinesSection({
-  environmentId,
-  channelId,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly channelId: string;
-}) {
-  const m = useMessages();
-  const theme = useTheme();
-  const result = useAtomValue(
-    serverEnvironment.openbotChannelRoutinesLive({ environmentId, input: { channelId } }),
-  );
-  const [name, setName] = useState("");
-  const [time, setTime] = useState("09:00");
-  const [instruction, setInstruction] = useState("");
-  const [resetKey, setResetKey] = useState(0);
-  const routines = AsyncResult.getOrElse(result, () => null)?.routines ?? [];
-
-  const handleCreate = async () => {
-    if (!name.trim() || !instruction.trim()) return;
-    const outcome = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.changeOpenBotChannelRoutine,
-      {
-        environmentId,
-        input: {
-          channelId,
-          change: {
-            _tag: "create",
-            name: name.trim(),
-            instruction: instruction.trim(),
-            active: true,
-            schedule: { kind: "daily", time: /^\d{2}:\d{2}$/.test(time) ? time : "09:00" },
-          },
-        },
-      },
-    );
-    if (!reportOpenBotFailure(m(msg("Could not create routine")), outcome, m)) {
-      setName("");
-      setInstruction("");
-      setResetKey((k) => k + 1);
-    }
-  };
-
-  return (
-    <GroupedSection title={m(msg("Routines"))}>
-      {routines.map((routine) => (
-        <View
-          key={routine.id}
-          layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 10 }}
-        >
-          <View
-            layout={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-            }}
-          >
-            <View layout={{ flex: 1 }}>
-              <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
-                {routine.name}
-              </Text>
-              <Text fontSize={13} color={theme.secondary} numberOfLines={2}>
-                {routine.instruction}
-              </Text>
-            </View>
-            <Switch
-              value={routine.active}
-              onChange={(active) =>
-                void runAtomCommand(
-                  appAtomRegistry,
-                  serverEnvironment.changeOpenBotChannelRoutine,
-                  {
-                    environmentId,
-                    input: {
-                      channelId,
-                      change: { _tag: "update", routineId: routine.id, active },
-                    },
-                  },
-                )
-              }
-            />
-          </View>
-          <View layout={{ flexDirection: "row", gap: 8 }}>
-            <Button
-              compact
-              tone="secondary"
-              label={m(msg("Run now"))}
-              onPress={() =>
-                void runAtomCommand(
-                  appAtomRegistry,
-                  serverEnvironment.changeOpenBotChannelRoutine,
-                  {
-                    environmentId,
-                    input: { channelId, change: { _tag: "test", routineId: routine.id } },
-                  },
-                )
-              }
-            />
-            <Button
-              compact
-              tone="text"
-              label={m(msg("Delete"))}
-              onPress={() =>
-                void runAtomCommand(
-                  appAtomRegistry,
-                  serverEnvironment.changeOpenBotChannelRoutine,
-                  {
-                    environmentId,
-                    input: { channelId, change: { _tag: "delete", routineId: routine.id } },
-                  },
-                )
-              }
-            />
-          </View>
-        </View>
-      ))}
-      <View
-        layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}
-      >
-        <TextInput
-          key={`r-name-${resetKey}`}
-          defaultValue={name}
-          placeholder={m(msg("New daily routine name"))}
-          onTextChanged={(change) => setName(change.text)}
-          layout={{ minHeight: 34 }}
-        />
-        <TextInput
-          key={`r-time-${resetKey}`}
-          defaultValue={time}
-          placeholder="09:00"
-          onTextChanged={(change) => setTime(change.text)}
-          layout={{ minHeight: 34 }}
-        />
-        <TextInput
-          key={`r-inst-${resetKey}`}
-          defaultValue={instruction}
-          placeholder={m(msg("Instruction for each run"))}
-          multiline
-          onTextChanged={(change) => setInstruction(change.text)}
-          layout={{ minHeight: 60 }}
-        />
-        <Button
-          compact
-          tone="secondary"
-          label={m(msg("Add routine"))}
-          disabled={!name.trim() || !instruction.trim()}
-          onPress={() => void handleCreate()}
-        />
-      </View>
     </GroupedSection>
   );
 }

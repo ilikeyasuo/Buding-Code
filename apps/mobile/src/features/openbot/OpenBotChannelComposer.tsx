@@ -1,0 +1,313 @@
+import { useAtomValue } from "@effect/atom-react";
+import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type {
+  ChatAttachment,
+  EnvironmentId,
+  OpenBotBot,
+  OpenBotChannel,
+  OpenBotChannelMessage,
+} from "@t3tools/contracts";
+import { ChatAttachmentId } from "@t3tools/contracts";
+import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
+import {
+  appendOpenBotMention,
+  editOpenBotMentionDraft,
+  emptyOpenBotMentionDraft,
+  serializeOpenBotMentionDraft,
+  type OpenBotMentionDraft,
+} from "@t3tools/shared/openbotMentionDraft";
+import { AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages, Var } from "gt-react-native";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, TextInput, View } from "react-native";
+
+import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
+import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
+import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { cn } from "../../lib/cn";
+import {
+  pickComposerFiles,
+  pickComposerMedia,
+  type ComposerMediaSource,
+} from "../../lib/composerImages";
+import { useServerConfigs } from "../../state/entities";
+import {
+  appendComposerDraftAttachments,
+  clearComposerDraft,
+  composerDraftsAtom,
+  getComposerDraftSnapshot,
+  removeComposerDraftAttachment,
+} from "../../state/use-composer-drafts";
+import { readAloudController } from "../read-aloud/playback";
+import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";
+import {
+  ComposerDictationCancelAction,
+  ComposerDictationError,
+  ComposerDictationPrimaryAction,
+  ComposerDictationStartAction,
+  ComposerDictationStatus,
+  ComposerDictationToolbar,
+  useDictationAccessibilityFocus,
+} from "../voice-input/ComposerDictationControl";
+import { useVoiceInputController } from "../voice-input/useVoiceInputController";
+import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
+
+/** Draft key under the environment, so the composer upload worker sends its files there. */
+const channelDraftKey = (environmentId: EnvironmentId, channelId: string) =>
+  `${environmentId}:openbot-channel-${encodeURIComponent(channelId)}`;
+
+export function OpenBotChannelComposer(props: {
+  readonly environmentId: EnvironmentId;
+  readonly channel: Pick<OpenBotChannel, "id" | "name" | "members">;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly replyTo: OpenBotChannelMessage | null;
+  readonly onCancelReply: () => void;
+  readonly onPressPreview: (source: FilePreviewSource) => void;
+  readonly onSend: (
+    text: string,
+    attachments: ReadonlyArray<ChatAttachment>,
+    dictated: boolean,
+  ) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId, channel } = props;
+  const key = channelDraftKey(environmentId, channel.id);
+  const [body, setBody] = useState(emptyOpenBotMentionDraft);
+  const bodyRef = useRef<OpenBotMentionDraft>(body);
+  const [dictated, setDictated] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [selection, setSelection] = useState<ComposerEditorSelection>({ start: 0, end: 0 });
+  const attachments = useAtomValue(composerDraftsAtom)[key]?.attachments ?? [];
+  const configs = useServerConfigs();
+  const capabilities = configs.get(environmentId)?.environment.capabilities;
+  const update = (next: OpenBotMentionDraft) => {
+    bodyRef.current = next;
+    setBody(next);
+    if (next.text.length === 0) setDictated(false);
+  };
+  const setText = (text: string) => update(editOpenBotMentionDraft(bodyRef.current, text));
+
+  const voice = useVoiceInputController({
+    ownerKey: `openbot-channel:${environmentId}:${channel.id}`,
+    label: `#${channel.name}`,
+    selection,
+    readDraftMessage: () => bodyRef.current.text,
+    onChangeSelection: setSelection,
+    onChangeDraftMessage: (text) => {
+      setText(text);
+      setDictated(text.length > 0);
+    },
+    disabled: sending,
+  });
+  const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, m);
+  const showsDictation = presentation.statusKind === "active";
+  const recording = voice.state.phase === "recording";
+  const { startRef, finishRef, focusStart, focusFinish } = useDictationAccessibilityFocus();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dictating again stops the reply being read, as OpenBot's microphone does
+  useEffect(() => {
+    if (recording) readAloudController.stop();
+  }, [recording]);
+
+  const mention = (agentId: string | null, label: string) => {
+    const next = appendOpenBotMention(
+      bodyRef.current,
+      agentId == null ? null : { id: agentId, name: label },
+    );
+    if (next !== bodyRef.current) update(next);
+  };
+
+  const pick = async (kind: ComposerMediaSource | "files") => {
+    const existingCount = getComposerDraftSnapshot(key).attachments.length;
+    const picked = await settlePromise(async () => {
+      const result =
+        kind === "files"
+          ? await pickComposerFiles({
+              existingCount,
+              maxBytes: capabilities?.fileAttachments?.maxUploadBytes,
+            })
+          : await pickComposerMedia({
+              existingCount,
+              source: kind,
+              maxVideoBytes: capabilities?.fileAttachments?.maxUploadBytes,
+            });
+      const files = "files" in result ? result.files : result.attachments;
+      const rejected = appendComposerDraftAttachments(key, files);
+      if (result.error || rejected > 0)
+        Dialog.alert(gt`Could not attach file`, result.error ?? gt`Too many attachments.`);
+    });
+    if (AsyncResult.isFailure(picked)) {
+      const error = squashAtomCommandFailure(picked);
+      Dialog.alert(gt`Could not attach file`, errorDisplayMessage(error, m) ?? gt`Try again.`);
+    }
+  };
+
+  const text = serializeOpenBotMentionDraft(body).trim();
+  const uploading = attachments.some(
+    (attachment) =>
+      !attachment.uploadedAttachmentId || attachment.uploadEnvironmentId !== environmentId,
+  );
+  const canSend =
+    (text.length > 0 || attachments.length > 0) && !sending && !voice.blocksSubmission;
+
+  const send = async () => {
+    if (!canSend) return;
+    if (uploading) {
+      Dialog.alert(
+        gt`Attachments are not ready`,
+        gt`Wait for uploads to finish, or retry failed uploads.`,
+      );
+      return;
+    }
+    setSending(true);
+    const sent = await props
+      .onSend(
+        text,
+        attachments.map((attachment) => ({
+          type: attachment.type,
+          id: ChatAttachmentId.make(attachment.uploadedAttachmentId!),
+          name: attachment.name,
+          mimeType: attachment.mimeType,
+          sizeBytes: attachment.sizeBytes,
+        })),
+        dictated,
+      )
+      .finally(() => setSending(false));
+    if (!sent) return;
+    update(emptyOpenBotMentionDraft);
+    clearComposerDraft(key);
+  };
+
+  return (
+    <View className="gap-2 border-t border-border-subtle bg-sheet px-4 py-3">
+      {props.replyTo ? (
+        <View className="flex-row items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-1.5">
+          <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+            <T>
+              Replying to <Var>{props.replyTo.author.name}</Var>:{" "}
+              <Var>{openBotQuoteText(props.replyTo.message.text)}</Var>
+            </T>
+          </Text>
+          <Pressable onPress={props.onCancelReply} hitSlop={6}>
+            <Text className="font-t3-medium text-xs text-primary-text">
+              <T>Cancel</T>
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {channel.members.length > 0 ? (
+        <View className="flex-row flex-wrap gap-1.5">
+          <Pressable
+            onPress={() => mention(null, "everyone")}
+            className="rounded-full bg-subtle px-2.5 py-1"
+          >
+            <Text className="text-xs text-foreground-muted">@everyone</Text>
+          </Pressable>
+          {channel.members.map((member) => {
+            const name =
+              props.bots.find((bot) => bot.id === member.agentId)?.name ?? member.agentId;
+            const selected = body.mentions.some(({ id }) => id == member.agentId);
+            return (
+              <Pressable
+                key={member.agentId}
+                onPress={() => mention(member.agentId, name)}
+                className={cn("rounded-full px-2.5 py-1", selected ? "bg-primary/20" : "bg-subtle")}
+              >
+                <Text
+                  className={cn(
+                    "text-xs",
+                    selected ? "font-t3-medium text-primary-text" : "text-foreground-muted",
+                  )}
+                >
+                  @{name}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+      {attachments.length > 0 ? (
+        <ComposerAttachmentStrip
+          environmentId={environmentId}
+          attachments={attachments}
+          onRemove={(id) => {
+            if (!sending) removeComposerDraftAttachment(key, id);
+          }}
+          onPressPreview={props.onPressPreview}
+        />
+      ) : null}
+      <ComposerDictationError
+        error={voice.state.phase === "error" ? voice.state.error : null}
+        onDismiss={voice.cancel}
+      />
+      {showsDictation ? (
+        <ComposerDictationToolbar showsDictation onShown={focusFinish} onHidden={focusStart}>
+          <View className="h-11 flex-row items-center">
+            <ComposerDictationCancelAction presentation={presentation} onCancel={voice.cancel} />
+            <ComposerDictationStatus
+              audioLevels={voice.audioLevels}
+              elapsedSeconds={voice.elapsedSeconds}
+              phase={voice.state.phase}
+              presentation={presentation}
+            />
+            <ComposerDictationPrimaryAction
+              ref={finishRef}
+              state={voice.state}
+              presentation={presentation}
+              isAvailable={voice.isAvailable}
+              disabled={sending}
+              onStart={voice.start}
+              onConfirm={voice.stop}
+              onCancel={voice.cancel}
+            />
+          </View>
+        </ComposerDictationToolbar>
+      ) : (
+        <View className="flex-row items-end gap-1">
+          {capabilities !== undefined ? (
+            <ComposerAttachmentButton
+              disabled={sending}
+              supportsFiles
+              onPickMedia={pick}
+              onPickFiles={() => pick("files")}
+            />
+          ) : null}
+          <TextInput
+            value={body.text}
+            onChangeText={setText}
+            selection={selection}
+            onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
+            readOnly={voice.freezesEditor}
+            placeholder={gt`Message #${{ name: channel.name }}`}
+            placeholderTextColorClassName="accent-foreground-muted"
+            multiline
+            className="max-h-28 min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+          />
+          {voice.isAvailable ? (
+            <ComposerDictationStartAction
+              ref={startRef}
+              state={voice.state}
+              isAvailable={voice.isAvailable}
+              disabled={sending}
+              onStart={voice.start}
+              onCancel={voice.cancel}
+            />
+          ) : null}
+          <Button
+            size="compact"
+            tone="primary"
+            icon="arrow.up"
+            label={gt`Send`}
+            disabled={!canSend}
+            loading={sending}
+            onPress={() => void send()}
+          />
+        </View>
+      )}
+    </View>
+  );
+}

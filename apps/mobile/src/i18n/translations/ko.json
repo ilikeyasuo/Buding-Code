@@ -7995,21 +7995,13 @@
   "9141ff54c88b9319": "Clear all memories",
   "5a6d75524ca86935": "This removes all saved memories for this bot.",
   "3ec5fb24a1d31358": "지우기",
-  "68e0659cf15860dd": "Could not send message",
   "a38658ac69f74ec8": "작업을 업데이트할 수 없습니다",
-  "7008cbf8ad5f0df0": "Could not load earlier messages",
-  "e362a1f14e8f1a0b": "Could not delete message",
   "60cb41f6c85f65db": "Could not restore channel",
   "b9b6a36e551e90ef": "Channel",
-  "e5dc5a81c5e2c741": "This channel is archived and read-only.",
   "38cff4f1fa314e4a": "Restore",
   "fdb07d6509f37d90": "Bot",
-  "35c512a053671fbe": "is working…",
   "201d23b39a70d0df": "재개",
-  "7e74202c4b84a7a3": "Load earlier messages",
   "24ae695103d5899a": "Loading channel…",
-  "6963f77261d862db": "Send a message and mention a bot to start working.",
-  "3e26d0e882938986": "attachment(s)",
   "67c4e5a6555c7b51": "Replying to",
   "25a6b69df06bbf7f": "Could not save channel",
   "423bf0fb5c489b8d": "확인",
@@ -8044,11 +8036,8 @@
   "ecc7d88a4dc35611": "Could not delete channel",
   "5bb1536f671bb42c": "Add a channel memory…",
   "fb61bb2080b40b79": "This removes all saved memories in this channel.",
-  "8d943fb8fb608f59": "Could not create routine",
   "5e86ed2338772555": "Routines",
   "ee3624f690dee81b": "지금 실행",
-  "9f1323da8f9ded5c": "New daily routine name",
-  "eda8bc97d747db94": "Instruction for each run",
   "ed72f90dea283a8e": "Add routine",
   "e6879fab9a73daf4": "Connect an environment to manage its bots and channels.",
   "a832e933c08cf796": "This permanently removes the channel and its history.",
@@ -11552,60 +11541,10 @@
   "8451b629b604f32b": ["너비 ", ["width"], "포인트"],
   "3d82e47755a19e14": ["Remove ", ["name"], "?"],
   "e96613e631305e9d": ["This removes all ", ["count"], " memories saved for ", ["name"], "."],
-  "776b61fdcdd2e3bd": "Fetching recent channel messages.",
   "c9b24dd57ccd9365": ["Message #", ["name"]],
-  "360f87d285bbd7e5": "This channel is archived and read-only.",
-  "f4d4483a48cbef00": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " is working…"
-  ],
-  "c260b7912ea270fb": [
-    "Paused · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "c876c7d17af0287a": [
-    "Waiting · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")"
-  ],
-  "8dd1af28f77c440a": "Reply",
-  "f33559e34f3e1f37": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " attachment(s)"
-  ],
-  "675e6be049f79a82": [
-    "Replying to ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
   "2d873d9c3dac7eee": "Could not delete memory",
   "15dabf96ac05aadf": ["This removes all ", ["count"], " memories in this channel."],
   "ff4a34d72451dc55": "Could not clear memories",
-  "232c07b4309a0083": "Could not run routine",
   "83854f6c9f348962": "Create a bot first to add members.",
   "d29f51da59bef222": "Isolate learned memories from other channels.",
   "a117992e4c295289": "Browser access",
@@ -13441,5 +13380,275 @@
   "24acaf6376f08666": [["theme"], " 테마"],
   "fc81bc22e1922b68": [["mode"], " 모양"],
   "8d545d54c0a9e950": "에이전트가 실행하는 명령, 편집, 검색을 숨깁니다. 성공한 항목 숨기기는 실패를 남겨 둡니다. Zen은 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다.",
-  "ff8fb65849d17b46": "답장 소리 내어 읽기"
+  "ff8fb65849d17b46": "답장 소리 내어 읽기",
+  "f62cf556c8d24dc5": "Backup models",
+  "224e672cf7d3b2b5": "Switch automatically",
+  "6e9211b1f6e06de6": "Add backup model",
+  "2825025fd378b479": "Duplicate bot",
+  "00745553debda0b2": "Could not change the folders.",
+  "9024d7f6556b7e80": ["Members of ", ["channel"], " can now change files in ", ["folder"]],
+  "a6498f34113145a5": ["Members of ", ["channel"], " can no longer change files in ", ["folder"]],
+  "90d8ccd74d35984a": [["folder"], " is already added"],
+  "0660178dbed87e14": [["folder"], " is in ", ["parent"], ", which is already added"],
+  "e7054a31de0c966b": ["You can add at most ", ["count"], " folders"],
+  "6f1ec9224b13e1cb": ["You cannot add ", ["folder"], ": it holds app data or member workspaces"],
+  "ed4e4c1cec6f9832": [["folder"], " is not a folder on this computer"],
+  "8b5bbdb65a618ede": "폴더 추가",
+  "6e5a9f37b20607ca": "Folders",
+  "c99a76b9611e94e8": "No folders added yet.",
+  "7e42ba5a68cca2de": "찾을 수 없음",
+  "7dba2e8402ab1450": "Add folder…",
+  "2f2f2d7cc26b4c69": ["Every hour at :", ["minute"]],
+  "eb08ecdb00b8a2eb": ["Every day at ", ["time"]],
+  "9b383f94f8f2773c": ["평일 ", ["time"]],
+  "81d7bd824599902c": [["weekday"], " at ", ["time"]],
+  "c5a35734af0e2ad7": ["Day ", ["day"], " of every month at ", ["time"]],
+  "72dc737fd384b8f1": ["Every ", ["amount"], " minutes"],
+  "b966fab83ac055fc": ["Every ", ["amount"], " hours"],
+  "e7bf35f38701fa40": ["Every ", ["amount"], " days"],
+  "577e1f880c78a150": ["Once on ", ["date"], " at ", ["time"]],
+  "ad885e061b84a9aa": ["Cron ", ["expression"]],
+  "ef313d3742ef9323": "Advanced schedule",
+  "58616fde92206082": "Hourly",
+  "1aba15d288267a0f": "Daily",
+  "b3f11f03195b5d6b": "Weekly",
+  "9cdef6d684681d39": "Monthly",
+  "2b028c697b0e7858": "한 번",
+  "7d8ffe2859155d11": "사용자 지정",
+  "0b2ba3b1f6f76edc": "Such as Daily standup",
+  "86242bbb13a9dd54": "What should the channel work on when this runs?",
+  "52e452daee895624": "일정",
+  "a8a31561d15077a0": "Minute",
+  "a639a8f0ff7f53db": "Day of month",
+  "35770001fb335daf": "Every",
+  "08336f8433289149": "Cron expression",
+  "5ab4ef4923f4ac62": "계정이 한도에 도달한 경우",
+  "bb6ee920ba8251cf": "한도 초기화 후 실행",
+  "1f31d675930c6906": "이번 실행 건너뛰기",
+  "6b1b4258417a19d1": "예정된 시간에 서버가 오프라인이었던 경우",
+  "5dcf8c9e4f3bc8ce": "서버 시작 시 한 번 실행",
+  "0325345a208bc875": "활성",
+  "6ceaa00783d71a45": "Save routine",
+  "a611462c64947f66": "Create routine",
+  "9f2b1070b990c084": "Loading runs…",
+  "4ba0dcd21078429d": "Could not create the routine.",
+  "709d86689f6886fc": "Could not update the routine.",
+  "72c34410e07595b7": "Could not run the routine.",
+  "1e165d453605314c": ["Started ", ["routine"]],
+  "2bbc9740fcff8485": ["Delete ", ["routine"], "?"],
+  "b6b40abdf8ac282c": "Its schedule stops running. Existing messages stay in the channel.",
+  "bf501e8ad682bae4": "Could not delete the routine.",
+  "d0e2ddbe1796cc23": "Scheduled work this channel runs automatically.",
+  "bff08f66963eb5ba": "Could not load the channel.",
+  "b0a9f248e9fa4e00": "A member",
+  "0f2b30ac22430332": "Could not load older messages.",
+  "cd95fa8d448cef0a": "Could not send the message.",
+  "94dc4dac6881e65d": "The channel action failed.",
+  "e174420841514609": "다른 사람에게 질문",
+  "a3ce84deb90d5c03": "Reassign",
+  "80fadefb65d2df0a": "이 메시지를 삭제할까요?",
+  "f16cb3ad6e902577": "이 채팅의 모든 참여자에게서 메시지가 삭제됩니다. 봇은 여전히 기억할 수 있습니다.",
+  "0fe1cfb96a11ca50": "Could not delete the message.",
+  "86a54b5fcb1e78e9": [["count"], " members"],
+  "3bff4a8f46aeb986": "Load older messages",
+  "9a67955cca29f76c": "Add bots in the channel settings to start working.",
+  "aa77e8eec60fc278": "답변 대기 중",
+  "f87e7a6dfe241400": "질문함",
+  "4d7d4a6112f85310": "답변함",
+  "5e53710c0be8edf1": "Members handed this task to each other too many times. It stopped so it does not loop.",
+  "22f83735edef37b5": "Cancel task",
+  "0fc2ffb3f0c4b70d": "This channel was deleted. You can read it, but not post in it.",
+  "b543bb2c9d4234c2": "Restore channel",
+  "b527b1ae2229fe09": [
+    "대기 중 - ",
+    ["holder"],
+    "이(가) ",
+    ["name"],
+    "보다 먼저 브라우저를 사용합니다"
+  ],
+  "a03c5f9ff1a5a723": [
+    "대기 중 - ",
+    ["holder"],
+    "이(가) ",
+    ["name"],
+    "보다 먼저 ",
+    ["folder"],
+    " 폴더를 사용합니다"
+  ],
+  "6ed6fc093da7a328": [
+    "대기 중 - 자리가 나면 ",
+    ["name"],
+    "이(가) 시작합니다. 현재 작업 중인 봇은 ",
+    ["working"],
+    "입니다"
+  ],
+  "65ebf5e2a7585562": ["대기 중 - ", ["name"], "이(가) 현재 작업을 마친 후 시작합니다"],
+  "4282cd3414eb467a": ["대기 중 - ", ["name"], "이(가) ", ["channel"], "에서 작업 중입니다"],
+  "d9cd1846bae62c65": ["대기 중 - ", ["name"], "이(가) 다른 작업을 먼저 마칩니다"],
+  "d9b6e348f62ecbea": ["대기 중 - 실행 중인 작업이 끝나면 ", ["name"], "이(가) 시작합니다"],
+  "5fd3e9d8430ef53c": "대기 중",
+  "8e87a705b94895b2": "실행 중",
+  "969c6dfdfacd5f51": "확인 필요",
+  "5ff891d376a6312e": "성공",
+  "e0a34c9cb4014690": "Assigned to",
+  "801f7d93f997bc35": "Continuing with",
+  "1cd2f38a21745b1f": "New conversation",
+  "5498fb071a64ab55": "New messages",
+  "baa68f6bfc8a4412": "실패",
+  "10538265490e00cc": "중지됨",
+  "ab5c2af703f37112": "봇 사진을 변경할 수 없습니다.",
+  "80f00c8f5a7ffdc3": "봇 사진",
+  "5d66eeebaa14df3f": "Change image",
+  "247268b9a94fcd32": "Upload image",
+  "acad014b87311033": "봇 색상",
+  "02f9269b75a70abc": "색상 자동 선택",
+  "24fb853e50b25b85": "Could not change the channel picture.",
+  "d66e01ee09e6729c": "Channel picture",
+  "9ac619ca93a59238": "Show member faces",
+  "42c550438a206e01": "색상",
+  "9158eae47c21b730": "Bot model",
+  "632f3ff7195e73d9": ["Could not duplicate ", ["bot"]],
+  "09963a9bb5939b3c": ["Move ", ["model"], " up"],
+  "d1daf34237a0cafa": ["Move ", ["model"], " down"],
+  "77dbdb1f4b8a0e94": ["Remove ", ["model"]],
+  "8257030da7a4ad4e": "모델",
+  "c8a1231dbdbf4a43": [
+    "When ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " reaches its usage limit, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " continues channel work on the first backup that is not limited, and goes back to",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " when the limit ends."
+  ],
+  "82359ca82dbdffcf": "Switch automatically",
+  "acae8d541601cff7": [
+    "Replying to ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "c7a89a0789d8ee21": "Choose a folder on this machine to share with every member of the channel.",
+  "11857db14efae8eb": ["Remove ", ["folder"]],
+  "d04d932095c7b47f": [
+    "All members of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " can change files and run commands in these folders."
+  ],
+  "c08ac4149bcc7d03": "No folders added yet.",
+  "d95bb1cd5cdf67d8": "찾을 수 없음",
+  "91f0bd918e28360c": "Add bots in the channel settings to start working.",
+  "e56f5e52c713b460": "답변 대기 중",
+  "c69da6dbee24f395": "질문함",
+  "0570276d70b3b001": "답변함",
+  "1168d0b54232a485": "실패",
+  "cdeda3431cb47bb9": [
+    "다음으로 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "이(가) 읽습니다"
+  ],
+  "4f1f93ad9ab6349d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 간에 이 작업을 너무 많이 주고받아 반복을 방지하기 위해 중단했습니다."
+  ],
+  "3fd851a3ac051ac3": "Members handed this task to each other too many times. It stopped so it does not loop.",
+  "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
+  "9af30506fb3e6f7c": "시간",
+  "349fb135ea44dde7": "Routine name",
+  "ee2435ba9a874611": "Instruction",
+  "2f3f300a16007bd8": "일정",
+  "795e698f0b074a4f": "계정이 한도에 도달한 경우",
+  "ff67b7b89d17e261": "예정된 시간에 서버가 오프라인이었던 경우",
+  "2543655df54b5176": "활성",
+  "be34fd580b388bc6": "Loading runs…",
+  "914dadf434f6db5a": "No runs yet.",
+  "3cd75015f6bf34f6": "Scheduled work this channel runs automatically.",
+  "bf902cf99215e348": "Assigned to",
+  "9719d634380ae7b9": "Continuing with",
+  "0ae6282b8624e9c1": "New conversation",
+  "c38aa24f9076a41a": "New messages",
+  "0eb5358cf6e3e45c": "실패",
+  "f7db1a834687e48f": "중지됨",
+  "b32b65fa2a092bf0": "빨간색",
+  "2df2a81364669977": "주황색",
+  "111d23613508a6a3": "노란색",
+  "5608a94dd87ebbae": "라임색",
+  "4765c26f3c0df655": "초록색",
+  "05e5b4120243a243": "시안색",
+  "1cc0f3ddca490b5f": "파란색",
+  "d1d0ebcf77183062": "남색",
+  "f08ca0f6d84097e7": "바이올렛",
+  "a8c1a3ae546e0391": "Magenta",
+  "da817c93c1fd13d0": "봇 색상",
+  "9eb4c2de6252d332": "아이콘",
+  "b0cbc9acb4698e63": "색상",
+  "7c785ec68fc205f5": "저장하는 중…",
+  "f3e01bcc50d03a51": "다른 제공자의 모델을 선택하세요",
+  "b820919c29ae4c49": "백업 모델은 봇의 기본 제공자가 제한될 때 실행됩니다.",
+  "63ee1c9c0da93bba": "봇을 복제할 수 없습니다.",
+  "03f1f527f437c3e9": "봇의 모델",
+  "261eeb0117987e04": [
+    ["model"],
+    "이(가) 사용 한도에 도달하면 ",
+    ["bot"],
+    "은(는) 제한되지 않은 첫 번째 백업 모델로 채널 작업을 계속하고, 한도가 끝나면 ",
+    ["model"],
+    "(으)로 돌아갑니다."
+  ],
+  "09c50ff9bd1e5453": [
+    ["channel"],
+    "의 모든 멤버는 이 폴더에서 파일을 변경하고 명령을 실행할 수 있습니다."
+  ],
+  "3fb10de5bc31b08a": "실행 기록 숨기기",
+  "9baff52905ac0444": "실행 기록 보기",
+  "16428f2edbbb8f85": ["이전 메시지 ", ["count"], "개 불러오기"],
+  "faec8c5ff1bb03fb": ["다음으로 ", ["name"], "이(가) 읽습니다"],
+  "22a0bffc2db2c5ea": [["name"], " 작업 중"],
+  "d23a9dd4fdb7a270": [["names"], " 작업 중"],
+  "88b00b09d00a815f": [
+    ["names"],
+    "이(가) 이 작업을 너무 많이 주고받아 반복되지 않도록 중지되었습니다."
+  ],
+  "26967476818f6a7b": [["channel"], "에 메시지"],
+  "fffa67d9ee13e2cd": "받아쓰기",
+  "f447ba857d3dc93f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 작업 중"
+  ],
+  "bce38c2ef6454666": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 작업 중"
+  ],
+  "f10aa55a563e2dc2": "메시지 작업"
 }

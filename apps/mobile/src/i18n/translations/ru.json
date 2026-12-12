@@ -9309,21 +9309,13 @@
   "9141ff54c88b9319": "Clear all memories",
   "5a6d75524ca86935": "This removes all saved memories for this bot.",
   "3ec5fb24a1d31358": "Очистить",
-  "68e0659cf15860dd": "Could not send message",
   "a38658ac69f74ec8": "Не удалось обновить задачу",
-  "7008cbf8ad5f0df0": "Could not load earlier messages",
-  "e362a1f14e8f1a0b": "Could not delete message",
   "60cb41f6c85f65db": "Could not restore channel",
   "b9b6a36e551e90ef": "Channel",
-  "e5dc5a81c5e2c741": "This channel is archived and read-only.",
   "38cff4f1fa314e4a": "Restore",
   "fdb07d6509f37d90": "Bot",
-  "35c512a053671fbe": "is working…",
   "201d23b39a70d0df": "Возобновить",
-  "7e74202c4b84a7a3": "Load earlier messages",
   "24ae695103d5899a": "Loading channel…",
-  "6963f77261d862db": "Send a message and mention a bot to start working.",
-  "3e26d0e882938986": "attachment(s)",
   "67c4e5a6555c7b51": "Replying to",
   "25a6b69df06bbf7f": "Could not save channel",
   "423bf0fb5c489b8d": "Подтвердить",
@@ -9358,11 +9350,8 @@
   "ecc7d88a4dc35611": "Could not delete channel",
   "5bb1536f671bb42c": "Add a channel memory…",
   "fb61bb2080b40b79": "This removes all saved memories in this channel.",
-  "8d943fb8fb608f59": "Could not create routine",
   "5e86ed2338772555": "Routines",
   "ee3624f690dee81b": "Запустить сейчас",
-  "9f1323da8f9ded5c": "New daily routine name",
-  "eda8bc97d747db94": "Instruction for each run",
   "ed72f90dea283a8e": "Add routine",
   "e6879fab9a73daf4": "Connect an environment to manage its bots and channels.",
   "a832e933c08cf796": "This permanently removes the channel and its history.",
@@ -13130,60 +13119,10 @@
   "8451b629b604f32b": ["Ширина ", ["width"], " pt"],
   "3d82e47755a19e14": ["Remove ", ["name"], "?"],
   "e96613e631305e9d": ["This removes all ", ["count"], " memories saved for ", ["name"], "."],
-  "776b61fdcdd2e3bd": "Fetching recent channel messages.",
   "c9b24dd57ccd9365": ["Message #", ["name"]],
-  "360f87d285bbd7e5": "This channel is archived and read-only.",
-  "f4d4483a48cbef00": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " is working…"
-  ],
-  "c260b7912ea270fb": [
-    "Paused · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "c876c7d17af0287a": [
-    "Waiting · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")"
-  ],
-  "8dd1af28f77c440a": "Reply",
-  "f33559e34f3e1f37": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " attachment(s)"
-  ],
-  "675e6be049f79a82": [
-    "Replying to ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
   "2d873d9c3dac7eee": "Could not delete memory",
   "15dabf96ac05aadf": ["This removes all ", ["count"], " memories in this channel."],
   "ff4a34d72451dc55": "Could not clear memories",
-  "232c07b4309a0083": "Could not run routine",
   "83854f6c9f348962": "Create a bot first to add members.",
   "d29f51da59bef222": "Isolate learned memories from other channels.",
   "a117992e4c295289": "Browser access",
@@ -15167,5 +15106,268 @@
   "24acaf6376f08666": ["Тема ", ["theme"]],
   "fc81bc22e1922b68": ["Оформление: ", ["mode"]],
   "8d545d54c0a9e950": "Скрывать команды, правки и поиски, которые выполняют агенты. «Скрывать успешные» оставляет ошибки. «Дзен» показывает только итоговые ответы. Запросы подтверждения, вопросы и ошибки показываются всегда.",
-  "ff8fb65849d17b46": "Зачитывать ответы вслух"
+  "ff8fb65849d17b46": "Зачитывать ответы вслух",
+  "f62cf556c8d24dc5": "Backup models",
+  "224e672cf7d3b2b5": "Switch automatically",
+  "6e9211b1f6e06de6": "Add backup model",
+  "2825025fd378b479": "Duplicate bot",
+  "00745553debda0b2": "Could not change the folders.",
+  "9024d7f6556b7e80": ["Members of ", ["channel"], " can now change files in ", ["folder"]],
+  "a6498f34113145a5": ["Members of ", ["channel"], " can no longer change files in ", ["folder"]],
+  "90d8ccd74d35984a": [["folder"], " is already added"],
+  "0660178dbed87e14": [["folder"], " is in ", ["parent"], ", which is already added"],
+  "e7054a31de0c966b": ["You can add at most ", ["count"], " folders"],
+  "6f1ec9224b13e1cb": ["You cannot add ", ["folder"], ": it holds app data or member workspaces"],
+  "ed4e4c1cec6f9832": [["folder"], " is not a folder on this computer"],
+  "8b5bbdb65a618ede": "Добавить папку",
+  "6e5a9f37b20607ca": "Folders",
+  "c99a76b9611e94e8": "No folders added yet.",
+  "7e42ba5a68cca2de": "Не найден",
+  "7dba2e8402ab1450": "Add folder…",
+  "2f2f2d7cc26b4c69": ["Every hour at :", ["minute"]],
+  "eb08ecdb00b8a2eb": ["Every day at ", ["time"]],
+  "9b383f94f8f2773c": ["По будням в ", ["time"]],
+  "81d7bd824599902c": [["weekday"], " at ", ["time"]],
+  "c5a35734af0e2ad7": ["Day ", ["day"], " of every month at ", ["time"]],
+  "72dc737fd384b8f1": ["Every ", ["amount"], " minutes"],
+  "b966fab83ac055fc": ["Every ", ["amount"], " hours"],
+  "e7bf35f38701fa40": ["Every ", ["amount"], " days"],
+  "577e1f880c78a150": ["Once on ", ["date"], " at ", ["time"]],
+  "ad885e061b84a9aa": ["Cron ", ["expression"]],
+  "ef313d3742ef9323": "Advanced schedule",
+  "58616fde92206082": "Hourly",
+  "1aba15d288267a0f": "Daily",
+  "b3f11f03195b5d6b": "Weekly",
+  "9cdef6d684681d39": "Monthly",
+  "2b028c697b0e7858": "Один раз",
+  "7d8ffe2859155d11": "Свой",
+  "0b2ba3b1f6f76edc": "Such as Daily standup",
+  "86242bbb13a9dd54": "What should the channel work on when this runs?",
+  "52e452daee895624": "Расписание",
+  "a8a31561d15077a0": "Minute",
+  "a639a8f0ff7f53db": "Day of month",
+  "35770001fb335daf": "Every",
+  "08336f8433289149": "Cron expression",
+  "5ab4ef4923f4ac62": "Если достигнут лимит аккаунта",
+  "bb6ee920ba8251cf": "Дождаться сброса лимита и запустить",
+  "1f31d675930c6906": "Пропустить этот запуск",
+  "6b1b4258417a19d1": "Если сервер был недоступен в назначенное время",
+  "5dcf8c9e4f3bc8ce": "Выполнить один раз при запуске сервера",
+  "0325345a208bc875": "Активные",
+  "6ceaa00783d71a45": "Save routine",
+  "a611462c64947f66": "Create routine",
+  "9f2b1070b990c084": "Loading runs…",
+  "4ba0dcd21078429d": "Could not create the routine.",
+  "709d86689f6886fc": "Could not update the routine.",
+  "72c34410e07595b7": "Could not run the routine.",
+  "1e165d453605314c": ["Started ", ["routine"]],
+  "2bbc9740fcff8485": ["Delete ", ["routine"], "?"],
+  "b6b40abdf8ac282c": "Its schedule stops running. Existing messages stay in the channel.",
+  "bf501e8ad682bae4": "Could not delete the routine.",
+  "d0e2ddbe1796cc23": "Scheduled work this channel runs automatically.",
+  "bff08f66963eb5ba": "Could not load the channel.",
+  "b0a9f248e9fa4e00": "A member",
+  "0f2b30ac22430332": "Could not load older messages.",
+  "cd95fa8d448cef0a": "Could not send the message.",
+  "94dc4dac6881e65d": "The channel action failed.",
+  "e174420841514609": "Спросить другого участника",
+  "a3ce84deb90d5c03": "Reassign",
+  "80fadefb65d2df0a": "Удалить сообщение?",
+  "f16cb3ad6e902577": "Сообщение будет удалено у всех участников чата. Боты могут его помнить.",
+  "0fe1cfb96a11ca50": "Could not delete the message.",
+  "86a54b5fcb1e78e9": [["count"], " members"],
+  "3bff4a8f46aeb986": "Load older messages",
+  "9a67955cca29f76c": "Add bots in the channel settings to start working.",
+  "aa77e8eec60fc278": "Ожидание ответов",
+  "f87e7a6dfe241400": "Запрошено",
+  "4d7d4a6112f85310": "Получен ответ",
+  "5e53710c0be8edf1": "Members handed this task to each other too many times. It stopped so it does not loop.",
+  "22f83735edef37b5": "Cancel task",
+  "0fc2ffb3f0c4b70d": "This channel was deleted. You can read it, but not post in it.",
+  "b543bb2c9d4234c2": "Restore channel",
+  "b527b1ae2229fe09": ["Ожидание — ", ["holder"], " использует браузер раньше, чем ", ["name"]],
+  "a03c5f9ff1a5a723": [
+    "Ожидание — ",
+    ["holder"],
+    " использует папку ",
+    ["folder"],
+    " раньше, чем ",
+    ["name"]
+  ],
+  "6ed6fc093da7a328": [
+    "Ожидание — ",
+    ["name"],
+    " начнёт, когда освободится место. Сейчас работают: ",
+    ["working"]
+  ],
+  "65ebf5e2a7585562": ["Ожидание — ", ["name"], " начнёт после завершения текущей работы"],
+  "4282cd3414eb467a": ["Ожидание — ", ["name"], " работает в канале ", ["channel"]],
+  "d9cd1846bae62c65": ["Ожидание — ", ["name"], " сначала закончит другую задачу"],
+  "d9b6e348f62ecbea": ["Ожидание — ", ["name"], " начнёт, когда завершится одна из текущих задач"],
+  "5fd3e9d8430ef53c": "В очереди",
+  "8e87a705b94895b2": "Выполняется",
+  "969c6dfdfacd5f51": "Требует внимания",
+  "5ff891d376a6312e": "Успешно",
+  "e0a34c9cb4014690": "Assigned to",
+  "801f7d93f997bc35": "Continuing with",
+  "1cd2f38a21745b1f": "New conversation",
+  "5498fb071a64ab55": "New messages",
+  "baa68f6bfc8a4412": "Ошибка",
+  "10538265490e00cc": "Остановлен",
+  "ab5c2af703f37112": "Не удалось изменить изображение бота.",
+  "80f00c8f5a7ffdc3": "Изображение бота",
+  "5d66eeebaa14df3f": "Change image",
+  "247268b9a94fcd32": "Upload image",
+  "acad014b87311033": "Цвет бота",
+  "02f9269b75a70abc": "Выбрать цвет автоматически",
+  "24fb853e50b25b85": "Could not change the channel picture.",
+  "d66e01ee09e6729c": "Channel picture",
+  "9ac619ca93a59238": "Show member faces",
+  "42c550438a206e01": "Цвет",
+  "9158eae47c21b730": "Bot model",
+  "632f3ff7195e73d9": ["Could not duplicate ", ["bot"]],
+  "09963a9bb5939b3c": ["Move ", ["model"], " up"],
+  "d1daf34237a0cafa": ["Move ", ["model"], " down"],
+  "77dbdb1f4b8a0e94": ["Remove ", ["model"]],
+  "8257030da7a4ad4e": "Модель",
+  "c8a1231dbdbf4a43": [
+    "When ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " reaches its usage limit, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " continues channel work on the first backup that is not limited, and goes back to",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " when the limit ends."
+  ],
+  "82359ca82dbdffcf": "Switch automatically",
+  "acae8d541601cff7": [
+    "Replying to ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "c7a89a0789d8ee21": "Choose a folder on this machine to share with every member of the channel.",
+  "11857db14efae8eb": ["Remove ", ["folder"]],
+  "d04d932095c7b47f": [
+    "All members of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " can change files and run commands in these folders."
+  ],
+  "c08ac4149bcc7d03": "No folders added yet.",
+  "d95bb1cd5cdf67d8": "Не найден",
+  "91f0bd918e28360c": "Add bots in the channel settings to start working.",
+  "e56f5e52c713b460": "Ожидание ответов",
+  "c69da6dbee24f395": "Запрошено",
+  "0570276d70b3b001": "Получен ответ",
+  "1168d0b54232a485": "Ошибка",
+  "cdeda3431cb47bb9": [
+    "Далее прочитает ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4f1f93ad9ab6349d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " слишком часто передавали эту задачу друг другу. Она остановлена во избежание цикла."
+  ],
+  "3fd851a3ac051ac3": "Members handed this task to each other too many times. It stopped so it does not loop.",
+  "f7a87728b0bb75c5": "This channel was deleted. You can read it, but not post in it.",
+  "9af30506fb3e6f7c": "Время",
+  "349fb135ea44dde7": "Routine name",
+  "ee2435ba9a874611": "Instruction",
+  "2f3f300a16007bd8": "Расписание",
+  "795e698f0b074a4f": "Если достигнут лимит аккаунта",
+  "ff67b7b89d17e261": "Если сервер был недоступен в назначенное время",
+  "2543655df54b5176": "Активные",
+  "be34fd580b388bc6": "Loading runs…",
+  "914dadf434f6db5a": "No runs yet.",
+  "3cd75015f6bf34f6": "Scheduled work this channel runs automatically.",
+  "bf902cf99215e348": "Assigned to",
+  "9719d634380ae7b9": "Continuing with",
+  "0ae6282b8624e9c1": "New conversation",
+  "c38aa24f9076a41a": "New messages",
+  "0eb5358cf6e3e45c": "Ошибка",
+  "f7db1a834687e48f": "Остановлен",
+  "b32b65fa2a092bf0": "Красный",
+  "2df2a81364669977": "Оранжевый",
+  "111d23613508a6a3": "Жёлтый",
+  "5608a94dd87ebbae": "Лаймовый",
+  "4765c26f3c0df655": "Зелёный",
+  "05e5b4120243a243": "Голубой",
+  "1cc0f3ddca490b5f": "Синий",
+  "d1d0ebcf77183062": "Индиго",
+  "f08ca0f6d84097e7": "Фиалковый",
+  "a8c1a3ae546e0391": "Magenta",
+  "da817c93c1fd13d0": "Цвет бота",
+  "9eb4c2de6252d332": "Значок",
+  "b0cbc9acb4698e63": "Цвет",
+  "7c785ec68fc205f5": "Сохранение…",
+  "f3e01bcc50d03a51": "Выберите модель другого провайдера",
+  "b820919c29ae4c49": "Резервная модель работает, когда основной провайдер бота ограничен.",
+  "63ee1c9c0da93bba": "Не удалось дублировать бота.",
+  "03f1f527f437c3e9": "модель бота",
+  "261eeb0117987e04": [
+    "Когда ",
+    ["model"],
+    " достигает лимита, ",
+    ["bot"],
+    " продолжает работу в канале на первой неограниченной резервной модели и возвращается к ",
+    ["model"],
+    ", когда лимит заканчивается."
+  ],
+  "09c50ff9bd1e5453": [
+    "Все участники ",
+    ["channel"],
+    " могут изменять файлы и запускать команды в этих папках."
+  ],
+  "3fb10de5bc31b08a": "Скрыть запуски",
+  "9baff52905ac0444": "Показать запуски",
+  "16428f2edbbb8f85": ["Загрузить ещё ", ["count"], " сообщений"],
+  "faec8c5ff1bb03fb": ["Дальше читает ", ["name"]],
+  "22a0bffc2db2c5ea": [["name"], " работает"],
+  "d23a9dd4fdb7a270": [["names"], " работают"],
+  "88b00b09d00a815f": [
+    ["names"],
+    " слишком много раз передавали эту задачу друг другу. Она остановлена, чтобы не зациклиться."
+  ],
+  "26967476818f6a7b": ["Сообщение в ", ["channel"]],
+  "fffa67d9ee13e2cd": "Диктовать",
+  "f447ba857d3dc93f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " работает"
+  ],
+  "bce38c2ef6454666": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " работают"
+  ],
+  "f10aa55a563e2dc2": "Действия с сообщением"
 }

@@ -133,6 +133,7 @@ import { OpenBotHubRouteScreen } from "./features/openbot/OpenBotHubRouteScreen"
 import { OpenBotChannelRouteScreen } from "./features/openbot/OpenBotChannelRouteScreen";
 import { OpenBotChannelSettingsRouteScreen } from "./features/openbot/OpenBotChannelSettingsRouteScreen";
 import { OpenBotBotRouteScreen } from "./features/openbot/OpenBotBotRouteScreen";
+import { OpenBotBotModelPickerRouteScreen } from "./features/openbot/OpenBotBotModelPicker";
 import {
   ScheduledTaskModelPickerRouteScreen,
   ScheduledTaskBranchPickerRouteScreen,
@@ -215,6 +216,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsOpenBotChannel: msg("Channel"),
   SettingsOpenBotChannelSettings: msg("Channel settings"),
   SettingsOpenBotBot: msg("Bot"),
+  SettingsOpenBotBotModel: msg("Bot model"),
   SettingsClientStorage: msg("Client Storage"),
   SettingsDiagnostics: msg("Diagnostics"),
   SettingsUsageAccount: msg("Account"),
@@ -435,6 +437,10 @@ const SETTINGS_SCREENS = {
   SettingsOpenBotBot: createNativeStackScreen({
     screen: OpenBotBotRouteScreen,
     options: settingsPage(),
+  }),
+  SettingsOpenBotBotModel: createNativeStackScreen({
+    screen: OpenBotBotModelPickerRouteScreen,
+    options: THREAD_SETTINGS_ROUTE,
   }),
   SettingsClientStorage: createNativeStackScreen({
     screen: SettingsClientStorageRouteScreen,

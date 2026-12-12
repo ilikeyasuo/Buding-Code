@@ -1,4 +1,5 @@
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { OpenBotChannelSummary } from "@t3tools/contracts";
@@ -23,6 +24,7 @@ import {
   type SettingsTarget,
 } from "../settings/settings-environment-filter";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars";
 
 export function OpenBotHubRouteScreen() {
   const gt = useGT();
@@ -83,8 +85,9 @@ function EnvironmentOpenBotSection({
 
   const channelList = AsyncResult.getOrElse(channelsResult, () => null);
   const botList = AsyncResult.getOrElse(botsResult, () => null);
-  const activeChannels = channelList?.channels.filter((ch) => !ch.archived) ?? [];
-  const archivedChannels = channelList?.channels.filter((ch) => ch.archived) ?? [];
+  const { live: activeChannels, archived: archivedChannels } = sortChannels(
+    channelList?.channels ?? [],
+  );
   const bots = botList?.bots ?? [];
   const removedBots = botList?.removed ?? [];
 
@@ -137,10 +140,11 @@ function EnvironmentOpenBotSection({
               }
               className="flex-row items-center gap-3 border-b border-border-subtle px-4 py-3 active:bg-subtle"
             >
+              <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
               <View className="min-w-0 flex-1 gap-0.5">
                 <View className="flex-row items-center gap-2">
                   <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
-                    #{channel.name}
+                    {channel.name}
                   </Text>
                   {channel.activeTasks > 0 ? (
                     <Text className="font-t3-medium text-xs text-primary">
@@ -251,6 +255,13 @@ function EnvironmentOpenBotSection({
               onPress={() => push("SettingsOpenBotBot", { environmentId, botId: bot.id })}
               className="flex-row items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 active:bg-subtle"
             >
+              <MemberAvatar
+                environmentId={environmentId}
+                bots={bots}
+                id={bot.id}
+                name={bot.name}
+                size={36}
+              />
               <View className="min-w-0 flex-1 gap-0.5">
                 <View className="flex-row items-baseline gap-2">
                   <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>

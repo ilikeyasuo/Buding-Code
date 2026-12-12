@@ -1,4 +1,5 @@
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { OpenBotChannelSummary } from "@t3tools/contracts";
@@ -19,6 +20,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { Note, SettingsPage } from "../settings/controls.tsx";
 import { settingsTargetsAtom, type SettingsTarget } from "../settings/EnvironmentPicker.tsx";
+import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
@@ -70,8 +72,9 @@ function EnvironmentOpenBotSection({
 
   const channelList = AsyncResult.getOrElse(channelsResult, () => null);
   const botList = AsyncResult.getOrElse(botsResult, () => null);
-  const activeChannels = channelList?.channels.filter((ch) => !ch.archived) ?? [];
-  const archivedChannels = channelList?.channels.filter((ch) => ch.archived) ?? [];
+  const { live: activeChannels, archived: archivedChannels } = sortChannels(
+    channelList?.channels ?? [],
+  );
   const bots = botList?.bots ?? [];
   const removedBots = botList?.removed ?? [];
 
@@ -140,10 +143,11 @@ function EnvironmentOpenBotSection({
                   paddingBottom: 12,
                 }}
               >
+                <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
                 <View layout={{ flex: 1, gap: 2 }}>
                   <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-                      {`#${channel.name}`}
+                      {channel.name}
                     </Text>
                     {channel.activeTasks > 0 ? (
                       <Text fontSize={12} fontWeight="medium" color={theme.primary}>
@@ -288,6 +292,13 @@ function EnvironmentOpenBotSection({
                   paddingBottom: 12,
                 }}
               >
+                <MemberAvatar
+                  environmentId={environmentId}
+                  bots={bots}
+                  id={bot.id}
+                  name={bot.name}
+                  size={36}
+                />
                 <View layout={{ flex: 1, gap: 2 }}>
                   <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
                     {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}

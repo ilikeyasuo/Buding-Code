@@ -1,0 +1,458 @@
+import {
+  ChatAttachmentId,
+  OPENBOT_LOCAL_MEMBER_ID,
+  type ChatAttachment,
+  type EnvironmentId,
+  type OpenBotBot,
+  type OpenBotChannelMessage,
+  type OpenBotChannelRoutineRunStatus,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
+import type { ChannelRow } from "@t3tools/shared/openbotChannelPresentation";
+import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
+import { msg } from "gt-i18n";
+import { Fragment, useState, type ReactNode } from "react";
+import { Text, View } from "nitro-ui-renderer";
+
+import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { ContextMenu } from "../../ui/ContextMenu.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { useTheme } from "../../ui/theme.ts";
+import { copyText } from "../../ui/uikit.ts";
+import {
+  AttachmentFileCard,
+  isMediaAttachment,
+  UserMessageMedia,
+} from "../thread/MessageAttachments.tsx";
+import { MessageMarkdown } from "../thread/MessageMarkdown.tsx";
+import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars.tsx";
+
+const MEDIA_WIDTH = 260;
+
+export interface ChannelTimelineActions {
+  readonly onReply: (entry: OpenBotChannelMessage) => void;
+  readonly onDelete: (entry: OpenBotChannelMessage) => void;
+}
+
+export function useRunStatusLabel() {
+  const m = useMessages();
+  return (status: OpenBotChannelRoutineRunStatus) => {
+    switch (status) {
+      case "queued":
+        return m(msg("Queued"));
+      case "running":
+        return m(msg("Running"));
+      case "needs-attention":
+        return m(msg("Needs attention"));
+      case "succeeded":
+        return m(msg("Succeeded"));
+      case "failed":
+        return m(msg("Failed"));
+      case "cancelled":
+        return m(msg("Cancelled"));
+    }
+  };
+}
+
+export function ChannelTimeline(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly rows: ReadonlyArray<ChannelRow>;
+  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly waits: ReadonlyMap<string, ReactNode[]>;
+  readonly unreadFromId: string | null;
+  readonly archived: boolean;
+  readonly actions: ChannelTimelineActions;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { rows, bots } = props;
+  const environmentId = props.threadRef.environmentId;
+  const statusLabel = useRunStatusLabel();
+  const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
+  return (
+    <View layout={{ gap: 4 }}>
+      {rows.map((row) => (
+        <View key={row.key}>
+          {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
+          {row.kind === "day" ? (
+            <DaySeparator at={row.at} />
+          ) : row.kind === "routing" ? (
+            <View
+              layout={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                paddingTop: 4,
+                paddingBottom: 4,
+              }}
+            >
+              <Text fontSize={12} color={theme.secondary}>
+                {row.routing.action === "assigned"
+                  ? m(msg({ context: "a channel request went to this bot" })`Assigned to`)
+                  : m(
+                      msg({
+                        context: "this bot keeps working on the channel request",
+                      })`Continuing with`,
+                    )}
+              </Text>
+              {row.routing.agentIds.map((agentId) => (
+                <Fragment key={agentId}>
+                  <MemberAvatar
+                    environmentId={environmentId}
+                    bots={bots}
+                    id={agentId}
+                    name={botName(agentId)}
+                    size={16}
+                  />
+                  <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                    {botName(agentId)}
+                  </Text>
+                </Fragment>
+              ))}
+            </View>
+          ) : row.kind === "routine" ? (
+            <Folded
+              label={row.entry.author.name}
+              badge={statusLabel(row.status)}
+              tone={row.status}
+              text={expandChatTagReferences(row.entry.message.text)}
+            />
+          ) : row.kind === "reset" ? (
+            <Divider
+              label={m(
+                msg({ context: "divider: members forgot the messages above" })`New conversation`,
+              )}
+              color={theme.secondary}
+              line={theme.border}
+            />
+          ) : row.kind === "notice" ? (
+            <Text
+              fontSize={12}
+              color={theme.secondary}
+              numberOfLines={0}
+              layout={{ alignSelf: "center", paddingTop: 4, paddingBottom: 4 }}
+            >
+              {row.entry.message.text}
+            </Text>
+          ) : row.kind === "commentary" ? (
+            <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
+          ) : (
+            <MessageRow
+              threadRef={props.threadRef}
+              entry={row.entry}
+              continued={row.continued}
+              messages={props.messages}
+              bots={bots}
+              archived={props.archived}
+              actions={props.actions}
+            />
+          )}
+          {props.waits.get(row.key)}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function Divider(props: { readonly label: string; readonly color: string; readonly line: string }) {
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        paddingTop: 8,
+        paddingBottom: 8,
+      }}
+    >
+      <View layout={{ flex: 1, height: 1 }} style={{ background: props.line }} />
+      <Text fontSize={12} fontWeight="medium" color={props.color}>
+        {props.label}
+      </Text>
+      <View layout={{ flex: 1, height: 1 }} style={{ background: props.line }} />
+    </View>
+  );
+}
+
+function UnreadDivider() {
+  const m = useMessages();
+  const theme = useTheme();
+  return <Divider label={m(msg("New messages"))} color={theme.primary} line={theme.primary} />;
+}
+
+function DaySeparator({ at }: { readonly at: string }) {
+  const theme = useTheme();
+  const locale = useFormattingLocale();
+  const label = new Date(at).toLocaleDateString(locale, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+  return (
+    <View layout={{ alignItems: "center", paddingTop: 12, paddingBottom: 12 }}>
+      <View
+        layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 2, paddingBottom: 2 }}
+        style={{ background: theme.subtle, cornerRadius: 10 }}
+      >
+        <Text fontSize={12} color={theme.secondary}>
+          {label}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+/** A routine's run, folded to its name and status. */
+function Folded(props: {
+  readonly label: string;
+  readonly badge: string;
+  readonly tone: OpenBotChannelRoutineRunStatus;
+  readonly text: string;
+}) {
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  const badgeBackground =
+    props.tone === "succeeded"
+      ? "rgba(34, 197, 94, 0.15)"
+      : props.tone === "failed"
+        ? theme.dangerBackground
+        : props.tone === "needs-attention"
+          ? theme.warningBackground
+          : theme.subtle;
+  return (
+    <Pressable onPress={() => setOpen((value) => !value)}>
+      <View layout={{ alignItems: "center", gap: 4, paddingTop: 4, paddingBottom: 4 }}>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+            {props.label}
+          </Text>
+          <View
+            layout={{ paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}
+            style={{ background: badgeBackground, cornerRadius: 10 }}
+          >
+            <Text fontSize={11} color={theme.secondary}>
+              {props.badge}
+            </Text>
+          </View>
+        </View>
+        {open ? (
+          <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+            {props.text}
+          </Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+/** A bot's working notes between replies, folded to one line. */
+function Commentary({
+  entry,
+  hue,
+}: {
+  readonly entry: OpenBotChannelMessage;
+  readonly hue: number;
+}) {
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  return (
+    <Pressable onPress={() => setOpen((value) => !value)}>
+      <View layout={{ gap: 2, paddingTop: 2, paddingBottom: 2, paddingLeft: 40 }}>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Icon name={open ? "chevron.down" : "chevron.right"} size={10} color={theme.secondary} />
+          <Text fontSize={12} fontWeight="medium" color={hueName(hue)}>
+            {entry.author.name}
+          </Text>
+          {open ? null : (
+            <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
+              {entry.message.text}
+            </Text>
+          )}
+        </View>
+        {open ? (
+          <Text
+            fontSize={12}
+            color={theme.secondary}
+            numberOfLines={0}
+            layout={{ paddingLeft: 14 }}
+          >
+            {entry.message.text}
+          </Text>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+function MessageRow(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly entry: OpenBotChannelMessage;
+  readonly continued: boolean;
+  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly archived: boolean;
+  readonly actions: ChannelTimelineActions;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { entry, continued } = props;
+  const environmentId: EnvironmentId = props.threadRef.environmentId;
+  const message = entry.message;
+  const own = entry.author.kind == "member" && entry.author.id == OPENBOT_LOCAL_MEMBER_ID;
+  const text = expandChatTagReferences(message.text);
+  const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
+  const hue = lookOf(props.bots, entry.author.id).hue;
+  const quoted =
+    message.replyToMessageId != null
+      ? props.messages.find((candidate) => candidate.id == message.replyToMessageId)
+      : undefined;
+  const streaming = message.status === "streaming";
+  const menu = [
+    ...(props.archived
+      ? []
+      : [{ id: "reply", title: m(msg("Reply")), systemImage: "arrowshape.turn.up.left" }]),
+    ...(text.length > 0 ? [{ id: "copy", title: m(msg("Copy")), systemImage: "doc.on.doc" }] : []),
+    ...(props.archived || streaming
+      ? []
+      : [
+          {
+            id: "delete",
+            title: m(msg("Delete message")),
+            systemImage: "trash",
+            destructive: true,
+          },
+        ]),
+  ];
+  const onSelect = (id: string) => {
+    if (id === "reply") props.actions.onReply(entry);
+    else if (id === "copy") copyText(text);
+    else if (id === "delete") props.actions.onDelete(entry);
+  };
+  const time = formatMessageTimestamp(message.createdAt);
+  const status =
+    message.status === "failed" ? (
+      <Text fontSize={12} color={theme.danger}>
+        {m(msg({ context: "a channel message did not finish" })`Failed`)}
+      </Text>
+    ) : message.status === "interrupted" ? (
+      <Text fontSize={12} color={theme.secondary}>
+        {m(msg({ context: "a channel message was cut short" })`Stopped`)}
+      </Text>
+    ) : null;
+  const quote = quoted ? (
+    <View layout={{ flexDirection: "row", gap: 8, marginBottom: 4 }}>
+      <View layout={{ width: 2 }} style={{ background: theme.border }} />
+      <Text fontSize={12} color={theme.secondary} numberOfLines={2} layout={{ flexShrink: 1 }}>
+        {`${quoted.author.name} ${openBotQuoteText(quoted.message.text)}`}
+      </Text>
+    </View>
+  ) : null;
+  const attachments: ChatAttachment[] = (message.attachments ?? []).map((attachment) => ({
+    type: attachment.kind,
+    id: ChatAttachmentId.make(attachment.id),
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.size,
+  }));
+  const media = attachments.filter(isMediaAttachment);
+  const files = attachments.filter((attachment) => !isMediaAttachment(attachment));
+  const attachmentViews =
+    attachments.length > 0 ? (
+      <View layout={{ gap: 6, alignItems: own ? "flex-end" : "flex-start" }}>
+        {media.length > 0 ? (
+          <UserMessageMedia
+            threadRef={props.threadRef}
+            attachments={media}
+            maxWidth={MEDIA_WIDTH}
+          />
+        ) : null}
+        {files.map((attachment) => (
+          <AttachmentFileCard
+            key={attachment.id}
+            threadRef={props.threadRef}
+            attachment={attachment}
+            maxWidth={MEDIA_WIDTH}
+            download
+          />
+        ))}
+      </View>
+    ) : null;
+
+  if (own) {
+    return (
+      <ContextMenu items={menu} onSelect={onSelect}>
+        <View layout={{ alignItems: "flex-end", gap: 4, marginTop: continued ? 0 : 8 }}>
+          {quote}
+          {attachmentViews}
+          {message.text.trim().length > 0 ? (
+            <View
+              layout={{
+                maxWidth: "85%",
+                paddingLeft: 14,
+                paddingRight: 14,
+                paddingTop: 10,
+                paddingBottom: 10,
+              }}
+              style={{ background: theme.userBubble, cornerRadius: 18 }}
+            >
+              <MessageMarkdown threadRef={props.threadRef} text={text} variant="userBubble" />
+            </View>
+          ) : null}
+          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            {status}
+            <Text fontSize={12} color={theme.secondary}>
+              {time}
+            </Text>
+          </View>
+        </View>
+      </ContextMenu>
+    );
+  }
+
+  return (
+    <ContextMenu items={menu} onSelect={onSelect}>
+      <View layout={{ flexDirection: "row", gap: 10, marginTop: continued ? 0 : 12 }}>
+        <View layout={{ width: 30 }}>
+          {continued ? null : (
+            <MemberAvatar
+              environmentId={environmentId}
+              bots={props.bots}
+              id={entry.author.id}
+              name={entry.author.name}
+              size={30}
+            />
+          )}
+        </View>
+        <View layout={{ flex: 1, minWidth: 0, gap: 2 }}>
+          {continued ? null : (
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <Text fontSize={14} fontWeight="semibold" color={hueName(hue)}>
+                {entry.author.name}
+              </Text>
+              {bot && bot.title.length > 0 ? (
+                <Text fontSize={12} color={theme.secondary}>
+                  {bot.title}
+                </Text>
+              ) : null}
+              <Text fontSize={12} color={theme.secondary}>
+                {time}
+              </Text>
+            </View>
+          )}
+          {quote}
+          {text.length > 0 ? (
+            <MessageMarkdown threadRef={props.threadRef} text={text} streaming={streaming} />
+          ) : null}
+          {attachmentViews}
+          {status}
+        </View>
+      </View>
+    </ContextMenu>
+  );
+}

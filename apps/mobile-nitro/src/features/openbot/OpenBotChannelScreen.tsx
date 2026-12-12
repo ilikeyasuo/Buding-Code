@@ -1,30 +1,67 @@
-import { leadingAddress, expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
-import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
+import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
+  OPENBOT_LOCAL_MEMBER_ID,
+  openBotChannelActiveRuns,
+  openBotChannelWorkerIds,
+  ThreadId,
+  type ChatAttachment,
+  type EnvironmentId,
+  type OpenBotBot,
+  type OpenBotChannel,
+  type OpenBotChannelMessage,
+  type OpenBotChannelPage,
+  type OpenBotChannelTaskAction,
+  type OpenBotChannelTaskWait,
+} from "@t3tools/contracts";
+import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
+import {
+  awaitingChannelReplies,
+  channelRows,
+  stoppedChannelTasks,
+} from "@t3tools/shared/openbotChannelPresentation";
 import {
   appendOpenBotMention,
   editOpenBotMentionDraft,
   emptyOpenBotMentionDraft,
   serializeOpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
-import { useAtomValue } from "@effect/atom-react";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { OpenBotChannelMessage, OpenBotChannelTask } from "@t3tools/contracts";
+import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import {
+  attachmentSendBlockReason,
+  discardAttachmentFiles,
+  pickDraftAttachments,
+  previewDraftAttachments,
+  removeDraftAttachment,
+  restoreDraftAttachments,
+  takeDraftAttachments,
+  uploadAttachmentsForSend,
+  useAttachmentUploadStatuses,
+  useDraftAttachments,
+} from "../../state/composerAttachments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
+import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
-import { confirmAlert } from "../../ui/uikit.ts";
+import { alert, chooseOption, confirmAlert } from "../../ui/uikit.ts";
+import { AttachButton, AttachmentStrip } from "../thread/AttachmentStrip.tsx";
+import { useDictation } from "../thread/dictation.ts";
+import { ChannelAvatar } from "./OpenBotAvatars.tsx";
+import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
+import { ChannelTimeline } from "./OpenBotChannelTimeline.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
@@ -32,440 +69,720 @@ type Navigation = StackNavigationProp<SettingsRoutes>;
 export function OpenBotChannelScreen() {
   const m = useMessages();
   const theme = useTheme();
-  const insets = useSafeArea();
-  const navigation = useNavigation<Navigation>();
   const { environmentId, channelId } = useRoute().params as SettingsRoutes["OpenBotChannel"];
-
   const pageResult = useAtomValue(
     serverEnvironment.openbotChannelLive({ environmentId, input: { channelId } }),
   );
-  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
-
-  const [body, setBody] = useState(emptyOpenBotMentionDraft);
-  const draft = body.text;
-  const setDraft = (text: string) => setBody((current) => editOpenBotMentionDraft(current, text));
-  const [inputResetKey, setInputResetKey] = useState(0);
-  const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
-  const [olderMessages, setOlderMessages] = useState<OpenBotChannelMessage[]>([]);
-  const [olderCursor, setOlderCursor] = useState<number | null | undefined>(undefined);
-  const [sending, setSending] = useState(false);
-
   const page = AsyncResult.getOrElse(pageResult, () => null);
-  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
-  const botById = new Map(bots.map((bot) => [bot.id, bot]));
-  const channel = page?.channel ?? null;
-  const latestSequence = page?.messages.at(-1)?.sequence ?? 0;
+  if (page) {
+    return (
+      <ChannelView
+        key={`${environmentId}:${channelId}`}
+        environmentId={environmentId}
+        page={page}
+      />
+    );
+  }
+  return (
+    <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      <NavigationBar title={{ text: m(msg("Channel")) }} />
+      <Text fontSize={15} color={theme.secondary} layout={{ padding: 16 }}>
+        {pageResult._tag === "Failure"
+          ? m(msg("Could not load the channel."))
+          : m(msg("Loading channel…"))}
+      </Text>
+    </View>
+  );
+}
 
+function ChannelView(props: {
+  readonly environmentId: EnvironmentId;
+  readonly page: OpenBotChannelPage;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const locale = useFormattingLocale();
+  const navigation = useNavigation<Navigation>();
+  const { environmentId, page } = props;
+  const channel = page.channel;
+  const bots =
+    AsyncResult.getOrElse(
+      useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} })),
+      () => null,
+    )?.bots ?? [];
+  const summary = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotChannelsLive({ environmentId, input: {} })),
+    () => null,
+  )?.channels.find((entry) => entry.id === channel.id);
+  const [older, setOlder] = useState<OpenBotChannelPage | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
+  const [stopping, setStopping] = useState(false);
+  // The unread count when the channel opened marks where the divider goes; reading clears it.
+  const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
+  // Attachments and links resolve against the environment; this ref only names the channel.
+  const threadRef = { environmentId, threadId: ThreadId.make(`openbot-channel:${channel.id}`) };
+
+  const unread = summary?.unreadCount ?? 0;
   useEffect(() => {
-    if (latestSequence <= 0) return;
+    if (unread === 0 || page.throughSequence === 0) return;
     void runAtomCommand(appAtomRegistry, serverEnvironment.markOpenBotChannelRead, {
       environmentId,
-      input: { channelId, throughSequence: latestSequence },
+      input: { channelId: channel.id, throughSequence: page.throughSequence },
     });
-  }, [channelId, environmentId, latestSequence]);
+  }, [unread, page.throughSequence, environmentId, channel.id]);
 
-  const seenIds = new Set<string>();
-  const allMessages: OpenBotChannelMessage[] = [];
-  for (const entry of [...olderMessages, ...(page?.messages ?? [])]) {
-    if (seenIds.has(entry.id)) continue;
-    seenIds.add(entry.id);
-    allMessages.push(entry);
-  }
-  const effectiveOlderCursor =
-    olderCursor === undefined ? (page?.olderCursor ?? null) : olderCursor;
-  const openTasks = (page?.tasks ?? []).filter(
-    (task) => task.state === "running" || task.state === "queued" || task.state === "waiting",
-  );
-  const stoppedTasks = (page?.tasks ?? []).filter((task) => task.state === "paused");
-  const waits = page?.waits ?? [];
-  const messageById = new Map(allMessages.map((entry) => [entry.id, entry]));
+  const history = page.olderCursor == null ? null : older;
+  const allMessages = history
+    ? [
+        ...history.messages.filter((entry) => entry.sequence < page.messages[0]!.sequence),
+        ...page.messages,
+      ]
+    : page.messages;
+  const rows = channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks);
+  const olderCursor = history ? history.olderCursor : page.olderCursor;
+  const olderCount = history ? history.olderCount : page.olderCount;
+  const unreadFromId =
+    unreadAtOpen > 0
+      ? (rows
+          .filter(
+            (row) =>
+              row.kind == "message" &&
+              !(
+                row.entry.author.kind == "member" && row.entry.author.id == OPENBOT_LOCAL_MEMBER_ID
+              ),
+          )
+          .at(-unreadAtOpen)?.key ??
+        rows.find((row) => row.kind != "day")?.key ??
+        null)
+      : null;
+  const memberIds = channel.members.map((member) => member.agentId);
+  const members = memberIds.flatMap((id) => bots.filter((bot) => bot.id === id));
+  const nameOf = (id: string | null) =>
+    id === null ? m(msg("A member")) : (bots.find((bot) => bot.id === id)?.name ?? id);
+  const listOf = (names: ReadonlyArray<string>) => new Intl.ListFormat(locale).format(names);
 
-  const appendMention = (agentId: string | null, label: string) => {
-    const next = appendOpenBotMention(body, agentId == null ? null : { id: agentId, name: label });
-    if (next === body) return;
-    setBody(next);
-    setInputResetKey((k) => k + 1);
+  const loadOlder = async () => {
+    if (olderCursor === null || loadingOlder) return;
+    setLoadingOlder(true);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.readOpenBotChannelOlder,
+      { environmentId, input: { channelId: channel.id, beforeSequence: olderCursor } },
+    ).finally(() => setLoadingOlder(false));
+    if (result._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Could not load older messages.")), result, m);
+      return;
+    }
+    const ids = new Set(allMessages.map((entry) => entry.id));
+    const added = result.value.messages.filter((entry) => !ids.has(entry.id));
+    setOlder({
+      ...result.value,
+      messages: [...added, ...allMessages],
+      tasks: [...result.value.tasks, ...(history?.tasks ?? [])].filter(
+        (task) =>
+          (task.state == "completed" || task.state == "cancelled") &&
+          !page.tasks.some((current) => current.id == task.id),
+      ),
+    });
   };
-
-  const handleSend = async () => {
-    const text = serializeOpenBotMentionDraft(body).trim();
-    if (!text || sending || channel?.archived) return;
-    setSending(true);
-    const outcome = await runAtomCommand(
+  const onSend = async (text: string, attachments: ReadonlyArray<ChatAttachment>) => {
+    const result = await runAtomCommand(
       appAtomRegistry,
       serverEnvironment.sendOpenBotChannelMessage,
       {
         environmentId,
         input: {
-          channelId,
+          channelId: channel.id,
           text,
           recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
           replyToMessageId: replyTo?.id ?? null,
-          attachments: [],
+          attachments,
         },
       },
-    ).finally(() => setSending(false));
-    if (!reportOpenBotFailure(m(msg("Could not send message")), outcome, m)) {
-      setBody(emptyOpenBotMentionDraft);
-      setInputResetKey((k) => k + 1);
-      setReplyTo(null);
-    }
+    );
+    if (reportOpenBotFailure(m(msg("Could not send the message.")), result, m)) return false;
+    if (result._tag !== "Success") return false;
+    setReplyTo(null);
+    return true;
   };
-
-  const handleTaskAction = async (
-    task: OpenBotChannelTask,
-    action: "stop" | "resume" | "cancel",
+  const onTask = async (
+    taskId: string,
+    action: OpenBotChannelTaskAction,
+    recipientAgentId: string | null = null,
   ) => {
-    const outcome = await runAtomCommand(
+    const result = await runAtomCommand(
       appAtomRegistry,
       serverEnvironment.actOnOpenBotChannelTask,
-      {
-        environmentId,
-        input: { channelId, taskId: task.id, action, recipientAgentId: null },
-      },
+      { environmentId, input: { channelId: channel.id, taskId, action, recipientAgentId } },
     );
-    reportOpenBotFailure(m(msg("Could not update task")), outcome, m);
+    reportOpenBotFailure(m(msg("The channel action failed.")), result, m);
+    return result._tag == "Success";
   };
-
-  const handleLoadOlder = async () => {
-    if (effectiveOlderCursor === null) return;
-    const outcome = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.readOpenBotChannelOlder,
-      { environmentId, input: { channelId, beforeSequence: effectiveOlderCursor } },
-    );
-    if (outcome._tag === "Success") {
-      setOlderMessages((prev) => [...outcome.value.messages, ...prev]);
-      setOlderCursor(outcome.value.olderCursor);
-    } else {
-      reportOpenBotFailure(m(msg("Could not load earlier messages")), outcome, m);
+  const stop = async (ids: ReadonlyArray<string>) => {
+    if (stopping) return;
+    setStopping(true);
+    for (const id of ids) {
+      if (!(await onTask(id, "stop"))) break;
     }
+    setStopping(false);
   };
-
-  const handleDeleteMessage = async (entry: OpenBotChannelMessage) => {
+  const reassign = async (taskId: string, candidates: ReadonlyArray<OpenBotBot>, busy: boolean) => {
+    const index = await chooseOption(
+      busy ? m(msg("Ask someone else")) : m(msg("Reassign")),
+      candidates.map((member) => ({ title: member.name, selected: false })),
+    );
+    const picked = candidates[index];
+    if (picked) await onTask(taskId, "reassign", picked.id);
+  };
+  const onDelete = async (entry: OpenBotChannelMessage) => {
     const confirmed = await confirmAlert({
-      title: m(msg("Delete message")),
-      message: expandChatTagReferences(entry.message.text).slice(0, 140),
-      confirmTitle: m(msg("Delete")),
+      title: m(msg("Delete this message?")),
+      message: m(
+        msg("This removes the message for everyone in this chat. Bots can still remember it."),
+      ),
+      confirmTitle: m(msg("Delete message")),
       destructive: true,
     });
     if (!confirmed) return;
-    const outcome = await runAtomCommand(
+    const result = await runAtomCommand(
       appAtomRegistry,
       serverEnvironment.deleteOpenBotChannelMessage,
-      { environmentId, input: { channelId, messageId: entry.id } },
+      { environmentId, input: { channelId: channel.id, messageId: entry.id } },
     );
-    reportOpenBotFailure(m(msg("Could not delete message")), outcome, m);
+    if (reportOpenBotFailure(m(msg("Could not delete the message.")), result, m)) return;
+    setOlder(
+      (current) =>
+        current && {
+          ...current,
+          messages: current.messages.filter((item) => item.id != entry.id),
+        },
+    );
+    if (replyTo?.id == entry.id) setReplyTo(null);
+  };
+  const restore = async () => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.restoreOpenBotChannel, {
+      environmentId,
+      input: { channelId: channel.id },
+    });
+    reportOpenBotFailure(m(msg("Could not restore channel")), result, m);
   };
 
-  const handleRestore = async () => {
-    const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.restoreOpenBotChannel, {
-      environmentId,
-      input: { channelId },
-    });
-    reportOpenBotFailure(m(msg("Could not restore channel")), outcome, m);
+  const activeRuns = channel.archived ? [] : openBotChannelActiveRuns(page);
+  const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
+  const working = channel.archived ? [] : openBotChannelWorkerIds(page);
+  const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
+  const waitText = useWaitText(channel.id, bots);
+  const waits = new Map<string, ReactNode[]>();
+  const notes = new Set<string>();
+  for (const wait of channel.archived ? [] : (page.waits ?? [])) {
+    const text = waitText(wait);
+    if (!text) continue;
+    const id = page.tasks.find((task) => task.id == wait.taskId)?.requestMessageId;
+    if (!id || !rows.some((row) => row.key == id)) {
+      notes.add(text);
+      continue;
+    }
+    const others = members.filter((member) => member.id != wait.agentId);
+    const items = waits.get(id) ?? [];
+    items.push(
+      <View
+        key={wait.taskId}
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          gap: 8,
+          paddingTop: 2,
+          paddingBottom: 2,
+        }}
+      >
+        <Text fontSize={12} color={theme.secondary} numberOfLines={0} layout={{ flexShrink: 1 }}>
+          {text}
+        </Text>
+        {wait.reason == "agent-busy" && others.length > 0 ? (
+          <Button
+            compact
+            tone="text"
+            label={m(msg("Ask someone else"))}
+            onPress={() => void reassign(wait.taskId, others, true)}
+          />
+        ) : null}
+      </View>,
+    );
+    waits.set(id, items);
+  }
+
+  const subtitle = [channel.title, m(msg`${{ count: memberIds.length }} members`)]
+    .filter(Boolean)
+    .join(" · ");
+  const card = { background: theme.groupedCard, cornerRadius: 12 } as const;
+  const cardLayout = {
+    gap: 6,
+    paddingLeft: 12,
+    paddingRight: 12,
+    paddingTop: 8,
+    paddingBottom: 8,
+  } as const;
+
+  return (
+    <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      <NavigationBar
+        title={{ text: channel.name, subtitle }}
+        actions={
+          channel.archived
+            ? undefined
+            : {
+                items: [
+                  { id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" },
+                ],
+                onSelect: (id) => {
+                  if (id === "settings") {
+                    navigation.push("OpenBotChannelSettings", {
+                      environmentId,
+                      channelId: channel.id,
+                    });
+                  }
+                },
+              }
+        }
+      />
+
+      <ScrollView layout={{ flex: 1 }}>
+        <ScrollViewContent
+          layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 16 }}
+        >
+          {olderCursor !== null ? (
+            <View layout={{ alignItems: "center", paddingBottom: 8 }}>
+              <Button
+                compact
+                tone="secondary"
+                disabled={loadingOlder}
+                label={
+                  olderCount != undefined
+                    ? m(msg`Load ${{ count: olderCount }} older messages`)
+                    : m(msg("Load older messages"))
+                }
+                onPress={() => void loadOlder()}
+              />
+            </View>
+          ) : null}
+          {rows.length === 0 ? (
+            <View layout={{ alignItems: "center", gap: 8, paddingTop: 64, paddingBottom: 64 }}>
+              <ChannelAvatar
+                environmentId={environmentId}
+                channel={channel}
+                bots={bots}
+                size={56}
+              />
+              <Text fontSize={17} fontWeight="semibold" color={theme.foreground}>
+                {channel.name}
+              </Text>
+              {channel.title ? (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+                  {channel.title}
+                </Text>
+              ) : null}
+              {channel.instructions ? (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+                  {channel.instructions}
+                </Text>
+              ) : null}
+            </View>
+          ) : (
+            <ChannelTimeline
+              threadRef={threadRef}
+              rows={rows}
+              messages={allMessages}
+              bots={bots}
+              waits={waits}
+              unreadFromId={unreadFromId}
+              archived={channel.archived}
+              actions={{ onReply: setReplyTo, onDelete: (entry) => void onDelete(entry) }}
+            />
+          )}
+        </ScrollViewContent>
+      </ScrollView>
+
+      <View layout={{ gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 6 }}>
+        {!channel.archived && memberIds.length == 0 ? (
+          <Text fontSize={12} color={theme.secondary}>
+            {m(msg("Add bots in the channel settings to start working."))}
+          </Text>
+        ) : null}
+        {awaiting.length > 0 ? (
+          <View layout={cardLayout} style={card}>
+            <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+              {`${m(msg("Waiting for replies"))} · ${awaiting.filter((item) => item.finished).length}/${awaiting.length}`}
+            </Text>
+            {awaiting.map(({ task, parent, finished }) => (
+              <View key={task.id} layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                  {nameOf(task.ownerAgentId)}
+                </Text>
+                <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
+                  {expandChatTagReferences(task.instruction).slice(0, 160)}
+                </Text>
+                <Text fontSize={12} color={theme.secondary}>
+                  {task.state == "queued"
+                    ? m(msg("Asked"))
+                    : task.state == "completed"
+                      ? parent.ownerAgentId
+                        ? `${m(msg("Replied"))} · ${m(msg`${{ name: nameOf(parent.ownerAgentId) }} reads it next`)}`
+                        : m(msg("Replied"))
+                      : finished
+                        ? m(msg("Failed"))
+                        : m(msg("Working"))}
+                </Text>
+                {!finished ? (
+                  <Button
+                    compact
+                    tone="text"
+                    label={m(msg("Stop"))}
+                    disabled={stopping}
+                    onPress={() => void stop([task.id])}
+                  />
+                ) : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {working.length > 0 || activeRuns.length > 0 ? (
+          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <View
+              layout={{ width: 6, height: 6 }}
+              style={{ background: "#22c55e", cornerRadius: 3 }}
+            />
+            <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
+              {working.length === 1
+                ? m(
+                    msg({
+                      context: "after a bot's name",
+                    })`${{ name: nameOf(working[0]!) }} is working`,
+                  )
+                : working.length > 1
+                  ? m(
+                      msg({
+                        context: "after several bots' names",
+                      })`${{ names: listOf(working.map(nameOf)) }} are working`,
+                    )
+                  : ""}
+            </Text>
+            {activeRuns.length == 0 ? null : (
+              <Button
+                compact
+                tone="secondary"
+                icon="stop.fill"
+                label={m(msg("Stop"))}
+                disabled={stopping}
+                onPress={() => void stop(activeRuns)}
+              />
+            )}
+          </View>
+        ) : null}
+        {[...notes].map((note) => (
+          <Text key={note} fontSize={12} color={theme.secondary} numberOfLines={0}>
+            {note}
+          </Text>
+        ))}
+        {stopped.map((task) => {
+          const owners = new Set(
+            page.tasks.flatMap((item) =>
+              item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
+            ),
+          );
+          const others = members.filter((member) => member.id !== task.ownerAgentId);
+          return (
+            <View key={task.id} layout={cardLayout} style={card}>
+              <Text fontSize={12} color={theme.foreground} numberOfLines={2}>
+                {`${nameOf(task.ownerAgentId)} ${expandChatTagReferences(task.instruction)}`}
+              </Text>
+              {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
+                <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                  {owners.size > 1
+                    ? m(
+                        msg`${{ names: listOf([...owners].map(nameOf)) }} handed this task to each other too many times. It stopped so it does not loop.`,
+                      )
+                    : m(
+                        msg(
+                          "Members handed this task to each other too many times. It stopped so it does not loop.",
+                        ),
+                      )}
+                </Text>
+              ) : task.error ? (
+                <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
+                  {task.error}
+                </Text>
+              ) : null}
+              <View
+                layout={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  justifyContent: "flex-end",
+                  gap: 6,
+                }}
+              >
+                {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
+                  <Button
+                    compact
+                    tone="primary"
+                    label={m(msg("Continue"))}
+                    onPress={() => void onTask(task.id, "resume")}
+                  />
+                ) : null}
+                {others.length > 0 ? (
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={m(msg("Reassign"))}
+                    onPress={() => void reassign(task.id, others, false)}
+                  />
+                ) : null}
+                <Button
+                  compact
+                  tone="text"
+                  label={m(msg("Cancel task"))}
+                  onPress={() => void onTask(task.id, "cancel")}
+                />
+              </View>
+            </View>
+          );
+        })}
+      </View>
+
+      {!channel.archived && summary?.threads?.length ? (
+        <OpenBotChannelRequests
+          environmentId={environmentId}
+          threads={summary.threads}
+          members={members}
+        />
+      ) : null}
+      {channel.archived ? (
+        <ArchivedBar onRestore={() => void restore()} />
+      ) : (
+        <ChannelComposer
+          environmentId={environmentId}
+          channel={channel}
+          bots={bots}
+          replyTo={replyTo}
+          onCancelReply={() => setReplyTo(null)}
+          onSend={onSend}
+        />
+      )}
+    </KeyboardInset>
+  );
+}
+
+function ArchivedBar(props: { readonly onRestore: () => void }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const insets = useSafeArea();
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        paddingLeft: 16,
+        paddingRight: 16,
+        paddingTop: 12,
+        paddingBottom: Math.max(12, insets.bottom),
+      }}
+      style={{ background: theme.groupedCard }}
+    >
+      <Text fontSize={14} color={theme.secondary} numberOfLines={0} layout={{ flex: 1 }}>
+        {m(msg("This channel was deleted. You can read it, but not post in it."))}
+      </Text>
+      <Button
+        compact
+        tone="secondary"
+        label={m(msg("Restore channel"))}
+        onPress={props.onRestore}
+      />
+    </View>
+  );
+}
+
+function ChannelComposer(props: {
+  readonly environmentId: EnvironmentId;
+  readonly channel: OpenBotChannel;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly replyTo: OpenBotChannelMessage | null;
+  readonly onCancelReply: () => void;
+  readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const insets = useSafeArea();
+  const { environmentId, channel } = props;
+  const draftKey = `openbot-channel:${environmentId}:${channel.id}`;
+  const [body, setBody] = useState(emptyOpenBotMentionDraft);
+  const [inputResetKey, setInputResetKey] = useState(0);
+  const [sending, setSending] = useState(false);
+  const attachments = useDraftAttachments(draftKey);
+  const uploadStatuses = useAttachmentUploadStatuses();
+  const hasServerConfig = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config !== null,
+  );
+  const botById = new Map(props.bots.map((bot) => [bot.id, bot]));
+  const replace = (text: string) => {
+    setBody((current) => editOpenBotMentionDraft(current, text));
+    setInputResetKey((key) => key + 1);
+  };
+  const dictation = useDictation({
+    ownerKey: draftKey,
+    label: channel.name,
+    read: () => ({
+      ownerKey: draftKey,
+      text: body.text,
+      selection: { start: body.text.length, end: body.text.length },
+    }),
+    commit: (text) => replace(text),
+  });
+  const phase = dictation.state.phase;
+  const capturing = phase === "preparing" || phase === "recording";
+  const transcribing = phase === "transcribing" || phase === "post-processing";
+  const block = attachmentSendBlockReason(environmentId, attachments, uploadStatuses, m);
+  const text = serializeOpenBotMentionDraft(body).trim();
+  const canSend =
+    (text.length > 0 || attachments.length > 0) && block === null && !sending && !capturing;
+
+  const appendMention = (agentId: string | null, label: string) => {
+    const next = appendOpenBotMention(body, agentId == null ? null : { id: agentId, name: label });
+    if (next === body) return;
+    setBody(next);
+    setInputResetKey((key) => key + 1);
+  };
+
+  const send = async () => {
+    if (!canSend) return;
+    const sendingAttachments = attachments;
+    setSending(true);
+    const uploaded = await uploadAttachmentsForSend(environmentId, sendingAttachments);
+    if (uploaded._tag === "Failed") {
+      setSending(false);
+      alert(m(msg("Could not send the message.")), uploaded.message);
+      return;
+    }
+    const release = takeDraftAttachments(draftKey, environmentId, sendingAttachments);
+    const sent = await props.onSend(text, uploaded.references).finally(() => setSending(false));
+    release();
+    if (!sent) {
+      restoreDraftAttachments(draftKey, environmentId, sendingAttachments);
+      return;
+    }
+    discardAttachmentFiles(sendingAttachments);
+    setBody(emptyOpenBotMentionDraft);
+    setInputResetKey((key) => key + 1);
   };
 
   return (
-    <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
-      <NavigationBar
-        title={{ text: channel ? `#${channel.name}` : m(msg("Channel")) }}
-        actions={{
-          items: [{ id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" }],
-          onSelect: (id) => {
-            if (id === "settings") {
-              navigation.push("OpenBotChannelSettings", { environmentId, channelId });
-            }
-          },
-        }}
-      />
-
-      {channel?.archived ? (
+    <View
+      layout={{
+        gap: 8,
+        paddingLeft: 16,
+        paddingRight: 16,
+        paddingTop: 10,
+        paddingBottom: Math.max(12, insets.bottom),
+      }}
+      style={{ background: theme.groupedCard }}
+    >
+      {props.replyTo ? (
         <View
           layout={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            paddingLeft: 16,
-            paddingRight: 16,
-            paddingTop: 10,
-            paddingBottom: 10,
+            gap: 8,
           }}
-          style={{ background: theme.subtle }}
         >
-          <Text fontSize={13} color={theme.secondary}>
-            {m(msg("This channel is archived and read-only."))}
+          <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
+            {`${m(msg("Replying to"))} ${props.replyTo.author.name}: ${openBotQuoteText(props.replyTo.message.text)}`}
           </Text>
-          <Button
-            compact
-            tone="secondary"
-            label={m(msg("Restore"))}
-            onPress={() => void handleRestore()}
-          />
-        </View>
-      ) : null}
-
-      {openTasks.length > 0 || stoppedTasks.length > 0 || waits.length > 0 ? (
-        <View
-          layout={{
-            gap: 8,
-            paddingLeft: 16,
-            paddingRight: 16,
-            paddingTop: 10,
-            paddingBottom: 10,
-          }}
-          style={{ background: theme.subtle }}
-        >
-          {openTasks.map((task) => {
-            // An unaddressed request is the lead's until it picks who answers.
-            const ownerId = task.ownerAgentId ?? channel?.leadAgentId;
-            const owner = ownerId ? (botById.get(ownerId)?.name ?? ownerId) : m(msg("Bot"));
-            return (
-              <View
-                key={task.id}
-                layout={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                }}
-              >
-                <Text fontSize={13} color={theme.foreground} layout={{ flex: 1 }}>
-                  {`${owner} ${m(msg("is working…"))}`}
-                </Text>
-                <Button
-                  compact
-                  tone="danger"
-                  label={m(msg("Stop"))}
-                  onPress={() => void handleTaskAction(task, "stop")}
-                />
-              </View>
-            );
-          })}
-          {stoppedTasks.map((task) => {
-            // An unaddressed request is the lead's until it picks who answers.
-            const ownerId = task.ownerAgentId ?? channel?.leadAgentId;
-            const owner = ownerId ? (botById.get(ownerId)?.name ?? ownerId) : m(msg("Bot"));
-            return (
-              <View
-                key={task.id}
-                layout={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                }}
-              >
-                <Text fontSize={13} color={theme.secondary} layout={{ flex: 1 }}>
-                  {`${m(msg("Paused"))} · ${owner}`}
-                </Text>
-                <View layout={{ flexDirection: "row", gap: 6 }}>
-                  <Button
-                    compact
-                    tone="secondary"
-                    label={m(msg("Resume"))}
-                    onPress={() => void handleTaskAction(task, "resume")}
-                  />
-                  <Button
-                    compact
-                    tone="text"
-                    label={m(msg("Cancel"))}
-                    onPress={() => void handleTaskAction(task, "cancel")}
-                  />
-                </View>
-              </View>
-            );
-          })}
-          {waits.map((wait) => {
-            const botName = botById.get(wait.agentId)?.name ?? wait.agentId;
-            return (
-              <Text
-                key={`${wait.taskId}:${wait.agentId}:${wait.reason}`}
-                fontSize={12}
-                color={theme.warning}
-              >
-                {`${m(msg("Waiting"))} · ${botName} (${wait.reason})`}
-              </Text>
-            );
-          })}
-        </View>
-      ) : null}
-
-      <ScrollView layout={{ flex: 1 }}>
-        <ScrollViewContent
-          layout={{
-            gap: 10,
-            paddingLeft: 16,
-            paddingRight: 16,
-            paddingTop: 12,
-            paddingBottom: 16,
-          }}
-        >
-          {effectiveOlderCursor !== null ? (
-            <Button
-              compact
-              tone="secondary"
-              label={m(msg("Load earlier messages"))}
-              onPress={() => void handleLoadOlder()}
-            />
-          ) : null}
-          {page === null ? (
-            <Text fontSize={15} color={theme.secondary}>
-              {m(msg("Loading channel…"))}
+          <Pressable onPress={props.onCancelReply}>
+            <Text fontSize={12} color={theme.primary}>
+              {m(msg("Cancel"))}
             </Text>
-          ) : allMessages.length === 0 ? (
-            <View layout={{ gap: 6, paddingTop: 24 }}>
-              <Text fontSize={18} fontWeight="semibold" color={theme.foreground}>
-                {`#${page.channel.name}`}
-              </Text>
-              <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-                {page.channel.instructions ||
-                  page.channel.title ||
-                  m(msg("Send a message and mention a bot to start working."))}
-              </Text>
-            </View>
-          ) : (
-            allMessages.map((entry) => {
-              const isPerson = entry.author.kind === "member";
-              const quoted = entry.message.replyToMessageId
-                ? messageById.get(entry.message.replyToMessageId)
-                : undefined;
-              const attachmentCount = entry.message.attachments?.length ?? 0;
-              return (
-                <View
-                  key={entry.id}
-                  layout={{
-                    alignSelf: isPerson ? "flex-end" : "flex-start",
-                    gap: 4,
-                    paddingLeft: 14,
-                    paddingRight: 14,
-                    paddingTop: 10,
-                    paddingBottom: 10,
-                  }}
-                  style={{
-                    background: isPerson ? theme.subtleStrong : theme.groupedCard,
-                    cornerRadius: 16,
-                  }}
-                >
-                  <View
-                    layout={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
-                    }}
-                  >
-                    <Text fontSize={12} fontWeight="semibold" color={theme.secondary}>
-                      {entry.author.name}
-                    </Text>
-                    <View layout={{ flexDirection: "row", gap: 10 }}>
-                      <Pressable onPress={() => setReplyTo(entry)}>
-                        <Text fontSize={12} color={theme.primaryText}>
-                          {m(msg("Reply"))}
-                        </Text>
-                      </Pressable>
-                      <Pressable onPress={() => void handleDeleteMessage(entry)}>
-                        <Text fontSize={12} color={theme.danger}>
-                          {m(msg("Delete"))}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                  {quoted ? (
-                    <Text fontSize={12} color={theme.tertiary} numberOfLines={2}>
-                      {`> ${quoted.author.name}: ${openBotQuoteText(quoted.message.text)}`}
-                    </Text>
-                  ) : null}
-                  <Text fontSize={15} color={theme.foreground} numberOfLines={0}>
-                    {expandChatTagReferences(entry.message.text)}
-                  </Text>
-                  {attachmentCount > 0 ? (
-                    <Text fontSize={12} color={theme.secondary}>
-                      {`${attachmentCount} ${m(msg("attachment(s)"))}`}
-                    </Text>
-                  ) : null}
-                </View>
-              );
-            })
-          )}
-        </ScrollViewContent>
-      </ScrollView>
-
-      {channel && !channel.archived ? (
-        <View
-          layout={{
-            gap: 8,
-            paddingLeft: 16,
-            paddingRight: 16,
-            paddingTop: 10,
-            paddingBottom: Math.max(12, insets.bottom),
-          }}
-          style={{ background: theme.groupedCard }}
-        >
-          {replyTo ? (
+          </Pressable>
+        </View>
+      ) : null}
+      {channel.members.length > 0 ? (
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Pressable onPress={() => appendMention(null, "everyone")}>
             <View
-              layout={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
+              layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
+              style={{ background: theme.subtle, cornerRadius: 12 }}
             >
-              <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
-                {`${m(msg("Replying to"))} ${replyTo.author.name}: ${openBotQuoteText(replyTo.message.text)}`}
+              <Text fontSize={12} color={theme.secondary}>
+                @everyone
               </Text>
-              <Pressable onPress={() => setReplyTo(null)}>
-                <Text fontSize={12} color={theme.primaryText}>
-                  {m(msg("Cancel"))}
-                </Text>
-              </Pressable>
             </View>
-          ) : null}
-          {channel.members.length > 0 ? (
-            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              <Pressable onPress={() => appendMention(null, "everyone")}>
+          </Pressable>
+          {channel.members.map((member) => {
+            const name = botById.get(member.agentId)?.name ?? member.agentId;
+            const selected = body.mentions.some(({ id }) => id == member.agentId);
+            return (
+              <Pressable key={member.agentId} onPress={() => appendMention(member.agentId, name)}>
                 <View
                   layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
-                  style={{ background: theme.subtle, cornerRadius: 12 }}
+                  style={{
+                    background: selected ? theme.primary : theme.subtle,
+                    cornerRadius: 12,
+                  }}
                 >
-                  <Text fontSize={12} color={theme.secondary}>
-                    @everyone
+                  <Text fontSize={12} color={selected ? theme.primaryForeground : theme.secondary}>
+                    {`@${name}`}
                   </Text>
                 </View>
               </Pressable>
-              {channel.members.map((member) => {
-                const name = botById.get(member.agentId)?.name ?? member.agentId;
-                const selected = body.mentions.some(({ id }) => id == member.agentId);
-                return (
-                  <Pressable
-                    key={member.agentId}
-                    onPress={() => appendMention(member.agentId, name)}
-                  >
-                    <View
-                      layout={{
-                        paddingLeft: 10,
-                        paddingRight: 10,
-                        paddingTop: 4,
-                        paddingBottom: 4,
-                      }}
-                      style={{
-                        background: selected ? theme.primary : theme.subtle,
-                        cornerRadius: 12,
-                      }}
-                    >
-                      <Text
-                        fontSize={12}
-                        color={selected ? theme.primaryForeground : theme.secondary}
-                      >
-                        {`@${name}`}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
-          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            );
+          })}
+        </View>
+      ) : null}
+      <AttachmentStrip
+        environmentId={environmentId}
+        attachments={attachments}
+        queued={[]}
+        enabled={!sending}
+        onRemove={(id) => removeDraftAttachment(draftKey, environmentId, id)}
+        onRemoveQueued={() => undefined}
+        onPreview={(id) => previewDraftAttachments(attachments, id)}
+        onPreviewQueued={() => undefined}
+      />
+      {block !== null || dictation.state.error ? (
+        <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+          {dictation.state.error ?? block ?? ""}
+        </Text>
+      ) : null}
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        {capturing || transcribing ? (
+          <>
+            <Text fontSize={15} color={theme.secondary} layout={{ flex: 1 }}>
+              {transcribing
+                ? m(msg("Transcribing"))
+                : `${Math.floor(dictation.elapsedSeconds / 60)}:${String(dictation.elapsedSeconds % 60).padStart(2, "0")}`}
+            </Text>
+            <Button compact tone="text" label={m(msg("Cancel"))} onPress={dictation.cancel} />
+            <Button
+              compact
+              tone="primary"
+              icon="checkmark"
+              label={m(msg("Done"))}
+              disabled={phase !== "recording"}
+              onPress={dictation.stop}
+            />
+          </>
+        ) : (
+          <>
+            <AttachButton
+              size={32}
+              enabled={!sending}
+              supportsFiles={hasServerConfig}
+              onPick={(source) =>
+                void pickDraftAttachments({ key: draftKey, environmentId, source })
+              }
+            />
             <View
               layout={{
                 flex: 1,
@@ -478,23 +795,68 @@ export function OpenBotChannelScreen() {
             >
               <TextInput
                 key={inputResetKey}
-                defaultValue={draft}
-                placeholder={`#${channel.name}`}
+                defaultValue={body.text}
+                placeholder={m(msg`Message ${{ channel: channel.name }}`)}
                 multiline
-                onTextChanged={(change) => setDraft(change.text)}
+                onTextChanged={(change) =>
+                  setBody((current) => editOpenBotMentionDraft(current, change.text))
+                }
                 layout={{ minHeight: 32 }}
               />
             </View>
+            {dictation.isAvailable ? (
+              <Button
+                compact
+                tone="text"
+                icon="mic"
+                label={m(msg("Dictate"))}
+                onPress={dictation.start}
+              />
+            ) : null}
             <Button
               compact
               tone="primary"
               label={m(msg("Send"))}
-              disabled={draft.trim().length === 0 || sending}
-              onPress={() => void handleSend()}
+              disabled={!canSend}
+              onPress={() => void send()}
             />
-          </View>
-        </View>
-      ) : null}
+          </>
+        )}
+      </View>
     </View>
   );
+}
+
+function useWaitText(channelId: string, bots: ReadonlyArray<OpenBotBot>) {
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const nameOf = (id: string | undefined) => bots.find((bot) => bot.id == id)?.name;
+  return (wait: OpenBotChannelTaskWait) => {
+    const name = nameOf(wait.agentId);
+    if (!name) return null;
+    if (wait.reason == "resource") {
+      const holder = nameOf(wait.holderAgentId);
+      if (holder && wait.resource == "browser")
+        return m(msg`Waiting - ${{ holder }} uses the browser before ${{ name }}`);
+      if (holder && wait.folderName)
+        return m(
+          msg`Waiting - ${{ holder }} uses the folder ${{ folder: wait.folderName }} before ${{ name }}`,
+        );
+    }
+    if (wait.reason == "channel-full") {
+      const names = (wait.workingAgentIds ?? []).flatMap((id) => nameOf(id) ?? []);
+      if (names.length)
+        return m(
+          msg`Waiting - ${{ name }} starts when a place is free. Working now: ${{ working: new Intl.ListFormat(locale).format(names) }}`,
+        );
+    }
+    if (wait.reason == "agent-working")
+      return m(msg`Waiting - ${{ name }} starts after its current work`);
+    if (wait.reason == "agent-busy") {
+      return wait.channelId != channelId && wait.channelName
+        ? m(msg`Waiting - ${{ name }} is working in ${{ channel: wait.channelName }}`)
+        : m(msg`Waiting - ${{ name }} finishes another task first`);
+    }
+    return m(msg`Waiting - ${{ name }} starts when a running task ends`);
+  };
 }
