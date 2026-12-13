@@ -331,6 +331,15 @@ export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
+  /** The user's own words remain in message.text. The relay's request and preceding speech guide the bot. */
+  liveVoice: Schema.optional(
+    Schema.Struct({
+      /** The request delegated by the live voice model. */
+      request: TrimmedNonEmptyString,
+      /** Most recent speaker-labelled lines since the preceding request. */
+      transcript: Schema.String.check(Schema.isMaxLength(4_000)),
+    }),
+  ),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

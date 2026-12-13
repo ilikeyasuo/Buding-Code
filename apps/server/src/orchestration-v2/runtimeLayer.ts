@@ -62,6 +62,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as ChannelThreads from "../openbot/ChannelThreads.ts";
 import * as DeliveryRunner from "../openbot/DeliveryRunner.ts";
+import * as OpenBotVoice from "../openbot/OpenBotVoice.ts";
 import * as OpenBotBots from "../openbot/OpenBotBots.ts";
 import * as OpenBotChannelsApi from "../openbot/OpenBotChannelsApi.ts";
 import * as OpenBotChannels from "../openbot/OpenBotChannels.ts";
@@ -389,6 +390,9 @@ const layerChannelThreadsProvided = ChannelThreads.layer.pipe(
   Layer.provide(Layer.merge(layerThreadLaunchProvided, layerThreadManagementProvided)),
 );
 const layerOpenBotChannelsProvided = Layer.mergeAll(
+  OpenBotVoice.layer.pipe(
+    Layer.provide(Layer.merge(layerChannelThreadsProvided, layerThreadManagementProvided)),
+  ),
   DeliveryRunner.layer.pipe(Layer.provide(layerChannelThreadsProvided)),
   OpenBotBots.layer.pipe(Layer.provide(OpenBotBots.botProjectsLayer)),
   OpenBotChannelsApi.layer.pipe(Layer.provide(layerChannelThreadsProvided)),

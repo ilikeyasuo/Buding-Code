@@ -38,6 +38,7 @@ export function createBrowserVoiceInputPlatform(input: {
   readonly getStatusListener?: () => ((status: EnvironmentSpeechStatus) => void) | undefined;
   readonly getStreamingEnabled: () => boolean;
   readonly getMicrophoneId: () => string | Promise<string>;
+  readonly isConversation?: () => boolean;
   readonly onLevel: (level: number) => void;
   readonly onDurationLimit: () => void;
   readonly onText: (text: SpeechStreamText) => void;
@@ -164,6 +165,7 @@ export function createAppleSpeechVoiceInputPlatform(input: {
   readonly hasAudioConsent: () => boolean;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
   readonly getMicrophoneId: () => string | Promise<string>;
+  readonly isConversation?: () => boolean;
   readonly onLevel: (level: number) => void;
   readonly onDurationLimit: () => void;
   readonly onError: (message: string, code?: VoiceInputErrorCode) => void;

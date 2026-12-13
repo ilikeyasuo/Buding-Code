@@ -111,6 +111,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
+import { followDictatedBotReply } from "../../speech/dictatedBotReply";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { environmentPresentations } from "../../state/presentation";
@@ -1164,6 +1165,9 @@ export function useComposerSend(input: ComposerSendInput) {
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
+    const dictated = useComposerDraftStore
+      .getState()
+      .getComposerDraft(composerDraftTarget)?.dictated;
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
@@ -1708,6 +1712,8 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (dictated)
+          followDictatedBotReply(scopeThreadRef(environmentId, threadIdForSend), messageIdForSend);
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
@@ -1892,7 +1898,11 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       } else {
-        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
+        const retryComposerImages = restoreComposerDraft(
+          composerDraftTarget,
+          sendSnapshot,
+          dictated,
+        );
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = sendSnapshot.draftText;
           composerImagesRef.current = retryComposerImages;

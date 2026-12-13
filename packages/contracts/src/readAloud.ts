@@ -21,6 +21,35 @@ export const READ_ALOUD_LABELS = {
   elevenlabs: "ElevenLabs",
 } as const;
 
+export const CODEX_LIVE_VOICES = [
+  "juniper",
+  "maple",
+  "spruce",
+  "ember",
+  "vale",
+  "breeze",
+  "arbor",
+  "sol",
+  "cove",
+  "aube",
+  "bubbie",
+  "haetsal",
+  "hanul",
+  "himari",
+  "leher",
+  "miko",
+  "neer",
+  "porto",
+  "rindo",
+  "rio",
+  "rivage",
+  "selva",
+  "sonna",
+  "tinta",
+  "viola",
+] as const;
+export type CodexLiveVoice = (typeof CODEX_LIVE_VOICES)[number];
+
 export const ReadAloudSettings = Schema.Struct({
   provider: Schema.Literals([
     "off",
@@ -47,7 +76,17 @@ export const ReadAloudSettings = Schema.Struct({
   language: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(16)),
   skipCodeBlocks: Schema.Boolean,
   backgroundPlayback: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  /** OpenBot's "Read replies aloud": a channel message sent by dictation has its reply read back. */
+  /** How long to wait for more speech before sending a turn, in milliseconds. */
+  turnPauseMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 10_000 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(1_500)),
+  ),
+  /** Prefer GPT Live for bot calls on this device. */
+  gptLive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** The speaker for GPT Live. Null uses the account's default voice. */
+  codexLiveVoice: Schema.NullOr(Schema.Literals(CODEX_LIVE_VOICES)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Read the reply to a dictated bot or channel message aloud. */
   readReplies: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type ReadAloudSettings = typeof ReadAloudSettings.Type;
@@ -63,6 +102,9 @@ export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
   skipCodeBlocks: true,
   backgroundPlayback: true,
   readReplies: false,
+  turnPauseMs: 1_500,
+  codexLiveVoice: null,
+  gptLive: false,
 };
 export const ReadAloudPreference = ReadAloudSettings.pipe(
   Schema.withDecodingDefault(Effect.succeed(DEFAULT_READ_ALOUD_SETTINGS)),

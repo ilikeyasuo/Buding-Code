@@ -84,6 +84,7 @@ export type VoiceInputPersistentDraft = {
 };
 
 type HookInput = {
+  readonly conversation?: boolean;
   /** The draft's own environment. Optional transcript cleanup runs there, never on the audio destination. */
   readonly environmentId: EnvironmentId;
   /** The draft's project: its vocabulary on that environment and its name become recognition hints. */
@@ -322,6 +323,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const live = () => mountedRef.current && latestRef.current.input.ownerKey === owner;
     return {
       ownerKey: owner,
+      conversation: latestRef.current.input.conversation === true,
       label: latestRef.current.input.label ?? null,
       persistent: persistent !== null,
       open: persistent?.open ?? null,
@@ -524,6 +526,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           (cloudProvider !== undefined ||
             (status?.prepared === prepared && status.value?.supported !== false)));
   return {
+    sessionReady: session != null,
+    recordingReleased: useStableCallback(() => session?.recordingReleased),
     available:
       destinationReady &&
       !busyElsewhere &&
@@ -578,7 +582,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     cancel: useStableCallback(() => {
       startRequestRef.current += 1;
       setSetup(INITIAL_SETUP);
-      if (owns) session?.cancel();
+      if (session?.ownerKey === latestRef.current.input.ownerKey) session.cancel();
     }),
     skipPostProcessing: useStableCallback(() => {
       if (owns) session?.skipPostProcessing();

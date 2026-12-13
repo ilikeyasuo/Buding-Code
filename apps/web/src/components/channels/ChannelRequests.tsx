@@ -34,6 +34,8 @@ import { toastManager } from "../ui/toast";
 import { StagedAttachmentList } from "./ChannelComposer";
 import { stageAttachment, type StagedAttachment } from "./channelDraftStore";
 
+import { BrowserTakeoverCard } from "../preview/BrowserTakeoverCard";
+
 type Member = Pick<OpenBotBot, "id" | "name" | "workspacePath">;
 
 export function ChannelRequests({
@@ -55,11 +57,15 @@ export function ChannelRequests({
     return null;
   });
   const request = useAtomValue(pending);
-  if (!request) return null;
-  const member = members.find((bot) => bot.id == request.agentId);
-  return member ? (
-    <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
-  ) : null;
+  const member = request && members.find((bot) => bot.id == request.agentId);
+  return (
+    <>
+      <BrowserTakeoverCard target={{ environmentId, threads, members }} />
+      {request && member ? (
+        <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
+      ) : null}
+    </>
+  );
 }
 
 function MemberRequest({

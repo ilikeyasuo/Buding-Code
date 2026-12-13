@@ -5,13 +5,13 @@ import {
   type OpenBotBot,
   type OpenBotChannel,
 } from "@t3tools/contracts";
-import { memberHue, memberInitial } from "@t3tools/shared/openbotChannelPresentation";
+import { openBotAvatar } from "@t3tools/shared/openbotAvatar";
+import { memberHue } from "@t3tools/shared/openbotChannelPresentation";
 import { Image } from "expo-image";
 import { useState } from "react";
 import { View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
 
@@ -109,7 +109,7 @@ function Picture(props: {
   );
 }
 
-/** The picture a bot was given, else its initial on its color. */
+/** A custom picture takes priority over the generated face. */
 export function MemberAvatar(props: {
   readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<Look>;
@@ -121,22 +121,14 @@ export function MemberAvatar(props: {
   const size = props.size ?? 30;
   const radius = props.square ? size * 0.25 : size / 2;
   const look = lookOf(props.bots, props.id);
-  const initial = (
-    <View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: radius,
-        backgroundColor: hueBackground(look.hue),
-      }}
-      className="items-center justify-center"
-    >
-      <Text
-        className="font-t3-semibold"
-        style={{ color: hueForeground(look.hue), fontSize: Math.max(8, size * 0.45) }}
-      >
-        {memberInitial(props.name)}
-      </Text>
+  const avatar = openBotAvatar(props.id, look.hue);
+  const generated = (
+    <View style={{ width: size, height: size }}>
+      <Image source={avatar.body} style={{ width: size, height: size }} />
+      <Image
+        source={avatar.eyes}
+        style={{ position: "absolute", top: 0, left: 0, width: size, height: size }}
+      />
     </View>
   );
   return (
@@ -145,7 +137,7 @@ export function MemberAvatar(props: {
       url={look.avatarUrl}
       size={size}
       radius={radius}
-      fallback={initial}
+      fallback={generated}
     />
   );
 }

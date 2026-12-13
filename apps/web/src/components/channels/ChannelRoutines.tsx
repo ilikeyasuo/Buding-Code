@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  OPENBOT_ROUTINE_CRON_MAX_LENGTH,
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
   type EnvironmentId,
@@ -8,13 +7,23 @@ import {
   type OpenBotChannelRoutine,
   type OpenBotChannelRoutineInput,
   type OpenBotChannelRoutineRunStatus,
-  type OpenBotRoutineIntervalUnit,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
-  type OpenBotRoutineSchedule,
 } from "@t3tools/contracts";
+import {
+  ROUTINE_KINDS,
+  ROUTINE_DRAFT_KINDS,
+  routineScheduleFields,
+  routineSave,
+  type RoutineSave,
+  routineScheduleHint,
+  routineScheduleSummary,
+  routineScheduleToDraft,
+  switchDraftKind,
+  type RoutineScheduleDraft,
+} from "@t3tools/shared/openbotRoutineSchedule";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ChevronRightIcon,
   HistoryIcon,
@@ -50,98 +59,6 @@ import { toastManager } from "../ui/toast";
 import { reportChannelFailure } from "./ChannelDialog";
 
 type RoutineChange = OpenBotChannelRoutineInput["change"];
-type ScheduleKind = Exclude<OpenBotRoutineSchedule["kind"], "advanced">;
-
-const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const;
-
-function todayDate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function defaultSchedule(kind: ScheduleKind): OpenBotRoutineSchedule {
-  switch (kind) {
-    case "hourly":
-      return { kind: "hourly", minute: 0 };
-    case "daily":
-      return { kind: "daily", time: "09:00" };
-    case "weekdays":
-      return { kind: "weekdays", time: "09:00" };
-    case "weekly":
-      return { kind: "weekly", weekday: 1, time: "09:00" };
-    case "monthly":
-      return { kind: "monthly", day: 1, time: "09:00" };
-    case "interval":
-      return {
-        kind: "interval",
-        amount: 30,
-        unit: "minutes",
-        anchorAt: new Date().toISOString(),
-      };
-    case "once":
-      return { kind: "once", date: todayDate(), time: "09:00" };
-    case "custom":
-      return { kind: "custom", expression: "0 9 * * 1-5" };
-  }
-}
-
-function useWeekdayLabel() {
-  const gt = useGT();
-  return (weekday: number) => {
-    switch (weekday) {
-      case 0:
-        return gt`Sunday`;
-      case 1:
-        return gt`Monday`;
-      case 2:
-        return gt`Tuesday`;
-      case 3:
-        return gt`Wednesday`;
-      case 4:
-        return gt`Thursday`;
-      case 5:
-        return gt`Friday`;
-      case 6:
-        return gt`Saturday`;
-      default:
-        return String(weekday);
-    }
-  };
-}
-
-function useScheduleSummary() {
-  const gt = useGT();
-  const weekdayLabel = useWeekdayLabel();
-  return (schedule: OpenBotRoutineSchedule): string => {
-    switch (schedule.kind) {
-      case "hourly":
-        return gt`Every hour at :${{ minute: String(schedule.minute).padStart(2, "0") }}`;
-      case "daily":
-        return gt`Every day at ${{ time: schedule.time }}`;
-      case "weekdays":
-        return gt`Weekdays at ${{ time: schedule.time }}`;
-      case "weekly":
-        return gt`${{ weekday: weekdayLabel(schedule.weekday) }} at ${{ time: schedule.time }}`;
-      case "monthly":
-        return gt`Day ${{ day: schedule.day }} of every month at ${{ time: schedule.time }}`;
-      case "interval":
-        return schedule.unit === "minutes"
-          ? gt`Every ${{ amount: schedule.amount }} minutes`
-          : schedule.unit === "hours"
-            ? gt`Every ${{ amount: schedule.amount }} hours`
-            : gt`Every ${{ amount: schedule.amount }} days`;
-      case "once":
-        return gt`Once on ${{ date: schedule.date }} at ${{ time: schedule.time }}`;
-      case "custom":
-        return gt`Cron ${{ expression: schedule.expression }}`;
-      case "advanced":
-        return gt`Advanced schedule`;
-    }
-  };
-}
 
 export function useRunStatusLabel() {
   const gt = useGT();
@@ -232,13 +149,11 @@ function RoutineRunsList(props: {
 function RoutineEditor(props: {
   readonly initial: OpenBotChannelRoutine | null;
   readonly saving: boolean;
-  readonly onSave: (
-    draft: Omit<Extract<RoutineChange, { _tag: "create" }>, "_tag" | "timezone">,
-  ) => Promise<boolean>;
+  readonly onSave: (change: RoutineSave) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
-  const weekdayLabel = useWeekdayLabel();
+  const m = useMessages();
   const nameId = useId();
   const instructionId = useId();
   const activeId = useId();
@@ -254,39 +169,27 @@ function RoutineEditor(props: {
   const [missedPolicy, setMissedPolicy] = useState<OpenBotRoutineMissedPolicy>(
     props.initial?.missedPolicy ?? "skip",
   );
-  const [schedule, setSchedule] = useState<OpenBotRoutineSchedule>(
-    () => props.initial?.trigger.schedule ?? defaultSchedule("daily"),
-  );
-
-  const kind: ScheduleKind = schedule.kind === "advanced" ? "custom" : schedule.kind;
+  const [edited, setSchedule] = useState<RoutineScheduleDraft | null>(null);
+  const schedule = edited ?? routineScheduleToDraft(props.initial?.trigger.schedule);
+  const fields = routineScheduleFields(schedule, m);
+  const hint = routineScheduleHint(schedule, m);
   const trimmedName = name.trim();
   const trimmedInstruction = instruction.trim();
-  const scheduleValid = schedule.kind !== "custom" || schedule.expression.trim().length > 0;
   const canSubmit =
-    !props.saving && trimmedName.length > 0 && trimmedInstruction.length > 0 && scheduleValid;
+    !props.saving &&
+    trimmedName.length > 0 &&
+    trimmedInstruction.length > 0 &&
+    fields.every((field) => field.type == "choices" || field.valid);
 
-  const kindLabel = (value: string) => {
-    switch (value) {
-      case "hourly":
-        return gt`Hourly`;
-      case "daily":
-        return gt`Daily`;
-      case "weekdays":
-        return gt`Weekdays`;
-      case "weekly":
-        return gt`Weekly`;
-      case "monthly":
-        return gt`Monthly`;
-      case "interval":
-        return gt`Interval`;
-      case "once":
-        return gt`Once`;
-      case "custom":
-        return gt`Custom`;
-      default:
-        return value;
-    }
-  };
+  const save = () =>
+    props.onSave(
+      routineSave(
+        props.initial,
+        { name: trimmedName, instruction: trimmedInstruction, active, limitPolicy, missedPolicy },
+        edited,
+        Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ),
+    );
 
   return (
     <form
@@ -296,18 +199,7 @@ function RoutineEditor(props: {
         // The dialog renders through a portal, so its submit still bubbles into the outer form.
         event.stopPropagation();
         if (!canSubmit) return;
-        const normalizedSchedule: OpenBotRoutineSchedule =
-          schedule.kind === "custom"
-            ? { kind: "custom", expression: schedule.expression.trim() }
-            : schedule;
-        await props.onSave({
-          name: trimmedName,
-          instruction: trimmedInstruction,
-          active,
-          limitPolicy,
-          missedPolicy,
-          schedule: normalizedSchedule,
-        });
+        await save();
       }}
     >
       <div className="grid gap-1.5">
@@ -340,224 +232,92 @@ function RoutineEditor(props: {
         <span className="text-sm font-medium">
           <T>Schedule</T>
         </span>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={kind}
-            onValueChange={(next) => {
-              if (!next || next == kind) return;
-              if (next == "once") setMissedPolicy("run-once");
-              setSchedule(defaultSchedule(next as ScheduleKind));
-            }}
-          >
-            <SelectTrigger size="sm" className="w-36" aria-label={gt`Frequency`}>
-              <SelectValue>{(value: string) => kindLabel(value)}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="start" alignItemWithTrigger={false}>
-              <SelectItem value="daily">
-                <T>Daily</T>
+        <Select
+          value={schedule.kind}
+          onValueChange={(next) => {
+            if (!next || next == schedule.kind) return;
+            if (next == "once") setMissedPolicy("run-once");
+            setSchedule(switchDraftKind(schedule, next, new Date()));
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Frequency`}>
+            <SelectValue>{m(ROUTINE_KINDS[schedule.kind])}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="start" alignItemWithTrigger={false}>
+            {ROUTINE_DRAFT_KINDS.map((kind) => (
+              <SelectItem key={kind} value={kind}>
+                {m(ROUTINE_KINDS[kind])}
               </SelectItem>
-              <SelectItem value="weekdays">
-                <T>Weekdays</T>
-              </SelectItem>
-              <SelectItem value="weekly">
-                <T>Weekly</T>
-              </SelectItem>
-              <SelectItem value="hourly">
-                <T>Hourly</T>
-              </SelectItem>
-              <SelectItem value="monthly">
-                <T>Monthly</T>
-              </SelectItem>
-              <SelectItem value="interval">
-                <T>Interval</T>
-              </SelectItem>
-              <SelectItem value="once">
-                <T>Once</T>
-              </SelectItem>
-              <SelectItem value="custom">
-                <T>Custom</T>
-              </SelectItem>
-            </SelectPopup>
-          </Select>
-
-          {schedule.kind === "hourly" ? (
-            <Input
-              type="number"
-              size="sm"
-              className="w-24"
-              min={0}
-              max={59}
-              aria-label={gt`Minute`}
-              value={String(schedule.minute)}
-              onChange={(event) => {
-                const parsed = Number.parseInt(event.target.value, 10);
-                setSchedule({
-                  kind: "hourly",
-                  minute: Number.isNaN(parsed) ? 0 : Math.min(59, Math.max(0, parsed)),
-                });
-              }}
-            />
-          ) : null}
-
-          {schedule.kind === "daily" || schedule.kind === "weekdays" ? (
-            <Input
-              type="time"
-              size="sm"
-              className="w-32"
-              aria-label={gt`Time`}
-              value={schedule.time}
-              onChange={(event) => setSchedule({ ...schedule, time: event.target.value })}
-            />
-          ) : null}
-
-          {schedule.kind === "weekly" ? (
-            <>
-              <Select
-                value={String(schedule.weekday)}
-                onValueChange={(value) => {
-                  if (value !== null) setSchedule({ ...schedule, weekday: Number(value) });
-                }}
-              >
-                <SelectTrigger size="sm" className="w-36" aria-label={gt`Day`}>
-                  <SelectValue>{(value: string) => weekdayLabel(Number(value))}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="start" alignItemWithTrigger={false}>
-                  {WEEKDAYS.map((day) => (
-                    <SelectItem key={day} value={String(day)}>
-                      {weekdayLabel(day)}
-                    </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+        <div className="flex flex-wrap gap-2">
+          {fields.map((field) => (
+            <div
+              className={
+                field.type == "text" || (field.type == "choices" && field.multiple)
+                  ? "grid w-full gap-1"
+                  : "grid gap-1"
+              }
+              key={field.label}
+            >
+              <span className="text-xs text-muted-foreground">{field.label}</span>
+              {field.type != "choices" ? (
+                <Input
+                  type={field.type}
+                  size="sm"
+                  font={field.type == "text" ? "mono" : "default"}
+                  aria-label={field.label}
+                  min={field.min}
+                  max={field.max}
+                  maxLength={field.maxLength}
+                  value={field.value}
+                  placeholder={field.type == "text" ? "0 9 * * 1-5" : undefined}
+                  onChange={(event) => setSchedule(field.change(event.target.value))}
+                />
+              ) : field.multiple ? (
+                <div className="flex flex-wrap gap-1">
+                  {field.options.map((option) => (
+                    <Button
+                      key={option.value}
+                      type="button"
+                      size="xs"
+                      variant={option.selected ? "default" : "outline"}
+                      aria-pressed={option.selected}
+                      onClick={() => setSchedule(option.select())}
+                    >
+                      {option.label}
+                    </Button>
                   ))}
-                </SelectPopup>
-              </Select>
-              <Input
-                type="time"
-                size="sm"
-                className="w-32"
-                aria-label={gt`Time`}
-                value={schedule.time}
-                onChange={(event) => setSchedule({ ...schedule, time: event.target.value })}
-              />
-            </>
-          ) : null}
-
-          {schedule.kind === "monthly" ? (
-            <>
-              <Input
-                type="number"
-                size="sm"
-                className="w-24"
-                min={1}
-                max={31}
-                aria-label={gt`Day of month`}
-                value={String(schedule.day)}
-                onChange={(event) => {
-                  const parsed = Number.parseInt(event.target.value, 10);
-                  setSchedule({
-                    ...schedule,
-                    day: Number.isNaN(parsed) ? 1 : Math.min(31, Math.max(1, parsed)),
-                  });
-                }}
-              />
-              <Input
-                type="time"
-                size="sm"
-                className="w-32"
-                aria-label={gt`Time`}
-                value={schedule.time}
-                onChange={(event) => setSchedule({ ...schedule, time: event.target.value })}
-              />
-            </>
-          ) : null}
-
-          {schedule.kind === "interval" ? (
-            <>
-              <Input
-                type="number"
-                size="sm"
-                className="w-24"
-                min={schedule.unit === "minutes" ? 3 : 1}
-                max={100000}
-                aria-label={gt`Every`}
-                value={String(schedule.amount)}
-                onChange={(event) => {
-                  const parsed = Number.parseInt(event.target.value, 10);
-                  setSchedule({
-                    ...schedule,
-                    amount: Number.isNaN(parsed) ? 3 : Math.max(1, parsed),
-                  });
-                }}
-              />
-              <Select
-                value={schedule.unit}
-                onValueChange={(value) => {
-                  if (value) {
-                    const unit = value as OpenBotRoutineIntervalUnit;
-                    setSchedule({
-                      ...schedule,
-                      unit,
-                      amount: unit === "minutes" ? Math.max(3, schedule.amount) : schedule.amount,
-                    });
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="w-28" aria-label={gt`Unit`}>
-                  <SelectValue>
-                    {(value: string) =>
-                      value === "minutes" ? gt`Minutes` : value === "hours" ? gt`Hours` : gt`Days`
-                    }
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="start" alignItemWithTrigger={false}>
-                  <SelectItem value="minutes">
-                    <T>Minutes</T>
-                  </SelectItem>
-                  <SelectItem value="hours">
-                    <T>Hours</T>
-                  </SelectItem>
-                  <SelectItem value="days">
-                    <T>Days</T>
-                  </SelectItem>
-                </SelectPopup>
-              </Select>
-            </>
-          ) : null}
-
-          {schedule.kind === "once" ? (
-            <>
-              <Input
-                type="date"
-                size="sm"
-                className="w-40"
-                aria-label={gt`Date`}
-                value={schedule.date}
-                onChange={(event) => setSchedule({ ...schedule, date: event.target.value })}
-              />
-              <Input
-                type="time"
-                size="sm"
-                className="w-32"
-                aria-label={gt`Time`}
-                value={schedule.time}
-                onChange={(event) => setSchedule({ ...schedule, time: event.target.value })}
-              />
-            </>
-          ) : null}
-
-          {schedule.kind === "custom" ? (
-            <Input
-              font="mono"
-              size="sm"
-              className="min-w-44 flex-1"
-              aria-label={gt`Cron expression`}
-              placeholder="0 9 * * 1-5"
-              maxLength={OPENBOT_ROUTINE_CRON_MAX_LENGTH}
-              value={schedule.expression}
-              onChange={(event) => setSchedule({ kind: "custom", expression: event.target.value })}
-            />
-          ) : null}
+                </div>
+              ) : (
+                <Select
+                  value={field.options.find((option) => option.selected)?.value}
+                  onValueChange={(value) => {
+                    const option = field.options.find((option) => option.value == value);
+                    if (option) setSchedule(option.select());
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={field.label}>
+                    <SelectValue>
+                      {field.options.find((option) => option.selected)?.label}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="start" alignItemWithTrigger={false}>
+                    {field.options.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              )}
+            </div>
+          ))}
         </div>
+        {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
       </div>
-      {kind != "once" ? (
+      {schedule.kind != "once" ? (
         <div className="grid gap-1.5">
           <Label htmlFor={limitPolicyId}>
             <T>If the account is at its limit</T>
@@ -636,7 +396,7 @@ export function ChannelRoutines(props: {
 }) {
   const gt = useGT();
   const settings = useClientSettings();
-  const scheduleSummary = useScheduleSummary();
+  const m = useMessages();
   const result = useAtomValue(
     serverEnvironment.openbotChannelRoutinesLive({
       environmentId: props.environmentId,
@@ -737,25 +497,13 @@ export function ChannelRoutines(props: {
                   initial={editing === "new" ? null : editing}
                   saving={saving}
                   onCancel={() => setEditing(null)}
-                  onSave={async (draft) => {
-                    const ok =
-                      editing === "new"
-                        ? await run(
-                            {
-                              _tag: "create",
-                              ...draft,
-                              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                            },
-                            gt`Could not create the routine.`,
-                          )
-                        : await run(
-                            {
-                              _tag: "update",
-                              routineId: editing.id,
-                              ...draft,
-                            },
-                            gt`Could not update the routine.`,
-                          );
+                  onSave={async (change) => {
+                    const ok = await run(
+                      change,
+                      change._tag == "create"
+                        ? gt`Could not create the routine.`
+                        : gt`Could not update the routine.`,
+                    );
                     if (ok) setEditing(null);
                     return ok;
                   }}
@@ -800,7 +548,7 @@ export function ChannelRoutines(props: {
                               )}
                             </div>
                             <p className="text-xs text-muted-foreground">
-                              {scheduleSummary(routine.trigger.schedule)}
+                              {routineScheduleSummary(routine.trigger.schedule, m)}
                             </p>
                             {routine.active ? (
                               <p className="text-xs text-muted-foreground">

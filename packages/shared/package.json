@@ -5,7 +5,9 @@
   "exports": {
     "./chat-tag-references": "./src/chat-tag-references.ts",
     "./openbotMentionDraft": "./src/openbotMentionDraft.ts",
+    "./openbotRoutineSchedule": "./src/openbotRoutineSchedule.ts",
     "./openbotQuote": "./src/openbotQuote.ts",
+    "./openbotAvatar": "./src/openbotAvatar.ts",
     "./openbotChannelPresentation": "./src/openbotChannelPresentation.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {

@@ -8,6 +8,7 @@ import {
   type PreparedVoiceTranscription,
   type VoiceDraftSnapshot,
   type VoiceInputPhase,
+  type VoiceTurn,
   type VoiceInputState,
   type VoiceRecorder,
   type VoiceTranscriber,
@@ -119,6 +120,7 @@ const appleTranscriber: VoiceTranscriber = {
 };
 
 export type VoiceInputTarget = {
+  readonly turn?: VoiceTurn;
   readonly ownerKey: string;
   readonly label: string;
   readonly readDraft: () => VoiceDraftSnapshot | null;
@@ -278,6 +280,12 @@ class GlobalVoiceSession {
       elapsedSeconds,
       levels,
     });
+    if (state.phase === "error" && state.error)
+      this.target?.turn?.fail(
+        state.error,
+        state.errorCode === "no-speech",
+        this.controller?.recordingReleased,
+      );
     if (state.phase === "recording" && previousPhase !== "recording") {
       this.startRecordingActivity();
     }
@@ -310,6 +318,7 @@ class GlobalVoiceSession {
       });
       return;
     }
+    this.target?.turn?.sample(sample.durationMillis, sample.metering);
     const nextLevel = normalizeDecibels(sample.metering);
     const levelsChanged =
       nextLevel !== 0 || this.snapshot.levels.some((existing) => existing !== 0);

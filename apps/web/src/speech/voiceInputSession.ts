@@ -55,6 +55,8 @@ export type VoiceRecordingContext = {
 };
 
 export type VoiceInputTarget = {
+  /** Calls keep capturing during replies, so their microphone needs echo cancellation. */
+  readonly conversation?: boolean;
   readonly ownerKey: string;
   /** Names the draft in the indicator shown while its editor is off screen. */
   readonly label: string | null;
@@ -174,6 +176,7 @@ export class VoiceInputSession {
         };
       },
       getMicrophoneId: chooseRecordingMicrophone,
+      isConversation: () => this.target?.conversation === true,
       onLevel: (level: number) => this.publishActivity({ ...this.activity, level }),
       onDurationLimit: () => void this.controller.stop(),
       onError: (message: string, code?: VoiceInputErrorCode) => {
@@ -267,6 +270,10 @@ export class VoiceInputSession {
         }
       },
     });
+  }
+
+  get recordingReleased() {
+    return this.controller.recordingReleased;
   }
 
   get state(): VoiceInputState {

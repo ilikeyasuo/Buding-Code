@@ -10,10 +10,14 @@ import {
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../../config.ts";
+import { makeBrowserTakeovers } from "../../../preview/BrowserTakeovers.ts";
+import { ServerBrowser } from "../../../preview/ServerBrowser.ts";
 import * as Preview from "../../../preview/Manager.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -61,7 +65,18 @@ it.effect.each([
       ),
     );
     const tab = yield* manager.open({ threadId, url: "http://localhost:3000" });
+    const takeovers = yield* makeBrowserTakeovers(({ owner, tabId }) =>
+      tabId == tab.tabId &&
+      scope.thread &&
+      owner == PreviewAutomationBroker.hostAssignmentKey({ ...scope, thread: scope.thread })
+        ? { origin: "https://example.org", release: async () => {} }
+        : null,
+    ).pipe(Effect.provide(NodeCrypto.layer));
     const layerDependencies = Layer.mergeAll(
+      Layer.mock(ServerBrowser)({
+        requestTakeover: takeovers.request,
+        takeoverPending: (id) => Effect.sync(() => takeovers.blocks(id)),
+      }),
       PreviewAutomationBroker.layer.pipe(
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
@@ -79,9 +94,49 @@ it.effect.each([
         ),
       ),
     );
-    const listed = yield* toolkit
+    const list = toolkit
       .handle("t3_preview_list", {})
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
+    const listed = yield* list;
+    const request = toolkit
+      .handle("request_takeover", { tabId: tab.tabId, reason: "sign-in-blocked" })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
+    if (projectAccess) {
+      const call = yield* request.pipe(Effect.forkScoped);
+      const card = yield* takeovers.requests.pipe(
+        Stream.filter((cards) => cards.length > 0),
+        Stream.runHead,
+        Effect.map((value) => Option.getOrThrow(value)[0]!),
+      );
+      expect(card).toMatchObject({
+        threadId,
+        tabId: tab.tabId,
+        reason: "sign-in-blocked",
+        origin: "https://example.org",
+      });
+      expect(takeovers.blocks(threadId)).toBe(true);
+      expect(
+        yield* Effect.flip(
+          takeovers.respond({ ...card, requestId: "stale", decision: "complete" }),
+        ),
+      ).toMatchObject({ _tag: "PreviewSessionLookupError" });
+      expect((yield* list).at(-1)?.result).toMatchObject({ _tag: "OrchestratorMcpFailure" });
+      yield* takeovers.respond({ ...card, decision: "complete" });
+      expect((yield* Fiber.join(call)).at(-1)?.result).toEqual({ decision: "complete" });
+      expect(takeovers.blocks(threadId)).toBe(false);
+      const second = yield* request.pipe(Effect.forkScoped);
+      yield* takeovers.requests.pipe(
+        Stream.filter((cards) => cards.length > 0),
+        Stream.runHead,
+      );
+      yield* takeovers.close({ threadId, tabId: tab.tabId });
+      expect((yield* Fiber.join(second)).at(-1)?.result).toEqual({ decision: "cancel" });
+      expect(takeovers.blocks(threadId)).toBe(false);
+    } else {
+      expect((yield* request).at(-1)?.result).toMatchObject({
+        _tag: "PreviewAutomationUnavailableError",
+      });
+    }
     const closed = yield* toolkit
       .handle("t3_preview_close", { tabId: tab.tabId })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));

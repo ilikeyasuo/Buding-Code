@@ -12,6 +12,7 @@ import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 
 import type {
+  FilesystemBrowseEntry,
   FilesystemBrowseInput,
   FilesystemBrowseResult,
   ProjectEntry,
@@ -245,73 +246,134 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const browseDirectory: WorkspaceEntries["Service"]["browse"] = Effect.fn(
+    "WorkspaceEntries.browseDirectory",
+  )(function* (input) {
+    const resolvedInputPath = yield* resolveBrowseTarget(input, path);
+    const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
+    const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
+    const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
+
+    const dirents = yield* Effect.tryPromise({
+      try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),
+      catch: (cause) =>
+        new WorkspaceEntriesReadDirectoryError({
+          cwd: input.cwd,
+          partialPath: input.partialPath,
+          parentPath,
+          cause,
+        }),
+    }).pipe(
+      Effect.catchIf(
+        (error) => {
+          const code = (error.cause as NodeJS.ErrnoException | undefined)?.code;
+          return code === "EACCES" || code === "EPERM";
+        },
+        () => Effect.succeed([]),
+      ),
+    );
+
+    const showHidden = endsWithSeparator || prefix.startsWith(".");
+    const lowerPrefix = prefix.toLowerCase();
+    const entries: Array<{ readonly name: string; readonly fullPath: string }> = [];
+    const symlinkCandidates: Array<{ readonly name: string; readonly fullPath: string }> = [];
+    for (const dirent of dirents) {
+      // Project workspace roots are trimmed on decode, so a trailing-space folder would add a different path.
+      if (
+        !dirent.name.toLowerCase().startsWith(lowerPrefix) ||
+        (!showHidden && dirent.name.startsWith(".")) ||
+        dirent.name.trimEnd() !== dirent.name
+      ) {
+        continue;
+      }
+      const fullPath = path.join(parentPath, dirent.name);
+      if (dirent.isDirectory()) {
+        entries.push({ name: dirent.name, fullPath });
+      } else if (dirent.isSymbolicLink()) {
+        symlinkCandidates.push({ name: dirent.name, fullPath });
+      }
+    }
+    if (symlinkCandidates.length > 0) {
+      const resolvedSymlinks = yield* Effect.forEach(
+        symlinkCandidates,
+        (candidate) =>
+          Effect.promise(() => statSymlinkTarget(candidate)).pipe(
+            Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
+            Effect.map(Option.getOrNull),
+          ),
+        { concurrency: MAX_PENDING_SYMLINK_TARGET_STATS },
+      );
+      for (const candidate of resolvedSymlinks) {
+        if (candidate !== null) entries.push(candidate);
+      }
+    }
+
+    return {
+      parentPath,
+      entries: entries.toSorted((left, right) =>
+        left.name.localeCompare(right.name, undefined, { numeric: true }),
+      ),
+    };
+  });
+
+  const volumes = yield* Effect.gen(function* () {
+    const platform = yield* HostProcess.Platform;
+    const candidates: FilesystemBrowseEntry[] = [];
+    if (platform == "win32") {
+      for (let i = 0; i < 26; i++) {
+        const name = String.fromCharCode(65 + i) + ":";
+        candidates.push({ name, fullPath: name + "\\" });
+      }
+    } else {
+      const user = yield* HostProcess.Username;
+      const holders =
+        platform == "darwin"
+          ? ["/Volumes"]
+          : [...(user ? ["/media/" + user, "/run/media/" + user] : []), "/media", "/mnt"];
+      candidates.push({ name: "/", fullPath: "/" });
+      const listings = yield* Effect.forEach(
+        holders,
+        (holder) =>
+          browseDirectory({ partialPath: holder + "/" }).pipe(
+            Effect.map((result) => result.entries),
+            Effect.orElseSucceed(() => []),
+          ),
+        { concurrency: 4 },
+      );
+      for (const entry of listings.flat()) {
+        if (!entry.name.startsWith(".") && !holders.includes(entry.fullPath))
+          candidates.push(entry);
+      }
+    }
+    // A mount can alias the root (e.g. Macintosh HD) or disappear during enumeration.
+    const resolved = yield* Effect.forEach(
+      candidates,
+      (entry) =>
+        Effect.tryPromise({
+          try: () => NodeFSP.realpath(entry.fullPath),
+          catch: (cause) => ({ _tag: "VolumeUnavailable" as const, cause }),
+        }).pipe(
+          Effect.map((fullPath) => ({ name: entry.name, fullPath })),
+          Effect.timeout(SYMLINK_TARGET_STAT_TIMEOUT),
+          Effect.option,
+        ),
+      { concurrency: 4 },
+    );
+    const unique = new Map<string, FilesystemBrowseEntry>();
+    for (const result of resolved) {
+      if (Option.isNone(result)) continue;
+      const entry = result.value;
+      const previous = unique.get(entry.fullPath);
+      if (!previous || previous.name == "/") unique.set(entry.fullPath, entry);
+    }
+    return [...unique.values()].slice(0, 32);
+  }).pipe(Effect.cachedWithTTL("30 seconds"));
+
   const browse: WorkspaceEntries["Service"]["browse"] = Effect.fn("WorkspaceEntries.browse")(
     function* (input) {
-      const resolvedInputPath = yield* resolveBrowseTarget(input, path);
-      const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
-      const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
-      const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
-
-      const dirents = yield* Effect.tryPromise({
-        try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),
-        catch: (cause) =>
-          new WorkspaceEntriesReadDirectoryError({
-            cwd: input.cwd,
-            partialPath: input.partialPath,
-            parentPath,
-            cause,
-          }),
-      }).pipe(
-        Effect.catchIf(
-          (error) => {
-            const code = (error.cause as NodeJS.ErrnoException | undefined)?.code;
-            return code === "EACCES" || code === "EPERM";
-          },
-          () => Effect.succeed([]),
-        ),
-      );
-
-      const showHidden = endsWithSeparator || prefix.startsWith(".");
-      const lowerPrefix = prefix.toLowerCase();
-      const entries: Array<{ readonly name: string; readonly fullPath: string }> = [];
-      const symlinkCandidates: Array<{ readonly name: string; readonly fullPath: string }> = [];
-      for (const dirent of dirents) {
-        // Project workspace roots are trimmed on decode, so a trailing-space folder would add a different path.
-        if (
-          !dirent.name.toLowerCase().startsWith(lowerPrefix) ||
-          (!showHidden && dirent.name.startsWith(".")) ||
-          dirent.name.trimEnd() !== dirent.name
-        ) {
-          continue;
-        }
-        const fullPath = path.join(parentPath, dirent.name);
-        if (dirent.isDirectory()) {
-          entries.push({ name: dirent.name, fullPath });
-        } else if (dirent.isSymbolicLink()) {
-          symlinkCandidates.push({ name: dirent.name, fullPath });
-        }
-      }
-      if (symlinkCandidates.length > 0) {
-        const resolvedSymlinks = yield* Effect.forEach(
-          symlinkCandidates,
-          (candidate) =>
-            Effect.promise(() => statSymlinkTarget(candidate)).pipe(
-              Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
-              Effect.map(Option.getOrNull),
-            ),
-          { concurrency: MAX_PENDING_SYMLINK_TARGET_STATS },
-        );
-        for (const candidate of resolvedSymlinks) {
-          if (candidate !== null) entries.push(candidate);
-        }
-      }
-
-      return {
-        parentPath,
-        entries: entries.toSorted((left, right) =>
-          left.name.localeCompare(right.name, undefined, { numeric: true }),
-        ),
-      };
+      const directory = yield* browseDirectory(input);
+      if (!input.includeVolumes) return directory;
+      return { ...directory, volumes: yield* volumes };
     },
   );
 

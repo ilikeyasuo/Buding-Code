@@ -1,3 +1,4 @@
+import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -1919,6 +1920,9 @@ function ThreadDetailBody(
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
                     />
+                    {props.selectedThreadDetailRef ? (
+                      <BrowserTakeoverCard target={props.selectedThreadDetailRef} />
+                    ) : null}
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}

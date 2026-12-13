@@ -1,5 +1,6 @@
 // @effect-diagnostics globalDate:off -- Day separators group messages by the viewer's local calendar day.
 import type {
+  OpenBotAvatarHue,
   OpenBotChannelMessage,
   OpenBotChannelSummary,
   OpenBotChannelTask,
@@ -11,17 +12,18 @@ const ROUTING_PREFIX = "channel-routing-event:";
 /** Bookkeeping rows OpenBot keeps in the transcript but never shows as messages. */
 const HIDDEN_ITEM_TYPES = new Set(["plan", "subagents"]);
 
-/** A stable hue per member, so a bot keeps its color in every channel. */
-export function memberHue(id: string): number {
-  let hash = 0;
-  for (let index = 0; index < id.length; index += 1) {
-    hash = (hash * 31 + id.charCodeAt(index)) | 0;
+/** OpenBot uses separate seeds so changing the head color never changes the face. */
+export function avatarIndex(seed: string, length: number): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < seed.length; index++) {
+    hash = Math.imul(hash ^ seed.charCodeAt(index), 0x01000193);
   }
-  return Math.abs(hash) % 360;
+  return (hash >>> 0) % length;
 }
 
-export function memberInitial(name: string): string {
-  return Array.from(name.trim())[0]?.toUpperCase() ?? "?";
+const automaticHues = [0, 30, 55, 150, 185, 215, 280, 320] as const;
+export function memberHue(id: string): OpenBotAvatarHue {
+  return automaticHues[avatarIndex(`${id}:color`, automaticHues.length)]!;
 }
 
 export interface ChannelRouting {

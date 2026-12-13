@@ -21,6 +21,11 @@ export interface VoiceAudioInput {
 export declare class T3Voice extends HybridObject {
   public constructor();
 
+  /** Speak locally or play an environment synthesis stream until completion or stop. */
+  speak(text: string, speed: number, completion: (success: boolean) => void): void;
+  playSpeech(url: string, speed: number, completion: (success: boolean) => void): void;
+  stopSpeech(): void;
+
   /** `granted`, `denied` (Settings only) or `undetermined`. */
   microphonePermission(): string;
   /** Asks once; resolves whether access is granted. */

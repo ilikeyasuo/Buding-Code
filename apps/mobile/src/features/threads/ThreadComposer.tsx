@@ -26,7 +26,12 @@ import {
   hasProviderUsageLimits,
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
-import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
+import {
+  CommonActions,
+  StackActions,
+  useFocusEffect,
+  useNavigation,
+} from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
@@ -58,7 +63,7 @@ import { useProject, useProjects, useVisibleThreadShells } from "../../state/ent
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentScopeDenied } from "../../state/session";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -125,6 +130,15 @@ import {
   ComposerDictationToolbar,
   useDictationAccessibilityFocus,
 } from "../voice-input/ComposerDictationControl";
+import {
+  useBotThread,
+  useVoiceConversation,
+  VoiceConversationBar,
+} from "../voice-input/VoiceConversation";
+import { readAloudController } from "../read-aloud/playback";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import { waitForThreadShell, watchShownPage } from "./threadForkNavigation";
+import { submittedThreadParams } from "./thread-route-state";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
 import type { ExistingThreadSettingsRouteParams } from "./ThreadSettingsSheet";
@@ -464,17 +478,27 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
     offersSideChat: props.offersSideChat === true,
   });
+  const botThread = useBotThread(props.environmentId, props.selectedThread.projectId);
+  const [dictated, setDictated] = useState(false);
+  if (dictated && !draftMessage) setDictated(false);
   const voiceInput = useVoiceInputController({
     ownerKey: composerDraftKey,
     label: props.selectedThread.title || gt`Untitled thread`,
     readDraftMessage: () => getComposerDraftSnapshot(composerDraftKey).text,
     selection: composerMenu.selection,
     hidden: props.hidden,
-    onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
+    onChangeDraftMessage: (text) => {
+      setComposerDraftText(composerDraftKey, text);
+      setDictated(text.length > 0);
+    },
     onChangeSelection: composerMenu.onSelectionChange,
   });
+  const [openingVoice, setOpeningVoice] = useState(false);
   const isSubmissionLocked =
-    props.interactionLocked === true || queuedEdit?.saving === true || voiceInput.blocksSubmission;
+    openingVoice ||
+    props.interactionLocked === true ||
+    queuedEdit?.saving === true ||
+    voiceInput.blocksSubmission;
   const voicePresentation = resolveVoiceComposerPresentation(
     voiceInput.state,
     voiceInput.elapsedSeconds,
@@ -523,6 +547,76 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     !contextImports[composerDraftKey] &&
     !isSubmissionLocked &&
     sendBlockedReason === null &&
+    !modelUnavailable;
+
+  const replySource = (messageId: MessageId) => ({
+    messageId,
+    thread: environmentThreadDetails.threadAtom(
+      scopeThreadRef(props.environmentId, props.selectedThread.id),
+    ),
+  });
+  const conversation = useVoiceConversation(
+    props.environmentId,
+    `${props.environmentId}:${props.selectedThread.id}:`,
+    async (text) => {
+      if (
+        !botThread ||
+        !props.canOperateThread ||
+        queuedEdit ||
+        props.redirectsApproval ||
+        sendBlockedReason ||
+        modelUnavailable ||
+        hasContent
+      )
+        return null;
+      props.onChangeDraftMessage(text);
+      const result = await settlePromise(() =>
+        onSendMessage(undefined, () => getComposerDraftSnapshot(composerDraftKey).text == text),
+      );
+      return AsyncResult.isSuccess(result) && result.value ? replySource(result.value) : null;
+    },
+    props.selectedThread.id,
+    props.isDraft,
+  );
+  const createVoiceThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
+  const startVoice = async () => {
+    if (!props.isDraft) return conversation.start();
+    if (openingVoice) return;
+    const thread = props.selectedThread;
+    const environmentId = props.environmentId;
+    const visible = watchShownPage();
+    setOpeningVoice(true);
+    const created = await createVoiceThread({
+      environmentId,
+      input: {
+        creationSource: "mobile",
+        threadId: thread.id,
+        projectId: thread.projectId,
+        title: gt`Voice conversation`,
+        modelSelection: currentModelSelection,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: "default",
+        branch: thread.branch,
+        worktreePath: thread.worktreePath,
+      },
+    });
+    const ready =
+      created._tag == "Success" &&
+      (await waitForThreadShell(scopeThreadRef(environmentId, thread.id)));
+    setOpeningVoice(false);
+    if (!visible()) return;
+    if (!ready) return Dialog.alert(gt`Could not open the bot conversation.`);
+    conversation.promote();
+    navigation.dispatch(CommonActions.setParams(submittedThreadParams(environmentId, thread.id)));
+  };
+  const canCall =
+    botThread &&
+    !queuedEdit &&
+    !hasContent &&
+    !props.redirectsApproval &&
+    props.canOperateThread &&
+    !isSubmissionLocked &&
+    sendBlockedReason == null &&
     !modelUnavailable;
 
   // A pending sheet presentation or focus restore has no composer left to act on.
@@ -602,6 +696,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     if (sent.value === null) return;
+    if (botThread && props.isDraft && dictated) conversation.promote(replySource(sent.value));
+    else if (botThread)
+      conversation.call.dictated(dictated ? replySource(sent.value) : null, conversation.scope);
     if (isSkillReloadCommand(draftAtSend.text) && props.projectCwd) {
       void refreshProviders({
         environmentId: props.environmentId,
@@ -757,6 +854,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
     ) : null;
 
+  if (conversation.open)
+    return (
+      <View
+        style={{ paddingBottom: props.bottomInset }}
+        onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
+      >
+        <VoiceConversationBar {...conversation} />
+      </View>
+    );
   return (
     <Animated.View
       onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
@@ -1072,13 +1178,26 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {compactControl}
                   {modelControl}
                 </Animated.View>
+                {canCall &&
+                conversation.available &&
+                (conversation.preferLive || voiceInput.isAvailable) ? (
+                  <ComposerActionButton
+                    size={usesLargeControls ? "large" : "regular"}
+                    accessibilityLabel={gt`Voice conversation`}
+                    icon="headphones"
+                    onPress={() => void startVoice()}
+                  />
+                ) : null}
                 <ComposerDictationStartAction
                   ref={dictationStartRef}
                   size={usesLargeControls ? "large" : "regular"}
                   state={voiceInput.state}
                   isAvailable={voiceInput.isAvailable}
                   disabled={isSubmissionLocked}
-                  onStart={voiceInput.start}
+                  onStart={() => {
+                    readAloudController.stop();
+                    voiceInput.start();
+                  }}
                   onCancel={voiceInput.cancel}
                 />
                 {showStopAction ? (

@@ -6,7 +6,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
-  MessageId,
+  type MessageId,
   type ModelSelection,
   type OrchestrationMessageContext,
   ProjectId,
@@ -192,6 +192,7 @@ export function defaultWorkspaceMode(
  */
 export async function startNewChat(input: {
   readonly draft: NewChatDraft;
+  readonly messageId: MessageId;
   readonly text: string;
   readonly attachments: ReadonlyArray<DraftAttachment>;
   /** The records the text's mention chips name. */
@@ -249,7 +250,7 @@ export async function startNewChat(input: {
   const outcome = await enqueueNewChat({
     environmentId,
     threadId: draft.threadId,
-    messageId: MessageId.make(randomUUID()),
+    messageId: input.messageId,
     commandId: CommandId.make(randomUUID()),
     text: chips.text,
     ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),

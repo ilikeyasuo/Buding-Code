@@ -32,7 +32,7 @@ import { useState } from "react";
 
 import { useAssetUrlState } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
-import { memberHue, memberInitial } from "@t3tools/shared/openbotChannelPresentation";
+import { openBotAvatar } from "@t3tools/shared/openbotAvatar";
 
 /** OpenBot's channel icon names, so a channel picked there keeps its picture here. */
 const CHANNEL_ICONS = {
@@ -81,13 +81,13 @@ export const botLook = (
   return { environmentId, avatarUrl: bot?.avatarUrl, avatarHue: bot?.avatarHue };
 };
 
-/** The picture a bot was given, else its initial on its color. */
+/** A custom picture takes priority over the generated face. */
 export function MemberAvatar(props: {
   readonly id: string;
   readonly name: string;
   readonly environmentId?: EnvironmentId | undefined;
   readonly avatarUrl?: string | null | undefined;
-  readonly avatarHue?: number | null | undefined;
+  readonly avatarHue?: OpenBotBot["avatarHue"] | undefined;
   readonly className?: string;
 }) {
   const imageUrl = useAttachmentPicture(props.environmentId ?? null, props.avatarUrl ?? null);
@@ -104,13 +104,11 @@ export function MemberAvatar(props: {
       />
     );
   }
+  const avatar = openBotAvatar(props.id, props.avatarHue);
   return (
-    <span
-      aria-hidden
-      className={cn(box, "grid place-items-center font-semibold leading-none")}
-      style={tint(props.avatarHue ?? memberHue(props.id))}
-    >
-      {memberInitial(props.name)}
+    <span aria-hidden className={cn("relative inline-block shrink-0", props.className)}>
+      <img className="absolute inset-0 size-full" src={avatar.body} alt="" draggable={false} />
+      <img className="absolute inset-0 size-full" src={avatar.eyes} alt="" draggable={false} />
     </span>
   );
 }

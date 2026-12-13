@@ -9,7 +9,10 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -28,7 +31,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.margelo.nitro.core.ArrayBuffer
+import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.Promise
+import com.margelo.nitro.core.callAndForget
 import com.margelo.nitro.renderer.AndroidHost
 import java.io.File
 import java.io.FileInputStream
@@ -63,6 +68,69 @@ class HybridT3Voice : HybridT3VoiceSpec() {
   @Volatile private var askedPermission = false
 
   private fun currentActivity() = runCatching { AndroidHost.activity }.getOrNull()
+
+  private var speech: TextToSpeech? = null
+  private var player: MediaPlayer? = null
+
+  override fun speak(text: String, speed: Double, completion: Callback<(success: Boolean) -> Unit>) {
+    mainHandler.post {
+      releaseSpeech()
+      lateinit var engine: TextToSpeech
+      engine = TextToSpeech(AndroidHost.context) { status ->
+        mainHandler.post ready@{
+          if (speech !== engine) return@ready
+          if (status != TextToSpeech.SUCCESS) {
+            completion.callAndForget(false)
+            return@ready
+          }
+          engine.setSpeechRate(speed.toFloat())
+          engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String) = Unit
+            override fun onDone(id: String) { completion.callAndForget(true) }
+            override fun onError(id: String) { completion.callAndForget(false) }
+          })
+          if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply") == TextToSpeech.ERROR) {
+            completion.callAndForget(false)
+          }
+        }
+      }
+      speech = engine
+    }
+  }
+
+  override fun playSpeech(url: String, speed: Double, completion: Callback<(success: Boolean) -> Unit>) {
+    mainHandler.post {
+      releaseSpeech()
+      val audio = MediaPlayer()
+      player = audio
+      audio.setOnErrorListener { _, _, _ -> completion.callAndForget(false); true }
+      audio.setOnCompletionListener { completion.callAndForget(true) }
+      audio.setOnPreparedListener {
+        if (player === audio) {
+          runCatching {
+            audio.playbackParams = audio.playbackParams.setSpeed(speed.toFloat())
+            audio.start()
+          }.onFailure { completion.callAndForget(false) }
+        }
+      }
+      runCatching {
+        audio.setDataSource(url)
+        audio.prepareAsync()
+      }.onFailure { completion.callAndForget(false) }
+    }
+  }
+
+  override fun stopSpeech() {
+    mainHandler.post { releaseSpeech() }
+  }
+
+  private fun releaseSpeech() {
+    speech?.stop()
+    speech?.shutdown()
+    speech = null
+    player?.release()
+    player = null
+  }
 
   override fun microphonePermission(): String {
     val activity = currentActivity() ?: return "undetermined"

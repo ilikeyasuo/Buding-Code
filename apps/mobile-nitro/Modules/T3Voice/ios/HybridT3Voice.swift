@@ -5,6 +5,20 @@ internal import NitroModules
 internal import UIKit
 
 final class HybridT3Voice: HybridT3VoiceSpec {
+  private lazy var reader = SpeechReader()
+
+  func speak(text: String, speed: Double, completion: any Callback<(Bool), Void>) throws {
+    DispatchQueue.main.async { self.reader.speak(text, speed: speed, completion: completion) }
+  }
+
+  func playSpeech(url: String, speed: Double, completion: any Callback<(Bool), Void>) throws {
+    DispatchQueue.main.async { self.reader.play(url, speed: speed, completion: completion) }
+  }
+
+  func stopSpeech() throws {
+    DispatchQueue.main.async { self.reader.stop() }
+  }
+
   private var recorder: AVAudioRecorder?
   private var sessionConfigured = false
 

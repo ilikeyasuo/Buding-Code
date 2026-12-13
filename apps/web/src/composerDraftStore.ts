@@ -467,6 +467,8 @@ export type ComposerContextInsertionHandler = (
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
 export interface ComposerThreadDraftState {
+  /** A voice transcript contributed to this unsent prompt. */
+  dictated?: boolean;
   prompt: string;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
@@ -660,7 +662,7 @@ interface ComposerDraftStoreState {
   finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
-  setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
+  setPrompt: (threadRef: ComposerThreadTarget, prompt: string, dictated?: boolean) => void;
   setTerminalContexts: (threadRef: ComposerThreadTarget, contexts: TerminalContextDraft[]) => void;
   setModelSelection: (
     threadRef: ComposerThreadTarget,
@@ -3383,18 +3385,20 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
-        setPrompt: (threadRef, prompt) => {
+        setPrompt: (threadRef, prompt, dictated) => {
           const current = get();
           const threadKey = resolveComposerDraftKey(current, threadRef);
-          if (!threadKey || (current.draftsByThreadKey[threadKey]?.prompt ?? "") === prompt) {
-            return;
-          }
+          if (!threadKey) return;
+          const previous = current.draftsByThreadKey[threadKey];
+          if ((previous?.prompt ?? "") === prompt && (!dictated || previous?.dictated)) return;
           set((state) => {
             const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
             const nextDraft: ComposerThreadDraftState = {
               ...existing,
               prompt,
             };
+            if (dictated) nextDraft.dictated = true;
+            if (!prompt) delete nextDraft.dictated;
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
               delete nextDraftsByThreadKey[threadKey];
@@ -4598,6 +4602,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...current,
               ...composerDraftContent(createEmptyThreadDraft()),
             };
+            delete nextDraft.dictated;
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
               delete nextDraftsByThreadKey[threadKey];
@@ -4622,6 +4627,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             const nextDraft: ComposerThreadDraftState = {
               ...current,
+              dictated: false,
               prompt: ensureInlineContextReferences("", [
                 ...current.terminalContexts.map(terminalContextReference),
                 ...current.reviewComments.map(reviewCommentContextReference),
@@ -4670,6 +4676,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...source,
               ...composerDraftContent(createEmptyThreadDraft()),
             };
+            delete nextSource.dictated;
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextSource)) {
               delete nextDraftsByThreadKey[fromKey];

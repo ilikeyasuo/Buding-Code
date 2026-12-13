@@ -165,6 +165,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as OpenBotVoice from "./openbot/OpenBotVoice.ts";
 import * as OpenBotBots from "./openbot/OpenBotBots.ts";
 import * as OpenBotChannelsApi from "./openbot/OpenBotChannelsApi.ts";
 import * as Workflows from "./workflows/Workflows.ts";
@@ -2073,6 +2074,7 @@ export const layerWsRpc = (
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       // Optional so servers and tests built without OpenBot answer with an error, not a crash.
+      const openbotVoice = yield* Effect.serviceOption(OpenBotVoice.OpenBotVoice);
       const openbotBots = yield* Effect.serviceOption(OpenBotBots.OpenBotBots);
       const openbotUnavailable = () =>
         new OpenBotBotError({
@@ -3222,6 +3224,10 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.openbotVoiceLive]: (input) =>
+          Option.isSome(openbotVoice)
+            ? openbotVoice.value.call(currentSessionId, input)
+            : Stream.fail(openbotUnavailable()),
         [WS_METHODS.openbotBotsSubscribe]: (_input) =>
           Option.isSome(openbotBots)
             ? openbotBots.value.changes
@@ -4480,6 +4486,8 @@ export const layerWsRpc = (
         [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
         [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
         [WS_METHODS.previewClose]: (input) => previewManager.close(input),
+        [WS_METHODS.previewRespondToTakeover]: (input) => serverBrowser.respondToTakeover(input),
+        [WS_METHODS.subscribePreviewTakeovers]: () => serverBrowser.watchTakeovers(),
         [WS_METHODS.previewList]: (input) => previewManager.list(input),
         [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),

@@ -1,18 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  OPENBOT_ROUTINE_CRON_MAX_LENGTH,
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
   type EnvironmentId,
   type OpenBotChannelRoutine,
   type OpenBotChannelRoutineInput,
-  type OpenBotRoutineIntervalUnit,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
-  type OpenBotRoutineSchedule,
 } from "@t3tools/contracts";
+import {
+  ROUTINE_KINDS,
+  ROUTINE_DRAFT_KINDS,
+  ROUTINE_TIMEZONE_PLACEHOLDER,
+  routineScheduleFields,
+  routineSave,
+  type RoutineSave,
+  routineScheduleHint,
+  routineScheduleSummary,
+  routineScheduleToDraft,
+  switchDraftKind,
+  type RoutineScheduleDraft,
+} from "@t3tools/shared/openbotRoutineSchedule";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 
@@ -31,90 +41,9 @@ import { useRunStatusLabel } from "./OpenBotChannelTimeline";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 type RoutineChange = OpenBotChannelRoutineInput["change"];
-type RoutineDraft = Omit<Extract<RoutineChange, { _tag: "create" }>, "_tag" | "timezone">;
-type ScheduleKind = Exclude<OpenBotRoutineSchedule["kind"], "advanced">;
 
-const SCHEDULE_KINDS: ReadonlyArray<ScheduleKind> = [
-  "daily",
-  "weekdays",
-  "weekly",
-  "hourly",
-  "monthly",
-  "interval",
-  "once",
-  "custom",
-];
-const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const;
-const INTERVAL_UNITS: ReadonlyArray<OpenBotRoutineIntervalUnit> = ["minutes", "hours", "days"];
 const INPUT =
   "min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground";
-
-function todayDate(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${day}`;
-}
-
-function defaultSchedule(kind: ScheduleKind): OpenBotRoutineSchedule {
-  switch (kind) {
-    case "hourly":
-      return { kind: "hourly", minute: 0 };
-    case "daily":
-      return { kind: "daily", time: "09:00" };
-    case "weekdays":
-      return { kind: "weekdays", time: "09:00" };
-    case "weekly":
-      return { kind: "weekly", weekday: 1, time: "09:00" };
-    case "monthly":
-      return { kind: "monthly", day: 1, time: "09:00" };
-    case "interval":
-      return { kind: "interval", amount: 30, unit: "minutes", anchorAt: new Date().toISOString() };
-    case "once":
-      return { kind: "once", date: todayDate(), time: "09:00" };
-    case "custom":
-      return { kind: "custom", expression: "0 9 * * 1-5" };
-  }
-}
-
-function useWeekdayLabel() {
-  const gt = useGT();
-  return (weekday: number) =>
-    [gt`Sunday`, gt`Monday`, gt`Tuesday`, gt`Wednesday`, gt`Thursday`, gt`Friday`, gt`Saturday`][
-      weekday
-    ] ?? String(weekday);
-}
-
-function useScheduleSummary() {
-  const gt = useGT();
-  const weekdayLabel = useWeekdayLabel();
-  return (schedule: OpenBotRoutineSchedule): string => {
-    switch (schedule.kind) {
-      case "hourly":
-        return gt`Every hour at :${{ minute: String(schedule.minute).padStart(2, "0") }}`;
-      case "daily":
-        return gt`Every day at ${{ time: schedule.time }}`;
-      case "weekdays":
-        return gt`Weekdays at ${{ time: schedule.time }}`;
-      case "weekly":
-        return gt`${{ weekday: weekdayLabel(schedule.weekday) }} at ${{ time: schedule.time }}`;
-      case "monthly":
-        return gt`Day ${{ day: schedule.day }} of every month at ${{ time: schedule.time }}`;
-      case "interval":
-        return schedule.unit === "minutes"
-          ? gt`Every ${{ amount: schedule.amount }} minutes`
-          : schedule.unit === "hours"
-            ? gt`Every ${{ amount: schedule.amount }} hours`
-            : gt`Every ${{ amount: schedule.amount }} days`;
-      case "once":
-        return gt`Once on ${{ date: schedule.date }} at ${{ time: schedule.time }}`;
-      case "custom":
-        return gt`Cron ${{ expression: schedule.expression }}`;
-      case "advanced":
-        return gt`Advanced schedule`;
-    }
-  };
-}
 
 function Chip(props: {
   readonly label: string;
@@ -140,19 +69,14 @@ function Chip(props: {
   );
 }
 
-const toNumber = (value: string, fallback: number, min: number, max: number) => {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isNaN(parsed) ? fallback : Math.min(max, Math.max(min, parsed));
-};
-
 function RoutineEditor(props: {
   readonly initial: OpenBotChannelRoutine | null;
   readonly saving: boolean;
-  readonly onSave: (draft: RoutineDraft) => Promise<boolean>;
+  readonly onSave: (change: RoutineSave) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
-  const weekdayLabel = useWeekdayLabel();
+  const m = useMessages();
   const [name, setName] = useState(props.initial?.name ?? "");
   const [instruction, setInstruction] = useState(props.initial?.instruction ?? "");
   const [active, setActive] = useState(props.initial?.active ?? true);
@@ -162,44 +86,31 @@ function RoutineEditor(props: {
   const [missedPolicy, setMissedPolicy] = useState<OpenBotRoutineMissedPolicy>(
     props.initial?.missedPolicy ?? "skip",
   );
-  const [schedule, setSchedule] = useState<OpenBotRoutineSchedule>(
-    () => props.initial?.trigger.schedule ?? defaultSchedule("daily"),
+  const [timezone, setTimezone] = useState(
+    () => props.initial?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
-  const kind: ScheduleKind = schedule.kind === "advanced" ? "custom" : schedule.kind;
-  const kindLabel: Record<ScheduleKind, string> = {
-    hourly: gt`Hourly`,
-    daily: gt`Daily`,
-    weekdays: gt`Weekdays`,
-    weekly: gt`Weekly`,
-    monthly: gt`Monthly`,
-    interval: gt`Interval`,
-    once: gt`Once`,
-    custom: gt`Custom`,
-  };
-  const unitLabel: Record<OpenBotRoutineIntervalUnit, string> = {
-    minutes: gt`Minutes`,
-    hours: gt`Hours`,
-    days: gt`Days`,
-  };
+  const [edited, setSchedule] = useState<RoutineScheduleDraft | null>(null);
+  const schedule = edited ?? routineScheduleToDraft(props.initial?.trigger.schedule);
+  const fields = routineScheduleFields(schedule, m);
+  const hint = routineScheduleHint(schedule, m);
   const trimmedName = name.trim();
   const trimmedInstruction = instruction.trim();
-  const scheduleValid = schedule.kind !== "custom" || schedule.expression.trim().length > 0;
   const canSubmit =
-    !props.saving && trimmedName.length > 0 && trimmedInstruction.length > 0 && scheduleValid;
-  const timeField =
-    schedule.kind === "daily" ||
-    schedule.kind === "weekdays" ||
-    schedule.kind === "weekly" ||
-    schedule.kind === "monthly" ||
-    schedule.kind === "once" ? (
-      <TextInput
-        accessibilityLabel={gt`Time`}
-        value={schedule.time}
-        onChangeText={(time) => setSchedule({ ...schedule, time })}
-        placeholder="09:00"
-        className={cn(INPUT, "w-24")}
-      />
-    ) : null;
+    !props.saving &&
+    trimmedName.length > 0 &&
+    trimmedInstruction.length > 0 &&
+    timezone.trim().length > 0 &&
+    fields.every((field) => field.type == "choices" || field.valid);
+
+  const save = () =>
+    props.onSave(
+      routineSave(
+        props.initial,
+        { name: trimmedName, instruction: trimmedInstruction, active, limitPolicy, missedPolicy },
+        edited,
+        timezone,
+      ),
+    );
 
   return (
     <View className="gap-3 border-b border-border-subtle px-4 py-3">
@@ -224,97 +135,74 @@ function RoutineEditor(props: {
         <T>Schedule</T>
       </Text>
       <View className="flex-row flex-wrap gap-1.5">
-        {SCHEDULE_KINDS.map((option) => (
+        {ROUTINE_DRAFT_KINDS.map((kind) => (
           <Chip
-            key={option}
-            label={kindLabel[option]}
-            selected={kind === option}
+            key={kind}
+            label={m(ROUTINE_KINDS[kind])}
+            selected={schedule.kind == kind}
             onPress={() => {
-              if (option !== kind) setSchedule(defaultSchedule(option));
+              if (kind == schedule.kind) return;
+              if (kind == "once") setMissedPolicy("run-once");
+              setSchedule(switchDraftKind(schedule, kind, new Date()));
             }}
           />
         ))}
       </View>
-      {schedule.kind === "hourly" ? (
-        <TextInput
-          accessibilityLabel={gt`Minute`}
-          keyboardType="number-pad"
-          value={String(schedule.minute)}
-          onChangeText={(value) =>
-            setSchedule({ kind: "hourly", minute: toNumber(value, 0, 0, 59) })
-          }
-          className={cn(INPUT, "w-24")}
-        />
-      ) : schedule.kind === "daily" || schedule.kind === "weekdays" ? (
-        timeField
-      ) : schedule.kind === "weekly" ? (
-        <View className="gap-2">
-          <View className="flex-row flex-wrap gap-1.5">
-            {WEEKDAYS.map((weekday) => (
-              <Chip
-                key={weekday}
-                label={weekdayLabel(weekday)}
-                selected={schedule.weekday === weekday}
-                onPress={() => setSchedule({ ...schedule, weekday })}
-              />
-            ))}
-          </View>
-          {timeField}
+      {fields.map((field) => (
+        <View key={field.label} className="gap-1.5">
+          <Text className="text-xs text-foreground-muted">{field.label}</Text>
+          {field.type == "choices" ? (
+            <View className="flex-row flex-wrap gap-1.5">
+              {field.options.map((option) => (
+                <Chip
+                  key={option.value}
+                  label={option.label}
+                  selected={option.selected}
+                  onPress={() => {
+                    if (field.multiple || !option.selected) setSchedule(option.select());
+                  }}
+                />
+              ))}
+            </View>
+          ) : (
+            <TextInput
+              accessibilityLabel={field.label}
+              keyboardType={field.type == "number" ? "number-pad" : "default"}
+              value={field.value}
+              onChangeText={(text) => setSchedule(field.change(text))}
+              maxLength={field.maxLength}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder={
+                field.type == "time"
+                  ? "09:00"
+                  : field.type == "date"
+                    ? "2026-01-31"
+                    : field.type == "text"
+                      ? "0 9 * * 1-5"
+                      : undefined
+              }
+              className={cn(INPUT, field.type == "text" ? "font-mono" : "w-32")}
+            />
+          )}
         </View>
-      ) : schedule.kind === "monthly" ? (
-        <View className="flex-row items-center gap-2">
+      ))}
+      {hint ? <Text className="text-xs text-foreground-muted">{hint}</Text> : null}
+      {!props.initial ? (
+        <View className="gap-1.5">
+          <Text className="text-xs text-foreground-muted">
+            <T>Time zone</T>
+          </Text>
           <TextInput
-            accessibilityLabel={gt`Day of month`}
-            keyboardType="number-pad"
-            value={String(schedule.day)}
-            onChangeText={(value) => setSchedule({ ...schedule, day: toNumber(value, 1, 1, 31) })}
-            className={cn(INPUT, "w-20")}
+            accessibilityLabel={gt`Time zone`}
+            value={timezone}
+            onChangeText={setTimezone}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={ROUTINE_TIMEZONE_PLACEHOLDER}
+            className={INPUT}
           />
-          {timeField}
         </View>
-      ) : schedule.kind === "interval" ? (
-        <View className="gap-2">
-          <TextInput
-            accessibilityLabel={gt`Every`}
-            keyboardType="number-pad"
-            value={String(schedule.amount)}
-            onChangeText={(value) =>
-              setSchedule({ ...schedule, amount: toNumber(value, 1, 1, 10_000) })
-            }
-            className={cn(INPUT, "w-24")}
-          />
-          <View className="flex-row gap-1.5">
-            {INTERVAL_UNITS.map((unit) => (
-              <Chip
-                key={unit}
-                label={unitLabel[unit]}
-                selected={schedule.unit === unit}
-                onPress={() => setSchedule({ ...schedule, unit })}
-              />
-            ))}
-          </View>
-        </View>
-      ) : schedule.kind === "once" ? (
-        <View className="flex-row items-center gap-2">
-          <TextInput
-            accessibilityLabel={gt`Date`}
-            value={schedule.date}
-            onChangeText={(date) => setSchedule({ ...schedule, date })}
-            placeholder="2026-01-31"
-            className={cn(INPUT, "w-32")}
-          />
-          {timeField}
-        </View>
-      ) : schedule.kind === "custom" ? (
-        <TextInput
-          accessibilityLabel={gt`Cron expression`}
-          value={schedule.expression}
-          onChangeText={(expression) => setSchedule({ kind: "custom", expression })}
-          maxLength={OPENBOT_ROUTINE_CRON_MAX_LENGTH}
-          autoCapitalize="none"
-          autoCorrect={false}
-          className={cn(INPUT, "font-mono")}
-        />
       ) : null}
       <Text className="text-xs text-foreground-muted">
         <T>If the account is at its limit</T>
@@ -352,19 +240,7 @@ function RoutineEditor(props: {
           label={props.initial ? gt`Save routine` : gt`Create routine`}
           disabled={!canSubmit}
           loading={props.saving}
-          onPress={() =>
-            void props.onSave({
-              name: trimmedName,
-              instruction: trimmedInstruction,
-              active,
-              limitPolicy,
-              missedPolicy,
-              schedule:
-                schedule.kind === "custom"
-                  ? { kind: "custom", expression: schedule.expression.trim() }
-                  : schedule,
-            })
-          }
+          onPress={() => void save()}
         />
       </View>
     </View>
@@ -423,7 +299,7 @@ export function ChannelRoutinesSection(props: {
 }) {
   const gt = useGT();
   const { environmentId, channelId } = props;
-  const scheduleSummary = useScheduleSummary();
+  const m = useMessages();
   const result = useAtomValue(
     serverEnvironment.openbotChannelRoutinesLive({ environmentId, input: { channelId } }),
   );
@@ -445,23 +321,13 @@ export function ChannelRoutinesSection(props: {
     return outcome._tag === "Success";
   };
 
-  const save = async (draft: RoutineDraft) => {
-    const ok =
-      editing === "new"
-        ? await run(
-            {
-              _tag: "create",
-              ...draft,
-              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            },
-            gt`Could not create the routine.`,
-          )
-        : editing
-          ? await run(
-              { _tag: "update", routineId: editing.id, ...draft },
-              gt`Could not update the routine.`,
-            )
-          : false;
+  const save = async (change: RoutineSave) => {
+    const ok = await run(
+      change,
+      change._tag == "create"
+        ? gt`Could not create the routine.`
+        : gt`Could not update the routine.`,
+    );
     if (ok) setEditing(null);
     return ok;
   };
@@ -502,8 +368,8 @@ export function ChannelRoutinesSection(props: {
             <View className="flex-row items-center justify-between gap-2">
               <View className="min-w-0 flex-1">
                 <Text className="font-t3-medium text-sm text-foreground">{routine.name}</Text>
-                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                  {scheduleSummary(routine.trigger.schedule)}
+                <Text className="text-xs text-foreground-muted" numberOfLines={3}>
+                  {routineScheduleSummary(routine.trigger.schedule, m)}
                 </Text>
                 <Text className="text-xs text-foreground-muted" numberOfLines={2}>
                   {routine.instruction}

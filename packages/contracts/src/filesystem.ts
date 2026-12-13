@@ -30,6 +30,8 @@ export type FilesystemGetMetadataResult = typeof FilesystemGetMetadataResult.Typ
 export const FilesystemBrowseInput = Schema.Struct({
   partialPath: TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH)),
   cwd: Schema.optional(NonBlankString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH))),
+  /** Include the remote host's mounted folders when opening a directory picker. */
+  includeVolumes: Schema.optionalKey(Schema.Boolean),
 });
 export type FilesystemBrowseInput = typeof FilesystemBrowseInput.Type;
 
@@ -42,6 +44,8 @@ export type FilesystemBrowseEntry = typeof FilesystemBrowseEntry.Type;
 export const FilesystemBrowseResult = Schema.Struct({
   parentPath: NonBlankString,
   entries: Schema.Array(FilesystemBrowseEntry),
+  /** Drive and mount shortcuts resolved on the host, including the POSIX root. */
+  volumes: Schema.optionalKey(Schema.Array(FilesystemBrowseEntry)),
 });
 export type FilesystemBrowseResult = typeof FilesystemBrowseResult.Type;
 

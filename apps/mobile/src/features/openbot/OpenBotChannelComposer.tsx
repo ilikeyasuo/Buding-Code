@@ -42,6 +42,9 @@ import {
   getComposerDraftSnapshot,
   removeComposerDraftAttachment,
 } from "../../state/use-composer-drafts";
+import { serverEnvironment } from "../../state/server";
+import { ComposerActionButton } from "../../components/ComposerToolbar";
+import { useVoiceConversation, VoiceConversationBar } from "../voice-input/VoiceConversation";
 import { readAloudController } from "../read-aloud/playback";
 import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";
 import {
@@ -64,14 +67,11 @@ export function OpenBotChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: Pick<OpenBotChannel, "id" | "name" | "members">;
   readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly afterSequence: number;
   readonly replyTo: OpenBotChannelMessage | null;
   readonly onCancelReply: () => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
-  readonly onSend: (
-    text: string,
-    attachments: ReadonlyArray<ChatAttachment>,
-    dictated: boolean,
-  ) => Promise<boolean>;
+  readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -104,6 +104,18 @@ export function OpenBotChannelComposer(props: {
     },
     disabled: sending,
   });
+  const replySource = () => ({
+    channel: serverEnvironment.openbotChannelLive({
+      environmentId,
+      input: { channelId: channel.id },
+    }),
+    afterSequence: props.afterSequence,
+  });
+  const conversation = useVoiceConversation(
+    environmentId,
+    `${environmentId}:openbot-channel:${channel.id}:`,
+    async (text) => ((await props.onSend(text, [])) ? replySource() : null),
+  );
   const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, m);
   const showsDictation = presentation.statusKind === "active";
   const recording = voice.state.phase === "recording";
@@ -174,14 +186,15 @@ export function OpenBotChannelComposer(props: {
           mimeType: attachment.mimeType,
           sizeBytes: attachment.sizeBytes,
         })),
-        dictated,
       )
       .finally(() => setSending(false));
     if (!sent) return;
+    conversation.call.dictated(dictated ? replySource() : null, conversation.scope);
     update(emptyOpenBotMentionDraft);
     clearComposerDraft(key);
   };
 
+  if (conversation.open) return <VoiceConversationBar {...conversation} />;
   return (
     <View className="gap-2 border-t border-border-subtle bg-sheet px-4 py-3">
       {props.replyTo ? (
@@ -287,6 +300,13 @@ export function OpenBotChannelComposer(props: {
             multiline
             className="max-h-28 min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
           />
+          {conversation.available && voice.isAvailable && !canSend && !sending ? (
+            <ComposerActionButton
+              accessibilityLabel={gt`Voice conversation`}
+              icon="headphones"
+              onPress={conversation.call.start}
+            />
+          ) : null}
           {voice.isAvailable ? (
             <ComposerDictationStartAction
               ref={startRef}

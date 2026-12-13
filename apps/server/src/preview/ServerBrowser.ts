@@ -89,6 +89,7 @@ import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import { makeBrowserTakeovers } from "./BrowserTakeovers.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -385,9 +386,15 @@ export interface ServerBrowserViewer {
 
 export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effect<void>;
 
+type BrowserTakeovers = Effect.Success<ReturnType<typeof makeBrowserTakeovers>>;
+
 export class ServerBrowser extends Context.Service<
   ServerBrowser,
   {
+    readonly requestTakeover: BrowserTakeovers["request"];
+    readonly respondToTakeover: BrowserTakeovers["respond"];
+    readonly watchTakeovers: () => BrowserTakeovers["requests"];
+    readonly takeoverPending: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly attachViewer: (input: {
       readonly threadId: string;
       readonly tabId: string;
@@ -425,6 +432,7 @@ export class ServerBrowser extends Context.Service<
 >()("t3/preview/ServerBrowser") {}
 
 interface ViewerState {
+  readonly releaseControl: () => Promise<void>;
   readonly id: string;
   readonly canOperate: boolean;
   readonly pressedKeys: Map<string, { key: string; code: string }>;
@@ -768,6 +776,30 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const activeRequests = new Set<PreviewAutomationRequest>();
+  const takeovers = yield* makeBrowserTakeovers(({ threadId, tabId, owner }) => {
+    const tab = tabs.get(tabKey(threadId, tabId));
+    // Don't offer private input on a recording, a different agent's page, or an in-flight operation.
+    if (
+      !tab ||
+      tab.closing ||
+      tab.control.agentId != owner ||
+      [...activeRequests].some((request) => request.threadId == threadId) ||
+      tab.recording ||
+      tab.recordingStart ||
+      tab.capturing
+    )
+      return null;
+    const url = URL.parse(tab.page.url());
+    return {
+      origin: url && (url.protocol == "https:" || url.protocol == "http:") ? url.origin : null,
+      release: async () => {
+        ServerBrowserPage.invalidateRefs(tab.page);
+        const viewer = [...tab.viewers].find((candidate) => candidate.id == tab.control.controller);
+        if (viewer) await viewer.releaseControl();
+      },
+    };
+  });
   const pendingTabs = new Map<
     string,
     { readonly agentId: string | null; promise?: Promise<ServerTab> }
@@ -1275,6 +1307,7 @@ const make = Effect.gen(function* () {
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
     tabs.delete(key);
+    if (takeovers.blocks(tab.threadId)) runFork(takeovers.close(tab));
     tab.closing = true;
     tab.viewerAttached?.resolve();
     clearAbortedNavigation(tab);
@@ -2121,6 +2154,7 @@ const make = Effect.gen(function* () {
       (tab) =>
         tab.control.agentId !== null &&
         !reclaimingTabs.has(tab) &&
+        !takeovers.blocks(tab.threadId) &&
         !isVisible(tab) &&
         tab.usedAt < cutoff,
     );
@@ -2942,6 +2976,12 @@ const make = Effect.gen(function* () {
     request: PreviewAutomationRequest,
     deadlineMs: number,
   ): Promise<unknown> => {
+    if (takeovers.blocks(request.threadId)) {
+      throw new BrowserControlInterrupted({
+        message: "Waiting for the user to finish the browser step.",
+        reason: "humanControl",
+      });
+    }
     const input = request.input;
     switch (request.operation) {
       case "status":
@@ -3365,10 +3405,13 @@ const make = Effect.gen(function* () {
 
   const handleRequest = (connectionId: string, request: PreviewAutomationRequest) =>
     Effect.tryPromise({
-      try: () =>
-        runOperation(request, performance.now() + request.timeoutMs).finally(() =>
-          markUsed(request),
-        ),
+      try: () => {
+        activeRequests.add(request);
+        return runOperation(request, performance.now() + request.timeoutMs).finally(() => {
+          activeRequests.delete(request);
+          markUsed(request);
+        });
+      },
       catch: ServerBrowserPage.toOperationError,
     }).pipe(
       Effect.match({
@@ -3855,6 +3898,16 @@ const make = Effect.gen(function* () {
       }
     };
     const viewer: ViewerState = {
+      releaseControl: async () => {
+        const releasing = tab.control.release(viewer.id, async () => {
+          await releaseViewerInput(viewer, session);
+          viewer.requestedSize = null;
+          // The released viewer's size no longer applies to a hidden desktop tab.
+          if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
+        });
+        broadcastControl(tab);
+        await releasing;
+      },
       id: NodeCrypto.randomUUID(),
       canOperate: input.canOperate,
       pressedKeys: new Map(),
@@ -4065,14 +4118,7 @@ const make = Effect.gen(function* () {
               await taking;
               pushFileChooser(tab);
             } else if (message.type === "releaseControl") {
-              const releasing = tab.control.release(viewer.id, async () => {
-                await releaseViewerInput(viewer, session);
-                viewer.requestedSize = null;
-                // The released viewer's size no longer applies to a hidden desktop tab.
-                if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
-              });
-              broadcastControl(tab);
-              await releasing;
+              await viewer.releaseControl();
             } else if (
               message.type === "dialog" &&
               tab.control.controller === viewer.id &&
@@ -4159,7 +4205,12 @@ const make = Effect.gen(function* () {
   );
   // The desktop keeps the tabs an agent uses focused until its turn ends, not just per command.
   yield* Stream.fromSubscription(agentTurns).pipe(
-    Stream.runForEach((change) => desktopChannel.turn(change.threadId, change.active)),
+    Stream.runForEach(({ threadId, active }) =>
+      Effect.gen(function* () {
+        if (!active) yield* takeovers.close({ threadId });
+        yield* desktopChannel.turn(threadId, active);
+      }),
+    ),
     Effect.forkScoped,
   );
   // Reconnect returned pages immediately so all clients keep receiving URL and title changes.
@@ -4226,6 +4277,12 @@ const make = Effect.gen(function* () {
     });
 
   return ServerBrowser.of({
+    requestTakeover: takeovers.request,
+    respondToTakeover: takeovers.respond,
+    watchTakeovers: () => takeovers.requests,
+    takeoverPending: Effect.fn("ServerBrowser.takeoverPending")((threadId) =>
+      Effect.sync(() => takeovers.blocks(threadId)),
+    ),
     attachViewer,
     clearProfile,
     profileReporter,

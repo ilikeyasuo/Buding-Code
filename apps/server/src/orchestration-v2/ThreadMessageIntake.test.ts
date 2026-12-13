@@ -137,6 +137,39 @@ it.effect("retains claimed copies when dispatch failure may have been accepted",
   }).pipe(Effect.provide(layerIntakeTest)),
 );
 
+it.effect("clients cannot attach a hidden live voice request to an ordinary message", () =>
+  Effect.gen(function* () {
+    const captured: OrchestrationV2ServerCommand[] = [];
+    yield* dispatchCommand({
+      type: "message.dispatch",
+      commandId: CommandId.make("send-text"),
+      threadId: ThreadId.make("thread-text"),
+      messageId: MessageId.make("message-text"),
+      text: "Hello",
+      context: {
+        version: 1,
+        records: [],
+        liveVoice: { request: "Something else", transcript: "" },
+      },
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          dispatch: layerFailingDispatchHandler(captured),
+        }),
+      ),
+      Effect.result,
+    );
+    const sent = captured[0];
+    if (sent?.type != "message.dispatch") throw new Error("Expected a message dispatch.");
+    expect(sent.text).toBe("Hello");
+    expect(sent.context?.liveVoice).toBeUndefined();
+  }).pipe(Effect.provide(layerIntakeTest)),
+);
+
 it.effect("sends a guest message with the guest's files, never ones the client names", () =>
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;

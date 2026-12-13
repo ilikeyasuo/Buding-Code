@@ -8,6 +8,7 @@ import {
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechSynthesisProvider,
   READ_ALOUD_LABELS,
+  CODEX_LIVE_VOICES,
   READ_ALOUD_SPEEDS,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
   type CloudSpeechKeys,
@@ -52,7 +53,9 @@ export function ReadAloudSection() {
   const canManage = useEnvironmentScope(settings.environmentId, AuthSettingsWriteScope);
   const { environments } = useEnvironments();
 
-  const [sheet, setSheet] = useState<"source" | "model" | "voice" | "speed" | null>(null);
+  const [sheet, setSheet] = useState<
+    "source" | "model" | "voice" | "speed" | "pause" | "liveVoice" | null
+  >(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The preview belongs to this screen, so leaving it stops the sample.
   useEffect(
     () => () => {
@@ -336,6 +339,28 @@ export function ReadAloudSection() {
           </>
         )}
       </ListSection>
+      <ListSection
+        title={gt`Voice conversation`}
+        footer={gt`GPT Live sends microphone audio to your chosen Codex account for bot calls. Channels use dictation and read aloud.`}
+      >
+        <ListActionRow
+          label={gt`Pause before sending`}
+          detail={gt`${{ seconds: speedFormat.format(settings.turnPauseMs / 1000) }} s`}
+          onPress={() => setSheet("pause")}
+        />
+        <ListToggleRow
+          label={gt`Prefer GPT Live`}
+          value={settings.gptLive}
+          onValueChange={(gptLive) => change({ gptLive })}
+        />
+        {settings.gptLive ? (
+          <ListActionRow
+            label={gt`GPT Live voice`}
+            detail={settings.codexLiveVoice ?? gt({ context: "default voice" })`Default`}
+            onPress={() => setSheet("liveVoice")}
+          />
+        ) : null}
+      </ListSection>
       {install && prepared && selectedModel && (
         <ListSection
           title={gt`Local model`}
@@ -493,13 +518,17 @@ export function ReadAloudSection() {
       {sheet && (
         <Sheet
           title={
-            sheet === "source"
-              ? gt`Speech provider`
-              : sheet === "model"
-                ? gt({ context: "text-to-speech model setting" })`Model`
-                : sheet === "speed"
-                  ? gt`Speed`
-                  : gt({ context: "the speaker voice used to read text aloud" })`Voice`
+            sheet == "pause"
+              ? gt`Pause before sending`
+              : sheet == "liveVoice"
+                ? gt`GPT Live voice`
+                : sheet === "source"
+                  ? gt`Speech provider`
+                  : sheet === "model"
+                    ? gt({ context: "text-to-speech model setting" })`Model`
+                    : sheet === "speed"
+                      ? gt`Speed`
+                      : gt({ context: "the speaker voice used to read text aloud" })`Voice`
           }
           onClose={() => setSheet(null)}
         >
@@ -569,6 +598,34 @@ export function ReadAloudSection() {
                   </ListSection>
                 ))}
               </>
+            ) : sheet == "pause" ? (
+              <ListSection>
+                {Array.from({ length: 19 }, (_, index) => 1000 + index * 500).map((turnPauseMs) => (
+                  <ListChoiceRow
+                    key={turnPauseMs}
+                    label={gt`${{ seconds: speedFormat.format(turnPauseMs / 1000) }} s`}
+                    selected={settings.turnPauseMs == turnPauseMs}
+                    onPress={() => {
+                      change({ turnPauseMs });
+                      setSheet(null);
+                    }}
+                  />
+                ))}
+              </ListSection>
+            ) : sheet == "liveVoice" ? (
+              <ListSection>
+                {[null, ...CODEX_LIVE_VOICES].map((codexLiveVoice) => (
+                  <ListChoiceRow
+                    key={codexLiveVoice ?? "default"}
+                    label={codexLiveVoice ?? gt({ context: "default voice" })`Default`}
+                    selected={settings.codexLiveVoice == codexLiveVoice}
+                    onPress={() => {
+                      change({ codexLiveVoice });
+                      setSheet(null);
+                    }}
+                  />
+                ))}
+              </ListSection>
             ) : sheet === "speed" ? (
               <ListSection>
                 {READ_ALOUD_SPEEDS.map((speed) => (

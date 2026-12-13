@@ -1,3 +1,4 @@
+import { BrowserTakeoverCard } from "./BrowserTakeoverCard.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
@@ -164,19 +165,25 @@ export function BrowserPreviewScreen(props?: {
     >
       {tab ? (
         live ? (
-          <PreviewStream
-            key={`stream:${tab.tabId}`}
-            environmentId={environmentId}
-            threadId={threadId}
-            tabId={tab.tabId}
-            pdfUri={pdfUri}
-            ref={streamRef}
-            interactive
-            background={theme.sheet}
-            onPictureInPicture={onPictureInPicture}
-            onStreamingChange={setStreaming}
-            onControl={(control) => setCanControl(control?.controller === "you")}
-          />
+          <>
+            <BrowserTakeoverCard
+              target={{ environmentId, threadId }}
+              viewer={{ tabId: tab.tabId, close: onClose }}
+            />
+            <PreviewStream
+              key={`stream:${tab.tabId}`}
+              environmentId={environmentId}
+              threadId={threadId}
+              tabId={tab.tabId}
+              pdfUri={pdfUri}
+              ref={streamRef}
+              interactive
+              background={theme.sheet}
+              onPictureInPicture={onPictureInPicture}
+              onStreamingChange={setStreaming}
+              onControl={(control) => setCanControl(control?.controller === "you")}
+            />
+          </>
         ) : (
           <View layout={{ flex: 1 }} />
         )

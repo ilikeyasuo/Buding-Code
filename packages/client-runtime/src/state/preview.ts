@@ -1,8 +1,15 @@
-import { HtmlPreviewColor, WS_METHODS, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  HtmlPreviewColor,
+  WS_METHODS,
+  type EnvironmentId,
+  type OpenBotChannelThread,
+  type PreviewTakeover,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import type { HtmlRenderTheme } from "@t3tools/shared/htmlRender";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -14,6 +21,30 @@ import {
 
 const idleHtmlPreviewTheme = Atom.make(null);
 const isHtmlPreviewColor = Schema.is(HtmlPreviewColor);
+
+export type BrowserTakeoverTarget =
+  | ScopedThreadRef
+  | {
+      readonly environmentId: EnvironmentId;
+      readonly threads: readonly OpenBotChannelThread[];
+      readonly members: readonly { readonly id: string; readonly name: string }[];
+    };
+
+export function findBrowserTakeover(
+  cards: readonly PreviewTakeover[],
+  target: BrowserTakeoverTarget,
+) {
+  if ("threadId" in target) {
+    const card = cards.find((item) => item.threadId == target.threadId);
+    return card ? { card, member: null } : null;
+  }
+  for (const card of cards) {
+    const thread = target.threads.find((item) => item.threadId == card.threadId);
+    if (thread)
+      return { card, member: target.members.find((bot) => bot.id == thread.agentId)?.name };
+  }
+  return null;
+}
 
 export function createPreviewEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
@@ -30,7 +61,27 @@ export function createPreviewEnvironmentAtoms<R, E>(
     key: ({ environmentId, input }: { environmentId: string; input: { threadId: string } }) =>
       JSON.stringify([environmentId, input.threadId]),
   };
+  const takeovers = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:preview:takeovers",
+    tag: WS_METHODS.subscribePreviewTakeovers,
+    idleTtlMs: 0,
+  });
+  const respondToTakeover = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:preview:respond-to-takeover",
+    tag: WS_METHODS.previewRespondToTakeover,
+    scheduler: lifecycleScheduler,
+    concurrency: lifecycleConcurrency,
+  });
+  const empty: readonly PreviewTakeover[] = [];
   return {
+    respondToTakeover,
+    pendingTakeovers: Atom.family((environmentId: EnvironmentId) =>
+      Atom.make((get) => {
+        if (!get(respondToTakeover.permissionAtom(environmentId))) return empty;
+        const state = get(takeovers({ environmentId, input: {} }));
+        return AsyncResult.isSuccess(state) ? state.value : empty;
+      }),
+    ),
     htmlPreviewTheme: (ref: ScopedThreadRef | null, theme: HtmlRenderTheme) =>
       ref === null
         ? idleHtmlPreviewTheme

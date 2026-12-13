@@ -1,6 +1,7 @@
 import {
   AuthFilesystemReadScope,
   type FilesystemBrowseEntry,
+  type FilesystemBrowseResult,
   WS_METHODS,
   sessionGrantsScope,
   type SessionGrantInput,
@@ -22,6 +23,7 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   canNavigateUp,
   collapsePosixRoot,
+  ensureBrowseDirectoryPath,
   getBrowseDirectoryPath,
   getBrowseLeafPathSegment,
   getBrowseParentPath,
@@ -35,6 +37,35 @@ import {
 } from "./runtime.ts";
 
 const BROWSE_IDLE_TTL_MS = 5_000;
+
+export const HOST_FOLDER_LIMIT = 500;
+
+export type HostFolderLocation = {
+  readonly path: string;
+  readonly home: string;
+  readonly volumes: FilesystemBrowseResult["volumes"];
+};
+
+export function hostFolderListing(listing: FilesystemBrowseResult) {
+  const entries = listing.entries.filter((entry) => !entry.name.startsWith("."));
+  return {
+    path: listing.parentPath,
+    volumes: listing.volumes,
+    parent: getBrowseParentPath(listing.parentPath),
+    entries: entries.slice(0, HOST_FOLDER_LIMIT),
+    truncated: entries.length > HOST_FOLDER_LIMIT,
+  };
+}
+
+/** Resolve typed paths against the remote host before granting access to a folder. */
+export function hostFolderTarget(typed: string, path: string, home: string): string {
+  const value = typed.trim();
+  if (!value) return path;
+  if (value == "~") return home;
+  if (/^~[\\/]/.test(value)) return ensureBrowseDirectoryPath(home) + value.slice(2);
+  if (/^(?:[\\/]|[a-zA-Z]:)/.test(value)) return value;
+  return ensureBrowseDirectoryPath(path) + value;
+}
 
 export function resolveFilesystemReadAccess(
   input: {

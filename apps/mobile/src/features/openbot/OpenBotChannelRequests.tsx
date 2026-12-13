@@ -22,6 +22,8 @@ import { PendingApprovalCard } from "../threads/PendingApprovalCard";
 import { PendingUserInputCard } from "../threads/PendingUserInputCard";
 import { SecretRequestCard } from "../threads/SecretRequestCard";
 
+import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
+
 type Member = Pick<OpenBotBot, "id" | "name" | "workspacePath">;
 
 /** The first member asking something in its channel thread: an approval, a question or a secret. */
@@ -41,11 +43,15 @@ export function OpenBotChannelRequests(props: {
     return null;
   });
   const request = useAtomValue(pending);
-  if (!request) return null;
-  const member = props.members.find((bot) => bot.id == request.agentId);
-  return member ? (
-    <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
-  ) : null;
+  const member = request && props.members.find((bot) => bot.id == request.agentId);
+  return (
+    <>
+      <BrowserTakeoverCard target={{ environmentId, threads, members: props.members }} />
+      {request && member ? (
+        <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
+      ) : null}
+    </>
+  );
 }
 
 function MemberRequest(props: { readonly threadRef: ScopedThreadRef; readonly bot: Member }) {

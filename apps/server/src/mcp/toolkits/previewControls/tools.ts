@@ -9,6 +9,7 @@ import {
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
 import * as PreviewManager from "../../../preview/Manager.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -21,6 +22,7 @@ const shared = {
     ThreadManagementService.ThreadManagementService,
     PreviewManager.PreviewManager,
     PreviewAutomationBroker.PreviewAutomationBroker,
+    ServerBrowser.ServerBrowser,
   ],
 };
 const PreviewListTool = Tool.make("t3_preview_list", {
@@ -48,4 +50,27 @@ const PreviewCloseTool = Tool.make("t3_preview_close", {
 })
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-export const PreviewControlsToolkit = Toolkit.make(PreviewListTool, PreviewCloseTool);
+const RequestTakeoverTool = Tool.make("request_takeover", {
+  ...shared,
+  description:
+    "Pause browser automation and ask the user to take over your current tab for account selection, CAPTCHA, a passkey, payment confirmation or another manual step. Waits for completion or cancellation. Never ask for credentials in chat. After completion take a fresh snapshot.",
+  parameters: Schema.Struct({
+    tabId: PreviewTabId,
+    reason: Schema.optional(
+      Schema.Literal("sign-in-blocked").annotate({
+        description: "The site refused sign-in from the browser's network address.",
+      }),
+    ),
+  }),
+  success: Schema.Struct({
+    decision: Schema.Literals(["complete", "cancel"]),
+  }),
+})
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const PreviewControlsToolkit = Toolkit.make(
+  PreviewListTool,
+  PreviewCloseTool,
+  RequestTakeoverTool,
+);

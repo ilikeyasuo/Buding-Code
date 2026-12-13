@@ -5,7 +5,6 @@ import {
   OPENBOT_LOCAL_MEMBER_ID,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
-  openBotDictatedReply,
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
@@ -41,22 +40,17 @@ import { Menu } from "../../components/ui/Menu";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { readAloudController } from "../read-aloud/playback";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
-import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
 import { ChannelAvatar } from "./OpenBotAvatars";
 import { OpenBotChannelComposer } from "./OpenBotChannelComposer";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests";
-import { ChannelTimeline, channelMessageReadAloudId } from "./OpenBotChannelTimeline";
+import { ChannelTimeline } from "./OpenBotChannelTimeline";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 export interface OpenBotChannelRouteParams {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
 }
-
-/** OpenBot reads a dictated message's reply only while it is still this recent. */
-const DICTATED_REPLY_LIFETIME_MS = 10 * 60_000;
 
 export function OpenBotChannelRouteScreen() {
   const gt = useGT();
@@ -125,41 +119,8 @@ function ChannelView(props: {
   const [stopping, setStopping] = useState(false);
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
-  const readAloud = useReadAloudSettings();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const atBottom = useRef(true);
-
-  // A message sent by dictation, found among the person's own once it lands, whose reply is read.
-  const [dictated, setDictated] = useState<{
-    readonly afterSequence: number;
-    readonly sentAt: number;
-  } | null>(null);
-  const dictatedMessage =
-    dictated === null
-      ? undefined
-      : page.messages.find(
-          (entry) =>
-            entry.sequence > dictated.afterSequence &&
-            entry.author.kind == "member" &&
-            entry.author.id == OPENBOT_LOCAL_MEMBER_ID,
-        );
-  const dictatedReply = dictatedMessage ? openBotDictatedReply(page, dictatedMessage.id) : null;
-  const dictatedAnswer = dictatedReply?.answer ?? null;
-  const dictatedSentAt = dictatedReply === null ? null : (dictated?.sentAt ?? null);
-  // Each dictated message has its reply read once, even as the page keeps changing.
-  const readDictation = useRef<number | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the reply aloud once its task ends, as OpenBot's "Read replies aloud" does
-  useEffect(() => {
-    if (dictatedSentAt === null || readDictation.current === dictatedSentAt) return;
-    readDictation.current = dictatedSentAt;
-    if (dictatedAnswer && Date.now() - dictatedSentAt < DICTATED_REPLY_LIFETIME_MS) {
-      void readAloudController.start(
-        channelMessageReadAloudId(environmentId, dictatedAnswer),
-        dictatedAnswer.message.text,
-        readAloud,
-      );
-    }
-  }, [dictatedSentAt, dictatedAnswer, readAloud, environmentId]);
 
   const unread = summary?.unreadCount ?? 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message
@@ -223,12 +184,7 @@ function ChannelView(props: {
       ),
     });
   };
-  const onSend = async (
-    text: string,
-    attachments: ReadonlyArray<ChatAttachment>,
-    byDictation: boolean,
-  ) => {
-    const afterSequence = page.messages.at(-1)?.sequence ?? 0;
+  const onSend = async (text: string, attachments: ReadonlyArray<ChatAttachment>) => {
     const result = await send({
       environmentId,
       input: {
@@ -243,11 +199,6 @@ function ChannelView(props: {
     if (result._tag !== "Success") return false;
     setReplyTo(null);
     atBottom.current = true;
-    setDictated(
-      byDictation && readAloud.readReplies && readAloud.provider !== "off"
-        ? { afterSequence, sentAt: Date.now() }
-        : null,
-    );
     return true;
   };
   const onTask = async (
@@ -589,6 +540,7 @@ function ChannelView(props: {
         </View>
       ) : (
         <OpenBotChannelComposer
+          afterSequence={page.throughSequence}
           environmentId={environmentId}
           channel={channel}
           bots={bots}

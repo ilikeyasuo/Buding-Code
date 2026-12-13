@@ -119,6 +119,12 @@ describe("decodePreferences", () => {
         },
       ],
       connectDevicesSeenThrough: { "env-1": 1_750_000_000_000 },
+      readAloud: {
+        ...DEFAULT_PREFERENCES.readAloud,
+        provider: "system",
+        readReplies: true,
+        turnPauseMs: 2500,
+      },
       microphones: [{ kind: "bluetooth", uid: "bt-1", name: "AirPods Pro" }, { kind: "builtIn" }],
       liveActivitiesEnabled: false,
       streamingHapticsEnabled: true,

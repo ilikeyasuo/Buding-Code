@@ -35,3 +35,18 @@ it.each(["NotFoundError"])("reopens the Linux desktop microphone once after %s",
   expect(getUserMedia.mock.calls).toEqual([[{ audio: true }], [{ audio: true }]]);
   expect(restartAudioService).toHaveBeenCalledOnce();
 });
+
+it("retains call echo protection if the selected microphone disconnects", async () => {
+  const stream = {} as MediaStream;
+  const getUserMedia = vi
+    .fn()
+    .mockRejectedValueOnce(new DOMException("Gone", "OverconstrainedError"))
+    .mockResolvedValue(stream);
+  using _env = setup({ getUserMedia });
+  expect(await requestMicrophone("headset", undefined, true)).toBe(stream);
+  const processing = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  expect(getUserMedia.mock.calls).toEqual([
+    [{ audio: { ...processing, deviceId: { exact: "headset" } } }],
+    [{ audio: processing }],
+  ]);
+});

@@ -173,6 +173,29 @@ export const PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE = 4503;
 /** The server's browser cannot start (not installed, still installing, unsupported). Preceded by an `unavailable` message with its reason. */
 export const PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE = 4500;
 
+/** Live request tied to the agent's existing browser tab. Never send page contents or credentials. */
+export const PreviewTakeover = Schema.Struct({
+  /** Distinguishes consecutive requests on the same tab. */
+  requestId: TrimmedNonEmptyString,
+  /** The requesting conversation, including a bot's channel thread. */
+  threadId: ThreadId,
+  /** The existing server browser tab the user should operate. */
+  tabId: PreviewTabId,
+  /** Origin at the time of the request, without credentials, path or query. */
+  origin: Schema.NullOr(Schema.String),
+  /** The site refused sign-in from the browser's network. */
+  reason: Schema.optional(Schema.Literal("sign-in-blocked")),
+});
+export type PreviewTakeover = typeof PreviewTakeover.Type;
+
+export const PreviewTakeoverResponse = Schema.Struct({
+  ...PreviewTakeover.mapFields(({ requestId, threadId, tabId }) => ({ requestId, threadId, tabId }))
+    .fields,
+  /** Only an explicit completion lets the agent treat the step as done. */
+  decision: Schema.Literals(["complete", "cancel"]),
+});
+export type PreviewTakeoverResponse = typeof PreviewTakeoverResponse.Type;
+
 export const PreviewSessionSnapshot = Schema.Struct({
   threadId: TrimmedNonEmptyString,
   tabId: PreviewTabId,

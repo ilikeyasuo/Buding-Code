@@ -5,9 +5,10 @@ import {
   type OpenBotBot,
   type OpenBotChannel,
 } from "@t3tools/contracts";
-import { memberHue, memberInitial } from "@t3tools/shared/openbotChannelPresentation";
+import { openBotAvatar } from "@t3tools/shared/openbotAvatar";
+import { memberHue } from "@t3tools/shared/openbotChannelPresentation";
 import type { ReactNode } from "react";
-import { Text, View } from "nitro-ui-renderer";
+import { View } from "nitro-ui-renderer";
 
 import { useAssetUrl } from "../../state/assets.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -99,7 +100,7 @@ export function ChannelIconTile(props: {
   );
 }
 
-/** The picture a bot was given, else its initial on its color. */
+/** A custom picture takes priority over the generated face. */
 export function MemberAvatar(props: {
   readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<Look>;
@@ -111,18 +112,13 @@ export function MemberAvatar(props: {
   const size = props.size ?? 30;
   const radius = props.square ? size * 0.25 : size / 2;
   const look = lookOf(props.bots, props.id);
-  const initial = (
-    <View
-      layout={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}
-      style={{ background: hueBackground(look.hue), cornerRadius: radius }}
-    >
-      <Text
-        fontSize={Math.max(8, size * 0.45)}
-        fontWeight="semibold"
-        color={hueForeground(look.hue)}
-      >
-        {memberInitial(props.name)}
-      </Text>
+  const avatar = openBotAvatar(props.id, look.hue);
+  const generated = (
+    <View layout={{ width: size, height: size }}>
+      <RemoteImage url={avatar.body} size={size} cornerRadius={0} />
+      <View layout={{ position: "absolute", left: 0, top: 0 }}>
+        <RemoteImage url={avatar.eyes} size={size} cornerRadius={0} />
+      </View>
     </View>
   );
   return (
@@ -131,7 +127,7 @@ export function MemberAvatar(props: {
       url={look.avatarUrl}
       size={size}
       radius={radius}
-      fallback={initial}
+      fallback={generated}
     />
   );
 }

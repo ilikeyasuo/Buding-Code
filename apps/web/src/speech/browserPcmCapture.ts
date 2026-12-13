@@ -21,6 +21,7 @@ type PreparedBrowserTranscription = PreparedVoiceTranscription & {
 export function createBrowserPcmCapture(
   input: {
     readonly getMicrophoneId: () => string | Promise<string>;
+    readonly isConversation?: () => boolean;
     readonly onLevel: (level: number) => void;
     readonly onDurationLimit: () => void;
     readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
@@ -77,7 +78,7 @@ export function createBrowserPcmCapture(
       captureSignal.throwIfAborted();
       const captured = await new Promise<MediaStream>((resolve, reject) => {
         const onAbort = () => reject(captureSignal.reason);
-        const permission = requestMicrophone(microphoneId, captureSignal);
+        const permission = requestMicrophone(microphoneId, captureSignal, input.isConversation?.());
         captureSignal.addEventListener("abort", onAbort, { once: true });
         void permission.then(
           (media) => {

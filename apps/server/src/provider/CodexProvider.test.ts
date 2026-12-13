@@ -4,6 +4,10 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import { CodexSettings, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { makeCodexLiveVoice } from "./CodexLiveVoice.ts";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -18,6 +22,8 @@ import {
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
+
+const decodeCodexSettings = Schema.decodeEffect(CodexSettings);
 
 function makeFakeCodexAppServers() {
   const helpers: Array<{
@@ -42,8 +48,9 @@ function makeFakeCodexAppServers() {
       };
       helpers.push(helper);
       yield* Effect.addFinalizer(() => Effect.sync(() => (helper.closed = true)));
-      const respond = (id: unknown, result: unknown) =>
-        Queue.offer(output, new TextEncoder().encode(`${JSON.stringify({ id, result })}\n`));
+      const emit = (message: unknown) =>
+        Queue.offer(output, new TextEncoder().encode(`${JSON.stringify(message)}\n`));
+      const respond = (id: unknown, result: unknown) => emit({ id, result });
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + helpers.length),
         exitCode: Deferred.await(exited),
@@ -70,6 +77,50 @@ function makeFakeCodexAppServers() {
                   platformOs: "linux",
                   userAgent: "codex/0.0.0",
                 });
+              }
+              const threadId = "voice";
+              if (frame.method == "config/read")
+                return respond(frame.id, { config: { mcp_servers: { private: {} } } });
+              if (frame.method == "thread/start") {
+                helper.requests.push(frame);
+                return respond(frame.id, { thread: { id: threadId } });
+              }
+              if (frame.method == "thread/realtime/start") {
+                helper.requests.push(frame);
+                const request = {
+                  method: "item/tool/call",
+                  params: {
+                    threadId,
+                    turnId: "turn",
+                    callId: "call",
+                    namespace: "openbot",
+                    tool: "ask_agent",
+                    arguments: { request: "# AGENTS.md instructions" },
+                  },
+                };
+                return Effect.all(
+                  [
+                    respond(frame.id, {}),
+                    emit({ method: "thread/realtime/sdp", params: { threadId, sdp: "answer" } }),
+                    emit({
+                      method: "thread/realtime/transcript/done",
+                      params: { threadId, role: "user", text: "What changed?" },
+                    }),
+                    emit({ ...request, id: 101 }),
+                    emit({ ...request, id: 102 }),
+                  ],
+                  { discard: true },
+                );
+              }
+              if (frame.id == 101 || frame.id == 102) {
+                helper.requests.push(frame);
+                return frame.id == 102
+                  ? emit({ method: "thread/realtime/closed", params: { threadId } })
+                  : Effect.void;
+              }
+              if (frame.method == "thread/realtime/stop") {
+                helper.requests.push(frame);
+                return respond(frame.id, {});
               }
               helper.requests.push(frame.params);
               return respond(frame.id, {
@@ -101,6 +152,53 @@ function makeFakeCodexAppServers() {
   );
   return { helpers, spawner };
 }
+
+it.effect(
+  "isolates a Codex voice call, relays the user's transcript once and closes the helper with the stream",
+  () =>
+    Effect.gen(function* () {
+      const { helpers, spawner } = makeFakeCodexAppServers();
+      const config = yield* decodeCodexSettings({ homePath: "/voice-home" });
+      const live = yield* makeCodexLiveVoice(Effect.succeed({ config, environment: {} })).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const requests: unknown[] = [];
+      const events = yield* live({
+        name: "Test",
+        offer: {
+          source: "web",
+          threadId: ThreadId.make("dm"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          sdp: "offer",
+          voice: null,
+        },
+        ask: (text, context) =>
+          Effect.sync(() => {
+            requests.push({ text, context });
+            return { success: true, text: "One thing." };
+          }),
+        progress: Stream.empty,
+      }).pipe(Stream.runCollect);
+      assert.deepStrictEqual(Array.from(events), [
+        { type: "answer", sdp: "answer" },
+        { type: "transcript", role: "user", text: "What changed?", final: true },
+        { type: "ended", error: null },
+      ]);
+      assert.deepStrictEqual(requests, [
+        {
+          text: "What changed?",
+          context: { request: "What changed?", transcript: "User: What changed?" },
+        },
+      ]);
+      assert.strictEqual(helpers[0]!.codexHome, "/voice-home");
+      assert.strictEqual(helpers[0]!.closed, true);
+      assert.include(JSON.stringify(helpers[0]!.requests), '"thread/realtime/stop"');
+      assert.include(JSON.stringify(helpers[0]!.requests), '"private":{"enabled":false}');
+    }).pipe(
+      Effect.provide(NodeFileSystem.layer),
+      Effect.provideService(HostProcess.Platform, "linux"),
+    ),
+);
 
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>
   Effect.gen(function* () {

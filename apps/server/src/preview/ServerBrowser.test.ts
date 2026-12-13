@@ -2461,6 +2461,69 @@ it.effect.each([
     ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a requested takeover pauses automation until the user hands the same tab back", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, broker, tabId } = yield* ready;
+      const threadId = scope.thread.threadId;
+      const target = { threadId, tabId };
+      const request = browser.requestTakeover({
+        ...target,
+        owner: Broker.hostAssignmentKey(scope),
+      });
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      expect(
+        yield* Effect.flip(browser.requestTakeover({ ...target, owner: "other-session" })),
+      ).toMatchObject({ _tag: "PreviewSessionLookupError" });
+      const pending = yield* request.pipe(Effect.forkScoped);
+      const cards = yield* browser.watchTakeovers().pipe(
+        Stream.filter((value) => value.length > 0),
+        Stream.runHead,
+      );
+      const card = Option.getOrThrow(cards)[0]!;
+      expect(card).toMatchObject(target);
+      const snapshot = broker.invoke<PreviewAutomationSnapshot>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: {},
+      });
+      expect(yield* Effect.flip(snapshot)).toMatchObject({
+        _tag: "PreviewAutomationControlInterruptedError",
+        reason: "humanControl",
+      });
+      yield* viewer.input({ type: "takeControl" });
+      yield* browser.respondToTakeover({ ...card, decision: "complete" });
+      expect(yield* Fiber.join(pending)).toBe("complete");
+      expect((yield* snapshot).accessibilityTree).toBeTruthy();
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      expect(status.tabId).toBe(tabId);
+      expect(status.control?.owner).not.toBe("human");
+      const aborted = yield* request.pipe(Effect.forkScoped);
+      yield* browser.watchTakeovers().pipe(
+        Stream.filter((value) => value.length > 0),
+        Stream.runHead,
+      );
+      yield* Fiber.interrupt(aborted);
+      expect(Option.getOrThrow(yield* browser.watchTakeovers().pipe(Stream.runHead))).toEqual([]);
+      const endTurn = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).begin(threadId);
+      const interrupted = yield* request.pipe(Effect.forkScoped);
+      yield* browser.watchTakeovers().pipe(
+        Stream.filter((value) => value.length > 0),
+        Stream.runHead,
+      );
+      yield* endTurn;
+      expect(yield* Fiber.join(interrupted)).toBe("cancel");
+      expect(yield* browser.takeoverPending(threadId)).toBe(false);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "takeover waits for the running agent and revokes snapshot refs before returning control",
   () =>

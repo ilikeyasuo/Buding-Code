@@ -1,8 +1,39 @@
 import * as Schema from "effect/Schema";
 
+import { ThreadId } from "./baseSchemas.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
+import { CODEX_LIVE_VOICES } from "./readAloud.ts";
 import { ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+
+export const OpenBotVoiceInput = Schema.Struct({
+  /** The bot DM receiving requests and delivering the full answers. */
+  threadId: ThreadId,
+  /** The account running the voice relay, independent of the bot's own provider. */
+  providerInstanceId: ProviderInstanceId,
+  /** WebRTC offer. Media goes directly between the device and voice provider. */
+  sdp: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64 * 1024)),
+  /** Null uses the live account's default speaker. */
+  voice: Schema.NullOr(Schema.Literals(CODEX_LIVE_VOICES)),
+  /** Client that started this call. */
+  source: Schema.Literals(["web", "mobile"]),
+});
+export type OpenBotVoiceInput = typeof OpenBotVoiceInput.Type;
+
+/** The RPC stream owns the call. Closing it stops the remote session. */
+export const OpenBotVoiceEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("answer"), sdp: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("transcript"),
+    role: Schema.Literals(["user", "assistant"]),
+    /** Incremental text until the complete line replaces it. */
+    text: Schema.String,
+    final: Schema.Boolean,
+  }),
+  Schema.Struct({ type: Schema.Literal("ended"), error: Schema.NullOr(Schema.String) }),
+]);
+export type OpenBotVoiceEvent = typeof OpenBotVoiceEvent.Type;
 
 export const OPENBOT_BOT_NAME_MAX_LENGTH = 80;
 export const OPENBOT_BOT_TITLE_MAX_LENGTH = 120;

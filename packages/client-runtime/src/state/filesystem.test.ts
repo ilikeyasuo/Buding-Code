@@ -6,6 +6,8 @@ import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
   getFilesystemBrowseTabCompletion,
+  hostFolderListing,
+  hostFolderTarget,
   resolveFilesystemReadAccess,
 } from "./filesystem.ts";
 
@@ -59,6 +61,25 @@ describe("filesystem read access", () => {
 });
 
 describe("filesystem browse model", () => {
+  it("anchors a shared folder to the browsed host path and expands the host's home", () => {
+    const { path, parent, entries } = hostFolderListing({
+      parentPath: "/srv/projects",
+      entries: [
+        { name: ".private", fullPath: "/srv/projects/.private" },
+        { name: "reports", fullPath: "/srv/projects/reports" },
+      ],
+    });
+    expect(parent).toBe("/srv/");
+    expect(entries).toEqual([{ name: "reports", fullPath: "/srv/projects/reports" }]);
+    expect(hostFolderTarget("reports", path, "/home/me")).toBe("/srv/projects/reports");
+    expect(hostFolderTarget("~/reports", path, "/home/me")).toBe("/home/me/reports");
+    expect(hostFolderTarget("/mnt/data", path, "/home/me")).toBe("/mnt/data");
+    expect(hostFolderTarget("reports", "D:\\work", "C:\\Users\\me")).toBe("D:\\work\\reports");
+    expect(hostFolderTarget("~\\reports", "D:\\work", "C:\\Users\\me")).toBe(
+      "C:\\Users\\me\\reports",
+    );
+  });
+
   it("derives the browse target and navigation state", () => {
     expect(getFilesystemBrowsePath("~/projects/t3")).toEqual({
       isBrowsing: true,

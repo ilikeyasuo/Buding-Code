@@ -16,6 +16,7 @@ import {
   AuthFilesystemReadScope,
   AuthSettingsWriteScope,
   CLOUD_SPEECH_PROVIDER_NAMES,
+  CODEX_LIVE_VOICES,
   READ_ALOUD_LABELS,
   READ_ALOUD_SPEEDS,
   type EnvironmentId,
@@ -947,13 +948,36 @@ export function ReadAloudSettingsSection() {
           />
           <SettingsRow
             title={gt`Read replies aloud`}
-            description={gt`When you send a channel message by dictation, its reply is read aloud. Dictate again to stop the reading.`}
+            description={gt`When you dictate a message to a bot or channel, its reply is read aloud. Dictate again to stop the reading.`}
             control={
               <Switch
                 aria-label={gt`Read replies aloud`}
                 checked={settings.readReplies}
                 onCheckedChange={(readReplies) => change({ readReplies })}
               />
+            }
+          />
+          <SettingsRow
+            title={gt`Pause before sending`}
+            description={gt`How long a voice conversation waits for you to continue speaking.`}
+            control={
+              <Select
+                value={String(settings.turnPauseMs)}
+                onValueChange={(value) => {
+                  if (value) change({ turnPauseMs: Number(value) });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Pause before sending`}>
+                  <SelectValue>{gt`${{ seconds: speedFormat.format(settings.turnPauseMs / 1000) }} seconds`}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {[1500, 2000, 3000, 5000].map((pause) => (
+                    <SelectItem key={pause} value={String(pause)}>
+                      {gt`${{ seconds: speedFormat.format(pause / 1000) }} seconds`}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
             }
           />
           <SettingsRow
@@ -985,6 +1009,44 @@ export function ReadAloudSettingsSection() {
           />
         </>
       )}
+      <SettingsRow
+        title={gt`Prefer GPT Live`}
+        description={gt`Use a Codex account for live bot calls. Audio goes directly to OpenAI.`}
+        control={
+          <Switch
+            aria-label={gt`Prefer GPT Live`}
+            checked={settings.gptLive}
+            onCheckedChange={(gptLive) => change({ gptLive })}
+          />
+        }
+      />
+      <SettingsRow
+        title={gt`GPT Live voice`}
+        control={
+          <Select
+            value={settings.codexLiveVoice ?? "default"}
+            onValueChange={(value) => {
+              if (value == "default") change({ codexLiveVoice: null });
+              const selected = CODEX_LIVE_VOICES.find((voice) => voice == value);
+              if (selected) change({ codexLiveVoice: selected });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`GPT Live voice`}>
+              <SelectValue>
+                {settings.codexLiveVoice ?? gt({ context: "default voice" })`Default`}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="default">{gt({ context: "default voice" })`Default`}</SelectItem>
+              {CODEX_LIVE_VOICES.map((voice) => (
+                <SelectItem key={voice} value={voice}>
+                  {voice}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
     </SettingsSection>
   );
 }

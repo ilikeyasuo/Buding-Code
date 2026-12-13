@@ -1,3 +1,4 @@
+import { ReadAloudButton } from "../voice/ReadAloud.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -632,6 +633,12 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={message.text} size={30} />
+          {hasText && !message.streaming ? (
+            <ReadAloudButton
+              id={`${threadRef.environmentId}:${threadRef.threadId}:${message.id}`}
+              text={message.text}
+            />
+          ) : null}
           {canQuote && hasText ? (
             <Pressable
               onPress={() =>

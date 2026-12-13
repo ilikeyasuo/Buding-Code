@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -56,6 +56,7 @@ const send = (overrides: { readonly isGitRepo?: boolean } = {}) => {
   if (draft === null) throw new Error("no draft");
   return startNewChat({
     draft: { ...draft, threadId: ThreadId.make("thread") },
+    messageId: MessageId.make("first"),
     text: "hello",
     attachments: [],
     currentBranch: "main",

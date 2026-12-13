@@ -5,6 +5,7 @@ import {
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputPhase,
+  type VoiceTurn,
   type VoiceInputState,
 } from "@t3tools/client-runtime/voice-input";
 
@@ -16,6 +17,7 @@ const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: n
 const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(VOICE_WAVEFORM_SAMPLE_COUNT).fill(0);
 
 export type VoiceInputTarget = {
+  readonly turn?: VoiceTurn;
   readonly ownerKey: string;
   readonly label?: string;
   readonly readDraft: () => VoiceDraftSnapshot | null;
@@ -122,6 +124,10 @@ export class VoiceInputSession {
     this.publish({ ...this.snapshot, focusedOwners });
   }
 
+  stop(): void {
+    void this.controller.stop();
+  }
+
   cancel(ownerKey: string | null): void {
     if (ownerKey !== null && this.ownerKey === ownerKey) this.controller.cancel();
   }
@@ -160,6 +166,12 @@ export class VoiceInputSession {
       label: this.label,
       elapsedSeconds,
     });
+    if (state.phase === "error" && state.error)
+      this.target?.turn?.fail(
+        state.error,
+        state.errorCode === "no-speech",
+        this.controller.recordingReleased,
+      );
     if (state.phase === "recording" && previousPhase !== "recording") {
       this.startRecordingActivity();
     }
@@ -183,6 +195,8 @@ export class VoiceInputSession {
     const sample = this.dependencies.sampleRecording();
     if (!sample) return;
 
+    if (sample.metering !== undefined)
+      this.target?.turn?.sample(sample.durationMillis, sample.metering);
     const level = normalizeVoiceInputDecibels(sample.metering);
     if (level !== 0 || this.audioLevels.some((sample) => sample !== 0)) {
       this.setAudioLevels([...this.audioLevels.slice(1), level]);

@@ -6,6 +6,8 @@ import {
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
 import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-history";
 import {
+  DEFAULT_READ_ALOUD_SETTINGS,
+  ReadAloudSettings,
   EnvironmentId,
   IssueInvolvement,
   IssueListSort,
@@ -284,6 +286,8 @@ const Preferences = Schema.Struct({
   hostPressureDismissals: Schema.Array(HostPressureDismissal),
   /** Per-environment watermark of T3 Connect devices already noticed on this phone. */
   connectDevicesSeenThrough: Schema.Record(Schema.String, Schema.Number),
+  /** Playback and voice conversation preferences on this device. */
+  readAloud: ReadAloudSettings,
   /** apps/mobile's preferred microphone priority list. */
   microphones: Schema.Array(MicrophoneEntrySchema),
   /** Whether iOS Live Activities / Android ongoing agent activity updates are enabled. */
@@ -335,11 +339,13 @@ export const DEFAULT_PREFERENCES: Preferences = {
   hostPressureDismissals: [],
   connectDevicesSeenThrough: {},
   microphones: [],
+  readAloud: DEFAULT_READ_ALOUD_SETTINGS,
   liveActivitiesEnabled: true,
   streamingHapticsEnabled: false,
   usageLimitsShowUsed: false,
 };
 
+const decodeReadAloud = Schema.decodeUnknownOption(ReadAloudSettings);
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Preferences));
 
@@ -507,6 +513,10 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Schema.Record(Schema.String, Schema.Number),
       record.connectDevicesSeenThrough,
       DEFAULT_PREFERENCES.connectDevicesSeenThrough,
+    ),
+    readAloud: Option.getOrElse(
+      decodeReadAloud(record.readAloud),
+      () => DEFAULT_READ_ALOUD_SETTINGS,
     ),
     microphones: Array.isArray(record.microphones)
       ? record.microphones.filter(Schema.is(MicrophoneEntrySchema))

@@ -58,6 +58,9 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, chooseOption, confirmAlert } from "../../ui/uikit.ts";
 import { AttachButton, AttachmentStrip } from "../thread/AttachmentStrip.tsx";
+import { readAloudController } from "../voice/ReadAloud.tsx";
+import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConversation.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { useDictation } from "../thread/dictation.ts";
 import { ChannelAvatar } from "./OpenBotAvatars.tsx";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
@@ -561,6 +564,7 @@ function ChannelView(props: {
         <ArchivedBar onRestore={() => void restore()} />
       ) : (
         <ChannelComposer
+          afterSequence={page.throughSequence}
           environmentId={environmentId}
           channel={channel}
           bots={bots}
@@ -608,6 +612,7 @@ function ChannelComposer(props: {
   readonly channel: OpenBotChannel;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly replyTo: OpenBotChannelMessage | null;
+  readonly afterSequence: number;
   readonly onCancelReply: () => void;
   readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
 }) {
@@ -617,6 +622,19 @@ function ChannelComposer(props: {
   const { environmentId, channel } = props;
   const draftKey = `openbot-channel:${environmentId}:${channel.id}`;
   const [body, setBody] = useState(emptyOpenBotMentionDraft);
+  const [dictated, setDictated] = useState(false);
+  const replySource = () => ({
+    channel: serverEnvironment.openbotChannelLive({
+      environmentId,
+      input: { channelId: channel.id },
+    }),
+    afterSequence: props.afterSequence,
+  });
+  const conversation = useVoiceConversation(
+    environmentId,
+    `${environmentId}:openbot-channel:${channel.id}:`,
+    async (text) => ((await props.onSend(text, [])) ? replySource() : null),
+  );
   const [inputResetKey, setInputResetKey] = useState(0);
   const [sending, setSending] = useState(false);
   const attachments = useDraftAttachments(draftKey);
@@ -638,7 +656,10 @@ function ChannelComposer(props: {
       text: body.text,
       selection: { start: body.text.length, end: body.text.length },
     }),
-    commit: (text) => replace(text),
+    commit: (text) => {
+      replace(text);
+      setDictated(text.length > 0);
+    },
   });
   const phase = dictation.state.phase;
   const capturing = phase === "preparing" || phase === "recording";
@@ -646,7 +667,11 @@ function ChannelComposer(props: {
   const block = attachmentSendBlockReason(environmentId, attachments, uploadStatuses, m);
   const text = serializeOpenBotMentionDraft(body).trim();
   const canSend =
-    (text.length > 0 || attachments.length > 0) && block === null && !sending && !capturing;
+    (text.length > 0 || attachments.length > 0) &&
+    block === null &&
+    !sending &&
+    !capturing &&
+    !transcribing;
 
   const appendMention = (agentId: string | null, label: string) => {
     const next = appendOpenBotMention(body, agentId == null ? null : { id: agentId, name: label });
@@ -672,11 +697,14 @@ function ChannelComposer(props: {
       restoreDraftAttachments(draftKey, environmentId, sendingAttachments);
       return;
     }
+    conversation.call.dictated(dictated ? replySource() : null, conversation.scope);
+    setDictated(false);
     discardAttachmentFiles(sendingAttachments);
     setBody(emptyOpenBotMentionDraft);
     setInputResetKey((key) => key + 1);
   };
 
+  if (conversation.open) return <VoiceConversationBar {...conversation} />;
   return (
     <View
       layout={{
@@ -798,20 +826,32 @@ function ChannelComposer(props: {
                 defaultValue={body.text}
                 placeholder={m(msg`Message ${{ channel: channel.name }}`)}
                 multiline
-                onTextChanged={(change) =>
-                  setBody((current) => editOpenBotMentionDraft(current, change.text))
-                }
+                onTextChanged={(change) => {
+                  if (!change.text) setDictated(false);
+                  setBody((current) => editOpenBotMentionDraft(current, change.text));
+                }}
                 layout={{ minHeight: 32 }}
               />
             </View>
+            {conversation.available &&
+            dictation.isAvailable &&
+            !text &&
+            !attachments.length &&
+            !sending ? (
+              <Pressable onPress={conversation.call.start} layout={{ padding: 8 }}>
+                <Icon name="headphones" size={18} color={theme.primaryText} />
+              </Pressable>
+            ) : null}
             {dictation.isAvailable ? (
-              <Button
-                compact
-                tone="text"
-                icon="mic"
-                label={m(msg("Dictate"))}
-                onPress={dictation.start}
-              />
+              <Pressable
+                onPress={() => {
+                  readAloudController.stop();
+                  dictation.start();
+                }}
+                layout={{ padding: 8 }}
+              >
+                <Icon name="mic" size={18} color={theme.primaryText} />
+              </Pressable>
             ) : null}
             <Button
               compact

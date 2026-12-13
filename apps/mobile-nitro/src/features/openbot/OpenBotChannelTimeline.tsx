@@ -27,6 +27,7 @@ import {
   isMediaAttachment,
   UserMessageMedia,
 } from "../thread/MessageAttachments.tsx";
+import { ReadAloudButton } from "../voice/ReadAloud.tsx";
 import { MessageMarkdown } from "../thread/MessageMarkdown.tsx";
 import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars.tsx";
 
@@ -450,6 +451,12 @@ function MessageRow(props: {
             <MessageMarkdown threadRef={props.threadRef} text={text} streaming={streaming} />
           ) : null}
           {attachmentViews}
+          {entry.author.kind == "agent" && !streaming && message.text.trim() ? (
+            <ReadAloudButton
+              id={`${environmentId}:${props.threadRef.threadId}:${entry.id}`}
+              text={message.text}
+            />
+          ) : null}
           {status}
         </View>
       </View>

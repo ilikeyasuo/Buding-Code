@@ -1,3 +1,4 @@
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -9,6 +10,8 @@ import {
   type VoiceInputControllerDependencies,
   type VoiceRecorder,
 } from "./controller.ts";
+import { createVoiceConversation } from "./liveConversation.ts";
+import { mobileVoiceDraft, receiveMobileVoiceDraft } from "./mobileLiveVoice.ts";
 import { VoiceTranscriptionError, type PreparedVoiceTranscription } from "./transcription.ts";
 
 function deferred<T>() {
@@ -468,4 +471,74 @@ describe("VoiceInputController", () => {
     expect(harness.controller.currentState.error).toBe("Audio route changed");
     expect(harness.deleted).toEqual(["file:///voice.m4a", "file:///reset-empty.m4a"]);
   });
+});
+
+it("hands a dictated first message to its own DM once, on either side of draft navigation", () => {
+  const registry = AtomRegistry.make();
+  const call = { start: vi.fn(), dictated: vi.fn() };
+  const live = { choose: vi.fn() };
+  const attach = (scope: string) =>
+    receiveMobileVoiceDraft(registry, scope, call, live, () => 12_000);
+  const action = { messageId: "first", thread: Atom.make(null) };
+  const other = attach("another");
+  registry.set(mobileVoiceDraft, { scope: "dm", createdAt: 11_000, action });
+  expect(call.dictated).not.toHaveBeenCalled();
+  const detach = attach("dm");
+  expect(call.dictated).toHaveBeenCalledExactlyOnceWith(action, "dm");
+  detach();
+  const remount = attach("dm");
+  expect(call.dictated).toHaveBeenCalledOnce();
+  registry.set(mobileVoiceDraft, { scope: "dm", createdAt: 11_000, action: "phone" });
+  expect(call.start).toHaveBeenCalledOnce();
+  registry.set(mobileVoiceDraft, { scope: "dm", createdAt: 1_000, action: "gpt" });
+  expect(live.choose).not.toHaveBeenCalled();
+  expect(registry.get(mobileVoiceDraft)).toBeNull();
+  remount();
+  other();
+  registry.dispose();
+});
+
+it("holds a spoken reply only for sustained speech, resumes on noise and interrupts for words", async () => {
+  const playback = deferred<void>();
+  const pause = vi.fn();
+  const resume = vi.fn();
+  const stopSpeaking = vi.fn(() => playback.resolve());
+  const finish = vi.fn();
+  const listen = vi.fn();
+  const send = vi.fn(async (_text: string) => true);
+  const call = createVoiceConversation({
+    listen,
+    finish,
+    send,
+    stopSpeaking,
+    cancel: vi.fn(),
+    speak: () => playback.promise,
+    duplex: { pause, resume, cancelRecording: vi.fn() },
+  });
+  call.start();
+  await call.hear("What changed?");
+  expect(listen).toHaveBeenLastCalledWith(true);
+  call.reply({ id: "answer", text: "Here is what changed." });
+  const interrupt = () => {
+    call.sample(80, -65);
+    for (const time of [160, 240, 320, 400]) call.sample(time, -25);
+    expect(call.getSnapshot().phase).toBe("speaking");
+    call.sample(480, -25);
+    expect(call.getSnapshot().phase).toBe("listening");
+    call.sample(2_000, -65);
+    expect(call.getSnapshot().phase).toBe("sending");
+  };
+  interrupt();
+  expect(pause).toHaveBeenCalledOnce();
+  await call.hear("...");
+  expect(resume).toHaveBeenCalledOnce();
+  expect(stopSpeaking).not.toHaveBeenCalled();
+  expect(call.getSnapshot().phase).toBe("speaking");
+  interrupt();
+  await call.hear("Tell me more.");
+  expect(stopSpeaking).toHaveBeenCalledOnce();
+  expect(finish).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls).toEqual([["What changed?"], ["Tell me more."]]);
+  expect(call.getSnapshot().phase).toBe("thinking");
+  call.end();
 });

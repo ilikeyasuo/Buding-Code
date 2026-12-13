@@ -1,3 +1,5 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { beginNewChat } from "../../state/newChat.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import {
@@ -22,6 +24,7 @@ import {
   type ChatAttachment,
   type ComposerContextRecord,
   type OrchestrationMessageContext,
+  MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -105,7 +108,13 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { environmentProjects, environmentThreadShells, sendMessage } from "../../state/threads.ts";
+import {
+  environmentProjects,
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+  sendMessage,
+} from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -135,9 +144,17 @@ import {
   sendCodexFeedback,
   startSideChat,
   useComposerLocalCommands,
+  waitForThreadShell,
 } from "./composerLocalCommands.ts";
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
+import {
+  useBotThread,
+  useVoiceConversation,
+  VoiceConversationBar,
+} from "../voice/VoiceConversation.tsx";
+import { readAloudController } from "../voice/ReadAloud.tsx";
+import { randomUUID } from "../../platform/native.ts";
 import { useDictation } from "./dictation.ts";
 import {
   type ComposerSendPresentation,
@@ -429,7 +446,9 @@ export function Composer(props: {
     attachments: ReadonlyArray<DraftAttachment>,
     /** The records the text's mention chips name. */
     context: OrchestrationMessageContext | undefined,
+    messageId: MessageId,
   ) => Promise<string | null>;
+  readonly draftBranch?: string | null;
   readonly placeholder?: string;
   /** True when the thread's workspace folder is missing; blocks sending new messages. */
   readonly workspaceMissing?: boolean;
@@ -616,6 +635,9 @@ export function Composer(props: {
     (config) => config !== null,
   );
 
+  const botThread = useBotThread(environmentId, picks.projectId);
+  const [dictated, setDictated] = useState(false);
+  if (dictated && !draft) setDictated(false);
   const dictation = useDictation({
     ownerKey: composerKey,
     label: props.run !== undefined ? m(msg("Thread")) : m(msg("New thread")),
@@ -628,6 +650,7 @@ export function Composer(props: {
       };
     },
     commit: (text, nextSelection) => {
+      setDictated(text.length > 0);
       const loader = draftLoaders.get(composerKey);
       if (loader) {
         replaceDraft(text, nextSelection.end);
@@ -686,6 +709,71 @@ export function Composer(props: {
     m,
   );
   const empty = !hasContent;
+  const canCall =
+    botThread &&
+    (props.run != null || props.draftBranch !== undefined) &&
+    !queuedEdit &&
+    !redirectsApproval &&
+    canOperate &&
+    !workspaceBlocked &&
+    !modelUnavailable &&
+    !uploading &&
+    empty;
+  const replySource = (messageId: MessageId) => ({
+    messageId,
+    thread: environmentThreadDetails.threadAtom(props.threadRef),
+  });
+  const conversation = useVoiceConversation(
+    environmentId,
+    `${composerKey}:`,
+    async (text) => {
+      if (!canCall) return null;
+      const messageId = MessageId.make(randomUUID());
+      const result = await sendMessage({
+        ...props.threadRef,
+        messageId,
+        text,
+        modelSelection: picks.selection,
+        canSteer: controls?.canSteer,
+      });
+      return result?._tag == "Success" ? replySource(messageId) : null;
+    },
+    props.threadRef.threadId,
+    props.onSend != null,
+  );
+  const startVoice = async () => {
+    if (!props.onSend) return conversation.start();
+    if (!picks.selection || !picks.projectId || props.draftBranch === undefined || uploading)
+      return;
+    setUploading(true);
+    const title = m(msg("Voice conversation"));
+    const created = await runAtomCommand(
+      appAtomRegistry,
+      threadEnvironment.create,
+      {
+        environmentId,
+        input: {
+          creationSource: "mobile",
+          threadId: props.threadRef.threadId,
+          projectId: picks.projectId,
+          title,
+          modelSelection: picks.selection,
+          runtimeMode: picks.runtimeMode,
+          interactionMode: "default",
+          branch: props.draftBranch,
+          worktreePath: null,
+        },
+      },
+      { reportFailure: false },
+    );
+    const ready = created._tag == "Success" && (await waitForThreadShell(props.threadRef));
+    setUploading(false);
+    if (!navigation.isFocused()) return;
+    if (!ready) return setError(m(msg("Could not open the bot conversation.")));
+    conversation.promote();
+    beginNewChat();
+    navigation.replace("Thread", { ...props.threadRef, title, subtitle: "" });
+  };
   const showStop = empty && controls?.interruptibleRunId != null && queuedEdit === null;
   const showResume =
     empty && !showStop && !workspaceBlocked && queuedEdit === null && controls?.canResume === true;
@@ -826,9 +914,12 @@ export function Composer(props: {
     }
     if (props.onSend) {
       // Held until it answers, so an upload already running finishes for its send.
-      const failure = await props.onSend(text, sending, context);
-      if (failure === null) release();
-      else settle(failure);
+      const messageId = MessageId.make(randomUUID());
+      const failure = await props.onSend(text, sending, context, messageId);
+      if (failure === null) {
+        release();
+        if (botThread && dictated) conversation.promote(replySource(messageId));
+      } else settle(failure);
       return;
     }
     if (approvals.length > 0) {
@@ -857,8 +948,10 @@ export function Composer(props: {
       approvals.length === 0 &&
       followUp === undefined &&
       compaction.compactsOnSend(reviewComments.text);
+    const messageId = MessageId.make(randomUUID());
     const result = await sendMessage({
       ...props.threadRef,
+      messageId,
       text: reviewComments.text,
       attachments: references,
       ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
@@ -876,6 +969,8 @@ export function Composer(props: {
           : null;
     if (failure !== null) reviewComments.restore();
     else {
+      if (botThread)
+        conversation.call.dictated(dictated ? replySource(messageId) : null, conversation.scope);
       if (freshContext) setFreshSessionPending(composerKey, false);
       setKeepFullHistory(composerKey, false);
       const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(props.threadRef));
@@ -1074,10 +1169,21 @@ export function Composer(props: {
       <ModelChip threadRef={props.threadRef} compact={!expanded} />
       {expanded ? <View layout={{ flex: 1 }} /> : null}
       {/* apps/mobile hides dictation where no transcriber is available. */}
+      {canCall && conversation.available && (conversation.preferLive || dictation.isAvailable) ? (
+        <RoundButton
+          icon="headphones"
+          onPress={() => void startVoice()}
+          filled={false}
+          large={usesLargeControls}
+        />
+      ) : null}
       {dictation.isAvailable ? (
         <RoundButton
           icon="mic"
-          onPress={dictation.start}
+          onPress={() => {
+            readAloudController.stop();
+            dictation.start();
+          }}
           filled={false}
           large={usesLargeControls}
         />
@@ -1108,6 +1214,12 @@ export function Composer(props: {
       )}
     </>
   );
+  if (conversation.open)
+    return (
+      <View layout={{ paddingBottom: composerBottom }}>
+        <VoiceConversationBar {...conversation} />
+      </View>
+    );
   return (
     <View
       ref={(view) => {

@@ -61,6 +61,7 @@ import {
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
+  createEnvironmentRpcStreamCommand,
   createRuntimeCommand,
 } from "./runtime.ts";
 import type { ConnectionTarget } from "../connection/model.ts";
@@ -2192,6 +2193,10 @@ export function createServerEnvironmentAtoms<R, E>(
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
+    }),
+    openBotVoiceLive: createEnvironmentRpcStreamCommand(runtime, {
+      label: "environment-data:server:openbot-voice-live",
+      tag: WS_METHODS.openbotVoiceLive,
     }),
     openbotBotsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-bots:live",

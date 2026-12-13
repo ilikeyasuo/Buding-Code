@@ -357,6 +357,8 @@ import {
   ConfiguredLocalServerUrls,
   HtmlPreviewTheme,
   PreviewCloseInput,
+  PreviewTakeover,
+  PreviewTakeoverResponse,
   PreviewError,
   PreviewEvent,
   PreviewListInput,
@@ -496,6 +498,8 @@ import {
   OpenBotBotRef,
   OpenBotBotUpdateInput,
   OpenBotInstructions,
+  OpenBotVoiceInput,
+  OpenBotVoiceEvent,
   OpenBotInstructionsSaveInput,
 } from "./openbot.ts";
 import {
@@ -640,6 +644,8 @@ export const WS_METHODS = {
   previewResize: "preview.resize",
   previewAdjust: "preview.adjust",
   previewClose: "preview.close",
+  previewRespondToTakeover: "preview.respondToTakeover",
+  subscribePreviewTakeovers: "subscribePreviewTakeovers",
   previewList: "preview.list",
   previewClearProfile: "preview.clearProfile",
   previewReportProfiles: "preview.reportProfiles",
@@ -734,6 +740,7 @@ export const WS_METHODS = {
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
+  openbotVoiceLive: "openbot.voice.live",
   openbotBotsSubscribe: "openbot.bots.subscribe",
   openbotBotsCreate: "openbot.bots.create",
   openbotBotsUpdate: "openbot.bots.update",
@@ -2252,6 +2259,18 @@ const WsPreviewAdjustRpc = Rpc.make(WS_METHODS.previewAdjust, {
   error: Schema.Union([PreviewError, EnvironmentAuthorizationError]),
 });
 
+const WsPreviewRespondToTakeoverRpc = Rpc.make(WS_METHODS.previewRespondToTakeover, {
+  payload: PreviewTakeoverResponse,
+  error: Schema.Union([PreviewError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribePreviewTakeoversRpc = Rpc.make(WS_METHODS.subscribePreviewTakeovers, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(PreviewTakeover),
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsPreviewCloseRpc = Rpc.make(WS_METHODS.previewClose, {
   payload: PreviewCloseInput,
   error: Schema.Union([PreviewError, EnvironmentAuthorizationError]),
@@ -2725,6 +2744,13 @@ const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerR
 
 const OpenBotBotRpcError = Schema.Union([OpenBotBotError, EnvironmentAuthorizationError]);
 
+const WsOpenBotVoiceLiveRpc = Rpc.make(WS_METHODS.openbotVoiceLive, {
+  payload: OpenBotVoiceInput,
+  success: OpenBotVoiceEvent,
+  error: OpenBotBotRpcError,
+  stream: true,
+});
+
 const WsOpenBotBotsSubscribeRpc = Rpc.make(WS_METHODS.openbotBotsSubscribe, {
   payload: Schema.Struct({}),
   success: OpenBotBotList,
@@ -3049,6 +3075,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksDeleteRpc,
   WsScheduledTasksRunNowRpc,
   WsScheduledTasksRotateWebhookTokenRpc,
+  WsOpenBotVoiceLiveRpc,
   WsOpenBotBotsSubscribeRpc,
   WsOpenBotBotsCreateRpc,
   WsOpenBotBotsUpdateRpc,
@@ -3202,6 +3229,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,
   WsPreviewCloseRpc,
+  WsPreviewRespondToTakeoverRpc,
+  WsSubscribePreviewTakeoversRpc,
   WsPreviewListRpc,
   WsPreviewClearProfileRpc,
   WsPreviewReportProfilesRpc,

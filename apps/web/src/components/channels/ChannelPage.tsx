@@ -33,6 +33,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { BotVoiceButton } from "../chat/BotVoiceButton";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { ChannelRequests } from "./ChannelRequests";
 import { ChannelComposer } from "./ChannelComposer";
@@ -370,6 +371,17 @@ function ChannelView(props: {
           className="flex items-center gap-1 [-webkit-app-region:no-drag]"
           data-workspace-titlebar-controls
         >
+          {!channel.archived && memberIds.length > 0 ? (
+            <BotVoiceButton
+              disabled={false}
+              target={{
+                environmentId,
+                channelId: channel.id,
+                afterSequence: page.messages.at(-1)?.sequence ?? 0,
+                send: (text) => onSend(text, [], false),
+              }}
+            />
+          ) : null}
           <Button
             size="icon-sm"
             variant="ghost"

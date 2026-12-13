@@ -1,5 +1,9 @@
 // Context tags are runtime singletons; drivers need multiple instances.
 import type {
+  OrchestrationMessageContext,
+  OpenBotVoiceEvent,
+  OpenBotVoiceInput,
+  OpenBotBotError,
   ProviderConsumeResetCreditOutcome,
   AcpRegistryListSessionsResult,
   AcpRegistryListProvidersResult,
@@ -73,6 +77,16 @@ export interface ProviderInstance {
   readonly consumeResetCredit?: (
     creditId: string | undefined,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
+  /** Isolated voice relay. The destination thread retains its own provider and permissions. */
+  readonly liveVoice?: (input: {
+    readonly offer: OpenBotVoiceInput;
+    readonly name: string;
+    readonly ask: (
+      text: string,
+      liveVoice: NonNullable<OrchestrationMessageContext["liveVoice"]>,
+    ) => Effect.Effect<{ readonly success: boolean; readonly text: string }>;
+    readonly progress: Stream.Stream<string>;
+  }) => Stream.Stream<OpenBotVoiceEvent, OpenBotBotError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"];
   readonly textGeneration: ProviderTextGeneration;
   readonly auth?: ProviderAuthController;

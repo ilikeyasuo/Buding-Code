@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -75,6 +77,18 @@ private constructor(
     val src = source ?: return
     val html = src.html
     val url = src.url
+    val origin = "https://voice.t3.invalid/"
+    webView.webChromeClient = if (html != null && src.baseURL == origin) object : WebChromeClient() {
+      override fun onPermissionRequest(request: PermissionRequest) {
+        // Only the app-authored voice document, after native microphone permission.
+        if (request.origin.toString() == origin &&
+          request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) &&
+          webView.context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) request.grant(request.resources)
+        else request.deny()
+      }
+    } else null
     when {
       html != null -> webView.loadDataWithBaseURL(src.baseURL ?: "about:blank", html, "text/html", "UTF-8", null)
       url != null -> webView.loadUrl(url)

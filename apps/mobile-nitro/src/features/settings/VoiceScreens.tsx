@@ -73,6 +73,7 @@ import {
   rememberMicrophones,
 } from "../voice/microphonePriority.ts";
 import { deviceMicrophoneOrder, useLocalSpeechAvailable } from "../voice/voiceSession.ts";
+import { ReadAloudSection } from "./ReadAloudSection.tsx";
 import { ActionRow, ChoiceRow, ConfirmRow, Note, SettingsPage, TextBlock } from "./controls.tsx";
 
 const isDownloading = (model: EnvironmentSpeechModel) =>
@@ -535,6 +536,7 @@ export function VoiceScreen() {
         </GroupedSection>
       ) : null}
 
+      <ReadAloudSection />
       <GroupedSection
         title={m(msg("Preferred order"))}
         footer={

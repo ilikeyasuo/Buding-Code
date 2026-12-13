@@ -146,6 +146,11 @@ import {
   useRetainedContextPayloads,
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
+import { isListedThreadLineage, isOpenBotWorkThreadId } from "@t3tools/contracts";
+import { useBotProjectKeys } from "../../state/botProjects";
+import { BotVoiceButton } from "./BotVoiceButton";
+import { followDictatedBotReply } from "../../speech/dictatedBotReply";
+import { readAloudController } from "../../speech/readAloud";
 import { ReadAloudBar } from "./ReadAloudBar";
 import { composerMainSurfaceClassName } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
@@ -2071,6 +2076,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     replacement: string,
     options?: {
       expectedText?: string;
+      dictated?: boolean;
       expandedCursorAfterReplace?: number;
       focusEditorAfterReplace?: boolean;
       citationComment?: {
@@ -2131,7 +2137,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         isLiteralPendingAnswer,
       );
     } else {
-      setPrompt(next.text);
+      setComposerDraftPrompt(composerDraftTarget, next.text, options?.dictated);
       onTypingGuardDraftChange();
     }
     setComposerCursor(nextCursor);
@@ -2171,6 +2177,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const readComposerSnapshotStable = useStableCallback(readComposerSnapshot);
 
+  const botProjectKeys = useBotProjectKeys();
+  const botDm =
+    activeThread &&
+    activeProjectId &&
+    botProjectKeys.has(`${environmentId}:${activeProjectId}`) &&
+    isListedThreadLineage(activeThread.lineage) &&
+    !isOpenBotWorkThreadId(activeThread.id);
   const dictationDisabled =
     !canOperateThread ||
     environmentUnavailable !== null ||
@@ -2222,7 +2235,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text);
+            if (live !== null) setComposerDraftPrompt(live, text, Boolean(botDm));
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: openDraftRoute,
@@ -2240,6 +2253,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     commitDraft: (text, selection) => {
       const snapshot = readComposerSnapshot();
       const applied = applyPromptReplacement(0, snapshot.value.length, text, {
+        dictated: Boolean(botDm),
         expectedText: snapshot.value,
         focusEditorAfterReplace: false,
       });
@@ -2253,6 +2267,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
     },
   });
+  const recordingDm = botDm && !questionAttachmentTarget && speechInput.state.phase == "recording";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- New dictation takes the microphone back from any pending or playing voice reply.
+  useEffect(() => {
+    if (!recordingDm) return;
+    followDictatedBotReply(routeThreadRef, null);
+    readAloudController.stop();
+  }, [recordingDm, routeThreadRef]);
   const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
   // Another question in the same card may still be recording or transcribing while on the last question.
   const otherQuestionVoiceActive =
@@ -4828,6 +4849,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
+                    {botDm &&
+                    activeProjectId &&
+                    !hiddenThread &&
+                    !questionAttachmentTarget &&
+                    !isEditingQueuedMessage ? (
+                      <BotVoiceButton
+                        key={activeThread.id}
+                        target={{
+                          thread: routeThreadRef,
+                          projectId: activeProjectId,
+                          modelSelection: selectedModelSelection,
+                          runtimeMode: compatibleRuntimeMode,
+                          draft: routeKind == "draft",
+                          branch: activeThread.branch,
+                          worktreePath: activeThread.worktreePath,
+                          providers: providerStatuses,
+                        }}
+                        disabled={dictationDisabled || noProviderAvailable || voiceInputActive}
+                      />
+                    ) : null}
                     {speechInput.available ? (
                       <>
                         <ComposerSpeechRecordingPill

@@ -1,4 +1,12 @@
 import {
+  HOST_FOLDER_LIMIT,
+  type HostFolderLocation,
+  hostFolderListing,
+  hostFolderTarget,
+} from "@t3tools/client-runtime/state/filesystem";
+import { ensureBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
+import {
+  AuthFilesystemReadScope,
   OPENBOT_CHANNEL_FOLDER_LIMIT,
   type EnvironmentId,
   type OpenBotChannel,
@@ -7,12 +15,15 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { TextInput, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { ListRow } from "../../components/ui/ListRow";
+import { filesystemEnvironment } from "../../state/filesystem";
+import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -41,6 +52,8 @@ export function ChannelFoldersSection(props: {
   const changeFolder = useAtomCommand(serverEnvironment.changeOpenBotChannelFolder, {
     reportFailure: false,
   });
+  const canBrowse = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const [browsing, setBrowsing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [latest, setLatest] = useState<OpenBotChannelFolderList | null>(null);
   const folders =
@@ -105,10 +118,22 @@ export function ChannelFoldersSection(props: {
 
   const edit = async (change: FolderEdit) => {
     const outcome = await mutate(change);
-    if (outcome !== null) report(outcome);
+    if (outcome?._tag == "added") setBrowsing(false);
+    if (outcome != null) report(outcome);
   };
 
-  const add = () =>
+  const remove = (path: string) => {
+    const folder = folderName(path);
+    Dialog.confirm({
+      title: gt`Remove ${{ folder }}?`,
+      message: gt`Members of ${{ channel: name }} can no longer change files in ${{ folder }}`,
+      confirmText: gt`Remove`,
+      destructive: true,
+      onConfirm: () => void edit({ _tag: "remove", path }),
+    });
+  };
+
+  const enterPath = () =>
     Dialog.prompt({
       title: gt`Add folder`,
       message: gt`Choose a folder on this machine to share with every member of the channel.`,
@@ -166,22 +191,159 @@ export function ChannelFoldersSection(props: {
                 label={gt`Remove`}
                 accessibilityLabel={gt`Remove ${{ folder: label }}`}
                 disabled={saving}
-                onPress={() => void edit({ _tag: "remove", path: folder.path })}
+                onPress={() => remove(folder.path)}
               />
             </View>
           );
         })
       )}
-      <View className="px-4 py-3">
-        <Button
-          size="compact"
-          tone="secondary"
-          icon="plus"
-          label={gt`Add folder…`}
-          disabled={saving || folders.length >= OPENBOT_CHANNEL_FOLDER_LIMIT}
-          onPress={add}
+      {browsing && canBrowse ? (
+        <HostFolderBrowser
+          environmentId={environmentId}
+          saving={saving}
+          onAdd={(path) => void edit({ _tag: "add", path })}
+          onCancel={() => setBrowsing(false)}
         />
-      </View>
+      ) : (
+        <View className="px-4 py-3">
+          <Button
+            size="compact"
+            tone="secondary"
+            icon="plus"
+            label={gt`Add folder…`}
+            disabled={saving || folders.length >= OPENBOT_CHANNEL_FOLDER_LIMIT}
+            onPress={() => {
+              if (canBrowse) setBrowsing(true);
+              else enterPath();
+            }}
+          />
+        </View>
+      )}
     </SettingsSection>
+  );
+}
+
+function HostFolderBrowser(props: {
+  readonly environmentId: EnvironmentId;
+  readonly saving: boolean;
+  readonly onAdd: (path: string) => void;
+  readonly onCancel: () => void;
+}) {
+  const gt = useGT();
+  const { environmentId, saving } = props;
+  const [location, setLocation] = useState<HostFolderLocation | null>(null);
+  const [typed, setTyped] = useState<string | null>(null);
+  const query = useEnvironmentQuery(
+    filesystemEnvironment.browse({
+      environmentId,
+      input: location
+        ? { partialPath: ensureBrowseDirectoryPath(location.path) }
+        : { partialPath: "~", includeVolumes: true },
+    }),
+  );
+  const listing = query.data && hostFolderListing(query.data);
+  const home = location ? location.home : listing?.path;
+  const volumes = location ? location.volumes : listing?.volumes;
+  const busy = query.isPending || saving;
+  const path = listing?.path;
+  const target = path && home ? hostFolderTarget(typed ?? path, path, home) : null;
+  const go = (next: string) => {
+    if (!home || busy) return;
+    setLocation({ path: next, home, volumes });
+    setTyped(null);
+  };
+  return (
+    <View className="gap-2 py-3">
+      <View className="gap-2 px-4">
+        <View className="flex-row flex-wrap gap-2">
+          <Button
+            size="compact"
+            tone="text"
+            label={gt`Cancel`}
+            disabled={saving}
+            onPress={props.onCancel}
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            label={gt`Add folder`}
+            disabled={busy || !target}
+            onPress={() => {
+              if (target) props.onAdd(target);
+            }}
+          />
+        </View>
+        {home ? (
+          <View className="flex-row flex-wrap gap-1">
+            <Button size="compact" label={gt`Home`} disabled={busy} onPress={() => go(home)} />
+            {volumes?.map((entry) => (
+              <Button
+                key={entry.fullPath}
+                size="compact"
+                label={entry.name}
+                disabled={busy}
+                onPress={() => go(entry.fullPath)}
+              />
+            ))}
+          </View>
+        ) : null}
+        {path ? (
+          <TextInput
+            accessibilityLabel={gt`Folder path`}
+            value={typed ?? path}
+            editable={!busy}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="go"
+            onChangeText={setTyped}
+            onSubmitEditing={() => {
+              if (target && target != path) go(target);
+            }}
+            className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 font-mono text-sm text-foreground"
+          />
+        ) : null}
+        {query.error ? (
+          <>
+            <Text className="text-sm text-danger-foreground">{query.error}</Text>
+            <Button size="compact" label={gt`Retry`} disabled={busy} onPress={query.refresh} />
+          </>
+        ) : query.isPending ? (
+          <Text className="text-sm text-foreground-muted">
+            <T>Loading folders…</T>
+          </Text>
+        ) : null}
+      </View>
+      {listing?.parent ? (
+        <ListRow
+          label=".."
+          icon="arrow.turn.left.up"
+          disabled={busy}
+          onPress={() => {
+            if (listing.parent) go(listing.parent);
+          }}
+        />
+      ) : null}
+      {listing?.entries.map((entry) => (
+        <ListRow
+          key={entry.fullPath}
+          label={entry.name}
+          icon="folder"
+          disabled={busy}
+          onPress={() => go(entry.fullPath)}
+        />
+      ))}
+      {listing?.entries.length == 0 ? (
+        <Text className="px-4 text-sm text-foreground-muted">
+          <T>No subfolders.</T>
+        </Text>
+      ) : null}
+      {listing?.truncated ? (
+        <Text className="px-4 text-xs text-foreground-muted">
+          <T>
+            Showing the first <Var>{HOST_FOLDER_LIMIT}</Var> folders.
+          </T>
+        </Text>
+      ) : null}
+    </View>
   );
 }

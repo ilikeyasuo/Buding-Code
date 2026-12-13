@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
 import { it, afterEach, describe, expect } from "@effect/vitest";
@@ -585,6 +586,31 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
   });
 
   describe("browse", () => {
+    it.effect(
+      "uses the host login for mount shortcuts even when the home directory has a different name",
+      () =>
+        Effect.gen(function* () {
+          if ((yield* HostProcess.Platform) == "win32") return;
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const read = vi.mocked(NodeFSP.readdir);
+          read.mockResolvedValue([]);
+          try {
+            const result = yield* workspaceEntries
+              .browse({ partialPath: "~", includeVolumes: true })
+              .pipe(
+                Effect.provideService(HostProcess.Platform, "linux"),
+                Effect.provideService(HostProcess.HomeDirectory, "/srv/team"),
+                Effect.provideService(HostProcess.Username, "alice"),
+              );
+            expect(result.parentPath).toBe("/srv/team");
+            expect(read).toHaveBeenCalledWith("/run/media/alice", { withFileTypes: true });
+            expect(result.volumes).toEqual([{ name: "/", fullPath: "/" }]);
+          } finally {
+            read.mockReset();
+          }
+        }),
+    );
+
     it.effect("shows dot directories in directory mode and hidden-prefix mode", () =>
       Effect.gen(function* () {
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;

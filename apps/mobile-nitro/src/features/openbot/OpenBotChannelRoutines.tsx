@@ -1,17 +1,27 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
-  OPENBOT_ROUTINE_CRON_MAX_LENGTH,
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
   type EnvironmentId,
   type OpenBotChannelRoutine,
   type OpenBotChannelRoutineInput,
-  type OpenBotRoutineIntervalUnit,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
-  type OpenBotRoutineSchedule,
 } from "@t3tools/contracts";
+import {
+  ROUTINE_KINDS,
+  ROUTINE_DRAFT_KINDS,
+  ROUTINE_TIMEZONE_PLACEHOLDER,
+  routineScheduleFields,
+  routineSave,
+  type RoutineSave,
+  routineScheduleHint,
+  routineScheduleSummary,
+  routineScheduleToDraft,
+  switchDraftKind,
+  type RoutineScheduleDraft,
+} from "@t3tools/shared/openbotRoutineSchedule";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -32,95 +42,8 @@ import { useRunStatusLabel } from "./OpenBotChannelTimeline.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type RoutineChange = OpenBotChannelRoutineInput["change"];
-type RoutineDraft = Omit<Extract<RoutineChange, { _tag: "create" }>, "_tag" | "timezone">;
-type ScheduleKind = Exclude<OpenBotRoutineSchedule["kind"], "advanced">;
 
-const SCHEDULE_KINDS: ReadonlyArray<ScheduleKind> = [
-  "daily",
-  "weekdays",
-  "weekly",
-  "hourly",
-  "monthly",
-  "interval",
-  "once",
-  "custom",
-];
-const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const;
-const INTERVAL_UNITS: ReadonlyArray<OpenBotRoutineIntervalUnit> = ["minutes", "hours", "days"];
 const ROW = { paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 10 } as const;
-
-function todayDate(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${day}`;
-}
-
-function defaultSchedule(kind: ScheduleKind): OpenBotRoutineSchedule {
-  switch (kind) {
-    case "hourly":
-      return { kind: "hourly", minute: 0 };
-    case "daily":
-      return { kind: "daily", time: "09:00" };
-    case "weekdays":
-      return { kind: "weekdays", time: "09:00" };
-    case "weekly":
-      return { kind: "weekly", weekday: 1, time: "09:00" };
-    case "monthly":
-      return { kind: "monthly", day: 1, time: "09:00" };
-    case "interval":
-      return { kind: "interval", amount: 30, unit: "minutes", anchorAt: new Date().toISOString() };
-    case "once":
-      return { kind: "once", date: todayDate(), time: "09:00" };
-    case "custom":
-      return { kind: "custom", expression: "0 9 * * 1-5" };
-  }
-}
-
-function useWeekdayLabel() {
-  const m = useMessages();
-  return (weekday: number) =>
-    [
-      m(msg("Sunday")),
-      m(msg("Monday")),
-      m(msg("Tuesday")),
-      m(msg("Wednesday")),
-      m(msg("Thursday")),
-      m(msg("Friday")),
-      m(msg("Saturday")),
-    ][weekday] ?? String(weekday);
-}
-
-function useScheduleSummary() {
-  const m = useMessages();
-  const weekdayLabel = useWeekdayLabel();
-  return (schedule: OpenBotRoutineSchedule): string => {
-    switch (schedule.kind) {
-      case "hourly":
-        return m(msg`Every hour at :${{ minute: String(schedule.minute).padStart(2, "0") }}`);
-      case "daily":
-        return m(msg`Every day at ${{ time: schedule.time }}`);
-      case "weekdays":
-        return m(msg`Weekdays at ${{ time: schedule.time }}`);
-      case "weekly":
-        return m(msg`${{ weekday: weekdayLabel(schedule.weekday) }} at ${{ time: schedule.time }}`);
-      case "monthly":
-        return m(msg`Day ${{ day: schedule.day }} of every month at ${{ time: schedule.time }}`);
-      case "interval":
-        return schedule.unit === "minutes"
-          ? m(msg`Every ${{ amount: schedule.amount }} minutes`)
-          : schedule.unit === "hours"
-            ? m(msg`Every ${{ amount: schedule.amount }} hours`)
-            : m(msg`Every ${{ amount: schedule.amount }} days`);
-      case "once":
-        return m(msg`Once on ${{ date: schedule.date }} at ${{ time: schedule.time }}`);
-      case "custom":
-        return m(msg`Cron ${{ expression: schedule.expression }}`);
-      case "advanced":
-        return m(msg("Advanced schedule"));
-    }
-  };
-}
 
 function Chip(props: {
   readonly label: string;
@@ -187,19 +110,13 @@ function Field(props: {
   );
 }
 
-const toNumber = (value: string, fallback: number, min: number, max: number) => {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isNaN(parsed) ? fallback : Math.min(max, Math.max(min, parsed));
-};
-
 function RoutineEditor(props: {
   readonly initial: OpenBotChannelRoutine | null;
   readonly saving: boolean;
-  readonly onSave: (draft: RoutineDraft) => Promise<boolean>;
+  readonly onSave: (change: RoutineSave) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
   const m = useMessages();
-  const weekdayLabel = useWeekdayLabel();
   const [name, setName] = useState(props.initial?.name ?? "");
   const [instruction, setInstruction] = useState(props.initial?.instruction ?? "");
   const [active, setActive] = useState(props.initial?.active ?? true);
@@ -209,45 +126,31 @@ function RoutineEditor(props: {
   const [missedPolicy, setMissedPolicy] = useState<OpenBotRoutineMissedPolicy>(
     props.initial?.missedPolicy ?? "skip",
   );
-  const [schedule, setSchedule] = useState<OpenBotRoutineSchedule>(
-    () => props.initial?.trigger.schedule ?? defaultSchedule("daily"),
+  const [timezone, setTimezone] = useState(
+    () => props.initial?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
-  // Switching kinds replaces the fields; their inputs start over from the new defaults.
-  const [kindKey, setKindKey] = useState(0);
-  const kind: ScheduleKind = schedule.kind === "advanced" ? "custom" : schedule.kind;
-  const kindLabel: Record<ScheduleKind, string> = {
-    hourly: m(msg("Hourly")),
-    daily: m(msg("Daily")),
-    weekdays: m(msg("Weekdays")),
-    weekly: m(msg("Weekly")),
-    monthly: m(msg("Monthly")),
-    interval: m(msg("Interval")),
-    once: m(msg("Once")),
-    custom: m(msg("Custom")),
-  };
-  const unitLabel: Record<OpenBotRoutineIntervalUnit, string> = {
-    minutes: m(msg("Minutes")),
-    hours: m(msg("Hours")),
-    days: m(msg("Days")),
-  };
+  const [edited, setSchedule] = useState<RoutineScheduleDraft | null>(null);
+  const schedule = edited ?? routineScheduleToDraft(props.initial?.trigger.schedule);
+  const fields = routineScheduleFields(schedule, m);
+  const hint = routineScheduleHint(schedule, m);
   const trimmedName = name.trim();
   const trimmedInstruction = instruction.trim();
-  const scheduleValid = schedule.kind !== "custom" || schedule.expression.trim().length > 0;
   const canSubmit =
-    !props.saving && trimmedName.length > 0 && trimmedInstruction.length > 0 && scheduleValid;
-  const timeField =
-    schedule.kind === "daily" ||
-    schedule.kind === "weekdays" ||
-    schedule.kind === "weekly" ||
-    schedule.kind === "monthly" ||
-    schedule.kind === "once" ? (
-      <Field
-        value={schedule.time}
-        placeholder="09:00"
-        width={90}
-        onChange={(time) => setSchedule({ ...schedule, time })}
-      />
-    ) : null;
+    !props.saving &&
+    trimmedName.length > 0 &&
+    trimmedInstruction.length > 0 &&
+    timezone.trim().length > 0 &&
+    fields.every((field) => field.type == "choices" || field.valid);
+
+  const save = () =>
+    props.onSave(
+      routineSave(
+        props.initial,
+        { name: trimmedName, instruction: trimmedInstruction, active, limitPolicy, missedPolicy },
+        edited,
+        timezone,
+      ),
+    );
 
   return (
     <View layout={{ ...ROW, gap: 10 }}>
@@ -266,93 +169,66 @@ function RoutineEditor(props: {
       />
       <Label>{m(msg("Schedule"))}</Label>
       <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {SCHEDULE_KINDS.map((option) => (
+        {ROUTINE_DRAFT_KINDS.map((kind) => (
           <Chip
-            key={option}
-            label={kindLabel[option]}
-            selected={kind === option}
+            key={kind}
+            label={m(ROUTINE_KINDS[kind])}
+            selected={schedule.kind == kind}
             onPress={() => {
-              if (option === kind) return;
-              setSchedule(defaultSchedule(option));
-              setKindKey((key) => key + 1);
+              if (kind == schedule.kind) return;
+              if (kind == "once") setMissedPolicy("run-once");
+              setSchedule(switchDraftKind(schedule, kind, new Date()));
             }}
           />
         ))}
       </View>
-      <View key={kindKey} layout={{ gap: 8 }}>
-        {schedule.kind === "hourly" ? (
-          <Field
-            value={String(schedule.minute)}
-            placeholder={m(msg("Minute"))}
-            width={90}
-            onChange={(value) => setSchedule({ kind: "hourly", minute: toNumber(value, 0, 0, 59) })}
-          />
-        ) : schedule.kind === "daily" || schedule.kind === "weekdays" ? (
-          timeField
-        ) : schedule.kind === "weekly" ? (
-          <>
+      {fields.map((field) => (
+        <View key={`${schedule.kind}:${field.label}`} layout={{ gap: 6 }}>
+          <Label>{field.label}</Label>
+          {field.type == "choices" ? (
             <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {WEEKDAYS.map((weekday) => (
+              {field.options.map((option) => (
                 <Chip
-                  key={weekday}
-                  label={weekdayLabel(weekday)}
-                  selected={schedule.weekday === weekday}
-                  onPress={() => setSchedule({ ...schedule, weekday })}
+                  key={option.value}
+                  label={option.label}
+                  selected={option.selected}
+                  onPress={() => {
+                    if (field.multiple || !option.selected) setSchedule(option.select());
+                  }}
                 />
               ))}
             </View>
-            {timeField}
-          </>
-        ) : schedule.kind === "monthly" ? (
-          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          ) : (
             <Field
-              value={String(schedule.day)}
-              placeholder={m(msg("Day of month"))}
-              width={80}
-              onChange={(value) => setSchedule({ ...schedule, day: toNumber(value, 1, 1, 31) })}
-            />
-            {timeField}
-          </View>
-        ) : schedule.kind === "interval" ? (
-          <>
-            <Field
-              value={String(schedule.amount)}
-              placeholder={m(msg("Every"))}
-              width={90}
-              onChange={(value) =>
-                setSchedule({ ...schedule, amount: toNumber(value, 1, 1, 10_000) })
+              key={`${field.min}:${field.max}`}
+              value={field.value}
+              placeholder={
+                field.type == "time"
+                  ? "09:00"
+                  : field.type == "date"
+                    ? "2026-01-31"
+                    : field.type == "text"
+                      ? "0 9 * * 1-5"
+                      : field.label
               }
+              {...(field.maxLength == null ? {} : { maxLength: field.maxLength })}
+              {...(field.type == "text" ? {} : { width: 120 })}
+              onChange={(text) => setSchedule(field.change(text))}
             />
-            <View layout={{ flexDirection: "row", gap: 6 }}>
-              {INTERVAL_UNITS.map((unit) => (
-                <Chip
-                  key={unit}
-                  label={unitLabel[unit]}
-                  selected={schedule.unit === unit}
-                  onPress={() => setSchedule({ ...schedule, unit })}
-                />
-              ))}
-            </View>
-          </>
-        ) : schedule.kind === "once" ? (
-          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Field
-              value={schedule.date}
-              placeholder="2026-01-31"
-              width={120}
-              onChange={(date) => setSchedule({ ...schedule, date })}
-            />
-            {timeField}
-          </View>
-        ) : schedule.kind === "custom" ? (
+          )}
+        </View>
+      ))}
+      {hint ? <Label>{hint}</Label> : null}
+      {!props.initial ? (
+        <View layout={{ gap: 6 }}>
+          <Label>{m(msg("Time zone"))}</Label>
           <Field
-            value={schedule.expression}
-            placeholder={m(msg("Cron expression"))}
-            maxLength={OPENBOT_ROUTINE_CRON_MAX_LENGTH}
-            onChange={(expression) => setSchedule({ kind: "custom", expression })}
+            value={timezone}
+            placeholder={ROUTINE_TIMEZONE_PLACEHOLDER}
+            onChange={setTimezone}
           />
-        ) : null}
-      </View>
+        </View>
+      ) : null}
       <Label>{m(msg("If the account is at its limit"))}</Label>
       <SegmentedControl
         selected={limitPolicy}
@@ -384,19 +260,7 @@ function RoutineEditor(props: {
           tone="primary"
           label={props.initial ? m(msg("Save routine")) : m(msg("Create routine"))}
           disabled={!canSubmit}
-          onPress={() =>
-            void props.onSave({
-              name: trimmedName,
-              instruction: trimmedInstruction,
-              active,
-              limitPolicy,
-              missedPolicy,
-              schedule:
-                schedule.kind === "custom"
-                  ? { kind: "custom", expression: schedule.expression.trim() }
-                  : schedule,
-            })
-          }
+          onPress={() => void save()}
         />
       </View>
     </View>
@@ -457,7 +321,6 @@ export function ChannelRoutinesSection(props: {
   const m = useMessages();
   const theme = useTheme();
   const { environmentId, channelId } = props;
-  const scheduleSummary = useScheduleSummary();
   const result = useAtomValue(
     serverEnvironment.openbotChannelRoutinesLive({ environmentId, input: { channelId } }),
   );
@@ -477,23 +340,13 @@ export function ChannelRoutinesSection(props: {
     return outcome._tag === "Success";
   };
 
-  const save = async (draft: RoutineDraft) => {
-    const ok =
-      editing === "new"
-        ? await run(
-            {
-              _tag: "create",
-              ...draft,
-              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            },
-            m(msg("Could not create the routine.")),
-          )
-        : editing
-          ? await run(
-              { _tag: "update", routineId: editing.id, ...draft },
-              m(msg("Could not update the routine.")),
-            )
-          : false;
+  const save = async (change: RoutineSave) => {
+    const ok = await run(
+      change,
+      change._tag == "create"
+        ? m(msg("Could not create the routine."))
+        : m(msg("Could not update the routine.")),
+    );
     if (ok) setEditing(null);
     return ok;
   };
@@ -539,8 +392,8 @@ export function ChannelRoutinesSection(props: {
                 <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
                   {routine.name}
                 </Text>
-                <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
-                  {scheduleSummary(routine.trigger.schedule)}
+                <Text fontSize={12} color={theme.secondary} numberOfLines={3}>
+                  {routineScheduleSummary(routine.trigger.schedule, m)}
                 </Text>
                 <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
                   {routine.instruction}

@@ -6,6 +6,7 @@ import {
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
   ProjectId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -15,6 +16,7 @@ import { page as browserPage, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { useOpenBotEnvironments } from "../../state/botProjects";
+import { previewEnvironment } from "../../state/preview";
 import { ChannelPage } from "./ChannelPage";
 import { closeChannelSettings } from "./channelSettingsStore";
 
@@ -283,6 +285,46 @@ describe("ChannelPage", () => {
     );
   });
 
+  it("opens the requested bot tab and responds only to its browser takeover", async () => {
+    mockEnvironment(0);
+    const threadId = ThreadId.make("t3-dana");
+    const card = {
+      threadId,
+      requestId: "request-1",
+      tabId: "browser-1",
+      origin: "https://example.org",
+    };
+    const other = {
+      ...card,
+      threadId: ThreadId.make("other"),
+      requestId: "unrelated",
+      origin: "https://other.example.org",
+    };
+    const pending = vi
+      .spyOn(previewEnvironment, "pendingTakeovers")
+      .mockReturnValue(Atom.make(() => [other, card]));
+    const respond = vi
+      .spyOn(previewEnvironment.respondToTakeover, "run")
+      .mockReturnValue(Effect.void);
+    onTestFinished(() => {
+      pending.mockRestore();
+      respond.mockRestore();
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+    await expect.element(screen.getByText(card.origin)).toBeVisible();
+    await expect.element(screen.getByText(other.origin)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Take over" }));
+    await expect.element(browserPage.getByRole("dialog")).toBeVisible();
+    expect(respond).not.toHaveBeenCalled();
+    await userEvent.click(browserPage.getByRole("button", { name: "Done", exact: true }));
+    await vi.waitFor(() =>
+      expect(respond).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: { threadId, tabId: card.tabId, requestId: card.requestId, decision: "complete" },
+      }),
+    );
+  });
+
   it("keeps both assignments and the earlier answer when a reply continues one bot's task", async () => {
     mockEnvironment(0);
     const live = state.live;
@@ -310,18 +352,22 @@ describe("ChannelPage", () => {
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
     await expect.element(screen.getByText("现在呢")).toBeVisible();
     const answer = document.getElementById("channel-row-" + original.id);
-    expect.soft(answer?.textContent).toContain("现在是北京时间 23:40:35。");
-    expect
-      .soft(document.getElementById("channel-row-entry-m-route")?.textContent)
-      .toContain("Otto");
+    expect(answer?.textContent).toContain("现在是北京时间 23:40:35。");
+    const assignment = document.getElementById("channel-row-entry-m-route");
+    expect(assignment?.textContent).toContain("Dana");
+    expect(assignment?.textContent).toContain("Otto");
     const quote = screen.getByRole("button", { name: /Otto.*23:40:35/ });
     expect(quote.element().querySelector("strong")?.textContent).toBe("23:40:35");
     await userEvent.click(quote);
     expect(document.activeElement).toBe(answer);
-    await userEvent.click(screen.getByRole("button", { name: "Reply" }).first());
+    await userEvent.click(
+      browserPage.elementLocator(answer!).getByRole("button", { name: "Reply" }),
+    );
     await expect.element(screen.getByText(/Replying to/)).toBeVisible();
+    const cancel = screen.getByRole("button", { name: "Cancel reply" });
+    expect(cancel.element().parentElement?.querySelector("strong")?.textContent).toBe("23:40:35");
     expect(document.body.textContent).not.toContain("**23:40:35**");
-    await userEvent.click(screen.getByRole("button", { name: "Cancel reply" }));
+    await userEvent.click(cancel);
   });
 
   it("addresses the selected member by ID even when names match", async () => {

@@ -1,4 +1,5 @@
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
+import { withoutLiveVoiceContext } from "../openbot/liveVoicePrompt.ts";
 import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
 import {
   AuthProvidersManageScope,
@@ -133,9 +134,12 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   incoming: OrchestrationV2Command,
   sender: { readonly managesProviders: boolean },
 ) {
+  if (incoming.type == "thread.create" && incoming.initialMessage?.context?.liveVoice) {
+    incoming = { ...incoming, initialMessage: withoutLiveVoiceContext(incoming.initialMessage) };
+  }
   const command =
     incoming.type === "message.dispatch"
-      ? yield* withGuestAttachments(incoming)
+      ? yield* withGuestAttachments(withoutLiveVoiceContext(incoming))
       : incoming.type === "queued-run.edit" && !sender.managesProviders
         ? yield* withQueuedAttachmentsOnSignOutText(incoming)
         : incoming;
@@ -299,6 +303,9 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
 export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* (
   input: ThreadLaunch.ThreadLaunchInput,
 ) {
+  if (input.initialMessage?.context?.liveVoice) {
+    input = { ...input, initialMessage: withoutLiveVoiceContext(input.initialMessage) };
+  }
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   yield* AttachmentClaims.validateAttachmentLimits(input.initialMessage?.attachments ?? []);
   if (!input.initialMessage?.attachments.some(AttachmentClaims.attachmentIsPendingUpload)) {

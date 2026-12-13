@@ -338,6 +338,11 @@ export class VoiceInputController {
     return this.state;
   }
 
+  /** A continuous conversation must release the previous recorder before starting its next turn. */
+  get recordingReleased(): Promise<void> | undefined {
+    return this.sessionToken?.released;
+  }
+
   async start(): Promise<void> {
     if (this.state.phase !== "idle" && this.state.phase !== "error") return;
     const initiatingDraft = this.dependencies.readDraft();

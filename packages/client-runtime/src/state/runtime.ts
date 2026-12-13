@@ -2,7 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
-import { followStreamInEnvironment } from "./environmentStreams.ts";
+import { followStreamInEnvironment, runStreamInEnvironment } from "./environmentStreams.ts";
 import { reuseUnchanged } from "./serverConfigProjection.ts";
 export { runStreamInEnvironment, followStreamInEnvironment } from "./environmentStreams.ts";
 import {
@@ -31,6 +31,8 @@ import {
   type EnvironmentRpcStreamFailure,
   type EnvironmentRpcStreamValue,
   type EnvironmentSubscriptionRpcTag,
+  type EnvironmentStreamCommandRpcTag,
+  runStreamGuarded,
   type EnvironmentUnaryRpcTag,
   EnvironmentRpcUnavailableError,
   isLostTransportCause,
@@ -1113,6 +1115,38 @@ export function createEnvironmentRpcSubscriptionAtomFamily<
           >)
         : options.transform(stream);
     },
+  });
+}
+
+/** A command owns a single authorized stream. Reconnecting must not replay the operation. */
+export function createEnvironmentRpcStreamCommand<
+  R,
+  ER,
+  TTag extends EnvironmentStreamCommandRpcTag,
+>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+  options: { readonly label: string; readonly tag: TTag },
+) {
+  return createRuntimeCommand(runtime, {
+    label: options.label,
+    execute: (
+      target: {
+        readonly environmentId: EnvironmentIdType;
+        readonly input: EnvironmentRpcInput<TTag>;
+        readonly onEvent: (event: EnvironmentRpcStreamValue<TTag>) => void;
+      },
+      registry,
+    ) =>
+      runStreamInEnvironment(
+        target.environmentId,
+        runStreamGuarded(options.tag, target.input),
+      ).pipe(
+        Stream.runForEach((event) => Effect.sync(() => target.onEvent(event))),
+        Effect.provideService(RpcPermissionGuard, {
+          authorize: (id, method, payload) =>
+            createCommandPermissions(runtime, method).authorize(registry, id, payload),
+        }),
+      ),
   });
 }
 

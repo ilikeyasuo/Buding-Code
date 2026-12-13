@@ -1,3 +1,4 @@
+import { makeCodexLiveVoice } from "../CodexLiveVoice.ts";
 import {
   ProviderDriverKind,
   ProviderSetupError,
@@ -303,6 +304,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     snapshot,
     orchestrationAdapter,
     textGeneration,
+    liveVoice: yield* makeCodexLiveVoice(resolveRuntime),
     auth: runtime.auth.controller,
     snapshotForCwd: (cwd: string) =>
       enabled

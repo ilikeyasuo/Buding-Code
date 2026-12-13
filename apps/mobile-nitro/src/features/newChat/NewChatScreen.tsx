@@ -8,6 +8,7 @@ import {
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   AuthFilesystemReadScope,
+  type MessageId,
   type OrchestrationMessageContext,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
@@ -238,6 +239,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     text: string,
     attachments: ReadonlyArray<DraftAttachment>,
     mentions: OrchestrationMessageContext | undefined,
+    messageId: MessageId,
   ) => {
     if (submitting) return m(msg("Starting the thread…"));
     if (cloning) return m(msg("Wait for the project clone to finish."));
@@ -247,6 +249,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     setSubmitting(true);
     const result = await startNewChat({
       draft: effective,
+      messageId,
       text,
       attachments,
       mentions,
@@ -553,6 +556,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
           accessory={accessory}
           onFocusChange={setFocused}
           onSend={send}
+          {...(!cloning && !submitting && !worktree ? { draftBranch: currentBranch } : {})}
         />
       )}
     </KeyboardInset>

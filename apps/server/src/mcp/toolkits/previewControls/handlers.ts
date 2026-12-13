@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as ServerBrowser from "../../../preview/ServerBrowser.ts";
 import * as Preview from "../../../preview/Manager.ts";
 import { requireThreadMcpCapability } from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -8,6 +9,8 @@ import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 
 const access = Effect.gen(function* () {
   const scope = yield* requireThreadMcpCapability("preview");
+  const browser = yield* ServerBrowser.ServerBrowser;
+  if (yield* browser.takeoverPending(scope.thread.threadId)) return yield* unavailable();
   return { scope, manager: yield* Preview.PreviewManager };
 });
 export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
@@ -22,6 +25,20 @@ export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
         sessions: result.sessions.slice(start, end),
         nextCursor: end < result.sessions.length ? end : null,
       };
+    }),
+  ),
+  request_takeover: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireThreadMcpCapability("preview");
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const decision = yield* browser
+        .requestTakeover({
+          ...input,
+          threadId: scope.thread.threadId,
+          owner: PreviewAutomationBroker.hostAssignmentKey(scope),
+        })
+        .pipe(Effect.mapError(unavailable));
+      return { decision };
     }),
   ),
   t3_preview_close: McpToolAccess.actsAsCaller((input) =>
