@@ -173,6 +173,7 @@ export class OpenBotBots extends Context.Service<
         readonly duties?: string | undefined;
         readonly avatarSeed?: string | undefined;
         readonly avatarHue?: OpenBotAvatarHue | null | undefined;
+        readonly sectionId?: string | null | undefined;
         readonly copyFromBotId?: string | undefined;
       },
     ) => Effect.Effect<OpenBotBot, OpenBotBotError>;
@@ -186,6 +187,7 @@ export class OpenBotBots extends Context.Service<
         readonly backupModels?: OpenBotBackupModels | null | undefined;
         readonly avatarHue?: OpenBotAvatarHue | null | undefined;
         readonly avatarSeed?: string | undefined;
+        readonly sectionId?: string | null | undefined;
         readonly reviewedRules?: { readonly expected: string; readonly text: string } | undefined;
         readonly avatarImage?: OpenBotAvatarImage | null | undefined;
       },
@@ -433,13 +435,36 @@ const make = Effect.gen(function* () {
       if (bot === undefined) return Effect.void;
       if (change.type == "deleted") {
         bots.forget(bot.id);
-        return Effect.andThen(removePictures(config.attachmentsDir, pictureKey(bot.id)), changed);
+        return channels.sidebar.removeAgent(bot.id).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not forget the deleted bot’s folder.", error),
+          ),
+          Effect.andThen(removePictures(config.attachmentsDir, pictureKey(bot.id))),
+          Effect.andThen(changed),
+        );
       }
       if (change.title == bot.name) return Effect.void;
       bots.rename(bot.id, change.title);
       return changed;
     }),
   );
+
+  const withFolder = (
+    sectionId: string | null | undefined,
+    id: string,
+    save: Effect.Effect<OpenBotBot, OpenBotBotError>,
+  ) =>
+    sectionId === undefined
+      ? save
+      : channels.sidebar
+          .withProfileAssignment(sectionId, (assign) => Effect.andThen(assign(id), save))
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag == "OpenBotBotError"
+                ? error
+                : failed("Could not save the bot's folder")(error.cause),
+            ),
+          );
 
   return OpenBotBots.of({
     skills: channels.skills,
@@ -484,140 +509,163 @@ const make = Effect.gen(function* () {
         : undefined;
       const title = source ? source.title : (input.title?.trim() ?? "");
       const id = yield* freeId(name);
-      const workspacePath = path.join(config.stateDir, "bots", id);
-      // A failed create takes back what it made, so a retry starts clean.
-      const undo = <E>(what: string, cleanup: Effect.Effect<void, E>) =>
-        cleanup.pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(`could not undo the bot's ${what}`, { botId: id, cause }),
-          ),
-        );
-      const removeWorkspace = undo("workspace", fs.remove(workspacePath, { recursive: true }));
-      const removePicture = removePictures(config.attachmentsDir, pictureKey(id));
-      const projectId = yield* Effect.gen(function* () {
-        if (
-          source &&
-          (yield* fs.exists(source.workspacePath).pipe(Effect.orElseSucceed(() => false)))
-        ) {
-          yield* copyBotWorkspace(source.workspacePath, workspacePath).pipe(
-            Effect.mapError(failed("Could not copy the bot's workspace")),
-          );
-        }
-        yield* seedBotWorkspace(
-          workspacePath,
-          { name, title },
-          input.duties,
-          rules?.exists ? rules.text : undefined,
-        ).pipe(
-          Effect.mapError(failed("Could not prepare the bot's workspace")),
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-        );
-        return yield* projects.create({ workspaceRoot: workspacePath, title: name });
-      }).pipe(Effect.onError(() => removeWorkspace));
-      const avatarUrl = source
-        ? yield* copyPicture(source.avatarUrl, id).pipe(
+      return yield* withFolder(
+        input.sectionId,
+        id,
+        Effect.gen(function* () {
+          const workspacePath = path.join(config.stateDir, "bots", id);
+          // A failed create takes back what it made, so a retry starts clean.
+          const undo = <E>(what: string, cleanup: Effect.Effect<void, E>) =>
+            cleanup.pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning(`could not undo the bot's ${what}`, { botId: id, cause }),
+              ),
+            );
+          const removeWorkspace = undo("workspace", fs.remove(workspacePath, { recursive: true }));
+          const removePicture = removePictures(config.attachmentsDir, pictureKey(id));
+          const projectId = yield* Effect.gen(function* () {
+            if (
+              source &&
+              (yield* fs.exists(source.workspacePath).pipe(Effect.orElseSucceed(() => false)))
+            ) {
+              yield* copyBotWorkspace(source.workspacePath, workspacePath).pipe(
+                Effect.mapError(failed("Could not copy the bot's workspace")),
+              );
+            }
+            yield* seedBotWorkspace(
+              workspacePath,
+              { name, title },
+              input.duties,
+              rules?.exists ? rules.text : undefined,
+            ).pipe(
+              Effect.mapError(failed("Could not prepare the bot's workspace")),
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, path),
+            );
+            return yield* projects.create({ workspaceRoot: workspacePath, title: name });
+          }).pipe(Effect.onError(() => removeWorkspace));
+          const avatarUrl = source
+            ? yield* copyPicture(source.avatarUrl, id).pipe(
+                Effect.onError(() =>
+                  Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
+                    Effect.andThen(removePicture),
+                  ),
+                ),
+              )
+            : null;
+          yield* Effect.gen(function* () {
+            yield* placeProject(
+              projectId,
+              source
+                ? {
+                    modelSelection: source.modelSelection ?? undefined,
+                    runtimeMode: source.runtimeMode,
+                  }
+                : input,
+            ).pipe(Effect.mapError(failed("Could not save the bot's settings")));
+            yield* channels.refreshSettings.pipe(
+              Effect.mapError(failed("Could not read the bot's settings")),
+            );
+          }).pipe(
             Effect.onError(() =>
               Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
                 Effect.andThen(removePicture),
               ),
             ),
-          )
-        : null;
-      yield* Effect.gen(function* () {
-        yield* placeProject(
-          projectId,
-          source
-            ? {
-                modelSelection: source.modelSelection ?? undefined,
-                runtimeMode: source.runtimeMode,
-              }
-            : input,
-        ).pipe(Effect.mapError(failed("Could not save the bot's settings")));
-        yield* channels.refreshSettings.pipe(
-          Effect.mapError(failed("Could not read the bot's settings")),
-        );
-      }).pipe(
-        Effect.onError(() =>
-          Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
-            Effect.andThen(removePicture),
-          ),
-        ),
+          );
+          bots.upsert({
+            id,
+            name,
+            title,
+            avatarUrl,
+            avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
+            avatarSeed: (source ?? input).avatarSeed,
+            projectId,
+            workspacePath,
+            ...(source ? { backupModels: source.backupModels } : {}),
+            taskLimit: (source ?? input).taskLimit,
+            busyMessageMode: (source ?? input).busyMessageMode,
+          });
+          if (source && input.sectionId === undefined) {
+            yield* channels.sidebar
+              .placeDuplicateAfter(source.id, id, [...channels.sidebarChatIds()])
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Could not place the duplicated bot.", error),
+                ),
+              );
+          }
+          yield* syncCreator(id);
+          yield* changed;
+          return yield* viewOf(id);
+        }),
       );
-      bots.upsert({
-        id,
-        name,
-        title,
-        avatarUrl,
-        avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
-        avatarSeed: (source ?? input).avatarSeed,
-        projectId,
-        workspacePath,
-        ...(source ? { backupModels: source.backupModels } : {}),
-        taskLimit: (source ?? input).taskLimit,
-        busyMessageMode: (source ?? input).busyMessageMode,
-      });
-      yield* syncCreator(id);
-      yield* changed;
-      return yield* viewOf(id);
     }),
     update: Effect.fn("OpenBotBots.update")(function* (input) {
       const bot = yield* known(input.botId);
-      const name = input.name?.trim() ?? bot.name;
-      const title = input.title?.trim() ?? bot.title;
-      if (input.reviewedRules) {
-        const { text, expected } = input.reviewedRules;
-        yield* saveAgentInstructionsFile(
-          workspaceOf(bot),
-          reviewedBotRules(text, bot, name, title),
-          expected,
-        ).pipe(Effect.mapError(instructionsFailure));
-      }
-      if (name != bot.name) yield* projects.rename(ProjectId.make(bot.projectId), name);
-      if (input.modelSelection !== undefined || input.runtimeMode !== undefined) {
-        yield* placeProject(ProjectId.make(bot.projectId), input).pipe(
-          Effect.mapError(failed("Could not save the bot's settings")),
-        );
-        yield* channels.refreshSettings.pipe(
-          Effect.mapError(failed("Could not read the bot's settings")),
-        );
-      }
-      const previous =
-        input.avatarImage === undefined
-          ? null
-          : resolvePicture(config.attachmentsDir, bot.avatarUrl);
-      const avatarUrl =
-        input.avatarImage === undefined
-          ? bot.avatarUrl
-          : input.avatarImage === null
-            ? null
-            : (yield* savePicture(bot.id, {
-                mimeType: input.avatarImage.mimeType,
-                bytes: Buffer.from(input.avatarImage.base64, "base64"),
-              })).url;
-      // Project and file writes can overlap edits from another device. Apply only the submitted fields.
-      const current = yield* known(input.botId);
-      bots.upsert({
-        ...current,
-        ...(input.name === undefined ? {} : { name }),
-        ...(input.title === undefined ? {} : { title }),
-        ...(input.avatarImage === undefined ? {} : { avatarUrl }),
-        ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
-        ...(input.avatarHue === undefined ? {} : { avatarHue: input.avatarHue }),
-        ...(input.taskLimit === undefined ? {} : { taskLimit: input.taskLimit }),
-        ...(input.busyMessageMode === undefined ? {} : { busyMessageMode: input.busyMessageMode }),
-        ...(input.backupModels === undefined ? {} : { backupModels: input.backupModels }),
-      });
-      if (input.taskLimit !== undefined && input.taskLimit != current.taskLimit) {
-        yield* channels
-          .wakeBot(bot.id)
-          .pipe(Effect.mapError(failed("Could not resume queued work")));
-      }
-      if (previous !== null) {
-        yield* fs.remove(previous.path, { force: true }).pipe(Effect.ignore);
-      }
-      yield* changed;
-      return yield* viewOf(bot.id);
+      return yield* withFolder(
+        input.sectionId,
+        bot.id,
+        Effect.gen(function* () {
+          const name = input.name?.trim() ?? bot.name;
+          const title = input.title?.trim() ?? bot.title;
+          if (input.reviewedRules) {
+            const { text, expected } = input.reviewedRules;
+            yield* saveAgentInstructionsFile(
+              workspaceOf(bot),
+              reviewedBotRules(text, bot, name, title),
+              expected,
+            ).pipe(Effect.mapError(instructionsFailure));
+          }
+          if (name != bot.name) yield* projects.rename(ProjectId.make(bot.projectId), name);
+          if (input.modelSelection !== undefined || input.runtimeMode !== undefined) {
+            yield* placeProject(ProjectId.make(bot.projectId), input).pipe(
+              Effect.mapError(failed("Could not save the bot's settings")),
+            );
+            yield* channels.refreshSettings.pipe(
+              Effect.mapError(failed("Could not read the bot's settings")),
+            );
+          }
+          const previous =
+            input.avatarImage === undefined
+              ? null
+              : resolvePicture(config.attachmentsDir, bot.avatarUrl);
+          const avatarUrl =
+            input.avatarImage === undefined
+              ? bot.avatarUrl
+              : input.avatarImage === null
+                ? null
+                : (yield* savePicture(bot.id, {
+                    mimeType: input.avatarImage.mimeType,
+                    bytes: Buffer.from(input.avatarImage.base64, "base64"),
+                  })).url;
+          // Project and file writes can overlap edits from another device. Apply only the submitted fields.
+          const current = yield* known(input.botId);
+          bots.upsert({
+            ...current,
+            ...(input.name === undefined ? {} : { name }),
+            ...(input.title === undefined ? {} : { title }),
+            ...(input.avatarImage === undefined ? {} : { avatarUrl }),
+            ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
+            ...(input.avatarHue === undefined ? {} : { avatarHue: input.avatarHue }),
+            ...(input.taskLimit === undefined ? {} : { taskLimit: input.taskLimit }),
+            ...(input.busyMessageMode === undefined
+              ? {}
+              : { busyMessageMode: input.busyMessageMode }),
+            ...(input.backupModels === undefined ? {} : { backupModels: input.backupModels }),
+          });
+          if (input.taskLimit !== undefined && input.taskLimit != current.taskLimit) {
+            yield* channels
+              .wakeBot(bot.id)
+              .pipe(Effect.mapError(failed("Could not resume queued work")));
+          }
+          if (previous !== null) {
+            yield* fs.remove(previous.path, { force: true }).pipe(Effect.ignore);
+          }
+          yield* changed;
+          return yield* viewOf(bot.id);
+        }),
+      );
     }),
     ownerMutes: Stream.fromPubSub(ownerMutes),
     ownerNotificationLevel: Effect.fn("OpenBotBots.ownerNotificationLevel")(function* (projectId) {

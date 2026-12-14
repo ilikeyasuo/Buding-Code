@@ -31,6 +31,8 @@ export type ChannelEvent =
     }
   | { readonly type: "memories"; readonly channelId: string }
   | { readonly type: "botNotifications"; readonly key: string }
+  | { readonly type: "botUnread"; readonly key: string }
+  | { readonly type: "sidebarLayout" }
   | { readonly type: "sidebarPins"; readonly key: string }
   | { readonly type: "botMessages"; readonly botId: string }
   | { readonly type: "botMemories"; readonly botId: string }

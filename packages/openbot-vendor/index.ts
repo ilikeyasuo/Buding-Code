@@ -112,5 +112,6 @@ export {
   AgentNotificationLevelStore,
   OWNER_NOTIFICATION_KEY,
 } from "./src/main/agent-notification-level-store";
+export { SidebarLayoutStore } from "./src/backend/sidebar-layout-store";
 export { SidebarPinStore, OWNER_PIN_KEY } from "./src/main/sidebar-pin-store";
 export { sidebarPinKey, SIDEBAR_PIN_LIMIT } from "./packages/contracts/src/ipc-sidebar-pins";

@@ -98,6 +98,24 @@ describe("OpenBotChannelsApi", () => {
           const snapshot = api
             .messageState(ref)
             .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          const unread = api.unread.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          yield* api.changeUnread({ ...ref, _tag: "unread" });
+          const first = (yield* unread)[0]!;
+          expect(first).toMatchObject({ ...ref, messageId });
+          const member = { id: "paired", name: "Other", admin: false };
+          expect(yield* unread.pipe(Effect.provideService(ChannelViewer, member))).toEqual([]);
+          yield* api.changeUnread({ ...ref, _tag: "unread", messageId: question });
+          yield* api.changeUnread({ ...ref, _tag: "read", token: first.token });
+          const updated = (yield* unread)[0]!;
+          expect(updated.messageId).toBe(question);
+          yield* api.changeUnread({ ...ref, _tag: "read", token: updated.token });
+          expect(yield* unread).toEqual([]);
+          yield* api
+            .changeUnread({ ...ref, _tag: "unread", messageId: MessageId.make("missing") })
+            .pipe(Effect.flip);
+          yield* api
+            .changeUnread({ ...ref, _tag: "unread", threadId: ThreadId.make("other") })
+            .pipe(Effect.flip);
           const pin = api.changeMessage({
             ...ref,
             messageId,
@@ -159,6 +177,55 @@ describe("OpenBotChannelsApi", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("keeps mixed chat order and promotes children when deleting a synced folder", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-layout-",
+      });
+      const saved = yield* Effect.gen(function* () {
+        const api = yield* OpenBotChannelsApi;
+        (yield* OpenBotChannels).bots.upsert(designBot);
+        const channel = yield* api.save({ draft });
+        const root = (yield* api.changeLayout({ type: "create", name: "Work" })).sections[0]!.id;
+        const child = (yield* api.changeLayout({
+          type: "create",
+          name: "Design",
+          parentId: root,
+          agentId: designBot.id,
+        })).sections[1]!.id;
+        const leaf = (yield* api.changeLayout({ type: "create", name: "Drafts", parentId: child }))
+          .sections[2]!.id;
+        yield* api
+          .changeLayout({ type: "create", name: "Too deep", parentId: leaf })
+          .pipe(Effect.flip);
+        yield* api
+          .changeLayout({ type: "nest", sectionId: root, parentId: child, beforeSectionId: null })
+          .pipe(Effect.flip);
+        yield* api.changeLayout({ type: "create", name: "work" }).pipe(Effect.flip);
+        yield* api
+          .changeLayout({ type: "assign", agentId: "missing", sectionId: child })
+          .pipe(Effect.flip);
+        const layout = yield* api.changeLayout({
+          type: "move-agent",
+          agentId: channel.id,
+          sectionId: child,
+          beforeAgentId: designBot.id,
+        });
+        expect(layout.agentOrder).toEqual([channel.id, designBot.id]);
+        return { layout, root, child, leaf, channel };
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      yield* Effect.gen(function* () {
+        const api = yield* OpenBotChannelsApi;
+        const { layout, root, child, leaf, channel } = saved;
+        expect(yield* api.layout.pipe(Stream.runHead, Effect.map(Option.getOrThrow))).toEqual(
+          layout,
+        );
+        const next = yield* api.changeLayout({ type: "delete", sectionId: child });
+        expect(next.sections).toContainEqual({ id: leaf, name: "Drafts", parentId: root });
+        expect(next.agentAssignments).toEqual({ [designBot.id]: root, [channel.id]: root });
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
   it.effect(
     "seeds sidebar pins once, scopes members and preserves the owner order across restarts",
     () =>

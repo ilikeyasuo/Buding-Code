@@ -9,6 +9,12 @@ import {
   OpenBotChannelError,
   type OpenBotChannelErrorReason,
   type OpenBotChannelList,
+  MessageId,
+  ThreadId,
+  type OpenBotUnreadMarker,
+  type OpenBotUnreadChange,
+  type OpenBotSidebarLayout,
+  type OpenBotSidebarAction,
   type OpenBotSidebarPins,
   type OpenBotSidebarPinChange,
   type OpenBotSidebarPin,
@@ -111,6 +117,12 @@ const toDraft = (draft: OpenBotChannelDraft): ChannelDraft => ({
 export class OpenBotChannelsApi extends Context.Service<
   OpenBotChannelsApi,
   {
+    readonly unread: Stream.Stream<readonly OpenBotUnreadMarker[], OpenBotChannelError>;
+    readonly changeUnread: (input: OpenBotUnreadChange) => Effect.Effect<void, OpenBotChannelError>;
+    readonly layout: Stream.Stream<OpenBotSidebarLayout, OpenBotChannelError>;
+    readonly changeLayout: (
+      action: OpenBotSidebarAction,
+    ) => Effect.Effect<OpenBotSidebarLayout, OpenBotChannelError>;
     readonly pins: Stream.Stream<OpenBotSidebarPins, OpenBotChannelError>;
     readonly changePin: (
       input: OpenBotSidebarPinChange,
@@ -325,8 +337,16 @@ const make = Effect.gen(function* () {
   const pinStore = new SidebarPinStore(path.join(config.stateDir, "openbot-sidebar-pins.json"));
   const loadPins = yield* Effect.cached(pinStore.load().pipe(Effect.mapError(failed)));
   const pinLock = yield* Semaphore.make(1);
+  const db = channels.database.connection;
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_unread (
+    member_id TEXT NOT NULL,bot_id TEXT NOT NULL,thread_id TEXT NOT NULL,message_id TEXT NOT NULL,token TEXT NOT NULL,
+    PRIMARY KEY(member_id, thread_id)
+  )`);
+  const unreadLock = yield* Semaphore.make(1);
   // T3 grants host management to the owner's paired devices. Other members keep separate lists.
-  const pinKey = Effect.map(ChannelViewer, (viewer) => (viewer.admin ? OWNER_PIN_KEY : viewer.id));
+  const preferenceKey = Effect.map(ChannelViewer, (viewer) =>
+    viewer.admin ? OWNER_PIN_KEY : viewer.id,
+  );
   const pinsFor = (key: string): OpenBotSidebarPins => {
     const { items, folderItems = [], updatedAt } = pinStore.snapshot(key);
     // A removed bot can be restored. Only validate new pins so edits don't erase its position.
@@ -335,10 +355,76 @@ const make = Effect.gen(function* () {
   const exists = (item: OpenBotSidebarPin) =>
     item.kind == "agent" ? channels.bots.has(item.id) : service.store.exists(item.id);
   return OpenBotChannelsApi.of({
+    unread: Stream.unwrap(
+      Effect.gen(function* () {
+        const key = yield* preferenceKey;
+        return changes(
+          (event) => event.type == "botUnread" && event.key == key,
+          attempt(() =>
+            db
+              .prepare(
+                "SELECT bot_id,thread_id,message_id,token FROM t3_bot_unread WHERE member_id=? ORDER BY rowid DESC",
+              )
+              .all(key)
+              .map((row) => ({
+                botId: String(row.bot_id),
+                threadId: ThreadId.make(String(row.thread_id)),
+                messageId: MessageId.make(String(row.message_id)),
+                token: String(row.token),
+              })),
+          ),
+        );
+      }),
+    ),
+    changeUnread: Effect.fn("OpenBotChannelsApi.changeUnread")(function* (input) {
+      const key = yield* preferenceKey;
+      const { botId, threadId } = input;
+      if (input._tag == "read") {
+        const cleared = yield* attempt(() =>
+          db
+            .prepare(
+              "DELETE FROM t3_bot_unread WHERE member_id=? AND bot_id=? AND thread_id=? AND token=?",
+            )
+            .run(key, botId, threadId, input.token),
+        );
+        if (!cleared.changes) return;
+      } else {
+        const bot = channels.bots.get(botId);
+        if (!bot) return yield* failure("not-found", "Unknown bot.");
+        const ref = input.messageId;
+        const chat = yield* threads
+          .chatMessages(bot.projectId, threadId, ref ? [ref] : "latest")
+          .pipe(Effect.mapError((error) => failure("failed", error.reason)));
+        if (!chat) return yield* failure("not-found", "This conversation is no longer available.");
+        const first = ref
+          ? chat.messages.find((item) => item.id == ref)
+          : chat.messages.findLast((item) => item.author == "assistant");
+        if (!first) {
+          if (!ref) return;
+          return yield* failure("not-found", "This message is no longer available.");
+        }
+        const token = yield* random.uuidV4();
+        yield* attempt(() =>
+          db
+            .prepare(
+              "INSERT OR REPLACE INTO t3_bot_unread(member_id,bot_id,thread_id,message_id,token) VALUES(?,?,?,?,?)",
+            )
+            .run(key, botId, threadId, first.id, token),
+        );
+      }
+      yield* PubSub.publish(channels.events, { type: "botUnread", key });
+    }, unreadLock.withPermits(1)),
+    layout: changes(
+      (event) => event.type == "sidebarLayout",
+      Effect.sync(() => channels.sidebar.getSnapshot()),
+    ),
+    changeLayout: Effect.fn("OpenBotChannelsApi.changeLayout")((action) =>
+      channels.sidebar.mutate(action, channels.sidebarChatIds()).pipe(Effect.mapError(failed)),
+    ),
     pins: Stream.unwrap(
       Effect.gen(function* () {
         yield* loadPins;
-        const key = yield* pinKey;
+        const key = yield* preferenceKey;
         return changes(
           (event) => event.type == "sidebarPins" && event.key == key,
           Effect.sync(() => pinsFor(key)),
@@ -349,7 +435,7 @@ const make = Effect.gen(function* () {
       change,
     }: OpenBotSidebarPinChange) {
       yield* loadPins;
-      const key = yield* pinKey;
+      const key = yield* preferenceKey;
       if (change._tag == "seed") {
         yield* pinStore
           .seed(key, change.items.filter(exists), undefined, change.folderItems.filter(exists))
@@ -443,6 +529,7 @@ const make = Effect.gen(function* () {
       yield* requireAdmin;
       yield* known(channelId);
       yield* service.deleteChannel(channelId).pipe(Effect.mapError(failed));
+      yield* channels.sidebar.removeAgent(channelId).pipe(Effect.mapError(failed));
     }),
     send: Effect.fn("OpenBotChannelsApi.send")(function* (input) {
       yield* known(input.channelId);

@@ -132,10 +132,13 @@ describe("OpenBotBots", () => {
 
       const result = yield* Effect.gen(function* () {
         const bots = yield* OpenBotBots;
-        const { service } = yield* OpenBotChannels;
+        const { service, sidebar } = yield* OpenBotChannels;
         const bot = yield* bots.create({ name: "Dana" });
+        const sectionId = (yield* sidebar.mutate({ type: "create", name: "Drafts" }, new Set()))
+          .sections[0]!.id;
         const before = yield* bots.readInstructions(bot.id);
         const proposed = {
+          sectionId,
           botId: bot.id,
           name: "Dana Lee",
           title: "Lead",
@@ -149,6 +152,7 @@ describe("OpenBotBots", () => {
             .pipe(Effect.flip)).reason,
         ).toBe("changed");
         expect(bots.list().bots[0]?.name).toBe("Dana");
+        expect(sidebar.getSnapshot().agentAssignments[bot.id]).toBeUndefined();
         const renamed = yield* bots.update({
           ...proposed,
           reviewedRules: { text, expected: before.text },
@@ -186,12 +190,19 @@ describe("OpenBotBots", () => {
 
       const result = yield* Effect.gen(function* () {
         const bots = yield* OpenBotBots;
-        const bot = yield* bots.create({ name: "Dana", modelSelection: sonnet });
+        const { sidebar } = yield* OpenBotChannels;
+        const sectionId = (yield* sidebar.mutate({ type: "create", name: "Team" }, new Set()))
+          .sections[0]!.id;
+        const bot = yield* bots.create({ name: "Dana", modelSelection: sonnet, sectionId });
+        expect(sidebar.getSnapshot().agentAssignments[bot.id]).toBe(sectionId);
         yield* bots.update({ botId: bot.id, backupModels: backups });
         const kept = bots.list().bots[0]?.backupModels;
         yield* bots.update({ botId: bot.id, title: "Lead" });
         const afterTitle = bots.list().bots[0]?.backupModels;
         const copy = yield* bots.create({ name: "Dana 2", copyFromBotId: bot.id });
+        expect(sidebar.getSnapshot().agentAssignments[copy.id]).toBe(sectionId);
+        yield* bots.update({ botId: copy.id, sectionId: null });
+        expect(sidebar.getSnapshot().agentAssignments[copy.id]).toBeUndefined();
         expect(copy).toMatchObject({
           title: "Lead",
           modelSelection: sonnet,

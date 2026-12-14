@@ -1,8 +1,26 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import {
+  openBotDirectThreads,
+  openBotReadState,
+} from "@t3tools/client-runtime/state/thread-status";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import type { OpenBotUnreadChange } from "@t3tools/contracts";
+import { Menu } from "../../components/ui/Menu";
+import {
+  OPENBOT_FOLDER_LEVELS,
+  type OpenBotSidebarAction,
+  type OpenBotBot,
+  AuthAccessWriteScope,
+} from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import {
   compareHiddenBots,
+  duplicateOpenBotFolder,
+  openBotFolderRows,
+  openBotFolderMove,
+  openBotFolderTargets,
+  openBotChatMove,
+  type OpenBotFolder,
   openBotPinOrder,
   sortChannels,
 } from "@t3tools/shared/openbotChannelPresentation";
@@ -97,24 +115,46 @@ function EnvironmentOpenBotSection({
   const canPin = useAtomValue(
     serverEnvironment.changeOpenBotSidebarPin.permissionAtom(environmentId),
   );
-  const pinOrder = openBotPinOrder(pins?.items ?? []);
-  const changePin = useAtomCommand(serverEnvironment.changeOpenBotSidebarPin);
-  const pinButton = (kind: OpenBotSidebarPin["kind"], id: string) => {
-    if (!pins || !canPin) return null;
-    const pinned = pinOrder.has(kind, id);
-    const toggle = () =>
-      changePin({
-        environmentId,
-        input: { change: { _tag: "set", folder: false, item: { kind, id }, pinned: !pinned } },
-      });
-    return (
-      <Button
-        size="compact"
-        tone="secondary"
-        label={pinned ? gt`Unpin` : gt`Pin`}
-        onPress={() => void toggle()}
-      />
-    );
+  const changeOpenBotSidebarPin = useAtomCommand(serverEnvironment.changeOpenBotSidebarPin, {
+    reportFailure: false,
+  });
+  const changeOpenBotSidebar = useAtomCommand(serverEnvironment.changeOpenBotSidebar, {
+    reportFailure: false,
+  });
+  const createOpenBotBot = useAtomCommand(serverEnvironment.createOpenBotBot, {
+    reportFailure: false,
+  });
+  const layout = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotSidebarLayout({ environmentId, input: {} })),
+    () => null,
+  );
+  const canEdit = useAtomValue(
+    serverEnvironment.changeOpenBotSidebar.permissionAtom(environmentId),
+  );
+  const [collapsed, setCollapsed] = useState<readonly string[]>([]);
+  type Action = { title: string; run: () => void; destructive?: boolean };
+  const menu = (title: string, actions: Action[]) =>
+    actions.length ? (
+      <Menu
+        accessibilityLabel={title}
+        accessibilityRole="button"
+        actions={actions.map(({ title, destructive }, i) => ({
+          id: String(i),
+          title,
+          attributes: { destructive: !!destructive },
+        }))}
+        onPressAction={({ nativeEvent }) => actions[Number(nativeEvent.event)]?.run()}
+      >
+        <View className="size-11 items-center justify-center">
+          <Text className="text-lg text-foreground-muted">•••</Text>
+        </View>
+      </Menu>
+    ) : null;
+  const mutate = async (input: OpenBotSidebarAction) => {
+    const result = await changeOpenBotSidebar({ environmentId, input });
+    if (result._tag == "Success") return result.value;
+    reportOpenBotFailure(gt`Folders`, result);
+    return null;
   };
   const channelList = AsyncResult.getOrElse(channelsResult, () => null);
   const botList = AsyncResult.getOrElse(botsResult, () => null);
@@ -153,12 +193,318 @@ function EnvironmentOpenBotSection({
     });
   };
 
+  const changeUnread = useAtomCommand(serverEnvironment.changeOpenBotUnread);
+  const visit = useAtomCommand(threadEnvironment.visit);
+  const canMark = useAtomValue(serverEnvironment.changeOpenBotUnread.permissionAtom(environmentId));
+  const markers = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} })),
+    () => [],
+  );
+  const directThreads = openBotDirectThreads(
+    useAtomValue(environmentThreadShells.quietThreadShellsAtom),
+  );
+  const reads = new Map(
+    visibleBots.map((bot) => {
+      const dms = directThreads(environmentId, bot);
+      return [bot.id, { ...openBotReadState(dms, bot.id, markers), latest: dms[0] }];
+    }),
+  );
+  const mark = async (input: OpenBotUnreadChange) => {
+    await changeUnread({ environmentId, input });
+  };
+  const groups = openBotFolderRows(layout, pins, visibleBots, activeChannels);
+  const globalPins = openBotPinOrder(pins?.items ?? []);
+  const folderPins = openBotPinOrder(pins?.folderItems ?? []);
+  const mainBotIds = groups.bots
+    .filter((bot) => !globalPins.has("agent", bot.id))
+    .map((bot) => bot.id);
+  const mainChannelIds = groups.channels
+    .filter((channel) => !globalPins.has("channel", channel.id))
+    .map((channel) => channel.id);
+  const chatMenu = (
+    kind: OpenBotSidebarPin["kind"],
+    id: string,
+    name: string,
+    siblings?: readonly string[],
+  ) => {
+    const sectionId = layout?.agentAssignments[id];
+    const actions: Action[] = [];
+    const read = kind == "agent" ? reads.get(id) : undefined;
+    if (canMark && read?.latest) {
+      const threadId = read.latest.id;
+      if (read.unread)
+        actions.push({
+          title: gt`Mark read`,
+          run: async () => {
+            for (const marker of read.marked)
+              await mark({
+                _tag: "read",
+                botId: id,
+                threadId: marker.threadId,
+                token: marker.token,
+              });
+            for (const dm of read.unseen)
+              await visit({ environmentId, input: { threadId: dm.id, visitedAt: dm.updatedAt } });
+          },
+        });
+      else
+        actions.push({
+          title: gt`Mark unread`,
+          run: () => void mark({ _tag: "unread", botId: id, threadId }),
+        });
+    }
+    const addPin = (folder: boolean) => {
+      const pinned = (folder ? folderPins : globalPins).has(kind, id);
+      actions.push({
+        title: folder
+          ? pinned
+            ? gt`Unpin from folder`
+            : gt`Pin in folder`
+          : pinned
+            ? gt`Unpin`
+            : gt`Pin`,
+        run: async () => {
+          const result = await changeOpenBotSidebarPin({
+            environmentId,
+            input: { change: { _tag: "set", folder, item: { kind, id }, pinned: !pinned } },
+          });
+          reportOpenBotFailure(gt`Pin`, result);
+        },
+      });
+    };
+    if (pins && canPin) {
+      addPin(false);
+      if (sectionId && !globalPins.has(kind, id)) addPin(true);
+    }
+    if (layout && canEdit) {
+      if (siblings && !globalPins.has(kind, id))
+        for (const dir of ["up", "down"] as const) {
+          const input = openBotChatMove(siblings, id, sectionId ?? null, dir);
+          if (input)
+            actions.push({
+              title: dir == "up" ? gt`Move up` : gt`Move down`,
+              run: () => void mutate(input),
+            });
+        }
+      if (sectionId)
+        actions.push({
+          title: gt`Remove from folder`,
+          run: () => void mutate({ type: "assign", agentId: id, sectionId: null }),
+        });
+      for (const target of groups.folders) {
+        if (target.id != sectionId)
+          actions.push({
+            title: gt`Move to` + " · " + target.path,
+            run: () => void mutate({ type: "assign", agentId: id, sectionId: target.id }),
+          });
+      }
+    }
+    return menu(name, actions);
+  };
+  const editName = async (folder?: OpenBotFolder, parentId?: string) => {
+    const options = {
+      title: folder ? gt`Rename folder` : gt`New folder`,
+      initialValue: folder?.name ?? "",
+      confirmText: gt`Save`,
+    };
+    const save = (value: string) => {
+      const name = value.trim();
+      if (!name) return;
+      void mutate(
+        folder
+          ? { type: "rename", sectionId: folder.id, name }
+          : { type: "create", name, ...(parentId ? { parentId } : {}) },
+      );
+    };
+    Dialog.prompt({ ...options, onConfirm: save });
+  };
+  const removeFolder = async (folder: OpenBotFolder) => {
+    const remove = () => void mutate({ type: "delete", sectionId: folder.id });
+    Dialog.confirm({
+      title: gt`Delete folder`,
+      message: folder.path,
+      confirmText: gt`Delete`,
+      destructive: true,
+      onConfirm: remove,
+    });
+  };
+  const folderMenu = (folder: OpenBotFolder) => {
+    if (!layout || !canEdit) return null;
+    const actions: Action[] = [{ title: gt`Rename folder`, run: () => void editName(folder) }];
+    if (folder.ancestors.length + 1 < OPENBOT_FOLDER_LEVELS)
+      actions.push({ title: gt`New folder`, run: () => void editName(undefined, folder.id) });
+    for (const direction of ["up", "down"] as const) {
+      const input = openBotFolderMove(groups.folders, folder, direction);
+      if (input)
+        actions.push({
+          title: direction == "up" ? gt`Move up` : gt`Move down`,
+          run: () => void mutate(input),
+        });
+    }
+    const nest = (parentId: string | null) =>
+      void mutate({ type: "nest", sectionId: folder.id, parentId, beforeSectionId: null });
+    if (folder.parentId) actions.push({ title: gt`Remove from folder`, run: () => nest(null) });
+    for (const target of openBotFolderTargets(groups.folders, folder)) {
+      actions.push({ title: gt`Move to` + " · " + target.path, run: () => nest(target.id) });
+    }
+    if (canOperateBots)
+      actions.push({
+        title: gt`Duplicate folder`,
+        run: () =>
+          void duplicateOpenBotFolder(
+            folder,
+            layout,
+            bots,
+            mutate,
+            async (source, name, sectionId) => {
+              const result = await createOpenBotBot({
+                environmentId,
+                input: { name, sectionId, copyFromBotId: source.id },
+              });
+              if (result._tag == "Success") return result.value;
+              reportOpenBotFailure(gt`Could not create bot`, result);
+              return null;
+            },
+          ),
+      });
+    actions.push({
+      title: gt`Delete folder`,
+      destructive: true,
+      run: () => void removeFolder(folder),
+    });
+    return menu(folder.name, actions);
+  };
+  const channelRow = (channel: OpenBotChannelSummary, siblings?: readonly string[]) => (
+    <View key={channel.id} className="flex-row items-center border-b border-border-subtle pr-4">
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => push("SettingsOpenBotChannel", { environmentId, channelId: channel.id })}
+        className="flex-1 flex-row items-center gap-3 px-4 py-3 active:bg-subtle"
+      >
+        <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
+        <View className="min-w-0 flex-1 gap-0.5">
+          <View className="flex-1 flex-row items-center gap-2">
+            <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
+              {channel.name}
+            </Text>
+            {channel.activeTasks > 0 ? (
+              <Text className="font-t3-medium text-xs text-primary">
+                <T>Working</T>
+              </Text>
+            ) : null}
+          </View>
+          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+            {channel.lastMessage?.text
+              ? expandChatTagReferences(channel.lastMessage.text)
+              : channel.title || gt`No messages yet`}
+          </Text>
+        </View>
+        {channel.unreadCount > 0 ? (
+          <View className="min-w-6 items-center justify-center rounded-full bg-primary px-1.5 py-0.5">
+            <Text className="font-t3-semibold text-xs text-primary-foreground">
+              {channel.unreadCount}
+            </Text>
+          </View>
+        ) : null}
+      </Pressable>
+      {chatMenu("channel", channel.id, channel.name, siblings)}
+    </View>
+  );
+  const botRow = (bot: OpenBotBot, siblings?: readonly string[]) => (
+    <View key={bot.id} className="flex-row items-center border-b border-border-subtle pr-4">
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => push("SettingsOpenBotBot", { environmentId, botId: bot.id })}
+        className="flex-1 flex-row items-center justify-between gap-3 px-4 py-3 active:bg-subtle"
+      >
+        <MemberAvatar
+          environmentId={environmentId}
+          bots={bots}
+          id={bot.id}
+          name={bot.name}
+          size={36}
+        />
+        <View className="min-w-0 flex-1 gap-0.5">
+          <View className="flex-row items-baseline gap-2">
+            <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
+              {reads.get(bot.id)?.unread ? "● " : ""}
+              {bot.name}
+            </Text>
+            {bot.title.length > 0 ? (
+              <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+                {bot.title}
+              </Text>
+            ) : null}
+          </View>
+          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+            {bot.modelSelection?.model ?? gt`Default model`} · {bot.runtimeMode}
+          </Text>
+        </View>
+        <Text className={cn("text-xs text-primary-text")}>
+          <T>Edit</T>
+        </Text>
+      </Pressable>
+      {chatMenu("agent", bot.id, bot.name, siblings)}
+    </View>
+  );
   return (
     <View className="gap-5">
       {showHeader ? (
         <Text className="px-1 font-t3-semibold text-sm text-foreground-muted">{target.label}</Text>
       ) : null}
 
+      {groups.folders.length > 0 || (layout && canEdit) ? (
+        <SettingsSection title={gt`Folders`}>
+          {groups.groups.map(({ folder, rows }) => {
+            if (folder.ancestors.some((id) => collapsed.includes(id))) return null;
+            const closed = collapsed.includes(folder.id);
+            const toggle = () =>
+              setCollapsed((keys) =>
+                keys.includes(folder.id)
+                  ? keys.filter((id) => id != folder.id)
+                  : [...keys, folder.id],
+              );
+            const label = (closed ? "▸ " : "▾ ") + folder.name + " (" + rows.length + ")";
+            return (
+              <View key={folder.id} style={{ paddingLeft: folder.ancestors.length * 12 }}>
+                <View className="flex-row items-center pl-4 pr-2">
+                  <View className="min-w-0 flex-1">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: !closed }}
+                      onPress={toggle}
+                      className="py-3"
+                    >
+                      <Text numberOfLines={1} className="font-t3-semibold text-sm text-foreground">
+                        {label}
+                      </Text>
+                    </Pressable>
+                  </View>
+                  {folderMenu(folder)}
+                </View>
+                {closed
+                  ? null
+                  : rows.map((row) =>
+                      row.kind == "agent"
+                        ? botRow(row.bot, row.siblings)
+                        : channelRow(row.channel, row.siblings),
+                    )}
+              </View>
+            );
+          })}
+          {layout && canEdit ? (
+            <View className="px-4 py-3">
+              <Button
+                size="compact"
+                tone="secondary"
+                icon="plus"
+                label={gt`New folder`}
+                onPress={() => void editName()}
+              />
+            </View>
+          ) : null}
+        </SettingsSection>
+      ) : null}
       <SettingsSection title={gt`Channels`}>
         {activeChannels.length === 0 ? (
           <View className="px-4 py-3">
@@ -167,47 +513,7 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          pinOrder.ordered("channel", activeChannels).map((channel) => (
-            <View
-              key={channel.id}
-              className="flex-row items-center border-b border-border-subtle pr-4"
-            >
-              <Pressable
-                accessibilityRole="button"
-                onPress={() =>
-                  push("SettingsOpenBotChannel", { environmentId, channelId: channel.id })
-                }
-                className="flex-1 flex-row items-center gap-3 px-4 py-3 active:bg-subtle"
-              >
-                <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <View className="flex-1 flex-row items-center gap-2">
-                    <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
-                      {channel.name}
-                    </Text>
-                    {channel.activeTasks > 0 ? (
-                      <Text className="font-t3-medium text-xs text-primary">
-                        <T>Working</T>
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                    {channel.lastMessage?.text
-                      ? expandChatTagReferences(channel.lastMessage.text)
-                      : channel.title || gt`No messages yet`}
-                  </Text>
-                </View>
-                {channel.unreadCount > 0 ? (
-                  <View className="min-w-6 items-center justify-center rounded-full bg-primary px-1.5 py-0.5">
-                    <Text className="font-t3-semibold text-xs text-primary-foreground">
-                      {channel.unreadCount}
-                    </Text>
-                  </View>
-                ) : null}
-              </Pressable>
-              {pinButton("channel", channel.id)}
-            </View>
-          ))
+          groups.channels.map((item) => channelRow(item, mainChannelIds))
         )}
         {canOperateChannels ? (
           <View className="px-4 py-3">
@@ -289,45 +595,7 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          pinOrder.ordered("agent", visibleBots).map((bot) => (
-            <View key={bot.id} className="flex-row items-center border-b border-border-subtle pr-4">
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => push("SettingsOpenBotBot", { environmentId, botId: bot.id })}
-                className="flex-1 flex-row items-center justify-between gap-3 px-4 py-3 active:bg-subtle"
-              >
-                <MemberAvatar
-                  environmentId={environmentId}
-                  bots={bots}
-                  id={bot.id}
-                  name={bot.name}
-                  size={36}
-                />
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <View className="flex-row items-baseline gap-2">
-                    <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
-                      {bot.name}
-                    </Text>
-                    {bot.title.length > 0 ? (
-                      <Text
-                        className="min-w-0 flex-1 text-xs text-foreground-muted"
-                        numberOfLines={1}
-                      >
-                        {bot.title}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                    {bot.modelSelection?.model ?? gt`Default model`} · {bot.runtimeMode}
-                  </Text>
-                </View>
-                <Text className={cn("text-xs text-primary-text")}>
-                  <T>Edit</T>
-                </Text>
-              </Pressable>
-              {pinButton("agent", bot.id)}
-            </View>
-          ))
+          groups.bots.map((item) => botRow(item, mainBotIds))
         )}
         {hiddenBots.length > 0 ? (
           <Pressable

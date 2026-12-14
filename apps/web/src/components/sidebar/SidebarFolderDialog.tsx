@@ -1,3 +1,7 @@
+import { OPENBOT_FOLDER_NAME_MAX_LENGTH } from "@t3tools/contracts";
+import type { OpenBotEnvironment } from "../../state/botProjects";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { T, useGT } from "gt-react";
 import { useId, useState } from "react";
 
@@ -16,8 +20,16 @@ import { Label } from "../ui/label";
 import { type SidebarFolder, useBotsSidebarStore } from "./botsSidebarStore";
 
 export type SidebarFolderDialogRequest =
-  | { readonly kind: "create" }
-  | { readonly kind: "rename"; readonly folder: SidebarFolder };
+  | {
+      readonly kind: "create";
+      readonly environment: OpenBotEnvironment;
+      readonly parentId?: string;
+    }
+  | {
+      readonly kind: "rename";
+      readonly folder: Pick<SidebarFolder, "id" | "name">;
+      readonly environment?: OpenBotEnvironment;
+    };
 
 export function SidebarFolderDialog(props: {
   readonly request: SidebarFolderDialogRequest;
@@ -25,8 +37,12 @@ export function SidebarFolderDialog(props: {
 }) {
   const gt = useGT();
   const inputId = useId();
-  const folders = useBotsSidebarStore((state) => state.folders);
-  const createFolder = useBotsSidebarStore((state) => state.createFolder);
+  const local = useBotsSidebarStore((state) => state.folders);
+  const folders = props.request.environment
+    ? (props.request.environment.layout?.sections ?? [])
+    : local;
+  const change = useAtomCommand(serverEnvironment.changeOpenBotSidebar);
+  const [busy, setBusy] = useState(false);
   const renameFolder = useBotsSidebarStore((state) => state.renameFolder);
 
   const initialName = props.request.kind === "rename" ? props.request.folder.name : "";
@@ -39,12 +55,27 @@ export function SidebarFolderDialog(props: {
       (folder) =>
         folder.id !== excludeId && folder.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase(),
     );
-  const canSubmit = trimmed.length > 0 && !duplicate;
+  const canSubmit = trimmed.length > 0 && !duplicate && !busy;
 
-  const submit = () => {
+  const submit = async () => {
     if (!canSubmit) return;
-    if (props.request.kind === "create") createFolder(trimmed);
-    else renameFolder(props.request.folder.id, trimmed);
+    const request = props.request;
+    if (request.environment) {
+      setBusy(true);
+      const result = await change({
+        environmentId: request.environment.environmentId,
+        input:
+          request.kind == "create"
+            ? {
+                type: "create",
+                name: trimmed,
+                ...(request.parentId ? { parentId: request.parentId } : {}),
+              }
+            : { type: "rename", sectionId: request.folder.id, name: trimmed },
+      });
+      setBusy(false);
+      if (result._tag != "Success") return;
+    } else if (request.kind == "rename") renameFolder(request.folder.id, trimmed);
     props.onClose();
   };
 
@@ -60,7 +91,7 @@ export function SidebarFolderDialog(props: {
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
-            submit();
+            void submit();
           }}
         >
           <DialogHeader>
@@ -79,7 +110,7 @@ export function SidebarFolderDialog(props: {
               <Input
                 id={inputId}
                 autoFocus
-                maxLength={60}
+                maxLength={props.request.environment ? OPENBOT_FOLDER_NAME_MAX_LENGTH : 60}
                 placeholder={gt`Such as Engineering`}
                 value={name}
                 onChange={(event) => setName(event.target.value)}

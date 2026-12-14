@@ -1,3 +1,10 @@
+import {
+  isListedThreadLineage,
+  isOpenBotWorkThreadId,
+  type OpenBotUnreadMarker,
+  type OpenBotBot,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
@@ -115,4 +122,37 @@ export function shouldRecedeThreadListRow(input: {
     return !input.isUnread && !input.isWoke;
   }
   return false;
+}
+
+/** A channel's working threads share the bot project, but never its personal read markers. */
+export function openBotDirectThreads(threads: readonly EnvironmentThreadShell[]) {
+  const byProject = new Map<string, EnvironmentThreadShell[]>();
+  for (const thread of threads) {
+    if (
+      thread.archivedAt != null ||
+      !isListedThreadLineage(thread.lineage) ||
+      isOpenBotWorkThreadId(thread.id)
+    )
+      continue;
+    const key = `${thread.environmentId}:${thread.projectId}`;
+    const group = byProject.get(key);
+    if (group) group.push(thread);
+    else byProject.set(key, [thread]);
+  }
+  for (const group of byProject.values())
+    group.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return (environmentId: EnvironmentId, bot: OpenBotBot) =>
+    byProject.get(`${environmentId}:${bot.projectId}`) ?? [];
+}
+
+export function openBotReadState(
+  dms: readonly EnvironmentThreadShell[],
+  botId: string,
+  markers: readonly OpenBotUnreadMarker[],
+) {
+  const marked = markers.filter(
+    (marker) => marker.botId == botId && dms.some((thread) => thread.id == marker.threadId),
+  );
+  const unseen = dms.filter(hasUnseenCompletion);
+  return { marked, unseen, unread: marked.length > 0 || unseen.length > 0 };
 }

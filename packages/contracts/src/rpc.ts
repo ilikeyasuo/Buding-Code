@@ -502,6 +502,8 @@ import {
   OpenBotSkillText,
   OpenBotBotMemoryInput,
   OpenBotChatRef,
+  OpenBotUnreadChange,
+  OpenBotUnreadMarker,
   OpenBotMessageChange,
   OpenBotMessageState,
   OpenBotBotRef,
@@ -515,6 +517,8 @@ import {
   OpenBotChannel,
   OpenBotChannelError,
   OpenBotChannelList,
+  OpenBotSidebarAction,
+  OpenBotSidebarLayout,
   OpenBotSidebarPins,
   OpenBotSidebarPinChange,
   OpenBotChannelMessageRef,
@@ -769,6 +773,10 @@ export const WS_METHODS = {
   openbotBotsMemory: "openbot.bots.memory",
   openbotMessageState: "openbot.bots.messageState",
   openbotMessageChange: "openbot.bots.messageChange",
+  openbotUnread: "openbot.conversation.unread",
+  openbotUnreadChange: "openbot.conversation.unread.change",
+  openbotSidebarLayout: "openbot.sidebar.layout",
+  openbotSidebarChange: "openbot.sidebar.change",
   openbotSidebarPins: "openbot.sidebar.pins",
   openbotSidebarPinChange: "openbot.sidebar.pinChange",
   openbotChannelsSubscribe: "openbot.channels.subscribe",
@@ -2884,6 +2892,28 @@ const WsOpenBotMessageChangeRpc = Rpc.make(WS_METHODS.openbotMessageChange, {
   error: OpenBotChannelRpcError,
 });
 
+const WsOpenBotUnreadRpc = Rpc.make(WS_METHODS.openbotUnread, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(OpenBotUnreadMarker),
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotUnreadChangeRpc = Rpc.make(WS_METHODS.openbotUnreadChange, {
+  payload: OpenBotUnreadChange,
+  success: OpenBotChatRef,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotSidebarLayoutRpc = Rpc.make(WS_METHODS.openbotSidebarLayout, {
+  payload: Schema.Struct({}),
+  success: OpenBotSidebarLayout,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotSidebarChangeRpc = Rpc.make(WS_METHODS.openbotSidebarChange, {
+  payload: OpenBotSidebarAction,
+  success: OpenBotSidebarLayout,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotSidebarPinsRpc = Rpc.make(WS_METHODS.openbotSidebarPins, {
   payload: Schema.Struct({}),
   success: OpenBotSidebarPins,
@@ -3179,6 +3209,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotBotsMemoryRpc,
   WsOpenBotMessageStateRpc,
   WsOpenBotMessageChangeRpc,
+  WsOpenBotUnreadRpc,
+  WsOpenBotUnreadChangeRpc,
+  WsOpenBotSidebarLayoutRpc,
+  WsOpenBotSidebarChangeRpc,
   WsOpenBotSidebarPinsRpc,
   WsOpenBotSidebarPinChangeRpc,
   WsOpenBotChannelsSubscribeRpc,

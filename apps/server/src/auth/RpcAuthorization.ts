@@ -151,6 +151,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotSkills]: AuthFilesystemReadScope,
   [WS_METHODS.openbotBotsMemories]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotMessageState]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotUnread]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotSidebarLayout]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotSidebarPins]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotChannelsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotChannelSubscribe]: AuthOrchestrationReadScope,

@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   type OpenBotBot,
   type OpenBotChannelSummary,
+  MessageId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -53,6 +54,9 @@ const environment = (
 ): OpenBotEnvironment => ({
   environmentId,
   label,
+  unreadMarkers: [],
+  layout: { revision: 0, sections: [], order: [], agentAssignments: {}, agentOrder: [] },
+  canEditLayout: true,
   bots: AsyncResult.success({ bots, removed: [] }),
   channels: AsyncResult.success({ channels }),
 });
@@ -85,7 +89,13 @@ const dm = (id: string, projectId: ProjectId, title: string, updatedAt: string) 
     updatedAt,
   });
 
-const visibility = vi.hoisted(() => ({ run: vi.fn(), mute: vi.fn(), admin: true }));
+const visibility = vi.hoisted(() => ({
+  read: vi.fn(),
+  layout: vi.fn(),
+  run: vi.fn(),
+  mute: vi.fn(),
+  admin: true,
+}));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const allowed = Atom.make(true);
@@ -94,6 +104,16 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      changeOpenBotUnread: {
+        ...actual.serverEnvironment.changeOpenBotUnread,
+        run: visibility.read,
+        permissionAtom: () => allowed,
+      },
+      changeOpenBotSidebar: {
+        ...actual.serverEnvironment.changeOpenBotSidebar,
+        run: visibility.layout,
+        permissionAtom: () => allowed,
+      },
       setOpenBotBotMuted: {
         ...actual.serverEnvironment.setOpenBotBotMuted,
         run: visibility.mute,
@@ -235,7 +255,6 @@ describe("BotsSidebar", () => {
     expect(show.mock.calls[0]![0].map((item: { id: string }) => item.id)).toEqual([
       "message",
       "pin",
-      "mark-unread",
       "mute",
       "edit",
       "memories",
@@ -245,6 +264,41 @@ describe("BotsSidebar", () => {
       "hide",
       "remove",
     ]);
+  });
+
+  it("marks the latest DM unread and clears only the marker delivered by the host", async () => {
+    const current = environment(laptop, "Laptop", [dana]);
+    const latest = dm("direct-chat", dana.projectId, "Direct chat", "2026-12-13T00:00:00.000Z");
+    const ref = { botId: dana.id, threadId: latest.id };
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([current]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      latest,
+      dm("openbot:123", dana.projectId, "Work", "2026-12-14T00:00:00.000Z"),
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    visibility.read.mockReset().mockReturnValue(Effect.succeed(ref));
+    const show = vi.fn().mockResolvedValueOnce("mark-unread").mockResolvedValueOnce("mark-read");
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as never);
+    await using screen = await renderSidebar();
+    const card = screen.getByRole("button", { name: /^Dana/ });
+    await userEvent.click(card, { button: "right" });
+    await vi.waitFor(() =>
+      expect(visibility.read.mock.calls[0]?.[1]).toEqual({
+        environmentId: laptop,
+        input: { ...ref, _tag: "unread" },
+      }),
+    );
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([
+      { ...current, unreadMarkers: [{ ...ref, messageId: MessageId.make("answer"), token: "v1" }] },
+    ]);
+    await screen.rerender(sidebar());
+    await userEvent.click(card, { button: "right" });
+    await vi.waitFor(() =>
+      expect(visibility.read.mock.calls[1]?.[1]).toEqual({
+        environmentId: laptop,
+        input: { ...ref, _tag: "read", token: "v1" },
+      }),
+    );
   });
 
   it("lets a member mute a bot without changing host visibility", async () => {
@@ -374,34 +428,120 @@ describe("BotsSidebar", () => {
       .toBe("/channels/laptop/support");
   });
 
+  it("scopes nested folders and mixed chat moves to the selected host", async () => {
+    resetBotsSidebarStore();
+    using _sidebar = { [Symbol.dispose]: resetBotsSidebarStore };
+    const layout = {
+      revision: 1,
+      order: ["parent", "child"],
+      sections: [
+        { id: "parent", name: "Team" },
+        { id: "child", parentId: "parent", name: "Core" },
+      ],
+      agentAssignments: { [dana.id]: "child", launch: "child" },
+      agentOrder: ["launch", dana.id],
+    };
+    const launch = channel("launch", "Launch", "2026-12-08T00:00:00.000Z");
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([
+      { ...environment(laptop, "Laptop", [dana], [launch]), layout },
+      {
+        ...environment(vps, "VPS", [otto]),
+        layout: { ...layout, agentAssignments: { [otto.id]: "child" } },
+      },
+    ]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    const show = vi.fn().mockResolvedValueOnce("chat-up");
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as never);
+    visibility.layout.mockReset().mockReturnValue(Effect.succeed(layout));
+    await using screen = await renderSidebar();
+    const parent = screen.getByRole("button", { name: /Team.*Laptop/ });
+    await userEvent.click(parent);
+    expect(screen.getByRole("button", { name: /^Dana/ }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: /^Launch/ }).query()).toBeNull();
+    await expect.element(screen.getByRole("button", { name: /^Otto/ })).toBeVisible();
+    await userEvent.click(parent);
+    await userEvent.click(screen.getByRole("button", { name: /^Dana/ }), { button: "right" });
+    await vi.waitFor(() =>
+      expect(visibility.layout.mock.calls[0]?.[1]).toEqual({
+        environmentId: laptop,
+        input: {
+          type: "move-agent",
+          agentId: dana.id,
+          sectionId: "child",
+          beforeAgentId: "launch",
+        },
+      }),
+    );
+
+    const source = screen.getByRole("button", { name: /^Dana/ }).element().closest("li")!;
+    const drop = (target: Element) => {
+      const dataTransfer = new DataTransfer();
+      const { top, height } = target.getBoundingClientRect();
+      const event = (type: string) =>
+        new DragEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer,
+          clientY: top + height / 2,
+        });
+      source.dispatchEvent(event("dragstart"));
+      target.dispatchEvent(event("dragover"));
+      target.dispatchEvent(event("drop"));
+      source.dispatchEvent(event("dragend"));
+    };
+    drop(screen.getByRole("button", { name: /Team.*VPS/ }).element());
+    drop(parent.element());
+    await vi.waitFor(() =>
+      expect(visibility.layout.mock.calls[1]?.[1]).toEqual({
+        environmentId: laptop,
+        input: { type: "move-agent", agentId: dana.id, sectionId: "parent", beforeAgentId: null },
+      }),
+    );
+    expect(visibility.layout).toHaveBeenCalledTimes(2);
+  });
+
   it("creates folders, filters unread and working chats, and hides/restores bots", async () => {
     resetBotsSidebarStore();
     using _sidebar = { [Symbol.dispose]: resetBotsSidebarStore };
-    vi.mocked(useOpenBotEnvironments).mockReturnValue([
-      environment(
-        laptop,
-        "Laptop",
-        [dana, otto],
-        [
-          channel("launch", "Launch", "2026-12-08T00:00:00.000Z"),
-          channel("support", "Support", "2026-12-09T00:00:00.000Z", {
-            unreadCount: 2,
-            activeTasks: 1,
-          }),
-        ],
-      ),
-    ]);
+    const current = environment(
+      laptop,
+      "Laptop",
+      [dana, otto],
+      [
+        channel("launch", "Launch", "2026-12-08T00:00:00.000Z"),
+        channel("support", "Support", "2026-12-09T00:00:00.000Z", {
+          unreadCount: 2,
+          activeTasks: 1,
+        }),
+      ],
+    );
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([current]);
     vi.mocked(useQuietThreadShells).mockReturnValue([]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     const show = vi.fn().mockResolvedValueOnce("hide").mockResolvedValueOnce("unhide");
     vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as never);
     await using screen = await renderSidebar();
 
+    const layout = {
+      revision: 1,
+      sections: [{ id: "core", name: "Core team" }],
+      order: ["core"],
+      agentAssignments: {},
+      agentOrder: [],
+    };
+    visibility.layout.mockReset().mockReturnValue(Effect.succeed(layout));
     // Create a sidebar folder via New menu.
     await userEvent.click(screen.getByRole("button", { name: "New" }));
     await userEvent.click(browserPage.getByRole("menuitem", { name: "New folder" }));
     await userEvent.type(browserPage.getByRole("textbox", { name: "Folder name" }), "Core team");
     await userEvent.click(browserPage.getByRole("button", { name: "Create" }));
+    expect(visibility.layout.mock.calls[0]?.[1]).toEqual({
+      environmentId: laptop,
+      input: { type: "create", name: "Core team" },
+    });
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([{ ...current, layout }]);
+    await screen.rerender(sidebar());
     await expect.element(screen.getByRole("button", { name: /Core team\s*0/ })).toBeVisible();
 
     // Filter to Working chats: only Support stays visible.

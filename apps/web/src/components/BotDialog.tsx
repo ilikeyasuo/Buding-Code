@@ -25,7 +25,9 @@ import {
   profileDuties,
   type ProfileAppearance,
 } from "@t3tools/shared/openbotProfile";
-import { botItemKey, useBotsSidebarStore } from "./sidebar/botsSidebarStore";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import { MemberAvatar } from "./channels/ChannelAvatar";
 import { BotIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
@@ -138,10 +140,12 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const saveInstructions = useAtomCommand(serverEnvironment.saveOpenBotInstructions, {
     reportFailure: false,
   });
-  const folders = useBotsSidebarStore((state) => state.folders);
-  const existingFolder = useBotsSidebarStore((state) =>
-    editing ? (state.assignments[botItemKey(environmentId, editing.id)] ?? null) : null,
+  const layout = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotSidebarLayout({ environmentId, input: {} })),
+    () => null,
   );
+  const folders = openBotSidebarFolders(layout);
+  const existingFolder = editing ? (layout?.agentAssignments[editing.id] ?? null) : null;
   const [folder, setFolder] = useState<string | null | undefined>(undefined);
   const [appearance, setAppearance] = useState<ProfileAppearance | null>(null);
   const [prompt, setPrompt] = useState("");
@@ -215,15 +219,12 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     setFolder(profile.sectionId);
     setPreview(null);
   };
-  const saveFolder = (id: string) => {
-    if (folder === undefined || folder === existingFolder) return;
-    const store = useBotsSidebarStore.getState();
-    if (folder == null || store.folders.some((item) => item.id == folder))
-      store.assignItem(botItemKey(environmentId, id), folder);
-  };
+  const folderChange =
+    folder !== undefined && folder != existingFolder ? { sectionId: folder } : {};
   const trimmedName = name.trim();
   const trimmedTitle = title.trim();
   const identityChanged =
+    folderChange.sectionId !== undefined ||
     appearance != null ||
     (editing !== null && (trimmedName !== editing.name || trimmedTitle !== editing.title));
   const runtimeChanged =
@@ -252,6 +253,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       const result = await createBot({
         environmentId,
         input: {
+          ...folderChange,
           name: trimmedName,
           ...appearance,
           ...queueChanges,
@@ -263,7 +265,6 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       });
       setBusy(false);
       if (result._tag === "Success") {
-        saveFolder(result.value.id);
         return close();
       }
       return reportBotFailure(gt`Could not create ${{ bot: trimmedName }}`, result);
@@ -272,6 +273,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       const result = await updateBot({
         environmentId,
         input: {
+          ...folderChange,
           botId: editing.id,
           ...(appearance && loaded
             ? { reviewedRules: { expected: loaded.text, text: duties }, avatarImage: null }
@@ -311,7 +313,6 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         return reportBotFailure(gt`Could not save the duties of ${{ bot: editing.name }}`, result);
       }
     }
-    saveFolder(editing.id);
     setBusy(false);
     close();
   };

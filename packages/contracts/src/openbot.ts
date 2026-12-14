@@ -165,6 +165,8 @@ export const OpenBotBotList = Schema.Struct({
 export type OpenBotBotList = typeof OpenBotBotList.Type;
 
 export const OpenBotBotCreateInput = Schema.Struct({
+  /** Destination in the host sidebar. Omit to preserve placement, null to unassign. */
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(128)))),
   ...face,
   avatarHue: Schema.optional(Schema.NullOr(OpenBotAvatarHue)),
   ...botQueueSettings,
@@ -180,6 +182,8 @@ export const OpenBotBotCreateInput = Schema.Struct({
 export type OpenBotBotCreateInput = typeof OpenBotBotCreateInput.Type;
 
 export const OpenBotBotUpdateInput = Schema.Struct({
+  /** Destination in the host sidebar. Omit to preserve placement, null to unassign. */
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(128)))),
   /** Compare the reviewed instructions before changing the bot's identity. */
   reviewedRules: Schema.optional(
     Schema.Struct({
@@ -226,6 +230,29 @@ export const OpenBotChatRef = Schema.Struct({
   threadId: ThreadId,
 });
 export type OpenBotChatRef = typeof OpenBotChatRef.Type;
+
+export const OpenBotUnreadMarker = Schema.Struct({
+  ...OpenBotChatRef.fields,
+  /** First message to revisit, resolved in the owning bot's direct thread. */
+  messageId: MessageId,
+  /** Unique per mark, even when a second device marks the same message again. */
+  token: TrimmedNonEmptyString,
+});
+export type OpenBotUnreadMarker = typeof OpenBotUnreadMarker.Type;
+
+export const OpenBotUnreadChange = Schema.Union([
+  Schema.TaggedStruct("unread", {
+    ...OpenBotChatRef.fields,
+    /** Omit to mark the latest incoming reply. */
+    messageId: Schema.optionalKey(MessageId),
+  }),
+  Schema.TaggedStruct("read", {
+    ...OpenBotChatRef.fields,
+    /** Only clear the marker observed when opening the thread. */
+    token: TrimmedNonEmptyString,
+  }),
+]);
+export type OpenBotUnreadChange = typeof OpenBotUnreadChange.Type;
 
 export const OpenBotMessageChange = Schema.Struct({
   ...OpenBotChatRef.fields,

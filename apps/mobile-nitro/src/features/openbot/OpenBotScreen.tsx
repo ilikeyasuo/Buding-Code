@@ -1,8 +1,27 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import {
+  openBotDirectThreads,
+  openBotReadState,
+} from "@t3tools/client-runtime/state/thread-status";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
+import type { OpenBotUnreadChange } from "@t3tools/contracts";
+import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { prompt } from "../../ui/uikit.ts";
+import {
+  OPENBOT_FOLDER_LEVELS,
+  type OpenBotSidebarAction,
+  type OpenBotBot,
+  AuthAccessWriteScope,
+} from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import {
   compareHiddenBots,
+  duplicateOpenBotFolder,
+  openBotFolderRows,
+  openBotFolderMove,
+  openBotFolderTargets,
+  openBotChatMove,
+  type OpenBotFolder,
   openBotPinOrder,
   sortChannels,
 } from "@t3tools/shared/openbotChannelPresentation";
@@ -84,24 +103,42 @@ function EnvironmentOpenBotSection({
   const canPin = useAtomValue(
     serverEnvironment.changeOpenBotSidebarPin.permissionAtom(environmentId),
   );
-  const pinOrder = openBotPinOrder(pins?.items ?? []);
-
-  const pinButton = (kind: OpenBotSidebarPin["kind"], id: string) => {
-    if (!pins || !canPin) return null;
-    const pinned = pinOrder.has(kind, id);
-    const toggle = () =>
-      runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotSidebarPin, {
-        environmentId,
-        input: { change: { _tag: "set", folder: false, item: { kind, id }, pinned: !pinned } },
-      });
-    return (
-      <Button
-        compact
-        tone="secondary"
-        label={pinned ? m(msg("Unpin")) : m(msg("Pin"))}
-        onPress={() => void toggle()}
-      />
-    );
+  const layout = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotSidebarLayout({ environmentId, input: {} })),
+    () => null,
+  );
+  const canEdit = useAtomValue(
+    serverEnvironment.changeOpenBotSidebar.permissionAtom(environmentId),
+  );
+  const [collapsed, setCollapsed] = useState<readonly string[]>([]);
+  type Action = { title: string; run: () => void; destructive?: boolean };
+  const menu = (title: string, actions: Action[]) =>
+    actions.length ? (
+      <View layout={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+        <Text fontSize={19} color={theme.secondary}>
+          •••
+        </Text>
+        <MenuOverlay
+          accessibilityTitle={title}
+          items={actions.map(({ title, destructive }, i) => ({
+            id: String(i),
+            title,
+            on: false,
+            group: "actions",
+            destructive: !!destructive,
+          }))}
+          onSelect={(id) => actions[Number(id)]?.run()}
+        />
+      </View>
+    ) : null;
+  const mutate = async (input: OpenBotSidebarAction) => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotSidebar, {
+      environmentId,
+      input,
+    });
+    if (result._tag == "Success") return result.value;
+    reportOpenBotFailure(m(msg("Folders")), result, m);
+    return null;
   };
   const channelList = AsyncResult.getOrElse(channelsResult, () => null);
   const botList = AsyncResult.getOrElse(botsResult, () => null);
@@ -145,6 +182,306 @@ function EnvironmentOpenBotSection({
     reportOpenBotFailure(m(msg("Could not restore bot")), outcome, m);
   };
 
+  const canMark = useAtomValue(serverEnvironment.changeOpenBotUnread.permissionAtom(environmentId));
+  const markers = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} })),
+    () => [],
+  );
+  const directThreads = openBotDirectThreads(
+    useAtomValue(environmentThreadShells.quietThreadShellsAtom),
+  );
+  const reads = new Map(
+    visibleBots.map((bot) => {
+      const dms = directThreads(environmentId, bot);
+      return [bot.id, { ...openBotReadState(dms, bot.id, markers), latest: dms[0] }];
+    }),
+  );
+  const mark = async (input: OpenBotUnreadChange) => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotUnread, {
+      environmentId,
+      input,
+    });
+    reportOpenBotFailure(m(msg("Could not update the message.")), result, m);
+  };
+  const groups = openBotFolderRows(layout, pins, visibleBots, activeChannels);
+  const globalPins = openBotPinOrder(pins?.items ?? []);
+  const folderPins = openBotPinOrder(pins?.folderItems ?? []);
+  const mainBotIds = groups.bots
+    .filter((bot) => !globalPins.has("agent", bot.id))
+    .map((bot) => bot.id);
+  const mainChannelIds = groups.channels
+    .filter((channel) => !globalPins.has("channel", channel.id))
+    .map((channel) => channel.id);
+  const chatMenu = (
+    kind: OpenBotSidebarPin["kind"],
+    id: string,
+    name: string,
+    siblings?: readonly string[],
+  ) => {
+    const sectionId = layout?.agentAssignments[id];
+    const actions: Action[] = [];
+    const read = kind == "agent" ? reads.get(id) : undefined;
+    if (canMark && read?.latest) {
+      const threadId = read.latest.id;
+      if (read.unread)
+        actions.push({
+          title: m(msg("Mark read")),
+          run: async () => {
+            for (const marker of read.marked)
+              await mark({
+                _tag: "read",
+                botId: id,
+                threadId: marker.threadId,
+                token: marker.token,
+              });
+            for (const dm of read.unseen)
+              await runAtomCommand(appAtomRegistry, threadEnvironment.visit, {
+                environmentId,
+                input: { threadId: dm.id, visitedAt: dm.updatedAt },
+              });
+          },
+        });
+      else
+        actions.push({
+          title: m(msg("Mark unread")),
+          run: () => void mark({ _tag: "unread", botId: id, threadId }),
+        });
+    }
+    const addPin = (folder: boolean) => {
+      const pinned = (folder ? folderPins : globalPins).has(kind, id);
+      actions.push({
+        title: folder
+          ? pinned
+            ? m(msg("Unpin from folder"))
+            : m(msg("Pin in folder"))
+          : pinned
+            ? m(msg("Unpin"))
+            : m(msg("Pin")),
+        run: async () => {
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.changeOpenBotSidebarPin,
+            {
+              environmentId,
+              input: { change: { _tag: "set", folder, item: { kind, id }, pinned: !pinned } },
+            },
+          );
+          reportOpenBotFailure(m(msg("Pin")), result, m);
+        },
+      });
+    };
+    if (pins && canPin) {
+      addPin(false);
+      if (sectionId && !globalPins.has(kind, id)) addPin(true);
+    }
+    if (layout && canEdit) {
+      if (siblings && !globalPins.has(kind, id))
+        for (const dir of ["up", "down"] as const) {
+          const input = openBotChatMove(siblings, id, sectionId ?? null, dir);
+          if (input)
+            actions.push({
+              title: dir == "up" ? m(msg("Move up")) : m(msg("Move down")),
+              run: () => void mutate(input),
+            });
+        }
+      if (sectionId)
+        actions.push({
+          title: m(msg("Remove from folder")),
+          run: () => void mutate({ type: "assign", agentId: id, sectionId: null }),
+        });
+      for (const target of groups.folders) {
+        if (target.id != sectionId)
+          actions.push({
+            title: m(msg("Move to")) + " · " + target.path,
+            run: () => void mutate({ type: "assign", agentId: id, sectionId: target.id }),
+          });
+      }
+    }
+    return menu(name, actions);
+  };
+  const editName = async (folder?: OpenBotFolder, parentId?: string) => {
+    const options = {
+      title: folder ? m(msg("Rename folder")) : m(msg("New folder")),
+      initialValue: folder?.name ?? "",
+      confirmText: m(msg("Save")),
+    };
+    const save = (value: string) => {
+      const name = value.trim();
+      if (!name) return;
+      void mutate(
+        folder
+          ? { type: "rename", sectionId: folder.id, name }
+          : { type: "create", name, ...(parentId ? { parentId } : {}) },
+      );
+    };
+    const value = await prompt(options);
+    if (value != null) save(value);
+  };
+  const removeFolder = async (folder: OpenBotFolder) => {
+    const remove = () => void mutate({ type: "delete", sectionId: folder.id });
+    if (
+      await confirmAlert({
+        title: m(msg("Delete folder")),
+        message: folder.path,
+        confirmTitle: m(msg("Delete")),
+        destructive: true,
+      })
+    )
+      remove();
+  };
+  const folderMenu = (folder: OpenBotFolder) => {
+    if (!layout || !canEdit) return null;
+    const actions: Action[] = [
+      { title: m(msg("Rename folder")), run: () => void editName(folder) },
+    ];
+    if (folder.ancestors.length + 1 < OPENBOT_FOLDER_LEVELS)
+      actions.push({ title: m(msg("New folder")), run: () => void editName(undefined, folder.id) });
+    for (const direction of ["up", "down"] as const) {
+      const input = openBotFolderMove(groups.folders, folder, direction);
+      if (input)
+        actions.push({
+          title: direction == "up" ? m(msg("Move up")) : m(msg("Move down")),
+          run: () => void mutate(input),
+        });
+    }
+    const nest = (parentId: string | null) =>
+      void mutate({ type: "nest", sectionId: folder.id, parentId, beforeSectionId: null });
+    if (folder.parentId)
+      actions.push({ title: m(msg("Remove from folder")), run: () => nest(null) });
+    for (const target of openBotFolderTargets(groups.folders, folder)) {
+      actions.push({ title: m(msg("Move to")) + " · " + target.path, run: () => nest(target.id) });
+    }
+    if (canOperateBots)
+      actions.push({
+        title: m(msg("Duplicate folder")),
+        run: () =>
+          void duplicateOpenBotFolder(
+            folder,
+            layout,
+            bots,
+            mutate,
+            async (source, name, sectionId) => {
+              const result = await runAtomCommand(
+                appAtomRegistry,
+                serverEnvironment.createOpenBotBot,
+                { environmentId, input: { name, sectionId, copyFromBotId: source.id } },
+              );
+              if (result._tag == "Success") return result.value;
+              reportOpenBotFailure(m(msg("Could not create bot")), result, m);
+              return null;
+            },
+          ),
+      });
+    actions.push({
+      title: m(msg("Delete folder")),
+      destructive: true,
+      run: () => void removeFolder(folder),
+    });
+    return menu(folder.name, actions);
+  };
+  const channelRow = (channel: OpenBotChannelSummary, siblings?: readonly string[]) => (
+    <View
+      key={channel.id}
+      layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}
+    >
+      <Pressable
+        layout={{ flex: 1 }}
+        onPress={() => navigation.push("OpenBotChannel", { environmentId, channelId: channel.id })}
+      >
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 12,
+            paddingLeft: 18,
+            paddingRight: 18,
+            paddingTop: 12,
+            paddingBottom: 12,
+          }}
+        >
+          <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
+          <View layout={{ flex: 1, gap: 2 }}>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                {channel.name}
+              </Text>
+              {channel.activeTasks > 0 ? (
+                <Text fontSize={12} fontWeight="medium" color={theme.primary}>
+                  {m(msg("Working"))}
+                </Text>
+              ) : null}
+            </View>
+            <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+              {channel.lastMessage?.text
+                ? expandChatTagReferences(channel.lastMessage.text)
+                : channel.title || m(msg("No messages yet"))}
+            </Text>
+          </View>
+          {channel.unreadCount > 0 ? (
+            <View
+              layout={{
+                minWidth: 24,
+                paddingLeft: 8,
+                paddingRight: 8,
+                paddingTop: 2,
+                paddingBottom: 2,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+              style={{ background: theme.primary, cornerRadius: 12 }}
+            >
+              <Text fontSize={12} fontWeight="semibold" color={theme.primaryForeground}>
+                {String(channel.unreadCount)}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+      {chatMenu("channel", channel.id, channel.name, siblings)}
+    </View>
+  );
+  const botRow = (bot: OpenBotBot, siblings?: readonly string[]) => (
+    <View key={bot.id} layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}>
+      <Pressable
+        layout={{ flex: 1 }}
+        onPress={() => navigation.push("OpenBotBot", { environmentId, botId: bot.id })}
+      >
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            paddingLeft: 18,
+            paddingRight: 18,
+            paddingTop: 12,
+            paddingBottom: 12,
+          }}
+        >
+          <MemberAvatar
+            environmentId={environmentId}
+            bots={bots}
+            id={bot.id}
+            name={bot.name}
+            size={36}
+          />
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+              {reads.get(bot.id)?.unread ? "● " : ""}
+              {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}
+            </Text>
+            <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+              {`${bot.modelSelection?.model ?? m(msg("Default model"))} · ${bot.runtimeMode}`}
+            </Text>
+          </View>
+          <Text fontSize={13} color={theme.primaryText}>
+            {m(msg("Edit"))}
+          </Text>
+        </View>
+      </Pressable>
+      {chatMenu("agent", bot.id, bot.name, siblings)}
+    </View>
+  );
   return (
     <View layout={{ gap: 20 }}>
       {showHeader ? (
@@ -153,6 +490,67 @@ function EnvironmentOpenBotSection({
         </Text>
       ) : null}
 
+      {groups.folders.length > 0 || (layout && canEdit) ? (
+        <GroupedSection title={m(msg("Folders"))}>
+          {groups.groups.map(({ folder, rows }) => {
+            if (folder.ancestors.some((id) => collapsed.includes(id))) return null;
+            const closed = collapsed.includes(folder.id);
+            const toggle = () =>
+              setCollapsed((keys) =>
+                keys.includes(folder.id)
+                  ? keys.filter((id) => id != folder.id)
+                  : [...keys, folder.id],
+              );
+            const label = (closed ? "▸ " : "▾ ") + folder.name + " (" + rows.length + ")";
+            return (
+              <View key={folder.id} layout={{ paddingLeft: folder.ancestors.length * 12 }}>
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    paddingLeft: 18,
+                    paddingRight: 10,
+                  }}
+                >
+                  <View layout={{ flex: 1 }}>
+                    <Pressable onPress={toggle}>
+                      <View layout={{ paddingTop: 12, paddingBottom: 12 }}>
+                        <Text
+                          fontSize={15}
+                          fontWeight="semibold"
+                          color={theme.foreground}
+                          numberOfLines={1}
+                        >
+                          {label}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  </View>
+                  {folderMenu(folder)}
+                </View>
+                {closed
+                  ? null
+                  : rows.map((row) =>
+                      row.kind == "agent"
+                        ? botRow(row.bot, row.siblings)
+                        : channelRow(row.channel, row.siblings),
+                    )}
+              </View>
+            );
+          })}
+          {layout && canEdit ? (
+            <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
+              <Button
+                compact
+                tone="secondary"
+                icon="plus"
+                label={m(msg("New folder"))}
+                onPress={() => void editName()}
+              />
+            </View>
+          ) : null}
+        </GroupedSection>
+      ) : null}
       <GroupedSection title={m(msg("Channels"))}>
         {activeChannels.length === 0 ? (
           <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
@@ -161,69 +559,7 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          pinOrder.ordered("channel", activeChannels).map((channel) => (
-            <View
-              key={channel.id}
-              layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}
-            >
-              <Pressable
-                layout={{ flex: 1 }}
-                onPress={() =>
-                  navigation.push("OpenBotChannel", { environmentId, channelId: channel.id })
-                }
-              >
-                <View
-                  layout={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 12,
-                    paddingLeft: 18,
-                    paddingRight: 18,
-                    paddingTop: 12,
-                    paddingBottom: 12,
-                  }}
-                >
-                  <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
-                  <View layout={{ flex: 1, gap: 2 }}>
-                    <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-                        {channel.name}
-                      </Text>
-                      {channel.activeTasks > 0 ? (
-                        <Text fontSize={12} fontWeight="medium" color={theme.primary}>
-                          {m(msg("Working"))}
-                        </Text>
-                      ) : null}
-                    </View>
-                    <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-                      {channel.lastMessage?.text
-                        ? expandChatTagReferences(channel.lastMessage.text)
-                        : channel.title || m(msg("No messages yet"))}
-                    </Text>
-                  </View>
-                  {channel.unreadCount > 0 ? (
-                    <View
-                      layout={{
-                        minWidth: 24,
-                        paddingLeft: 8,
-                        paddingRight: 8,
-                        paddingTop: 2,
-                        paddingBottom: 2,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                      style={{ background: theme.primary, cornerRadius: 12 }}
-                    >
-                      <Text fontSize={12} fontWeight="semibold" color={theme.primaryForeground}>
-                        {String(channel.unreadCount)}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-              </Pressable>
-              {pinButton("channel", channel.id)}
-            </View>
-          ))
+          groups.channels.map((item) => channelRow(item, mainChannelIds))
         )}
         {canOperateChannels ? (
           <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
@@ -317,50 +653,7 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          pinOrder.ordered("agent", visibleBots).map((bot) => (
-            <View
-              key={bot.id}
-              layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}
-            >
-              <Pressable
-                layout={{ flex: 1 }}
-                onPress={() => navigation.push("OpenBotBot", { environmentId, botId: bot.id })}
-              >
-                <View
-                  layout={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 12,
-                    paddingLeft: 18,
-                    paddingRight: 18,
-                    paddingTop: 12,
-                    paddingBottom: 12,
-                  }}
-                >
-                  <MemberAvatar
-                    environmentId={environmentId}
-                    bots={bots}
-                    id={bot.id}
-                    name={bot.name}
-                    size={36}
-                  />
-                  <View layout={{ flex: 1, gap: 2 }}>
-                    <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-                      {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}
-                    </Text>
-                    <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-                      {`${bot.modelSelection?.model ?? m(msg("Default model"))} · ${bot.runtimeMode}`}
-                    </Text>
-                  </View>
-                  <Text fontSize={13} color={theme.primaryText}>
-                    {m(msg("Edit"))}
-                  </Text>
-                </View>
-              </Pressable>
-              {pinButton("agent", bot.id)}
-            </View>
-          ))
+          groups.bots.map((item) => botRow(item, mainBotIds))
         )}
         {hiddenBots.length > 0 ? (
           <Pressable onPress={() => setShowHidden((expanded) => !expanded)}>

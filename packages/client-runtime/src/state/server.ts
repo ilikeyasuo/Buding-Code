@@ -2222,6 +2222,26 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-bot:message-state",
       tag: WS_METHODS.openbotMessageState,
     }),
+    openbotUnread: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-unread:layout",
+      tag: WS_METHODS.openbotUnread,
+    }),
+    changeOpenBotUnread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-unread:change",
+      tag: WS_METHODS.openbotUnreadChange,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotSidebarLayout: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-sidebar:layout",
+      tag: WS_METHODS.openbotSidebarLayout,
+    }),
+    changeOpenBotSidebar: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-sidebar:change",
+      tag: WS_METHODS.openbotSidebarChange,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotSidebarPins: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-sidebar:pins",
       tag: WS_METHODS.openbotSidebarPins,

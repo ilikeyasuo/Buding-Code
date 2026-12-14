@@ -2,6 +2,7 @@
   "upstreamSha": "4a51a3415fef6c9ae9ddf86f4efa9c243462bab1",
   "entries": [
     "src/backend/channel-service.ts",
+    "src/backend/sidebar-layout-store.ts",
     "src/backend/channel-tools.ts",
     "src/backend/channel-request-returns.ts",
     "src/backend/agent/openbot-personality.ts",
@@ -1220,6 +1221,9 @@
     "src/backend/routine-tool-schema.ts": {
       "status": "verbatim"
     },
+    "src/backend/sidebar-layout-store.ts": {
+      "status": "verbatim"
+    },
     "src/backend/skill-frontmatter.ts": {
       "status": "verbatim"
     },
@@ -1231,6 +1235,9 @@
     },
     "src/backend/user-browsing-log.ts": {
       "status": "shim"
+    },
+    "src/backend/versioned-json-store.ts": {
+      "status": "verbatim"
     },
     "src/backend/webhook-route-store.ts": {
       "status": "verbatim"

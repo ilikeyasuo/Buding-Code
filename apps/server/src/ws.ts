@@ -3278,6 +3278,20 @@ export const layerWsRpc = (
           withChannels((api) => api.changeMessage(input)).pipe(
             Effect.as({ botId: input.botId, threadId: input.threadId }),
           ),
+        [WS_METHODS.openbotUnread]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.unread.pipe(withChannelViewer)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotUnreadChange]: (input) =>
+          withChannels((api) => api.changeUnread(input)).pipe(
+            Effect.as({ botId: input.botId, threadId: input.threadId }),
+          ),
+        [WS_METHODS.openbotSidebarLayout]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.layout
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotSidebarChange]: (input) =>
+          withChannels((api) => api.changeLayout(input)),
         [WS_METHODS.openbotSidebarPins]: () =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.pins.pipe(withChannelViewer)

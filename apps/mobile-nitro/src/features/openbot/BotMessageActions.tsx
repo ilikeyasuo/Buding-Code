@@ -14,7 +14,8 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Button } from "../../ui/Button.tsx";
-import { createContext, type ReactNode, use, useState } from "react";
+import { useIsFocused } from "../../lib/screenState.ts";
+import { createContext, type ReactNode, use, useState, useEffect, useRef } from "react";
 import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
@@ -32,29 +33,37 @@ const BotActions = createContext<{
   state: OpenBotMessageState;
   botId: string;
   thread: ScopedThreadRef;
+  markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
   canOperate: boolean;
 } | null>(null);
-type Props = { thread: ScopedThreadRef | null; projectId: ProjectId | null; children: ReactNode };
+type Props = {
+  onUnread: (id: MessageId) => void;
+  thread: ScopedThreadRef | null;
+  projectId: ProjectId | null;
+  children: ReactNode;
+};
 
-export function BotMessageProvider({ thread, projectId, children }: Props) {
+export function BotMessageProvider({ thread, projectId, children, onUnread }: Props) {
   const botId = useAtomValue(
     botProjects(thread?.environmentId ?? null),
     (bots) => bots?.find((bot) => bot.projectId == projectId)?.id,
   );
   if (!thread || !botId || isOpenBotWorkThreadId(thread.threadId)) return children;
   return (
-    <BotSession thread={thread} botId={botId}>
+    <BotSession thread={thread} botId={botId} onUnread={onUnread}>
       {children}
     </BotSession>
   );
 }
 
 function BotSession({
+  onUnread,
   thread,
   botId,
   children,
 }: {
+  onUnread: (id: MessageId) => void;
   thread: ScopedThreadRef;
   botId: string;
   children: ReactNode;
@@ -69,6 +78,35 @@ function BotSession({
     ),
     () => null,
   );
+
+  const focused = useIsFocused();
+  const markers = useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} }));
+  const entered = useRef<string | null>(null);
+  // Consume only the marker present on entry, keeping new marks until the thread reopens.
+  useEffect(() => {
+    if (!focused) {
+      entered.current = null;
+      return;
+    }
+    const id = `${environmentId}:${threadId}`;
+    if (entered.current == id || markers._tag != "Success" || markers.waiting) return;
+    entered.current = id;
+    const marker = markers.value.find((item) => item.botId == botId && item.threadId == threadId);
+    if (!marker) return;
+    onUnread(marker.messageId);
+    if (canOperate)
+      void runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotUnread, {
+        environmentId,
+        input: { _tag: "read", botId, threadId, token: marker.token },
+      });
+  }, [environmentId, threadId, botId, markers, canOperate, focused, onUnread]);
+  const markUnread = async (messageId: MessageId) => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotUnread, {
+      environmentId,
+      input: { _tag: "unread", botId, threadId, messageId },
+    });
+    reportOpenBotFailure(m(msg("Could not update the message.")), result, m);
+  };
   const apply = async (messageId: MessageId, change: Action, source = threadId) => {
     if (!canOperate) return;
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotMessage, {
@@ -78,7 +116,7 @@ function BotSession({
     reportOpenBotFailure(m(msg("Could not update the message.")), result, m);
   };
   return (
-    <BotActions value={state ? { state, thread, botId, apply, canOperate } : null}>
+    <BotActions value={state ? { state, thread, botId, apply, canOperate, markUnread } : null}>
       {children}
     </BotActions>
   );
@@ -205,6 +243,13 @@ export function BotMessageActions({ id }: { id: string }) {
   const title = m(msg("Message actions"));
   const items = [
     {
+      id: "unread",
+      title: m(msg("Mark unread")),
+      systemImage: "envelope",
+      group: "pin",
+      on: false,
+    },
+    {
       id: "pin",
       title: pinned ? m(msg("Unpin message")) : m(msg("Pin message")),
       systemImage: "pin",
@@ -219,12 +264,14 @@ export function BotMessageActions({ id }: { id: string }) {
     })),
   ];
   const select = (key: string) =>
-    void chat.apply(
-      messageId,
-      key == "pin"
-        ? { _tag: "pin", pinned: !pinned }
-        : { _tag: "reaction", emoji: current == key ? null : key },
-    );
+    key == "unread"
+      ? chat.markUnread(messageId)
+      : void chat.apply(
+          messageId,
+          key == "pin"
+            ? { _tag: "pin", pinned: !pinned }
+            : { _tag: "reaction", emoji: current == key ? null : key },
+        );
   return (
     <View layout={{ minWidth: 30, height: 30, alignItems: "center", justifyContent: "center" }}>
       <Text color={theme.secondary} fontSize={14}>

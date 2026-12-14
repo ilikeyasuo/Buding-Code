@@ -96,7 +96,7 @@ export class ChannelThreads extends Context.Service<
     readonly chatMessages: (
       projectId: string,
       threadId: ThreadId,
-      ids: readonly MessageId[],
+      ids: readonly MessageId[] | "latest",
     ) => Effect.Effect<
       {
         title: string;
@@ -283,7 +283,11 @@ const make = Effect.gen(function* () {
       const messages: BotChatMessage[] = [];
       if (ids.length) {
         const records = yield* threads
-          .getThreadRecords(threadId, ["messages"], { messageIds: ids })
+          .getThreadRecords(
+            threadId,
+            ["messages"],
+            ids == "latest" ? { recentMessageLimit: 50 } : { messageIds: ids },
+          )
           .pipe(Effect.mapError(failed("Could not load messages.")));
         const runs = records.messages.flatMap((item) =>
           item.role == "assistant" && item.runId ? [item.runId] : [],

@@ -93,6 +93,59 @@ export const OpenBotChannelSummary = Schema.Struct({
 });
 export type OpenBotChannelSummary = typeof OpenBotChannelSummary.Type;
 
+export const OPENBOT_FOLDER_NAME_MAX_LENGTH = 40;
+export const OPENBOT_FOLDER_LEVELS = 3;
+const sidebarId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+const sidebarName = TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_FOLDER_NAME_MAX_LENGTH));
+export const OpenBotSidebarLayout = Schema.Struct({
+  /** Monotonic host revision shared by connected clients. */
+  revision: Schema.Int,
+  /** Host folders, with no parent for top-level folders. */
+  sections: Schema.Array(
+    Schema.Struct({ id: sidebarId, name: sidebarName, parentId: Schema.optionalKey(sidebarId) }),
+  ),
+  /** Tree order including the built-in people and unassigned sections. */
+  order: Schema.Array(sidebarId),
+  /** Bot and channel IDs share OpenBot's assignment namespace. */
+  agentAssignments: Schema.Record(Schema.String, sidebarId),
+  /** Manual order of chats within their sections. */
+  agentOrder: Schema.Array(sidebarId),
+});
+export type OpenBotSidebarLayout = typeof OpenBotSidebarLayout.Type;
+
+const sidebarAssignment = { agentId: sidebarId, sectionId: Schema.NullOr(sidebarId) };
+export const OpenBotSidebarAction = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("create"),
+    name: sidebarName,
+    parentId: Schema.optionalKey(sidebarId),
+    agentId: Schema.optionalKey(sidebarId),
+  }),
+  Schema.Struct({ type: Schema.Literal("rename"), sectionId: sidebarId, name: sidebarName }),
+  Schema.Struct({ type: Schema.Literal("delete"), sectionId: sidebarId }),
+  Schema.Struct({
+    type: Schema.Literal("move"),
+    sectionId: sidebarId,
+    direction: Schema.Literals(["up", "down"]),
+    steps: Schema.optionalKey(
+      Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(102)),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("nest"),
+    sectionId: sidebarId,
+    parentId: Schema.NullOr(sidebarId),
+    beforeSectionId: Schema.NullOr(sidebarId),
+  }),
+  Schema.Struct({ type: Schema.Literal("assign"), ...sidebarAssignment }),
+  Schema.Struct({
+    type: Schema.Literal("move-agent"),
+    ...sidebarAssignment,
+    beforeAgentId: Schema.NullOr(sidebarId),
+  }),
+]);
+export type OpenBotSidebarAction = typeof OpenBotSidebarAction.Type;
+
 const sidebarPin = Schema.Struct({
   kind: Schema.Literals(["agent", "channel"]),
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),

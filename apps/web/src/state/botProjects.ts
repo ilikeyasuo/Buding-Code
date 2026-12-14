@@ -1,12 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenBotSidebarLayout,
+  OpenBotUnreadMarker,
+  ProjectId,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
 
+const emptyMarkers: readonly OpenBotUnreadMarker[] = [];
 const runsOpenBot = (presentation: EnvironmentPresentation) =>
   presentation.connection.phase === "connected" &&
   presentation.serverConfig?.environment.capabilities.openbotBots === true;
@@ -19,6 +25,9 @@ type ChannelsResult =
 export interface OpenBotEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  readonly unreadMarkers: readonly OpenBotUnreadMarker[];
+  readonly layout: OpenBotSidebarLayout | null;
+  readonly canEditLayout: boolean;
   readonly bots: BotsResult;
   readonly channels: ChannelsResult;
 }
@@ -31,6 +40,15 @@ export const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnv
     next.push({
       environmentId,
       label: presentation.entry.target.label,
+      unreadMarkers: AsyncResult.getOrElse(
+        get(serverEnvironment.openbotUnread({ environmentId, input: {} })),
+        () => emptyMarkers,
+      ),
+      layout: AsyncResult.getOrElse(
+        get(serverEnvironment.openbotSidebarLayout({ environmentId, input: {} })),
+        () => null,
+      ),
+      canEditLayout: get(serverEnvironment.changeOpenBotSidebar.permissionAtom(environmentId)),
       bots: get(serverEnvironment.openbotBotsLive({ environmentId, input: {} })),
       channels: get(serverEnvironment.openbotChannelsLive({ environmentId, input: {} })),
     });
@@ -43,6 +61,9 @@ export const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnv
       (entry, index) =>
         entry.environmentId === next[index]!.environmentId &&
         entry.label === next[index]!.label &&
+        entry.unreadMarkers === next[index]!.unreadMarkers &&
+        entry.layout === next[index]!.layout &&
+        entry.canEditLayout === next[index]!.canEditLayout &&
         entry.bots === next[index]!.bots &&
         entry.channels === next[index]!.channels,
     )

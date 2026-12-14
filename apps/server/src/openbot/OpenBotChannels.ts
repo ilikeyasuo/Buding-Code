@@ -4,6 +4,7 @@ import {
   ChannelService,
   MailboxStore,
   OpenBotDatabase,
+  SidebarLayoutStore,
 } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
@@ -43,6 +44,8 @@ export class OpenBotChannels extends Context.Service<
   OpenBotChannels,
   {
     readonly generateProfile: ReturnType<typeof makeChannelHooks>["generateProfile"];
+    readonly sidebar: SidebarLayoutStore;
+    readonly sidebarChatIds: () => Set<string>;
     readonly service: ChannelService;
     readonly routines: ChannelRoutines;
     readonly returns: ChannelRequestReturns;
@@ -167,6 +170,11 @@ const make = Effect.gen(function* () {
     }),
     (channels) => channels.stop().pipe(Effect.ignore),
   );
+  const sidebar = new SidebarLayoutStore(path.join(config.stateDir, "openbot-sidebar-layout.json"));
+  yield* sidebar.initialize();
+  const sidebarChatIds = () =>
+    new Set([...service.store.ids(), ...bots.all().map((bot) => bot.id)]);
+  sidebar.on("changed", () => runSync(PubSub.publish(events, { type: "sidebarLayout" })));
   const returns = new ChannelRequestReturns(service, mailbox, {
     agentExists: (agentId) => bots.has(agentId),
     taskOpen: (taskId) => taskId.length > 0,
@@ -209,6 +217,8 @@ const make = Effect.gen(function* () {
     delivery.schedule(id),
   );
   return OpenBotChannels.of({
+    sidebar,
+    sidebarChatIds,
     generateProfile: hooks.generateProfile,
     service,
     routines,

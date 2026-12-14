@@ -48,6 +48,7 @@ import {
 import {
   AuthOrchestrationOperateScope,
   isProviderNativeSubagentThread,
+  type MessageId,
   type RunId,
   type ScopedThreadRef,
   type ThreadGuestMessage,
@@ -1155,6 +1156,20 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     syncWorktreeSetupDetails(worktreeSetupProps);
   }, [worktreeSetupProps]);
 
+  const [unreadMessage, setUnreadMessage] = useState<MessageId | null>(null);
+  const unreadAnchor = useMemo(() => {
+    if (!unreadMessage) return;
+    const row = items.find(
+      ({ item }) =>
+        (item.type == "assistant_message" || item.type == "user_message") &&
+        item.messageId == unreadMessage,
+    );
+    if (!row) return;
+    const type: EntryCellType =
+      row.item.type == "user_message" ? "user-message" : "assistant-message";
+    return { type, key: unreadMessage };
+  }, [unreadMessage, items]);
+  const requestedUnread = useRef<string | null>(null);
   // The native List owns its rows outside React; the feed builder reuses its unchanged prefix.
   useEffect(() => {
     const feed = buildThreadFeed(items, {
@@ -1171,7 +1186,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       worktreeSetupProps !== null && !setupTurnStarted ? null : activeWorkStartedAt,
       runlessWorkStartedAt !== null,
       feedCache,
-      { toolCallVisibility, revealedMessageId: null, windowsHost },
+      { toolCallVisibility, revealedMessageId: unreadMessage, windowsHost },
       m,
       locale,
     );
@@ -1228,6 +1243,20 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       };
     };
 
+    if (
+      unreadMessage &&
+      !unreadAnchor &&
+      hasMoreHistory &&
+      !historyLoading &&
+      !historyError &&
+      requestedUnread.current != unreadMessage
+    ) {
+      requestedUnread.current = unreadMessage;
+      void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
+        environmentId: threadRef.environmentId,
+        input: { threadId: threadRef.threadId, throughEntryId: unreadMessage, detach: true },
+      });
+    }
     const listed: Array<ListItem<Rows>> = [];
     for (let index = 0; index < presented.length; index += 1) {
       listed.push(toRow(presented[index]!));
@@ -1355,6 +1384,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     theme,
     threadId,
     toolCallVisibility,
+    unreadMessage,
+    unreadAnchor,
+    threadRef,
     windowsHost,
     worktreeSetupProps,
   ]);
@@ -1415,6 +1447,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const timeline = useMemo(
     () => (
       <List
+        {...(unreadAnchor ? { anchorItem: unreadAnchor } : {})}
         dataSource={rows}
         renderers={renderers}
         estimatedItemSize={140}
@@ -1428,7 +1461,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         layout={{ flex: 1 }}
       />
     ),
-    [rows, contentSides.left, contentSides.right],
+    [rows, unreadAnchor, contentSides.left, contentSides.right],
   );
 
   const providerSubagentProvider =
@@ -1448,7 +1481,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       value={canUseInspectorColumn ? openInspectorPreview : null}
     >
       <TimelineContext.Provider value={actions}>
-        <BotMessageProvider thread={threadRef} projectId={projectId}>
+        <BotMessageProvider onUnread={setUnreadMessage} thread={threadRef} projectId={projectId}>
           {canUseInspector ? <SplitInspector config={inspectorConfig} /> : null}
           {/* Native keyboard avoidance: the composer (last child) rides the keyboard, the list gains inset. */}
           <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>

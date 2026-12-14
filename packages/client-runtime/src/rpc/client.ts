@@ -76,6 +76,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.openbotSkills
   | typeof WS_METHODS.openbotBotsMemories
   | typeof WS_METHODS.openbotMessageState
+  | typeof WS_METHODS.openbotUnread
+  | typeof WS_METHODS.openbotSidebarLayout
   | typeof WS_METHODS.openbotSidebarPins
   | typeof WS_METHODS.openbotChannelsSubscribe
   | typeof WS_METHODS.openbotChannelSubscribe

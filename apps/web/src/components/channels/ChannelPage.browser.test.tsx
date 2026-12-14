@@ -251,6 +251,9 @@ const mockEnvironment = (unreadCount: number, members = [dana, otto]) =>
     {
       environmentId: laptop,
       label: "Laptop",
+      unreadMarkers: [],
+      layout: null,
+      canEditLayout: false,
       bots: AsyncResult.success({ bots: members, removed: [] }),
       channels: AsyncResult.success({
         channels: [

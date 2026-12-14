@@ -15,8 +15,8 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import { PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
-import { createContext, type ReactNode, use, useState } from "react";
+import { MailIcon, PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
+import { createContext, type ReactNode, use, useState, useEffect, useRef } from "react";
 
 import { useProjectBot } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
@@ -30,6 +30,7 @@ type Action = OpenBotMessageChange["change"];
 const BotActions = createContext<{
   state: OpenBotMessageState;
   threadId: ThreadId;
+  markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, threadId?: ThreadId) => Promise<void>;
   canOperate: boolean;
 } | null>(null);
@@ -90,6 +91,34 @@ function BotSession({
   const state = AsyncResult.getOrElse(snapshot, () => null);
   const jump = useAtomSet(botPinJump);
   const [showPins, setShowPins] = useState(false);
+  const changeUnread = useAtomCommand(serverEnvironment.changeOpenBotUnread);
+
+  const markers = useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} }));
+  const markUnread = async (messageId: MessageId) => {
+    await changeUnread({ environmentId, input: { _tag: "unread", botId, threadId, messageId } });
+  };
+
+  const jumpTo = (source: ThreadId, messageId: MessageId) => {
+    const key = randomUUID();
+    jump({ key, pin: true, environmentId, threadId: source, messageId });
+    // A target thread that never opened should not jump on a later visit.
+    window.setTimeout(() => jump((current) => (current?.key == key ? null : current)), 30000);
+  };
+  const entered = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consume the marker once upon entry. A mark made while reading must survive until the next visit.
+  useEffect(() => {
+    const id = `${environmentId}:${threadId}`;
+    if (entered.current == id || markers._tag != "Success" || markers.waiting) return;
+    entered.current = id;
+    const marker = markers.value.find((item) => item.botId == botId && item.threadId == threadId);
+    if (!marker) return;
+    jumpTo(threadId, marker.messageId);
+    if (canOperate)
+      void changeUnread({
+        environmentId,
+        input: { _tag: "read", botId, threadId, token: marker.token },
+      });
+  }, [environmentId, threadId, botId, markers, canOperate, changeUnread, jumpTo]);
   const apply = async (messageId: MessageId, change: Action, source = threadId) => {
     if (!canOperate) return;
     const result = await update({
@@ -99,7 +128,7 @@ function BotSession({
     reportChannelFailure(gt`Could not update the message.`, result);
   };
   return (
-    <BotActions value={state ? { state, threadId, canOperate, apply } : null}>
+    <BotActions value={state ? { state, threadId, canOperate, apply, markUnread } : null}>
       {state && state.pins.length ? (
         <div className="flex justify-start border-b px-4 py-1">
           <Popover open={showPins} onOpenChange={setShowPins}>
@@ -122,19 +151,7 @@ function BotSession({
                       className="grid min-w-0 flex-1 gap-1 text-left text-sm"
                       onClick={() => {
                         setShowPins(false);
-                        const key = randomUUID();
-                        jump({
-                          key,
-                          pin: true,
-                          environmentId,
-                          threadId: pin.threadId,
-                          messageId: pin.messageId,
-                        });
-                        // A target thread that never opened should not jump on a later visit.
-                        window.setTimeout(
-                          () => jump((current) => (current?.key == key ? null : current)),
-                          30000,
-                        );
+                        jumpTo(pin.threadId, pin.messageId);
                         if (pin.threadId != threadId) open(pin.threadId);
                       }}
                     >
@@ -243,6 +260,15 @@ export function BotMessageActions({ id }: { id: string }) {
       className="flex items-center gap-0.5"
     >
       {botReaction ? <span>{botReaction}</span> : null}
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={gt`Mark unread`}
+        title={gt`Mark unread`}
+        onClick={() => chat.markUnread(messageId)}
+      >
+        <MailIcon aria-hidden />
+      </Button>
       <Button
         size="icon-xs"
         variant={pinned ? "secondary" : "ghost"}

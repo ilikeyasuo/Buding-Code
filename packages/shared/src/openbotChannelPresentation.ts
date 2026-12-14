@@ -1,5 +1,14 @@
 // @effect-diagnostics globalDate:off -- Day separators group messages by the viewer's local calendar day.
+import {
+  OPENBOT_BOT_NAME_MAX_LENGTH,
+  OPENBOT_FOLDER_NAME_MAX_LENGTH,
+  OPENBOT_FOLDER_LEVELS,
+} from "@t3tools/contracts";
 import type {
+  OpenBotSidebarAction,
+  OpenBotSidebarLayout,
+  OpenBotSidebarPins,
+  OpenBotBot,
   OpenBotAvatarHue,
   OpenBotSidebarPin,
   OpenBotChannelBrowser,
@@ -253,5 +262,188 @@ export function openBotPinOrder(items: readonly OpenBotSidebarPin[]) {
       kind: OpenBotSidebarPin["kind"],
       rows: readonly T[],
     ) => (items.length ? [...rows].sort((a, b) => rank(kind, a.id) - rank(kind, b.id)) : rows),
+  };
+}
+
+export type OpenBotFolder = OpenBotSidebarLayout["sections"][number] & {
+  readonly ancestors: readonly string[];
+  readonly path: string;
+};
+
+export function openBotSidebarFolders(layout: OpenBotSidebarLayout | null): OpenBotFolder[] {
+  if (!layout) return [];
+  const sections = new Map(layout.sections.map((section) => [section.id, section]));
+  const tree = new Map<string, OpenBotFolder>();
+  // OpenBot publishes parents before their descendants, alongside built-in sections.
+  for (const id of layout.order) {
+    const section = sections.get(id);
+    if (!section) continue;
+    const parent = section.parentId == null ? undefined : tree.get(section.parentId);
+    tree.set(id, {
+      ...section,
+      ancestors: parent ? [...parent.ancestors, parent.id] : [],
+      path: parent ? `${parent.path} / ${section.name}` : section.name,
+    });
+  }
+  return [...tree.values()];
+}
+
+export function openBotFolderTargets(folders: readonly OpenBotFolder[], folder: OpenBotFolder) {
+  const children = folders.filter((item) => item.ancestors.includes(folder.id));
+  const height = Math.max(
+    0,
+    ...children.map((item) => item.ancestors.length - folder.ancestors.length),
+  );
+  return folders.filter(
+    (item) =>
+      item.id != folder.id &&
+      item.id != folder.parentId &&
+      !item.ancestors.includes(folder.id) &&
+      item.ancestors.length + 1 + height < OPENBOT_FOLDER_LEVELS,
+  );
+}
+
+export function openBotFolderMove(
+  folders: readonly OpenBotFolder[],
+  folder: OpenBotFolder,
+  direction: "up" | "down",
+): OpenBotSidebarAction | null {
+  const siblings = folders.filter((item) => item.parentId == folder.parentId);
+  const index = siblings.findIndex((item) => item.id == folder.id);
+  const delta = direction == "up" ? -1 : 1;
+  if (index < 0 || !siblings[index + delta]) return null;
+  return {
+    type: "nest",
+    sectionId: folder.id,
+    parentId: folder.parentId ?? null,
+    beforeSectionId: siblings[index + (direction == "up" ? -1 : 2)]?.id ?? null,
+  };
+}
+
+export function openBotChatMove(
+  ids: readonly string[],
+  agentId: string,
+  sectionId: string | null,
+  direction: "up" | "down",
+): OpenBotSidebarAction | null {
+  const index = ids.indexOf(agentId);
+  const delta = direction == "up" ? -1 : 1;
+  if (index < 0 || !ids[index + delta]) return null;
+  return {
+    type: "move-agent",
+    agentId,
+    sectionId,
+    beforeAgentId: ids[index + (direction == "up" ? -1 : 2)] ?? null,
+  };
+}
+
+export function openBotChatRanks(layout: OpenBotSidebarLayout | null) {
+  const ranks = new Map(layout?.agentOrder.map((id, i) => [id, i]));
+  return (id: string) => ranks.get(id) ?? ranks.size;
+}
+
+export async function duplicateOpenBotFolder(
+  section: OpenBotFolder,
+  layout: OpenBotSidebarLayout,
+  bots: readonly OpenBotBot[],
+  mutate: (action: OpenBotSidebarAction) => Promise<OpenBotSidebarLayout | null>,
+  copyBot: (bot: OpenBotBot, name: string, sectionId: string) => Promise<OpenBotBot | null>,
+) {
+  const rank = openBotChatRanks(layout);
+  const sources = bots
+    .filter((bot) => layout.agentAssignments[bot.id] == section.id)
+    .sort((a, b) => rank(a.id) - rank(b.id));
+  const name = openBotCopyName(
+    section.name,
+    layout.sections.map((item) => item.name),
+    OPENBOT_FOLDER_NAME_MAX_LENGTH,
+  );
+  const next = await mutate({
+    type: "create",
+    name,
+    ...(section.parentId ? { parentId: section.parentId } : {}),
+  });
+  const copy = next?.sections.find((item) => item.name == name);
+  if (!copy) return;
+  const names = bots.map((bot) => bot.name);
+  for (const source of sources) {
+    const bot = await copyBot(
+      source,
+      openBotCopyName(source.name, names, OPENBOT_BOT_NAME_MAX_LENGTH),
+      copy.id,
+    );
+    if (!bot) return;
+    names.push(bot.name);
+    if (
+      !(await mutate({
+        type: "move-agent",
+        agentId: bot.id,
+        sectionId: copy.id,
+        beforeAgentId: null,
+      }))
+    )
+      return;
+  }
+  const siblings = openBotSidebarFolders(layout).filter(
+    (item) => item.parentId == section.parentId,
+  );
+  const after = siblings[siblings.findIndex((item) => item.id == section.id) + 1];
+  if (after)
+    await mutate({
+      type: "nest",
+      sectionId: copy.id,
+      parentId: section.parentId ?? null,
+      beforeSectionId: after.id,
+    });
+}
+
+export function openBotFolderRows(
+  layout: OpenBotSidebarLayout | null,
+  pins: OpenBotSidebarPins | null,
+  bots: readonly OpenBotBot[],
+  channels: readonly OpenBotChannelSummary[],
+) {
+  const folders = openBotSidebarFolders(layout);
+  const globalPins = openBotPinOrder(pins?.items ?? []);
+  const localPins = openBotPinOrder(pins?.folderItems ?? []);
+  const rank = openBotChatRanks(layout);
+  const main = (kind: OpenBotSidebarPin["kind"], id: string) =>
+    !layout?.agentAssignments[id] || globalPins.has(kind, id);
+  const chats = [
+    ...bots.map((bot) => ({ kind: "agent" as const, id: bot.id, bot })),
+    ...channels.map((channel) => ({ kind: "channel" as const, id: channel.id, channel })),
+  ]
+    .filter((item) => !main(item.kind, item.id))
+    .sort((a, b) => rank(a.id) - rank(b.id));
+  const sections = new Map<string, typeof chats>();
+  for (const item of chats) {
+    const key = layout?.agentAssignments[item.id];
+    if (!key) continue;
+    const rows = sections.get(key);
+    if (rows) rows.push(item);
+    else sections.set(key, [item]);
+  }
+  const byOrder = (a: { id: string }, b: { id: string }) => rank(a.id) - rank(b.id);
+  return {
+    bots: globalPins.ordered("agent", bots.filter((bot) => main("agent", bot.id)).sort(byOrder)),
+    channels: globalPins.ordered(
+      "channel",
+      channels.filter((channel) => main("channel", channel.id)).sort(byOrder),
+    ),
+    folders,
+    groups: folders.map((folder) => {
+      const rows = sections.get(folder.id) ?? [];
+      const pinned = rows.filter((item) => localPins.has(item.kind, item.id));
+      const rest = rows.filter((item) => !localPins.has(item.kind, item.id));
+      const pinnedIds = pinned.map((item) => item.id);
+      const ids = rest.map((item) => item.id);
+      return {
+        folder,
+        rows: [...pinned, ...rest].map((item) => ({
+          ...item,
+          siblings: localPins.has(item.kind, item.id) ? pinnedIds : ids,
+        })),
+      };
+    }),
   };
 }

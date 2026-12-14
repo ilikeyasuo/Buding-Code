@@ -15,6 +15,9 @@ export const SidebarFolderSchema = Schema.Struct({
 export type SidebarFolder = typeof SidebarFolderSchema.Type;
 
 const PersistedStateSchema = Schema.Struct({
+  collapsedFolderKeys: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   folders: Schema.Array(SidebarFolderSchema),
   assignments: Schema.Record(Schema.String, Schema.String),
   unreadKeys: Schema.Array(Schema.String),
@@ -28,6 +31,7 @@ const PersistedStateSchema = Schema.Struct({
 type PersistedState = typeof PersistedStateSchema.Type;
 
 const EMPTY_PERSISTED: PersistedState = {
+  collapsedFolderKeys: [],
   folders: [],
   assignments: {},
   unreadKeys: [],
@@ -121,6 +125,11 @@ interface BotsSidebarStoreState extends PersistedState {
   readonly clearUnread: (key: string) => void;
   readonly clearUnreadItems: (keys: ReadonlySet<string>) => void;
   readonly removeChannels: (matches: (key: string) => boolean) => void;
+  readonly syncFolders: (
+    environmentId: EnvironmentId,
+    assigned: Readonly<Record<string, string>>,
+    ids: ReadonlySet<string>,
+  ) => void;
   readonly syncPins: (environmentId: EnvironmentId, pins: OpenBotSidebarPins) => void;
   readonly togglePin: (key: string, scope: "global" | "folder") => void;
   readonly movePin: (key: string, before: string) => void;
@@ -136,6 +145,7 @@ function persistPatch(
   set(patch);
   const next = get();
   writePersisted({
+    collapsedFolderKeys: next.collapsedFolderKeys,
     folders: next.folders,
     assignments: next.assignments,
     unreadKeys: next.unreadKeys,
@@ -166,6 +176,12 @@ export const useBotsSidebarStore = create<BotsSidebarStoreState>((set, get) => (
     });
   },
   toggleFolderCollapsed: (id) => {
+    if (!get().folders.some((folder) => folder.id == id)) {
+      const keys = get().collapsedFolderKeys;
+      return persistPatch(set, get, {
+        collapsedFolderKeys: keys.includes(id) ? keys.filter((key) => key != id) : [...keys, id],
+      });
+    }
     persistPatch(set, get, {
       folders: get().folders.map((folder) =>
         folder.id === id ? { ...folder, collapsed: !folder.collapsed } : folder,
@@ -245,6 +261,23 @@ export const useBotsSidebarStore = create<BotsSidebarStoreState>((set, get) => (
       pinnedKeys: pinnedKeys.filter(keep),
       folderPinnedKeys: folderPinnedKeys.filter(keep),
     });
+  },
+  syncFolders: (environmentId, assigned, ids) => {
+    const { assignments, collapsedFolderKeys } = get();
+    const local = Object.entries(assignments).filter(([key]) => {
+      const chat = pinForHost(environmentId, key);
+      return !chat || !Object.hasOwn(assigned, chat.id);
+    });
+    const prefix = `${environmentId}:`;
+    const keep = collapsedFolderKeys.filter(
+      (key) => !key.startsWith(prefix) || ids.has(key.slice(prefix.length)),
+    );
+    if (
+      local.length != Object.keys(assignments).length ||
+      keep.length != collapsedFolderKeys.length
+    ) {
+      persistPatch(set, get, { assignments: Object.fromEntries(local), collapsedFolderKeys: keep });
+    }
   },
   syncPins: (environmentId, pins) => {
     const current = get();

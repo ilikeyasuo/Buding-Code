@@ -1,3 +1,4 @@
+import { useIsFocused } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthFilesystemReadScope,
@@ -14,7 +15,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 
 import { Button } from "../../components/ui/Button";
-import { createContext, type ReactNode, use, useState } from "react";
+import { createContext, type ReactNode, use, useState, useEffect, useRef } from "react";
 import { botProjects } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { reportOpenBotFailure } from "./openbotHelpers";
@@ -34,6 +35,7 @@ const BotActions = createContext<{
   state: OpenBotMessageState;
   botId: string;
   thread: ScopedThreadRef;
+  markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
   canOperate: boolean;
 } | null>(null);
@@ -71,6 +73,32 @@ function BotSession({
     ),
     () => null,
   );
+  const changeUnread = useAtomCommand(serverEnvironment.changeOpenBotUnread);
+
+  const markers = useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} }));
+  const markUnread = async (messageId: MessageId) => {
+    await changeUnread({ environmentId, input: { _tag: "unread", botId, threadId, messageId } });
+  };
+  const focused = useIsFocused();
+  const entered = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consume the marker once upon entry. A mark made while reading must survive until the next visit.
+  useEffect(() => {
+    if (!focused) {
+      entered.current = null;
+      return;
+    }
+    const id = `${environmentId}:${threadId}`;
+    if (entered.current == id || markers._tag != "Success" || markers.waiting) return;
+    entered.current = id;
+    const marker = markers.value.find((item) => item.botId == botId && item.threadId == threadId);
+    if (!marker) return;
+    requestThreadMessageJump(scopedThreadKey(thread), marker.messageId);
+    if (canOperate)
+      void changeUnread({
+        environmentId,
+        input: { _tag: "read", botId, threadId, token: marker.token },
+      });
+  }, [environmentId, threadId, botId, markers, canOperate, changeUnread, thread, focused]);
   const apply = async (messageId: MessageId, change: Action, source = threadId) => {
     if (!canOperate) return;
     const result = await update({
@@ -80,7 +108,7 @@ function BotSession({
     reportOpenBotFailure(m(msg("Could not update the message.")), result);
   };
   return (
-    <BotActions value={state ? { state, thread, botId, apply, canOperate } : null}>
+    <BotActions value={state ? { state, thread, botId, apply, canOperate, markUnread } : null}>
       {children}
     </BotActions>
   );
@@ -212,6 +240,7 @@ export function BotMessageActions({ id }: { id: string }) {
   if (!chat.canOperate && !current && !pinned && !botReaction) return null;
   const title = m(msg("Message actions"));
   const items = [
+    { id: "unread", title: m(msg("Mark unread")), image: "envelope" },
     { id: "pin", title: pinned ? m(msg("Unpin message")) : m(msg("Pin message")), image: "pin" },
     ...OPENBOT_MESSAGE_REACTIONS.map((emoji) => ({
       id: emoji,
@@ -220,12 +249,14 @@ export function BotMessageActions({ id }: { id: string }) {
     })),
   ];
   const select = (key: string) =>
-    void chat.apply(
-      messageId,
-      key == "pin"
-        ? { _tag: "pin", pinned: !pinned }
-        : { _tag: "reaction", emoji: current == key ? null : key },
-    );
+    key == "unread"
+      ? chat.markUnread(messageId)
+      : void chat.apply(
+          messageId,
+          key == "pin"
+            ? { _tag: "pin", pinned: !pinned }
+            : { _tag: "reaction", emoji: current == key ? null : key },
+        );
   const icon = (
     <View className="h-8 min-w-8 flex-row items-center justify-center">
       {pinned ? (

@@ -1356,6 +1356,9 @@ describe("sidebar code tab", () => {
       {
         environmentId: app.environmentId,
         label: "Local",
+        unreadMarkers: [],
+        layout: null,
+        canEditLayout: false,
         bots: AsyncResult.success({ bots: [], removed: [] }),
         channels: AsyncResult.success({ channels: [] }),
       },

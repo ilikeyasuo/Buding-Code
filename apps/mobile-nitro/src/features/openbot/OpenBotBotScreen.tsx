@@ -1,3 +1,4 @@
+import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import {
   emptySkill,
   skillDraftChange,
@@ -112,7 +113,22 @@ function BotEditorForm({
   const [preview, setPreview] = useState<OpenBotProfileDraft | null>(null);
   const [generating, setGenerating] = useState(false);
   const [profileKey, setProfileKey] = useState(0);
-  const draft = profileDraft({ bot, name, title, duties, appearance, sectionId: null });
+  const layout = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotSidebarLayout({ environmentId, input: {} })),
+    () => null,
+  );
+  const folders = openBotSidebarFolders(layout);
+  const [sectionId, setSectionId] = useState<string | null | undefined>(undefined);
+  const currentSection = bot ? (layout?.agentAssignments[bot.id] ?? null) : null;
+  const folderChange = sectionId !== undefined && sectionId != currentSection ? { sectionId } : {};
+  const draft = profileDraft({
+    bot,
+    name,
+    title,
+    duties,
+    appearance,
+    sectionId: sectionId === undefined ? currentSection : sectionId,
+  });
   const generateProfile = async () => {
     if (!selection) {
       pickModel();
@@ -128,7 +144,7 @@ function BotEditorForm({
         input: {
           modelSelection: selection,
           prompt: prompt.trim(),
-          sections: [],
+          sections: folders.map(({ id, name }) => ({ id, name })),
           ...(preview || draft ? { draft: preview ?? draft } : {}),
         },
       },
@@ -143,6 +159,7 @@ function BotEditorForm({
     setProfileKey((k) => k + 1);
   };
   const applyProfile = (profile: OpenBotProfileDraft) => {
+    setSectionId(profile.sectionId);
     setAppearance(profileAppearance(profile));
     setName(profile.name);
     setTitle(profile.title);
@@ -209,6 +226,7 @@ function BotEditorForm({
         environmentId,
         input: {
           name: trimmed,
+          ...folderChange,
           ...appearance,
           ...queueChanges,
           title: title.trim(),
@@ -230,6 +248,7 @@ function BotEditorForm({
         ...(appearance && loadedDuties != null
           ? { reviewedRules: { expected: loadedDuties, text: duties }, avatarImage: null }
           : {}),
+        ...folderChange,
         ...appearance,
         ...queueChanges,
         name: trimmed,
@@ -348,6 +367,11 @@ function BotEditorForm({
                   <Text color={theme.primaryText} fontSize={14}>
                     {preview.description}
                   </Text>
+                  {preview.sectionId ? (
+                    <Text fontSize={14} color={theme.secondary}>
+                      {folders.find((folder) => folder.id == preview.sectionId)?.path}
+                    </Text>
+                  ) : null}
                   <Button
                     tone="secondary"
                     disabled={generating}

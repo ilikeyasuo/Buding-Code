@@ -25,10 +25,13 @@ import { openChannelDialog, useChannelLifecycle } from "../channels/ChannelDialo
 import { openChannelSettings } from "../channels/channelSettingsStore";
 import { Button } from "../ui/button";
 import { SidebarGroup, useSidebarMobile } from "../ui/sidebar";
+import { sidebarDropIndicator } from "./useOpenBotSidebarDrag";
 import { useBotLayoutMenu } from "./useBotLayoutMenu";
 import { useBotsSidebarStore } from "./botsSidebarStore";
 
 export interface ListedChannel {
+  readonly dragProps?: React.HTMLAttributes<HTMLElement>;
+  readonly siblings?: readonly string[] | undefined;
   readonly itemKey: string;
   readonly environment: OpenBotEnvironment;
   readonly channel: OpenBotChannelSummary;
@@ -37,6 +40,7 @@ export interface ListedChannel {
 
 /** Channels of the shown environments (not inside a folder), with deleted ones folded below. */
 export function SidebarChannels(props: {
+  readonly rootDrop: React.HTMLAttributes<HTMLElement>;
   readonly live: ReadonlyArray<ListedChannel>;
   readonly archived: ReadonlyArray<ListedChannel>;
   readonly failures: ReadonlyArray<{
@@ -55,9 +59,10 @@ export function SidebarChannels(props: {
       <div className="group/channels flex items-center gap-1">
         <button
           type="button"
+          {...props.rootDrop}
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="data-[bot-drop=into]:bg-accent flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ChevronDownIcon
             aria-hidden
@@ -145,7 +150,14 @@ export function SidebarChannels(props: {
   );
 }
 
-export function ChannelRow({ environment, channel, bots, itemKey }: ListedChannel) {
+export function ChannelRow({
+  environment,
+  channel,
+  bots,
+  itemKey,
+  siblings,
+  dragProps,
+}: ListedChannel) {
   const gt = useGT();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -155,7 +167,7 @@ export function ChannelRow({ environment, channel, bots, itemKey }: ListedChanne
   });
   const environmentId: EnvironmentId = environment.environmentId;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
-  const layoutMenu = useBotLayoutMenu(environmentId, itemKey);
+  const layoutMenu = useBotLayoutMenu(environment, itemKey, false, siblings);
   const manuallyUnread = useBotsSidebarStore((state) => state.unreadKeys.includes(itemKey));
   const markUnread = useBotsSidebarStore((state) => state.markUnread);
   const clearUnread = useBotsSidebarStore((state) => state.clearUnread);
@@ -191,7 +203,7 @@ export function ChannelRow({ environment, channel, bots, itemKey }: ListedChanne
         ]
       : [
           { id: "new", label: gt`New channel`, icon: "hash" },
-          ...layoutMenu.items,
+          ...layoutMenu.menuItems(),
           { id: "edit", label: gt`Edit channel`, icon: "pencil" },
           hasUnread
             ? { id: "mark-read", label: gt`Mark read`, icon: "check-check" }
@@ -254,7 +266,7 @@ export function ChannelRow({ environment, channel, bots, itemKey }: ListedChanne
   const time = formatRelativeTime(last?.at ?? channel.createdAt)?.value ?? "";
 
   return (
-    <li>
+    <li {...dragProps} className={sidebarDropIndicator}>
       <button
         type="button"
         aria-current={active ? "page" : undefined}
