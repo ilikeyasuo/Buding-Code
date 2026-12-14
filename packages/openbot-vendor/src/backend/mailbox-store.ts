@@ -1,7 +1,6 @@
-// T3 shim for OpenBot's `MailboxStore`: only the deliveries the channel layer queues for its members.
-// T3's `DeliveryRunner` drains them into thread turns, so agent chats, drafts and messaging stay out.
+// T3's DeliveryRunner drains both channel and teammate deliveries into persisted thread turns.
 import { randomUUID } from "node:crypto";
-import type { AttachmentSummary } from "@openbot/contracts/ipc";
+import { isTeammateRequest, type AttachmentSummary } from "@openbot/contracts/ipc";
 import type { QueueDelivery, QueueDeliveryStatus, QueuedMessageReceipt } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
 import { Effect } from "effect";
@@ -38,6 +37,7 @@ interface EnqueueInput {
   expectsReply?: boolean | undefined;
   draftIds?: string[];
   sourcePaths?: string[];
+  managedAttachments?: Array<AttachmentSummary & { path: string }>;
   idempotencyKey?: string;
 }
 
@@ -57,6 +57,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_mailbox_deliveries (
 );
 CREATE INDEX IF NOT EXISTS t3_mailbox_deliveries_key ON t3_mailbox_deliveries(idempotency_key);
 CREATE INDEX IF NOT EXISTS t3_mailbox_deliveries_agent ON t3_mailbox_deliveries(agent_id, queue_order);
+CREATE INDEX IF NOT EXISTS t3_mailbox_status ON t3_mailbox_deliveries(json_extract(delivery_json, '$.context.delivery.status'), queue_order);
 CREATE TABLE IF NOT EXISTS t3_channel_attachments (
   attachment_id TEXT PRIMARY KEY,
   path TEXT NOT NULL,
@@ -158,7 +159,7 @@ export class MailboxStore {
             recipientAgentId,
             sender: input.sender,
             text: input.text,
-            attachments: [],
+            attachments: (input.managedAttachments ?? []).map(({ path: _path, ...summary }) => summary),
             replyToMessageId: input.replyToMessageId ?? null,
             status: "queued",
             position: null,
@@ -170,7 +171,7 @@ export class MailboxStore {
           return {
             context: {
               delivery,
-              managedAttachments: [],
+              managedAttachments: input.managedAttachments ?? [],
               ...(input.channelId ? { channelId: input.channelId } : {}),
               ...(input.taskId ? { taskId: input.taskId } : {}),
               ...(input.senderTaskId ? { senderTaskId: input.senderTaskId } : {}),
@@ -196,6 +197,19 @@ export class MailboxStore {
     return this.#rows("WHERE idempotency_key = ?", key)[0]?.context ?? null;
   }
 
+  receivedMessage(agentId: string, messageId: string): DeliveryContext | undefined {
+    return this.#rows("WHERE channel_id IS NULL AND agent_id = ? AND json_extract(delivery_json, '$.context.delivery.messageId') = ?", agentId, messageId)[0]?.context;
+  }
+
+  activeRequest(agentId: string, threadId: string, requesterId: string): DeliveryContext | undefined {
+    return this.#rows(
+      "WHERE channel_id IS NULL AND agent_id = ? AND json_extract(delivery_json, '$.context.delivery.status') = 'running' AND json_extract(delivery_json, '$.context.taskId') = ?",
+      agentId, threadId,
+    ).find(({ context: { delivery } }) =>
+      isTeammateRequest(delivery) && delivery.sender.kind === "agent" && delivery.sender.agentId === requesterId
+    )?.context;
+  }
+
   queuedDeliveryIds(agentId: string): string[] {
     return this.#rows("WHERE agent_id = ?", agentId)
       .filter(({ context }) => context.delivery.status === "queued")
@@ -204,15 +218,13 @@ export class MailboxStore {
 
   /** Every queued delivery, oldest first. */
   queued(): DeliveryContext[] {
-    return this.#rows("")
-      .filter(({ context }) => context.delivery.status === "queued")
+    return this.#rows("WHERE json_extract(delivery_json, '$.context.delivery.status') = 'queued'")
       .map(({ context }) => context);
   }
 
   /** Deliveries a runner took and did not see end, oldest first. */
   unfinished(): DeliveryContext[] {
-    return this.#rows("")
-      .filter(({ context }) => context.delivery.status === "starting" || context.delivery.status === "running")
+    return this.#rows("WHERE json_extract(delivery_json, '$.context.delivery.status') IN ('starting', 'running')")
       .map(({ context }) => context);
   }
 
@@ -223,7 +235,7 @@ export class MailboxStore {
   setStatus(
     deliveryId: string,
     status: QueueDeliveryStatus,
-    details: { turnId?: string | null; error?: string | null } = {},
+    details: { turnId?: string | null; error?: string | null; taskId?: string } = {},
   ): void {
     const stored = this.#stored(deliveryId);
     if (!stored) return;
@@ -232,6 +244,7 @@ export class MailboxStore {
       ...stored,
       context: {
         ...stored.context,
+        ...(details.taskId ? { taskId: details.taskId } : {}),
         delivery: {
           ...delivery,
           status,

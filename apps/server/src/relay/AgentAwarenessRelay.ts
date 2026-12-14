@@ -5,6 +5,8 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   type Project,
+  type ProjectId,
+  type OpenBotNotificationLevel,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -55,6 +57,7 @@ import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
+import { OpenBotBots } from "../openbot/OpenBotBots.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
 
@@ -337,6 +340,7 @@ const waitingUser = (thread: AgentAwarenessThread | null) =>
   thread !== null && thread.archivedAt === null ? subagentUserWait(thread) : null;
 
 function resolveAgentAwarenessRelayPublishSnapshot(input: {
+  readonly notificationLevel: OpenBotNotificationLevel;
   readonly environmentId: EnvironmentId;
   readonly thread: Option.Option<AgentAwarenessThread>;
   readonly project: Option.Option<Project>;
@@ -373,14 +377,20 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     ...awarenessInput,
     pendingSubagentRequest: input.pendingSubagentRequest,
   });
+  const quiet =
+    input.notificationLevel == "nothing" ||
+    (input.notificationLevel == "needs-me" &&
+      (state?.phase == "completed" || state?.phase == "failed"));
   const childDrivesWait =
+    !quiet &&
     input.pendingSubagentRequest !== null &&
     state?.phase !== projectThreadAwarenessV2(awarenessInput)?.phase;
   return {
     projectId: input.thread.value.projectId,
-    state: snoozedCompletion(input.thread.value, state)
-      ? null
-      : sanitizeRelayAgentActivityState(state),
+    state:
+      quiet || snoozedCompletion(input.thread.value, state)
+        ? null
+        : sanitizeRelayAgentActivityState(state),
     subagentWait: childDrivesWait ? input.pendingSubagentRequest : null,
     reason: "snapshot",
   };
@@ -436,8 +446,10 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
     .map((thread) => thread.id);
 }
 
+type BotNotifications = Pick<OpenBotBots["Service"], "ownerNotificationLevel" | "ownerMutes">;
+
 /** @public */
-export const make = Effect.gen(function* () {
+export const make = Effect.fnUntraced(function* (bots: BotNotifications) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -451,6 +463,8 @@ export const make = Effect.gen(function* () {
   // Threads last published as starting or running, the only ones the heartbeat renews. True once
   // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
   const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
+  // Waiting cards have no heartbeat. Revisit them on mute even when the thread has no new events.
+  const activeProjects = new Map<ThreadId, ProjectId>();
   // Android keys alerts by phase and time, so a child's unchanged request keeps
   // its first alert time through parent renames, relinks and the parent's own requests.
   const childAlertByThread = new Map<ThreadId, SubagentAlert>();
@@ -549,6 +563,7 @@ export const make = Effect.gen(function* () {
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
     heartbeatDueByWorkingThread.clear();
+    activeProjects.clear();
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
 
@@ -653,12 +668,24 @@ export const make = Effect.gen(function* () {
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
+    const notificationLevel = Option.isSome(project)
+      ? yield* bots.ownerNotificationLevel(project.value.id)
+      : "all";
     const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
+      notificationLevel,
       environmentId,
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
+    if (
+      Option.isSome(project) &&
+      snapshot.state != null &&
+      snapshot.state.phase != "completed" &&
+      snapshot.state.phase != "failed"
+    )
+      activeProjects.set(threadId, project.value.id);
+    else activeProjects.delete(threadId);
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (
@@ -726,6 +753,7 @@ export const make = Effect.gen(function* () {
         Option.isSome(thread) &&
         thread.value.settledOverride === "settled"
           ? resolveAgentAwarenessRelayPublishSnapshot({
+              notificationLevel,
               environmentId,
               thread: Option.some({ ...thread.value, settledOverride: null }),
               project,
@@ -1086,6 +1114,16 @@ export const make = Effect.gen(function* () {
         ),
       );
       yield* forkParked(
+        Stream.runForEach(bots.ownerMutes, (projectId) =>
+          Effect.forEach(
+            [...activeProjects],
+            ([threadId, active]) =>
+              active == projectId ? enqueueThreadPublish(threadId) : Effect.void,
+            { discard: true },
+          ),
+        ),
+      );
+      yield* forkParked(
         Stream.runForEach(threads.streamDomainEvents, (event) => {
           const threadId = eventThreadId(event);
           if (!shouldPublishAgentAwarenessEvent(event)) {
@@ -1110,4 +1148,4 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(AgentAwarenessRelay, make);
+export const layer = Layer.effect(AgentAwarenessRelay, Effect.flatMap(OpenBotBots, make));

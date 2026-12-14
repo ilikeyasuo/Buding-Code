@@ -93,6 +93,37 @@ export const OpenBotChannelSummary = Schema.Struct({
 });
 export type OpenBotChannelSummary = typeof OpenBotChannelSummary.Type;
 
+const sidebarPin = Schema.Struct({
+  kind: Schema.Literals(["agent", "channel"]),
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+});
+export type OpenBotSidebarPin = typeof sidebarPin.Type;
+const pinLists = {
+  /** Global pins in the order chosen by this member. */
+  items: Schema.Array(sidebarPin).check(Schema.isMaxLength(1000)),
+  /** Folder pins remain independent of the global list. */
+  folderItems: Schema.Array(sidebarPin).check(Schema.isMaxLength(1000)),
+};
+export const OpenBotSidebarPins = Schema.Struct({
+  ...pinLists,
+  /** Null until this member has saved or imported pins on this host. */
+  updatedAt: Schema.NullOr(Schema.String),
+});
+export type OpenBotSidebarPins = typeof OpenBotSidebarPins.Type;
+export const OpenBotSidebarPinChange = Schema.Struct({
+  /** Import once or change one item without overwriting other devices' edits. */
+  change: Schema.Union([
+    Schema.TaggedStruct("seed", pinLists),
+    Schema.TaggedStruct("set", {
+      item: sidebarPin,
+      folder: Schema.Boolean,
+      pinned: Schema.Boolean,
+    }),
+    Schema.TaggedStruct("move", { item: sidebarPin, target: sidebarPin }),
+  ]),
+});
+export type OpenBotSidebarPinChange = typeof OpenBotSidebarPinChange.Type;
+
 export const OpenBotChannelList = Schema.Struct({
   channels: Schema.Array(OpenBotChannelSummary),
 });
@@ -127,6 +158,8 @@ export const OpenBotConversationMessage = Schema.Struct({
 export type OpenBotConversationMessage = typeof OpenBotConversationMessage.Type;
 
 export const OpenBotChannelMessage = Schema.Struct({
+  /** Whether this member message belongs to the authenticated viewer. */
+  own: Schema.optional(Schema.Boolean),
   id: Schema.String,
   channelId: Schema.String,
   sequence: Schema.Number,
@@ -136,6 +169,11 @@ export const OpenBotChannelMessage = Schema.Struct({
   message: OpenBotConversationMessage,
 });
 export type OpenBotChannelMessage = typeof OpenBotChannelMessage.Type;
+
+export function isOwnOpenBotMessage(entry: OpenBotChannelMessage): boolean {
+  // Older hosts had a single local author.
+  return entry.author.kind == "member" && (entry.own ?? entry.author.id == OPENBOT_LOCAL_MEMBER_ID);
+}
 
 export const OpenBotChannelTaskState = Schema.Literals([
   "queued",

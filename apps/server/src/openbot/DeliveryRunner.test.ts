@@ -4,11 +4,20 @@ import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Stream from "effect/Stream";
+import * as Option from "effect/Option";
+import { idleDeliveryPort } from "./channelHooks.ts";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
-import { type OrchestrationV2TurnItem, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ThreadId,
+  ProjectId,
+  type OrchestrationV2TurnItem,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
+import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import {
   actor,
@@ -21,6 +30,320 @@ import {
 } from "./OpenBotChannels.testkit.ts";
 
 describe("DeliveryRunner", () => {
+  it.effect.each(["ask", "automatic", "off"] as const)(
+    "learns local skills in %s mode and preserves revision history",
+    (mode) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-" });
+        const workspacePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-" });
+        const calls: string[] = [];
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const { skills, bots } = channels;
+          const botId = designBot.id;
+          bots.upsert({ ...designBot, workspacePath });
+          const dm = ThreadId.make("private");
+          const messages = [
+            {
+              id: "question",
+              turnId: "3",
+              author: "user" as const,
+              text: "Use four spaces.",
+              createdAt: "2026-01-02T00:00:00Z",
+              status: "completed" as const,
+            },
+          ];
+          channels.runWith({
+            ...idleDeliveryPort,
+            reviewChat: (thread) => Effect.succeed(thread == dm ? messages : null),
+          });
+          const read = () => skills.live(botId).pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          const input = yield* skills.input(botId, dm);
+          if (mode == "off") {
+            expect(input).toBeUndefined();
+            return;
+          }
+          expect(input?.automatic).toBe(mode == "automatic");
+          const reviews = yield* makeBotMemoryReviews(channels, {
+            ...fakeThreads().service,
+            botChatProject: () => Effect.succeed(ProjectId.make(designBot.projectId)),
+            reviewChat: () => Effect.succeed(messages),
+          });
+          for (let turn = 1; turn <= 10; turn++)
+            yield* reviews.turnEnded({ threadId: dm, id: String(turn), status: "completed" });
+          yield* skills.live(botId).pipe(
+            Stream.filter((state) => state.skills.length + state.suggestions.length > 0),
+            Stream.runHead,
+          );
+          if (mode == "ask") {
+            const state = yield* read();
+            expect(state.skills).toHaveLength(0);
+            expect(calls).toHaveLength(1);
+            const suggestionId = state.suggestions[0]!.id;
+            expect(skills.suggestion(botId, dm)?.id).toBe(suggestionId);
+            expect(skills.suggestion(botId, ThreadId.make("other"))).toBeUndefined();
+            yield* skills.change({ botId, change: { _tag: "decide", suggestionId, accept: true } });
+            yield* skills
+              .change({ botId, change: { _tag: "decide", suggestionId, accept: true } })
+              .pipe(Effect.flip);
+          }
+          expect(calls).toHaveLength(2);
+          expect((yield* skills.input(botId, dm))?.earlierSuggestions).toEqual([
+            "Indent with four spaces.",
+          ]);
+          expect((yield* skills.input(botId, ThreadId.make("other")))?.earlierSuggestions).toEqual(
+            [],
+          );
+          const state = yield* read();
+          expect(state.suggestions).toHaveLength(0);
+          expect(skills.suggestion(botId, dm)).toBeUndefined();
+          const skillId = state.skills[0]!.id;
+          expect(state.skills[0]?.installed).toMatchObject({ version: 1, enabled: true });
+          const file = workspacePath + "/.agents/skills/indentation/SKILL.md";
+          expect(yield* fs.readFileString(file)).toContain("Use four spaces.");
+          yield* skills.change({ botId, change: { _tag: "enable", skillId, enabled: false } });
+          expect(yield* fs.exists(file)).toBe(false);
+          yield* skills.change({ botId, change: { _tag: "enable", skillId, enabled: true } });
+          expect(yield* fs.exists(file)).toBe(true);
+          yield* skills.change({ botId, change: { _tag: "uninstall", skillId } });
+          expect((yield* read()).skills[0]?.installed).toBeNull();
+          yield* skills.change({ botId, change: { _tag: "install", skillId, version: 1 } });
+          expect(yield* fs.exists(file)).toBe(true);
+          const update = {
+            _tag: "revise",
+            skillId,
+            version: 1,
+            description: "Indenting",
+            instructions: "Use two spaces.",
+          } as const;
+          yield* skills.change({ botId, change: update });
+          yield* skills.change({ botId, change: update }).pipe(Effect.flip);
+          expect((yield* skills.text({ skillId, version: 1 })).instructions).toContain(
+            "Use four spaces.",
+          );
+          expect(yield* fs.readFileString(file)).toContain("Use two spaces.");
+        }).pipe(
+          Effect.provide(
+            channelsAt(
+              baseDir,
+              { openbotSkillLearning: mode, openbotMemoryReviewInterval: 10 },
+              [],
+              {
+                generateTranscriptionPostProcessing: ({ prompt }) => {
+                  calls.push(prompt);
+                  if (calls.length == 1)
+                    return Effect.succeed({
+                      transcription: JSON.stringify({
+                        operations: [],
+                        skill: {
+                          action: "create",
+                          name: "indentation",
+                          message: "Indent with four spaces.",
+                          signal: "correction",
+                        },
+                      }),
+                    });
+                  return Effect.succeed({
+                    transcription: JSON.stringify({
+                      description: "Formatting",
+                      instructions: "Use four spaces.",
+                    }),
+                  });
+                },
+              },
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+  it.effect("reviews idle DMs once, skipping channel turns and protecting manual memories", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-review-" });
+      const calls: string[] = [];
+      let manualId = "";
+      yield* Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        channels.bots.upsert(designBot);
+        const manual = channels.botMemories.actions.create({
+          agentId: designBot.id,
+          text: "Never edit this",
+        });
+        manualId = manual.id;
+        const dm = ThreadId.make("private");
+        const reviews = yield* makeBotMemoryReviews(channels, {
+          ...fakeThreads().service,
+          botChatProject: () => Effect.succeed(ProjectId.make(designBot.projectId)),
+          reviewChat: () =>
+            Effect.succeed([
+              {
+                id: "question",
+                turnId: "3",
+                author: "user" as const,
+                text: "I prefer quiet rooms",
+                createdAt: "2026-01-02T00:00:00Z",
+                status: "completed" as const,
+              },
+            ]),
+        });
+        const finish = (id: string, threadId = dm) =>
+          reviews.turnEnded({ threadId, id, status: "completed" });
+        yield* finish("1");
+        yield* finish("2");
+        yield* finish("2");
+        yield* finish("channel", ThreadId.make("openbot:work"));
+        yield* TestClock.adjust("16 minutes");
+        expect(calls).toHaveLength(0);
+        yield* finish("3");
+        yield* TestClock.adjust("15 minutes");
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toContain("I prefer quiet rooms");
+        expect(
+          channels.botMemories
+            .list(designBot.id)
+            .map((memory) => memory.text)
+            .sort(),
+        ).toEqual(["Never edit this", "Prefers quiet rooms"]);
+        yield* finish("4");
+        yield* finish("5");
+        yield* finish("6");
+        yield* TestClock.adjust("15 minutes");
+        expect(calls).toHaveLength(1);
+      }).pipe(
+        Effect.provide(
+          channelsAt(baseDir, undefined, [], {
+            generateTranscriptionPostProcessing: ({ prompt }) => {
+              calls.push(prompt);
+              return Effect.succeed({
+                transcription: `{"operations":[{"type":"forget","memoryId":"${manualId}"},{"type":"add","inclusion":"searchable","text":"Prefers quiet rooms"}]}`,
+              });
+            },
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "direct messages deliver a result once to the sender's own thread without a channel",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-message-" });
+        const threads = fakeThreads();
+        yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const sender = {
+            ...designBot,
+            id: "writing",
+            projectId: "project-writing",
+            name: "Writer",
+            workspacePath: baseDir,
+          };
+          channels.bots.upsert(sender);
+          channels.bots.upsert(designBot);
+          channels.botMemories.createWithInclusion(sender.id, "Always reply briefly.", "essential");
+          expect(channels.memoriesForProject(sender.projectId)).toContain("Always reply briefly.");
+          expect(channels.memoriesForProject(designBot.projectId)).toBeNull();
+          yield* fs.writeFileString(baseDir + "/brief.txt", "Design request");
+          expect(
+            yield* channels
+              .sendMessage(sender.id, "dm-original", {
+                recipientAgentIds: [designBot.id, designBot.id],
+                text: "Design this",
+              })
+              .pipe(Effect.flip),
+          ).toContain("Duplicate recipients");
+          const receipt = yield* channels.sendMessage(sender.id, "dm-original", {
+            recipientAgentIds: [designBot.id],
+            text: "Design this",
+            paths: ["brief.txt"],
+          });
+          expect(receipt.deliveries).toHaveLength(1);
+          const work = yield* Queue.take(threads.startedTurns);
+          expect(work.prompt).toContain(receipt.messageId);
+          expect([...threads.turns.values()][0]?.attachments[0]?.name).toBe("brief.txt");
+          threads.finish(work.turnId, "Design complete");
+          const result = yield* Queue.take(threads.startedTurns);
+          expect(result.threadId).toBe("dm-original");
+          expect(result.prompt).toContain("Design complete");
+          expect(result.prompt).toContain(receipt.messageId);
+          expect(result.prompt).toContain('"expectsReply":false');
+          threads.finish(result.turnId, "Received");
+          expect(channels.service.store.list(actor.id)).toEqual([]);
+          expect(
+            yield* channels
+              .sendMessage(sender.id, "dm-original", {
+                recipientAgentIds: [designBot.id],
+                text: "forged reply",
+                replyToMessageId: receipt.messageId,
+              })
+              .pipe(Effect.flip),
+          ).toContain("sender of a message");
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("teammate replies stay in their original thread and share the bot's task limit", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-inbox-" });
+      const threads = fakeThreads();
+      yield* Effect.gen(function* () {
+        const { channels } = yield* startRunner(threads);
+        const { bots, mailbox, sendMessage } = channels;
+        const writer = { ...designBot, id: "writer", projectId: "project-writer", name: "Writer" };
+        const editor = { ...designBot, id: "editor", projectId: "project-editor", name: "Editor" };
+        bots.upsert(writer);
+        bots.upsert(editor);
+        bots.upsert({ ...designBot, taskLimit: 1 });
+        const request = yield* sendMessage(writer.id, "original", {
+          recipientAgentIds: [designBot.id, editor.id],
+          text: "Review this",
+        });
+        expect(request.deliveries).toHaveLength(2);
+        const first = yield* Queue.take(threads.startedTurns);
+        const second = yield* Queue.take(threads.startedTurns);
+        const design = mailbox.receivedMessage(designBot.id, request.messageId);
+        const review = first.threadId == design?.taskId ? first : second;
+        const edit = first == review ? second : first;
+        const notice = yield* sendMessage(writer.id, "other", {
+          recipientAgentIds: [designBot.id],
+          text: "Just FYI",
+          expectsReply: false,
+        });
+        yield* sendMessage(designBot.id, review.threadId, {
+          recipientAgentIds: [writer.id],
+          text: "Looks good",
+        });
+        const reply = yield* Queue.take(threads.startedTurns);
+        expect(reply.threadId).toBe("original");
+        expect(reply.prompt).toContain(request.messageId);
+        expect(mailbox.receivedMessage(designBot.id, notice.messageId)?.delivery.status).toBe(
+          "queued",
+        );
+        expect(
+          yield* sendMessage(designBot.id, review.threadId, {
+            recipientAgentIds: [writer.id],
+            text: "Again",
+            replyToMessageId: ` "${request.messageId}" `,
+          }).pipe(Effect.flip),
+        ).toContain("already has a reply");
+        threads.finish(review.turnId, "Do not send this twice");
+        const info = yield* Queue.take(threads.startedTurns);
+        expect(info.prompt).toContain("Just FYI");
+        threads.finish(info.turnId, "No reply requested");
+        threads.finish(edit.turnId, "Edited");
+        threads.finish(reply.turnId, "Received");
+        const last = yield* Queue.take(threads.startedTurns);
+        expect(last.threadId).toBe("original");
+        expect(last.prompt).toContain("Edited");
+        expect(mailbox.queuedDeliveryIds(writer.id)).toEqual([]);
+        threads.finish(last.turnId, "Done");
+      }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("a mention runs one turn and the reply lands in the channel", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -271,7 +594,7 @@ describe("DeliveryRunner", () => {
       yield* Effect.gen(function* () {
         const { channels } = yield* startRunner(threads);
         yield* openChannel("channel-1", { quiet: true });
-        channels.limits.limit("claudeAgent", 60_000);
+        channels.limits.limit(channels.bots.profile(designBot.id)!.modelSelection!, 60_000);
         yield* send("retry", "@Dana retry now");
         const turn = yield* Queue.take(threads.startedTurns);
         expect(channels.limits.choose(channels.bots.profile(designBot.id)!)._tag).toBe("held");
@@ -304,7 +627,7 @@ describe("DeliveryRunner", () => {
           schedule: { kind: "daily", time: "09:00" },
           limitPolicy: "skip",
         });
-        channels.limits.limit("claudeAgent", 60_000);
+        channels.limits.limit(channels.bots.profile(designBot.id)!.modelSelection!, 60_000);
         const skipped = yield* channels.routines.test("channel-1", routine.id);
         expect(skipped.status).toBe("cancelled");
         expect(channels.service.store.tasks("channel-1")).toEqual([]);
@@ -358,6 +681,47 @@ describe("DeliveryRunner", () => {
         expect(threads.kept).toEqual([{ turnId: "t3-run-1", resetAt: "2026-12-11T05:00:00.000Z" }]);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "a teammate request can continue on another model of the same account across a restart",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-quota-" });
+        const threads = fakeThreads();
+        const backup = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-5-5",
+        };
+        yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          channels.bots.upsert({
+            ...designBot,
+            backupModels: { automatic: true, order: [backup] },
+          });
+          channels.bots.upsert({ ...designBot, id: "writer", projectId: "project-writer" });
+          yield* channels.sendMessage("writer", "dm", {
+            recipientAgentIds: [designBot.id],
+            text: "Draft",
+            expectsReply: false,
+          });
+          const turn = yield* Queue.take(threads.startedTurns);
+          threads.limit(turn.turnId, "1970-01-01T00:01:00.000Z");
+          const retry = yield* Queue.take(threads.startedTurns);
+          expect(retry.threadId).toBe(turn.threadId);
+          expect([...threads.turns.values()].at(-1)?.modelSelection).toEqual(backup);
+          threads.finish(retry.turnId, "Finished on a backup");
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        yield* Effect.gen(function* () {
+          const { bots, limits } = yield* OpenBotChannels;
+          const profile = bots.profile(designBot.id)!;
+          expect(limits.choose(profile)).toMatchObject({ _tag: "backup", selection: backup });
+          expect(limits.choose({ ...profile, modelSelection: backup })._tag).toBe("own");
+          yield* TestClock.adjust("61 seconds");
+          expect(limits.choose(profile)._tag).toBe("own");
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("without a backup, a limited task waits for the limit to end and runs again", () =>

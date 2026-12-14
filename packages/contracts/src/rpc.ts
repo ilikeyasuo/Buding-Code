@@ -490,11 +490,20 @@ import {
 } from "./scheduledTask.ts";
 import {
   OpenBotBot,
+  OpenBotGenerateProfileInput,
+  OpenBotProfileDraft,
   OpenBotBotCreateInput,
   OpenBotBotError,
   OpenBotBotList,
   OpenBotBotMemories,
+  OpenBotSkills,
+  OpenBotSkillChange,
+  OpenBotSkillRef,
+  OpenBotSkillText,
   OpenBotBotMemoryInput,
+  OpenBotChatRef,
+  OpenBotMessageChange,
+  OpenBotMessageState,
   OpenBotBotRef,
   OpenBotBotUpdateInput,
   OpenBotInstructions,
@@ -506,6 +515,8 @@ import {
   OpenBotChannel,
   OpenBotChannelError,
   OpenBotChannelList,
+  OpenBotSidebarPins,
+  OpenBotSidebarPinChange,
   OpenBotChannelMessageRef,
   OpenBotChannelOlderInput,
   OpenBotChannelPage,
@@ -742,14 +753,24 @@ export const WS_METHODS = {
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   openbotVoiceLive: "openbot.voice.live",
   openbotBotsSubscribe: "openbot.bots.subscribe",
+  openbotGenerateProfile: "openbot.bots.generateProfile",
   openbotBotsCreate: "openbot.bots.create",
   openbotBotsUpdate: "openbot.bots.update",
   openbotBotsRemove: "openbot.bots.remove",
   openbotBotsRestore: "openbot.bots.restore",
+  openbotBotsSetMuted: "openbot.bots.setMuted",
+  openbotBotsSetHidden: "openbot.bots.setHidden",
   openbotBotsReadInstructions: "openbot.bots.readInstructions",
   openbotBotsSaveInstructions: "openbot.bots.saveInstructions",
+  openbotReadSkill: "openbot.bots.readSkill",
+  openbotSkills: "openbot.bots.skills",
+  openbotSkillChange: "openbot.bots.skillChange",
   openbotBotsMemories: "openbot.bots.memories",
   openbotBotsMemory: "openbot.bots.memory",
+  openbotMessageState: "openbot.bots.messageState",
+  openbotMessageChange: "openbot.bots.messageChange",
+  openbotSidebarPins: "openbot.sidebar.pins",
+  openbotSidebarPinChange: "openbot.sidebar.pinChange",
   openbotChannelsSubscribe: "openbot.channels.subscribe",
   openbotChannelSubscribe: "openbot.channel.subscribe",
   openbotChannelOlder: "openbot.channel.older",
@@ -2758,6 +2779,12 @@ const WsOpenBotBotsSubscribeRpc = Rpc.make(WS_METHODS.openbotBotsSubscribe, {
   stream: true,
 });
 
+const WsOpenBotGenerateProfileRpc = Rpc.make(WS_METHODS.openbotGenerateProfile, {
+  payload: OpenBotGenerateProfileInput,
+  success: OpenBotProfileDraft,
+  error: OpenBotBotRpcError,
+});
+
 const WsOpenBotBotsCreateRpc = Rpc.make(WS_METHODS.openbotBotsCreate, {
   payload: OpenBotBotCreateInput,
   success: OpenBotBot,
@@ -2773,6 +2800,26 @@ const WsOpenBotBotsUpdateRpc = Rpc.make(WS_METHODS.openbotBotsUpdate, {
 const WsOpenBotBotsRemoveRpc = Rpc.make(WS_METHODS.openbotBotsRemove, {
   payload: OpenBotBotRef,
   success: OpenBotBotRef,
+  error: OpenBotBotRpcError,
+});
+
+const WsOpenBotBotsSetMutedRpc = Rpc.make(WS_METHODS.openbotBotsSetMuted, {
+  payload: Schema.Struct({
+    ...OpenBotBotRef.fields,
+    /** Mute notifications for the current viewer or restore the host default. */
+    muted: Schema.Boolean,
+  }),
+  success: OpenBotBotRef,
+  error: OpenBotBotRpcError,
+});
+
+const WsOpenBotBotsSetHiddenRpc = Rpc.make(WS_METHODS.openbotBotsSetHidden, {
+  payload: Schema.Struct({
+    ...OpenBotBotRef.fields,
+    /** Hide or show the bot without stopping its work. */
+    hidden: Schema.Boolean,
+  }),
+  success: OpenBotBot,
   error: OpenBotBotRpcError,
 });
 
@@ -2794,6 +2841,22 @@ const WsOpenBotBotsSaveInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsSaveInst
   error: OpenBotBotRpcError,
 });
 
+const WsOpenBotReadSkillRpc = Rpc.make(WS_METHODS.openbotReadSkill, {
+  payload: OpenBotSkillRef,
+  success: OpenBotSkillText,
+  error: OpenBotBotRpcError,
+});
+const WsOpenBotSkillsRpc = Rpc.make(WS_METHODS.openbotSkills, {
+  payload: OpenBotBotRef,
+  success: OpenBotSkills,
+  error: OpenBotBotRpcError,
+  stream: true,
+});
+const WsOpenBotSkillChangeRpc = Rpc.make(WS_METHODS.openbotSkillChange, {
+  payload: OpenBotSkillChange,
+  success: OpenBotBotRef,
+  error: OpenBotBotRpcError,
+});
 const WsOpenBotBotsMemoriesRpc = Rpc.make(WS_METHODS.openbotBotsMemories, {
   payload: OpenBotBotRef,
   success: OpenBotBotMemories,
@@ -2809,6 +2872,29 @@ const WsOpenBotBotsMemoryRpc = Rpc.make(WS_METHODS.openbotBotsMemory, {
 
 const OpenBotChannelRpcError = Schema.Union([OpenBotChannelError, EnvironmentAuthorizationError]);
 
+const WsOpenBotMessageStateRpc = Rpc.make(WS_METHODS.openbotMessageState, {
+  payload: OpenBotChatRef,
+  success: OpenBotMessageState,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotMessageChangeRpc = Rpc.make(WS_METHODS.openbotMessageChange, {
+  payload: OpenBotMessageChange,
+  success: OpenBotChatRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotSidebarPinsRpc = Rpc.make(WS_METHODS.openbotSidebarPins, {
+  payload: Schema.Struct({}),
+  success: OpenBotSidebarPins,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotSidebarPinChangeRpc = Rpc.make(WS_METHODS.openbotSidebarPinChange, {
+  payload: OpenBotSidebarPinChange,
+  success: OpenBotSidebarPins,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotChannelsSubscribeRpc = Rpc.make(WS_METHODS.openbotChannelsSubscribe, {
   payload: Schema.Struct({}),
   success: OpenBotChannelList,
@@ -3077,14 +3163,24 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksRotateWebhookTokenRpc,
   WsOpenBotVoiceLiveRpc,
   WsOpenBotBotsSubscribeRpc,
+  WsOpenBotGenerateProfileRpc,
   WsOpenBotBotsCreateRpc,
   WsOpenBotBotsUpdateRpc,
   WsOpenBotBotsRemoveRpc,
   WsOpenBotBotsRestoreRpc,
+  WsOpenBotBotsSetMutedRpc,
+  WsOpenBotBotsSetHiddenRpc,
   WsOpenBotBotsReadInstructionsRpc,
   WsOpenBotBotsSaveInstructionsRpc,
+  WsOpenBotReadSkillRpc,
+  WsOpenBotSkillsRpc,
+  WsOpenBotSkillChangeRpc,
   WsOpenBotBotsMemoriesRpc,
   WsOpenBotBotsMemoryRpc,
+  WsOpenBotMessageStateRpc,
+  WsOpenBotMessageChangeRpc,
+  WsOpenBotSidebarPinsRpc,
+  WsOpenBotSidebarPinChangeRpc,
   WsOpenBotChannelsSubscribeRpc,
   WsOpenBotChannelSubscribeRpc,
   WsOpenBotChannelOlderRpc,

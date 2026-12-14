@@ -41,6 +41,11 @@ import {
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
+  it("restricts host-wide bot visibility changes to administrators", () => {
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotBotsSetHidden, { botId: "dana", hidden: true }),
+    ).toEqual([AuthAccessWriteScope]);
+  });
   it("declares exactly one scope for every RPC in the server group", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });

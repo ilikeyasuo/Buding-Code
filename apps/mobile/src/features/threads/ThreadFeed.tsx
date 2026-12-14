@@ -1,3 +1,4 @@
+import { BotMessageActions } from "../openbot/BotMessageActions";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -2799,6 +2800,7 @@ function renderFeedEntry(
                   <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
                 </Pressable>
               ) : null}
+              <BotMessageActions id={message.id} />
               {presentation.text.trim().length > 0 ? (
                 <UserMessageCopyButton
                   text={presentation.text}
@@ -2864,6 +2866,7 @@ function renderFeedEntry(
         />
         {showAssistantMeta ? (
           <View className="mt-1 flex-row items-center gap-1">
+            {!message.streaming ? <BotMessageActions id={message.id} /> : null}
             <CopyTextButton
               accessibilityLabel={m(msg("Copy message"))}
               text={renderedText}

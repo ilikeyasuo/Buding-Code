@@ -36,7 +36,7 @@ describe("OpenBotChannels", () => {
         yield* Fiber.join(first);
         yield* Fiber.join(second);
         expect(hooks.spareGeneration!()).toBe(true);
-        limits.limit("claudeAgent", 60_000);
+        limits.limit(bots.profile(agent.id)!.modelSelection!, 60_000);
         hooks.retry!(agent.id);
         expect(yield* Effect.isFailure(generate)).toBe(true);
         expect(yield* hooks.generate(agent, "Route")).toBe("ok");
@@ -46,6 +46,48 @@ describe("OpenBotChannels", () => {
           channelsAt(baseDir, undefined, [], {
             generateTranscriptionPostProcessing: () =>
               Deferred.await(release).pipe(Effect.as({ transcription: "ok" })),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("profile generation validates the face and folder before creating anything", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-openbot-profile-",
+      });
+      const input = {
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-5-5",
+        },
+        prompt: "Review design changes",
+        sections: [{ id: "team", name: "Team" }],
+      };
+      let transcription =
+        '{"name":"Dana","title":" Designer ","description":"Review every logo.","avatarSeed":"dana:designer","avatarHue":150,"sectionId":"team"}';
+      yield* Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        const profile = yield* channels.generateProfile(input);
+        expect(profile).toMatchObject({
+          title: "Designer",
+          avatarSeed: "dana:designer",
+          sectionId: "team",
+        });
+        expect(yield* Effect.isFailure(channels.generateProfile({ ...input, sections: [] }))).toBe(
+          true,
+        );
+        transcription = transcription.replace("dana:designer", "invalid seed");
+        expect(yield* Effect.isFailure(channels.generateProfile(input))).toBe(true);
+        expect(channels.bots.all()).toHaveLength(0);
+      }).pipe(
+        Effect.provide(
+          channelsAt(baseDir, undefined, [], {
+            generateTranscriptionPostProcessing: ({ prompt }) => {
+              expect(prompt).toContain(input.prompt);
+              return Effect.succeed({ transcription });
+            },
           }),
         ),
       );

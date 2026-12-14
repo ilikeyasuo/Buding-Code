@@ -1448,7 +1448,20 @@ export const CloudSpeechCredentials = Schema.Struct({
   elevenlabs: CloudSpeechCredential,
 });
 
+export const OPENBOT_MEMORY_REVIEW_INTERVALS = [0, 10, 20, 40] as const;
+export const OPENBOT_SKILL_LEARNING_MODES = ["automatic", "ask", "off"] as const;
+const OpenBotSkillLearning = Schema.Literals(OPENBOT_SKILL_LEARNING_MODES);
+const BotMemoryReviewInterval = Schema.Literals(OPENBOT_MEMORY_REVIEW_INTERVALS);
+
 export const ServerSettings = Schema.Struct({
+  /** Learn reusable skills during bot memory reviews, with optional approval. */
+  openbotSkillLearning: OpenBotSkillLearning.pipe(
+    Schema.withDecodingDefault(Effect.succeed("automatic" as const)),
+  ),
+  /** Review each direct chat after this many turns. Zero also disables idle reviews. */
+  openbotMemoryReviewInterval: BotMemoryReviewInterval.pipe(
+    Schema.withDecodingDefault(Effect.succeed(20 as const)),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2165,6 +2178,8 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  openbotSkillLearning: Schema.optionalKey(OpenBotSkillLearning),
+  openbotMemoryReviewInterval: Schema.optionalKey(BotMemoryReviewInterval),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),

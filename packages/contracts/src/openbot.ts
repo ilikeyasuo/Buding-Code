@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId } from "./baseSchemas.ts";
+import { MessageId, ThreadId } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { CODEX_LIVE_VOICES } from "./readAloud.ts";
 import { ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -67,9 +67,66 @@ export type OpenBotBackupModels = typeof OpenBotBackupModels.Type;
 export const OPENBOT_AVATAR_HUES = [0, 30, 55, 100, 150, 185, 215, 245, 280, 320] as const;
 export const OpenBotAvatarHue = Schema.Literals(OPENBOT_AVATAR_HUES);
 export type OpenBotAvatarHue = typeof OpenBotAvatarHue.Type;
+const AvatarSeed = Schema.String.check(Schema.isPattern(/^[a-z0-9:-]{1,128}$/));
+const face = {
+  /** A stable seed for the generated portrait. Unset on older bots. */
+  avatarSeed: Schema.optional(AvatarSeed),
+};
+const profileFields = {
+  /** Procedural portrait chosen by the model. */
+  avatarSeed: AvatarSeed,
+  /** Palette for the portrait, or derive it from the seed. */
+  avatarHue: Schema.NullOr(OpenBotAvatarHue),
+  /** Sidebar folder selected from those supplied by the client. */
+  sectionId: Schema.NullOr(TrimmedNonEmptyString),
+};
+export const OpenBotProfileDraft = Schema.Struct({
+  ...profileFields,
+  name: BotName,
+  title: BotTitle,
+  /** The bot's standing instructions, without T3's identity header. */
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
+});
+export type OpenBotProfileDraft = typeof OpenBotProfileDraft.Type;
+export const OpenBotGenerateProfileInput = Schema.Struct({
+  /** Request for a new profile or a revision. */
+  prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(100000)),
+  modelSelection: ModelSelection,
+  /** Current editable fields, which may still be empty. */
+  draft: Schema.optional(
+    Schema.Struct({
+      ...profileFields,
+      name: Schema.String.check(Schema.isMaxLength(80)),
+      title: BotTitle,
+      description: Schema.String.check(Schema.isMaxLength(2000)),
+    }),
+  ),
+  /** Client-visible folders only. No names of bots or conversations. */
+  sections: Schema.Array(Schema.Struct({ id: TrimmedNonEmptyString, name: TrimmedNonEmptyString })),
+});
+export type OpenBotGenerateProfileInput = typeof OpenBotGenerateProfileInput.Type;
+
+export const OPENBOT_TASK_LIMITS = [1, 2, 3, 4] as const;
+export const OPENBOT_DEFAULT_TASK_LIMIT = 4;
+const botQueueSettings = {
+  /** Maximum simultaneous tasks. Null inherits the host setting. */
+  taskLimit: Schema.optional(Schema.NullOr(Schema.Literals(OPENBOT_TASK_LIMITS))),
+  /** Follow-ups either steer the running turn or wait for its completion. */
+  busyMessageMode: Schema.optional(Schema.NullOr(Schema.Literals(["queue", "steer"]))),
+};
+export type OpenBotQueueSettings = Pick<OpenBotBot, keyof typeof botQueueSettings>;
 
 /** A persistent bot. Its model and permissions are its project's settings. */
+const OpenBotNotificationLevel = Schema.Literals(["all", "needs-me", "nothing"]);
+export type OpenBotNotificationLevel = typeof OpenBotNotificationLevel.Type;
+
 export const OpenBotBot = Schema.Struct({
+  /** Host-wide sidebar visibility. Null records an explicit restore over older device preferences. */
+  hiddenAt: Schema.optional(Schema.NullOr(Schema.String)),
+  /** The current member's notification override, supplied by the live bot list only. */
+  notificationLevel: Schema.optional(Schema.NullOr(OpenBotNotificationLevel)),
+  ...face,
+  ...botQueueSettings,
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   title: Schema.String,
@@ -108,6 +165,9 @@ export const OpenBotBotList = Schema.Struct({
 export type OpenBotBotList = typeof OpenBotBotList.Type;
 
 export const OpenBotBotCreateInput = Schema.Struct({
+  ...face,
+  avatarHue: Schema.optional(Schema.NullOr(OpenBotAvatarHue)),
+  ...botQueueSettings,
   /** Copy this bot's workspace, picture, title, runtime and models into the new bot. */
   copyFromBotId: Schema.optional(TrimmedNonEmptyString),
   name: BotName,
@@ -120,6 +180,15 @@ export const OpenBotBotCreateInput = Schema.Struct({
 export type OpenBotBotCreateInput = typeof OpenBotBotCreateInput.Type;
 
 export const OpenBotBotUpdateInput = Schema.Struct({
+  /** Compare the reviewed instructions before changing the bot's identity. */
+  reviewedRules: Schema.optional(
+    Schema.Struct({
+      expected: Schema.String,
+      text: Schema.String.check(Schema.isMaxLength(OPENBOT_INSTRUCTIONS_MAX_LENGTH)),
+    }),
+  ),
+  ...face,
+  ...botQueueSettings,
   botId: TrimmedNonEmptyString,
   name: Schema.optional(BotName),
   title: Schema.optional(BotTitle),
@@ -132,6 +201,120 @@ export const OpenBotBotUpdateInput = Schema.Struct({
   avatarImage: Schema.optional(Schema.NullOr(OpenBotAvatarImage)),
 });
 export type OpenBotBotUpdateInput = typeof OpenBotBotUpdateInput.Type;
+
+export const OPENBOT_MESSAGE_REACTIONS = [
+  "👍",
+  "👎",
+  "❤️",
+  "😂",
+  "🎉",
+  "😮",
+  "🔥",
+  "👏",
+  "🙏",
+  "🤔",
+  "👀",
+  "✅",
+  "🚀",
+  "💯",
+] as const;
+
+export const OpenBotChatRef = Schema.Struct({
+  /** Bot owning the conversation. */
+  botId: TrimmedNonEmptyString,
+  /** A direct conversation, including a bot's side task. */
+  threadId: ThreadId,
+});
+export type OpenBotChatRef = typeof OpenBotChatRef.Type;
+
+export const OpenBotMessageChange = Schema.Struct({
+  ...OpenBotChatRef.fields,
+  /** Original message, resolved by the server before any change. */
+  messageId: MessageId,
+  /** Clearing a reaction never starts another turn. */
+  change: Schema.Union([
+    Schema.TaggedStruct("pin", { pinned: Schema.Boolean }),
+    Schema.TaggedStruct("reaction", {
+      emoji: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+    }),
+  ]),
+});
+export type OpenBotMessageChange = typeof OpenBotMessageChange.Type;
+
+const OpenBotSkillSuggestion = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: Schema.String,
+  message: Schema.String,
+});
+export const OpenBotMessageState = Schema.Struct({
+  /** Latest unresolved skill proposal from this direct conversation. */
+  skillSuggestion: Schema.optional(OpenBotSkillSuggestion),
+  /** Pins from this bot's conversations, newest first. */
+  pins: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      messageId: MessageId,
+      threadTitle: Schema.String,
+      pinnedAt: Schema.String,
+      pinnedBy: Schema.String,
+      author: Schema.Literals(["user", "assistant"]),
+      text: Schema.String,
+      createdAt: Schema.String,
+    }),
+  ),
+  /** Emoji selected in this conversation, by original message id. */
+  reactions: Schema.Record(Schema.String, Schema.String),
+  /** The bot's reaction is independent of the person's choice. */
+  botReactions: Schema.Record(Schema.String, Schema.String),
+});
+export type OpenBotMessageState = typeof OpenBotMessageState.Type;
+
+export const OpenBotSkills = Schema.Struct({
+  /** Local library entries and the revision installed for this bot. */
+  skills: Schema.Array(
+    Schema.Struct({
+      id: TrimmedNonEmptyString,
+      name: Schema.String,
+      description: Schema.String,
+      version: Schema.Number,
+      installed: Schema.NullOr(
+        Schema.Struct({ version: Schema.Number, enabled: Schema.Boolean, state: Schema.String }),
+      ),
+    }),
+  ),
+  /** Lessons awaiting the owner's decision. */
+  suggestions: Schema.Array(OpenBotSkillSuggestion),
+});
+export type OpenBotSkills = typeof OpenBotSkills.Type;
+const skillRef = { skillId: TrimmedNonEmptyString };
+export const OpenBotSkillRef = Schema.Struct({
+  ...skillRef,
+  version: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+});
+export type OpenBotSkillRef = typeof OpenBotSkillRef.Type;
+export const OpenBotSkillText = Schema.Struct({
+  /** Short summary used when selecting a skill. */
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  /** Procedure stored in SKILL.md without the YAML header. */
+  instructions: TrimmedNonEmptyString.check(Schema.isMaxLength(20000)),
+});
+export type OpenBotSkillText = typeof OpenBotSkillText.Type;
+export const OpenBotSkillChange = Schema.Struct({
+  botId: TrimmedNonEmptyString,
+  /** Install exactly the version reviewed on the client. */
+  change: Schema.Union([
+    Schema.TaggedStruct("install", OpenBotSkillRef.fields),
+    Schema.TaggedStruct("enable", { ...skillRef, enabled: Schema.Boolean }),
+    Schema.TaggedStruct("uninstall", skillRef),
+    Schema.TaggedStruct("decide", { suggestionId: TrimmedNonEmptyString, accept: Schema.Boolean }),
+    Schema.TaggedStruct("create", {
+      name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+      ...OpenBotSkillText.fields,
+    }),
+    Schema.TaggedStruct("revise", { ...OpenBotSkillRef.fields, ...OpenBotSkillText.fields }),
+  ]),
+});
+export type OpenBotSkillChange = typeof OpenBotSkillChange.Type;
 
 export const OpenBotBotRef = Schema.Struct({ botId: TrimmedNonEmptyString });
 export type OpenBotBotRef = typeof OpenBotBotRef.Type;
@@ -172,6 +355,10 @@ export const OpenBotBotMemory = Schema.Struct({
   text: Schema.String,
   origin: Schema.Literals(["automatic", "manual"]),
   inclusion: OpenBotBotMemoryInclusion,
+  /** Whether the user's explicit selection prevents automatic changes. */
+  userControlled: Schema.optional(Schema.Boolean),
+  /** Compare against this selection revision when applying a change. */
+  revision: Schema.optional(Schema.Number),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -201,7 +388,9 @@ export const OpenBotBotMemoryInput = Schema.Struct({
     }),
     Schema.TaggedStruct("set-inclusion", {
       memoryId: TrimmedNonEmptyString,
-      inclusion: OpenBotBotMemoryInclusion,
+      inclusion: Schema.Literals(["essential", "searchable", "automatic"]),
+      /** Selection version shown to the user when editing. */
+      expectedRevision: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
     Schema.TaggedStruct("delete", { memoryId: TrimmedNonEmptyString }),
     Schema.TaggedStruct("clear", {}),

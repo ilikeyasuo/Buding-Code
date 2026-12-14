@@ -1,3 +1,4 @@
+import type * as NodeSqlite from "node:sqlite";
 import type { ModelSelection } from "@t3tools/contracts";
 
 import type { BotProfile } from "./BotRegistry.ts";
@@ -9,33 +10,53 @@ export type BotModelChoice =
   | { readonly _tag: "held"; readonly until: number }
   | { readonly _tag: "none" };
 
-/**
- * The provider instances channel turns found at their usage limit, until the reset each named.
- * A limit belongs to the provider account, so every model on that instance waits.
- */
+type LimitKey = Pick<ModelSelection, "instanceId" | "model">;
+
+const keyOf = (choice: LimitKey) => `${choice.instanceId}\u0000${choice.model}`;
+
+/** A T3 instance identifies the account. Its models may have independent reset windows. */
 export class BotUsageLimits {
   readonly #until = new Map<string, number>();
-  readonly #tries = new Map<string, { instanceId: string; model: string; until: number }>();
+  readonly #tries = new Map<string, { key: string; until: number }>();
   readonly #now: () => number;
+  readonly #db: NodeSqlite.DatabaseSync;
 
-  constructor(now: () => number) {
+  constructor(now: () => number, database: NodeSqlite.DatabaseSync) {
     this.#now = now;
+    this.#db = database;
+    database.exec(`CREATE TABLE IF NOT EXISTS t3_bot_model_limits (
+      instance_id TEXT NOT NULL, model TEXT NOT NULL, reset_at INTEGER NOT NULL,
+      PRIMARY KEY(instance_id, model)
+    )`);
+    database.prepare("DELETE FROM t3_bot_model_limits WHERE reset_at <= ?").run(now());
+    for (const row of database.prepare("SELECT * FROM t3_bot_model_limits").all()) {
+      this.#until.set(`${row.instance_id}\u0000${row.model}`, Number(row.reset_at));
+    }
   }
 
-  limit(instanceId: string, resetAt: number): void {
-    if (resetAt > this.#now()) this.#until.set(instanceId, resetAt);
+  limit(choice: LimitKey, resetAt: number): void {
+    const key = keyOf(choice);
+    if (
+      !Number.isFinite(resetAt) ||
+      resetAt <= this.#now() ||
+      resetAt <= (this.#until.get(key) ?? 0)
+    )
+      return;
+    this.#db
+      .prepare("INSERT OR REPLACE INTO t3_bot_model_limits VALUES (?, ?, ?)")
+      .run(choice.instanceId, choice.model, resetAt);
+    this.#until.set(key, resetAt);
   }
 
   limited(bot: BotProfile): boolean {
-    return bot.modelSelection !== null && this.#limited(bot.modelSelection.instanceId) !== null;
+    return bot.modelSelection !== null && this.#limited(bot.modelSelection) !== null;
   }
 
   retry(bot: BotProfile): void {
     const own = bot.modelSelection;
     if (!own) return;
-    const until = this.#limited(own.instanceId);
-    if (until !== null)
-      this.#tries.set(bot.id, { instanceId: own.instanceId, model: own.model, until });
+    const until = this.#limited(own);
+    if (until !== null) this.#tries.set(bot.id, { key: keyOf(own), until });
   }
 
   /** A fresh user request allows one attempt without lifting the limit for the whole account. */
@@ -45,13 +66,17 @@ export class BotUsageLimits {
     return choice;
   }
 
-  #limited(instanceId: string): number | null {
-    const until = this.#until.get(instanceId);
+  #limited(selection: LimitKey): number | null {
+    const key = keyOf(selection);
+    const until = this.#until.get(key);
     if (until === undefined) return null;
     if (until > this.#now()) return until;
-    this.#until.delete(instanceId);
-    for (const [id, instance] of this.#tries) {
-      if (instance.instanceId === instanceId) this.#tries.delete(id);
+    this.#until.delete(key);
+    this.#db
+      .prepare("DELETE FROM t3_bot_model_limits WHERE instance_id = ? AND model = ?")
+      .run(selection.instanceId, selection.model);
+    for (const [id, attempt] of this.#tries) {
+      if (attempt.key == key) this.#tries.delete(id);
     }
     return null;
   }
@@ -59,31 +84,21 @@ export class BotUsageLimits {
   choose(bot: BotProfile, background = false): BotModelChoice {
     const own = bot.modelSelection;
     if (own === null) return { _tag: "none" };
-    const until = this.#limited(own.instanceId);
+    const until = this.#limited(own);
     const retry = this.#tries.get(bot.id);
-    if (
-      until === null ||
-      (!background &&
-        retry?.instanceId == own.instanceId &&
-        retry.model == own.model &&
-        retry.until == until)
-    ) {
+    if (until === null || (!background && retry?.key == keyOf(own) && retry.until == until)) {
       return { _tag: "own", selection: own };
     }
     const backups = bot.backupModels;
     const backup = backups?.automatic
       ? backups.order.find(
-          (choice) =>
-            choice.instanceId !== own.instanceId && this.#limited(choice.instanceId) === null,
+          (choice) => keyOf(choice) != keyOf(own) && this.#limited(choice) === null,
         )
       : undefined;
     return backup ? { _tag: "backup", selection: backup, own } : { _tag: "held", until };
   }
 
-  /** The next time a limit ends, so held work can start again then. */
-  nextReset(): number | null {
-    const now = this.#now();
-    const ends = [...this.#until.values()].filter((until) => until > now);
-    return ends.length === 0 ? null : Math.min(...ends);
+  resets(): readonly number[] {
+    return [...new Set(this.#until.values())].filter((until) => until > this.#now());
   }
 }

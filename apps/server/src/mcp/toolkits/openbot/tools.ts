@@ -5,7 +5,11 @@ import {
   RuntimeMode,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
-import { CHANNEL_TOOL_SCHEMAS } from "@t3tools/openbot-vendor";
+import {
+  CHANNEL_TOOL_SCHEMAS,
+  INPUT_LIMITS,
+  LOCAL_SKILL_TOOL_DEFINITIONS,
+} from "@t3tools/openbot-vendor";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -146,6 +150,23 @@ const BotMemoryInfo = Schema.Struct({
   origin: Schema.Literals(["automatic", "manual"]),
   inclusion: OpenBotBotMemoryInclusion,
   updatedAt: Schema.String,
+  revision: Schema.Number,
+  userControlled: Schema.Boolean,
+  site: Schema.optional(Schema.String),
+});
+
+export const MemoryRecall = Schema.Struct({
+  memories: Schema.Array(BotMemoryInfo),
+  hasMore: Schema.Boolean,
+  nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+export const MemoryMutation = Schema.Struct({
+  status: Schema.Literals(["staged", "unchanged", "saved", "forgotten"]),
+  memoryId: Schema.optional(Schema.NullOr(Schema.String)),
+  inclusion: Schema.optional(OpenBotBotMemoryInclusion),
+  site: Schema.optional(Schema.String),
+  note: Schema.optional(Schema.String),
 });
 
 const ListChannelsTool = Tool.make("openbot_list_channels", {
@@ -233,18 +254,104 @@ const UpdateChannelTool = Tool.make("openbot_update_channel", {
   .annotate(Tool.Title, "Update OpenBot channel")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
 
+const ListAgentsTool = Tool.make("openbot_list_agents", {
+  description: "List active OpenBot teammates and the agent ids to use for direct messages.",
+  parameters: Schema.Struct({ query: Schema.optional(TrimmedNonEmptyString) }),
+  success: Schema.Struct({
+    agents: Schema.Array(
+      Schema.Struct({ id: Schema.String, name: Schema.String, title: Schema.String }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const messageToolOptions = {
+  success: Schema.Struct({
+    status: Schema.String,
+    messageId: Schema.String,
+    emoji: Schema.optional(Schema.String),
+    pinsInThisChat: Schema.optional(
+      Schema.Array(Schema.Struct({ text: Schema.String, pinnedBy: Schema.String })),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+};
+const ReactToUserMessageTool = Tool.make("openbot_react_to_user_message", {
+  ...messageToolOptions,
+  description:
+    "React to the current user message with one Unicode emoji for a clear emotional moment.",
+  parameters: Schema.Struct({ emoji: TrimmedNonEmptyString.check(Schema.isMaxLength(64)) }),
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+const PinMessageTool = Tool.make("openbot_pin_message", {
+  ...messageToolOptions,
+  description:
+    "Pin a message in this chat. Omit quote for the current user message, or give an exact substring to match the newest earlier finished message. Set pinned to false to remove your own pin. You cannot remove a person's pin.",
+  parameters: Schema.Struct({
+    quote: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),
+    pinned: Schema.optional(Schema.Boolean),
+  }),
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const SendMessageTool = Tool.make("openbot_send_message", {
+  description:
+    "Queue an asynchronous message to other OpenBot agents. Include up to 10 workspace files. The final answer returns to this conversation automatically. Set expectsReply to false for information only. For an explicit reply, send to the original sender and pass the received message id as replyToMessageId.",
+  parameters: Schema.Struct({
+    recipientAgentIds: Schema.Array(TrimmedNonEmptyString).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(32),
+    ),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(100_000)),
+    paths: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(10))),
+    replyToMessageId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    expectsReply: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    messageId: Schema.String,
+    deliveries: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        recipientAgentId: Schema.String,
+        status: Schema.String,
+        position: Schema.NullOr(Schema.Number),
+      }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
 const RememberTool = Tool.make("openbot_remember", {
-  description: `Save one durable memory for yourself, up to ${OPENBOT_BOT_MEMORY_MAX_LENGTH} characters. Pass memoryId to correct or merge an existing memory. Use inclusion "essential" only for cross-task facts needed in almost every chat; use "searchable" for other facts.`,
+  description: `Stage a durable memory for yourself after a successful turn, up to ${OPENBOT_BOT_MEMORY_MAX_LENGTH} characters. Pass memoryId to correct or merge an existing memory. Use inclusion "essential" only for cross-task facts needed in almost every chat; use "searchable" for other facts.`,
   parameters: Schema.Struct({
     text: TrimmedNonEmptyString.check(Schema.isMaxLength(OPENBOT_BOT_MEMORY_MAX_LENGTH)),
     memoryId: Schema.optional(TrimmedNonEmptyString),
     inclusion: Schema.optional(OpenBotBotMemoryInclusion),
+    site: Schema.optional(TrimmedNonEmptyString),
   }),
-  success: Schema.Struct({
-    memory: BotMemoryInfo,
-    essentialBytes: Schema.Number,
-    essentialBudgetBytes: Schema.Number,
-  }),
+  success: Schema.Union([
+    MemoryMutation,
+    Schema.Struct({
+      status: Schema.Literal("saved"),
+      savedAs: Schema.Literal("channel memory"),
+      note: Schema.String,
+    }),
+  ]),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
@@ -261,7 +368,7 @@ const ForgetMemoryTool = Tool.make("openbot_forget_memory", {
   parameters: Schema.Struct({
     memoryId: TrimmedNonEmptyString,
   }),
-  success: Schema.Struct({ deleted: Schema.Boolean }),
+  success: MemoryMutation,
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
@@ -274,17 +381,12 @@ const ForgetMemoryTool = Tool.make("openbot_forget_memory", {
 
 const SearchMemoriesTool = Tool.make("openbot_search_memories", {
   description:
-    "Search your saved memories by keywords (empty query lists recent memories). Use this to recall searchable facts not already in your prompt.",
+    "Search committed memories by keyword and read their selection revisions. Use openbot_list_memories to browse pages.",
   parameters: Schema.Struct({
-    query: Schema.String,
-    limit: Schema.optional(Schema.Number),
+    query: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 }))),
   }),
-  success: Schema.Struct({
-    memories: Schema.Array(BotMemoryInfo),
-    total: Schema.Number,
-    essentialBytes: Schema.Number,
-    essentialBudgetBytes: Schema.Number,
-  }),
+  success: MemoryRecall,
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
@@ -296,8 +398,86 @@ const SearchMemoriesTool = Tool.make("openbot_search_memories", {
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
-/** Tools for an OpenBot bot: DM channel handoff/management and personal memory recall/storage. */
+const ListMemoriesTool = Tool.make("openbot_list_memories", {
+  description:
+    "Read a page of committed memories with revisions. Pass nextCursor as after to continue.",
+  parameters: Schema.Struct({ after: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)) }),
+  success: MemoryRecall,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const SetMemoryInclusionTool = Tool.make("openbot_set_memory_inclusion", {
+  description:
+    "Stage up to 25 memory selections using current revisions from search or list. User-controlled choices are protected. Changes apply only after the turn succeeds.",
+  parameters: Schema.Struct({
+    changes: Schema.Array(
+      Schema.Struct({
+        memoryId: TrimmedNonEmptyString,
+        expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        inclusion: OpenBotBotMemoryInclusion,
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(25)),
+  }),
+  success: MemoryMutation,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const skillId = TrimmedNonEmptyString;
+const revision = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
+const sourcePath = TrimmedNonEmptyString.check(Schema.isMaxLength(INPUT_LIMITS.path)).annotate({
+  description: "Folder relative to your bot workspace.",
+});
+const agentId = Schema.optional(
+  TrimmedNonEmptyString.annotate({
+    description: "Target from openbot_list_agents. Omit for yourself.",
+  }),
+);
+function skillTool<const Name extends string, Parameters extends Schema.Constraint>(
+  name: Name,
+  parameters: Parameters,
+) {
+  const definition = LOCAL_SKILL_TOOL_DEFINITIONS.find((tool) => tool.name == name);
+  if (!definition) throw new Error("Unknown OpenBot skill tool: " + name);
+  const tool = Tool.make(name, {
+    description: definition.description.replace("from read_agent", "from list_local_skills"),
+    parameters,
+    success: Schema.Unknown,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return" as const,
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagementService.ThreadManagementService,
+    ],
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  return name == "list_local_skills" || name == "read_local_skill"
+    ? tool.annotate(Tool.Readonly, true)
+    : tool;
+}
+
 export const OpenBotBotToolkit = Toolkit.make(
+  skillTool("create_skill", Schema.Struct({ sourcePath })),
+  skillTool("revise_skill", Schema.Struct({ sourcePath, skillId, expectedRevision: revision })),
+  skillTool("list_local_skills", NoUpdateInput),
+  skillTool("read_local_skill", Schema.Struct({ skillId, revision: Schema.optional(revision) })),
+  skillTool("install_local_skill", Schema.Struct({ skillId, revision, agentId })),
+  skillTool("uninstall_skill", Schema.Struct({ skillId, agentId })),
+  skillTool("set_skill_enabled", Schema.Struct({ skillId, agentId, enabled: Schema.Boolean })),
+  ListAgentsTool,
+  PinMessageTool,
+  ReactToUserMessageTool,
+  SendMessageTool,
   ListChannelsTool,
   SendToChannelTool,
   CreateChannelTool,
@@ -305,4 +485,6 @@ export const OpenBotBotToolkit = Toolkit.make(
   RememberTool,
   ForgetMemoryTool,
   SearchMemoriesTool,
+  ListMemoriesTool,
+  SetMemoryInclusionTool,
 );

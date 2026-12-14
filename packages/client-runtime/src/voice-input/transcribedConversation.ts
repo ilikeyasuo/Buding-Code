@@ -1,5 +1,5 @@
 import {
-  OPENBOT_LOCAL_MEMBER_ID,
+  isOwnOpenBotMessage,
   openBotDictatedReply,
   type OpenBotChannelPage,
   type ReadAloudSettings,
@@ -62,10 +62,7 @@ export function followDictatedReply(options: {
     if (!AsyncResult.isSuccess(result)) return;
     const page = result.value;
     const sent = page.messages.find(
-      (message) =>
-        message.sequence > source.afterSequence &&
-        message.author.kind == "member" &&
-        message.author.id == OPENBOT_LOCAL_MEMBER_ID,
+      (message) => message.sequence > source.afterSequence && isOwnOpenBotMessage(message),
     );
     if (!sent) return;
     const reply = openBotDictatedReply(page, sent.id);

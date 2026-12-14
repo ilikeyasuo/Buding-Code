@@ -1,5 +1,7 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import type { EnvironmentId, OpenBotBot, OpenBotChannelMessage } from "@t3tools/contracts";
-import { OPENBOT_LOCAL_MEMBER_ID } from "@t3tools/contracts";
+import { isOwnOpenBotMessage } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { T, useGT, useLocale } from "gt-react";
 import { ChevronRightIcon, CornerUpLeftIcon, Trash2Icon } from "lucide-react";
@@ -43,6 +45,7 @@ export function ChannelTimeline(props: {
   readonly actions: ChannelTimelineActions;
 }) {
   const { rows, bots } = props;
+  const canAdmin = useEnvironmentScope(props.environmentId, AuthAccessWriteScope);
   const statusLabel = useRunStatusLabel();
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
   return (
@@ -103,6 +106,7 @@ export function ChannelTimeline(props: {
             />
           ) : (
             <MessageRow
+              canAdmin={canAdmin}
               environmentId={props.environmentId}
               entry={row.entry}
               continued={row.continued}
@@ -181,6 +185,7 @@ function Commentary({
 }
 
 function MessageRow(props: {
+  readonly canAdmin: boolean;
   readonly environmentId: EnvironmentId;
   readonly entry: OpenBotChannelMessage;
   readonly continued: boolean;
@@ -193,7 +198,7 @@ function MessageRow(props: {
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { entry, continued } = props;
   const message = entry.message;
-  const own = entry.author.kind == "member" && entry.author.id == OPENBOT_LOCAL_MEMBER_ID;
+  const own = isOwnOpenBotMessage(entry);
   const text = expandChatTagReferences(message.text);
   const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
   const quoted =
@@ -218,7 +223,7 @@ function MessageRow(props: {
         <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
       ) : null}
       {text.length > 0 ? <MessageCopyButton text={text} size="icon-xs" variant="ghost" /> : null}
-      {props.archived || streaming ? null : (
+      {props.archived || streaming || (!own && !props.canAdmin) ? null : (
         <Button
           size="icon-xs"
           variant="ghost"

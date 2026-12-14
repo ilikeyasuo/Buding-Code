@@ -11,7 +11,7 @@ import {
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { botProjects } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { requestRecordingPermissionsAsync } from "expo-audio";
 import { WebView } from "react-native-webview";
@@ -27,20 +27,6 @@ import { environmentPresentations } from "../../state/presentation";
 import { readAloudController } from "../read-aloud/playback";
 import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
 import { voiceInputAtom } from "./VoiceInputProvider";
-
-const botProjects = Atom.family((environmentId: EnvironmentId | null) =>
-  Atom.make((get) => {
-    if (!environmentId) return null;
-    const env = get(environmentPresentations.presentationAtom(environmentId));
-    if (
-      env?.connection.phase != "connected" ||
-      !env.serverConfig?.environment.capabilities.openbotBots
-    )
-      return null;
-    const result = get(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
-    return AsyncResult.isSuccess(result) ? result.value.bots : null;
-  }),
-);
 
 export function useBotThread(environmentId: EnvironmentId, projectId: ProjectId | null) {
   const settings = useReadAloudSettings();

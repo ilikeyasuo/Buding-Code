@@ -58,6 +58,7 @@ export function BotPictureEditor(props: {
       environmentId={environmentId}
       avatarUrl={bot.avatarUrl}
       avatarHue={bot.avatarHue}
+      avatarSeed={bot.avatarSeed}
       className={className}
     />
   );

@@ -91,8 +91,7 @@ export function OpenBotBotModelPickerRouteScreen() {
   const models = buildModelOptions(config, selectedModel, undefined, projectId).filter(
     (option) =>
       purpose === "model" ||
-      // A backup runs on another provider than the bot's own model, as OpenBot requires.
-      (option.selection.instanceId !== own?.instanceId &&
+      ((!own || !sameModel(option.selection, own)) &&
         !runtime.backups.order.some((choice) => sameModel(choice, option.selection))),
   );
   const selectedOption = models.find(

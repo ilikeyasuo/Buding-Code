@@ -231,6 +231,7 @@ export function ChannelComposer(props: {
                       environmentId={props.environmentId}
                       avatarUrl={member.avatarUrl}
                       avatarHue={member.avatarHue}
+                      avatarSeed={member.avatarSeed}
                       className="size-5 text-3xs"
                     />
                     <span className="min-w-0 truncate">{member.name}</span>
@@ -372,6 +373,7 @@ export function ChannelComposer(props: {
                     environmentId={props.environmentId}
                     avatarUrl={member.avatarUrl}
                     avatarHue={member.avatarHue}
+                    avatarSeed={member.avatarSeed}
                     className="size-5 text-3xs"
                   />
                   <span className="min-w-0 truncate">{member.name}</span>

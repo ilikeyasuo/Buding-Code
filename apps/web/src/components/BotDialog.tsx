@@ -11,11 +11,22 @@ import {
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
   type OpenBotBackupModels,
   type OpenBotBot,
+  OPENBOT_TASK_LIMITS,
+  type OpenBotQueueSettings,
+  type OpenBotProfileDraft,
   OpenBotBotError,
   type OpenBotInstructions,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { msg, T, useGT, Var } from "gt-react";
+import {
+  profileAppearance,
+  profileDraft,
+  profileDuties,
+  type ProfileAppearance,
+} from "@t3tools/shared/openbotProfile";
+import { botItemKey, useBotsSidebarStore } from "./sidebar/botsSidebarStore";
+import { MemberAvatar } from "./channels/ChannelAvatar";
 import { BotIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
@@ -30,10 +41,12 @@ import {
   BotProviderGrid,
   useBotRuntime,
 } from "./BotModelFields";
+import { BotSkills } from "./settings/BotSkills";
 import { BotPictureEditor } from "./channels/BotPictureEditor";
 import { useEnvironmentBots } from "./channels/ChannelDialog";
 import { BotMemoriesDialogHost } from "./settings/BotMemoriesDialog";
 import { Button } from "./ui/button";
+import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
 import {
   Dialog,
   DialogDescription,
@@ -125,9 +138,24 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const saveInstructions = useAtomCommand(serverEnvironment.saveOpenBotInstructions, {
     reportFailure: false,
   });
+  const folders = useBotsSidebarStore((state) => state.folders);
+  const existingFolder = useBotsSidebarStore((state) =>
+    editing ? (state.assignments[botItemKey(environmentId, editing.id)] ?? null) : null,
+  );
+  const [folder, setFolder] = useState<string | null | undefined>(undefined);
+  const [appearance, setAppearance] = useState<ProfileAppearance | null>(null);
+  const [prompt, setPrompt] = useState("");
+  const [preview, setPreview] = useState<OpenBotProfileDraft | null>(null);
+  const generate = useAtomCommand(serverEnvironment.generateOpenBotProfile, {
+    reportFailure: false,
+  });
   const [step, setStep] = useState(0);
   const [name, setName] = useState(editing?.name ?? "");
   const [title, setTitle] = useState(editing?.title ?? "");
+  const [queueChanges, setQueueChanges] = useState<OpenBotQueueSettings>({});
+  const queueSettings = { ...editing, ...queueChanges };
+  const busyMode = queueSettings.busyMessageMode ?? "default";
+  const taskLimit = queueSettings.taskLimit ?? "default";
   const [duties, setDuties] = useState("");
   // An edit loads the rules file first; a new bot has none yet.
   const [loaded, setLoaded] = useState<OpenBotInstructions | null>(null);
@@ -154,11 +182,52 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- One read when the form opens; Reload reads again.
   }, []);
 
+  const draft = profileDraft({
+    bot: liveBot ?? editing,
+    name,
+    title,
+    duties,
+    appearance,
+    sectionId: folder === undefined ? existingFolder : folder,
+  });
+  const generateProfile = async () => {
+    if (!runtime.selection || busy || !prompt.trim()) return;
+    setBusy(true);
+    const result = await generate({
+      environmentId,
+      input: {
+        modelSelection: runtime.selection,
+        prompt: prompt.trim(),
+        sections: folders.map(({ id, name }) => ({ id, name })),
+        ...(preview || draft ? { draft: preview ?? draft } : {}),
+      },
+    });
+    setBusy(false);
+    if (result._tag != "Success") return reportBotFailure(gt`Could not generate profile`, result);
+    setPreview(result.value);
+    setPrompt("");
+  };
+  const applyProfile = (profile: OpenBotProfileDraft) => {
+    setName(profile.name);
+    setTitle(profile.title);
+    setDuties(profileDuties(duties, editing != null).replace(profile.description));
+    setAppearance(profileAppearance(profile));
+    setFolder(profile.sectionId);
+    setPreview(null);
+  };
+  const saveFolder = (id: string) => {
+    if (folder === undefined || folder === existingFolder) return;
+    const store = useBotsSidebarStore.getState();
+    if (folder == null || store.folders.some((item) => item.id == folder))
+      store.assignItem(botItemKey(environmentId, id), folder);
+  };
   const trimmedName = name.trim();
   const trimmedTitle = title.trim();
   const identityChanged =
-    editing !== null && (trimmedName !== editing.name || trimmedTitle !== editing.title);
-  const runtimeChanged = runtime.modelChanged || runtime.modeChanged;
+    appearance != null ||
+    (editing !== null && (trimmedName !== editing.name || trimmedTitle !== editing.title));
+  const runtimeChanged =
+    runtime.modelChanged || runtime.modeChanged || Object.keys(queueChanges).length > 0;
   const backups = pickedBackups ?? editing?.backupModels ?? { automatic: true, order: [] };
   const backupsChanged = pickedBackups !== null;
   const changed =
@@ -168,7 +237,13 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     backupsChanged ||
     (loaded !== null && duties !== loaded.text);
   const canSubmit =
-    !busy && !stale && trimmedName.length > 0 && changed && (editing === null || loaded !== null);
+    !busy &&
+    !preview &&
+    duties.length <= OPENBOT_INSTRUCTIONS_MAX_LENGTH &&
+    !stale &&
+    trimmedName.length > 0 &&
+    changed &&
+    (editing === null || loaded !== null);
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -178,6 +253,8 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         environmentId,
         input: {
           name: trimmedName,
+          ...appearance,
+          ...queueChanges,
           title: trimmedTitle,
           duties,
           ...(runtime.selection ? { modelSelection: runtime.selection } : {}),
@@ -185,7 +262,10 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         },
       });
       setBusy(false);
-      if (result._tag === "Success") return close();
+      if (result._tag === "Success") {
+        saveFolder(result.value.id);
+        return close();
+      }
       return reportBotFailure(gt`Could not create ${{ bot: trimmedName }}`, result);
     }
     if (identityChanged || runtimeChanged || backupsChanged) {
@@ -193,6 +273,11 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         environmentId,
         input: {
           botId: editing.id,
+          ...(appearance && loaded
+            ? { reviewedRules: { expected: loaded.text, text: duties }, avatarImage: null }
+            : {}),
+          ...appearance,
+          ...queueChanges,
           ...(trimmedName !== editing.name ? { name: trimmedName } : {}),
           ...(trimmedTitle !== editing.title ? { title: trimmedTitle } : {}),
           ...(runtime.modelChanged && runtime.selection
@@ -204,10 +289,14 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       });
       if (result._tag !== "Success") {
         setBusy(false);
+        if (result._tag == "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          if (isOpenBotBotError(error) && error.reason == "changed") return setStale(true);
+        }
         return reportBotFailure(gt`Could not save ${{ bot: editing.name }}`, result);
       }
     }
-    if (loaded !== null && duties !== loaded.text) {
+    if (!appearance && loaded !== null && duties !== loaded.text) {
       const result = await saveInstructions({
         environmentId,
         input: { botId: editing.id, text: duties, expected: loaded.text },
@@ -222,6 +311,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         return reportBotFailure(gt`Could not save the duties of ${{ bot: editing.name }}`, result);
       }
     }
+    saveFolder(editing.id);
     setBusy(false);
     close();
   };
@@ -235,7 +325,82 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         void submit();
       }}
     >
-      {editing !== null ? (
+      {runtime.selection && (!editing || loaded) ? (
+        <details className="grid gap-2">
+          <summary className="cursor-pointer text-sm font-medium">
+            <T>Generate profile</T>
+          </summary>
+          <div className="mt-2 grid gap-2">
+            <Textarea
+              value={prompt}
+              placeholder={gt`Describe the bot or a change to its profile`}
+              disabled={busy}
+              onChange={(event) => setPrompt(event.target.value)}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || !prompt.trim() || (draft && draft.description.length > 2000)}
+              onClick={() => void generateProfile()}
+            >
+              {busy ? gt`Generating…` : gt`Generate`}
+            </Button>
+            {preview ? (
+              <div className="grid gap-2 rounded-lg border p-3 text-sm">
+                <div className="flex items-center gap-2">
+                  <MemberAvatar
+                    id={preview.avatarSeed}
+                    name={preview.name}
+                    avatarHue={preview.avatarHue}
+                    className="size-9"
+                  />
+                  <div className="min-w-0 break-words">
+                    <strong>{preview.name}</strong>
+                    <p className="text-muted-foreground">{preview.title}</p>
+                  </div>
+                </div>
+                <p className="max-h-44 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
+                  {preview.description}
+                </p>
+                {preview.sectionId ? (
+                  <span>{folders.find((f) => f.id == preview.sectionId)?.name}</span>
+                ) : null}
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setPreview(null)}
+                  >
+                    <T>Discard</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => applyProfile(preview)}
+                  >
+                    <T>Apply</T>
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </details>
+      ) : null}
+      {appearance ? (
+        <div className="flex items-center gap-2">
+          <MemberAvatar
+            id={appearance.avatarSeed}
+            name={name}
+            avatarHue={appearance.avatarHue}
+            className="size-10"
+          />
+          {folders.find((f) => f.id == folder)?.name}
+        </div>
+      ) : editing !== null ? (
         <BotPictureEditor environmentId={environmentId} bot={liveBot ?? editing} />
       ) : null}
       <div className="grid gap-1.5">
@@ -264,6 +429,57 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         />
       </div>
       {editing !== null ? <BotModelControls runtime={runtime} /> : null}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label>
+          <T>When busy</T>
+        </Label>
+        <ToggleGroup
+          aria-label={gt`When busy`}
+          value={[busyMode]}
+          onValueChange={([mode]) => {
+            if (mode == "queue" || mode == "steer" || mode == "default")
+              setQueueChanges({
+                ...queueChanges,
+                busyMessageMode: mode == "default" ? null : mode,
+              });
+          }}
+        >
+          <ToggleGroupItem value="default">
+            <T>Default</T>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="queue">
+            <T>Queue</T>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="steer">
+            <T>Steer</T>
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label>
+          <T>Concurrent tasks</T>
+        </Label>
+        <ToggleGroup
+          aria-label={gt`Concurrent tasks`}
+          value={[String(taskLimit)]}
+          onValueChange={([value]) => {
+            if (value)
+              setQueueChanges({
+                ...queueChanges,
+                taskLimit: OPENBOT_TASK_LIMITS.find((limit) => String(limit) == value) ?? null,
+              });
+          }}
+        >
+          <ToggleGroupItem value="default">
+            <T>Default</T>
+          </ToggleGroupItem>
+          {OPENBOT_TASK_LIMITS.map((limit) => (
+            <ToggleGroupItem key={limit} value={String(limit)}>
+              {limit}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </div>
       {editing !== null ? (
         <BotBackupModels
           runtime={runtime}
@@ -271,6 +487,9 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           value={backups}
           onChange={setPickedBackups}
         />
+      ) : null}
+      {editing?.workspacePath ? (
+        <BotSkills environmentId={environmentId} botId={editing.id} />
       ) : null}
       <div className="grid gap-1.5">
         <Label htmlFor={dutiesId}>

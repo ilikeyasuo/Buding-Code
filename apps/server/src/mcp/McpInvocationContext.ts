@@ -184,6 +184,8 @@ export interface McpInvocationScope {
   readonly openbotChannel?: boolean;
   /** The bot id when the calling thread belongs to an OpenBot bot (DM or channel). */
   readonly openbotBotId?: string;
+  /** The run that owns staged bot memory changes. */
+  readonly openbotRunId?: string;
 }
 
 /**

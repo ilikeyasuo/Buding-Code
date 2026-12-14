@@ -93,12 +93,17 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotVoiceLive]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotGenerateProfile]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsRemove]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotBotsSetMuted]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotBotsSetHidden]: AuthAccessWriteScope,
   [WS_METHODS.openbotBotsRestore]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsSaveInstructions]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotSkillChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsMemory]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotMessageChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelSave]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelArchive]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelRestore]: AuthOrchestrationOperateScope,
@@ -110,6 +115,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotChannelMemory]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelFolder]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelRoutine]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotSidebarPinChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelRead]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelDeleteMessage]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
@@ -149,9 +155,10 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
-    method == WS_METHODS.openbotBotsCreate &&
-    input != null &&
-    decodeCreateBot(input).copyFromBotId != null
+    method == WS_METHODS.openbotSkillChange ||
+    (method == WS_METHODS.openbotBotsCreate &&
+      input != null &&
+      decodeCreateBot(input).copyFromBotId != null)
   ) {
     return [AuthOrchestrationOperateScope, AuthFilesystemReadScope];
   }

@@ -1,3 +1,5 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import {
   type EnvironmentId,
   OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH,
@@ -5,9 +7,9 @@ import {
   OPENBOT_CHANNEL_TITLE_MAX_LENGTH,
   type OpenBotBot,
   type OpenBotChannel,
-  type OpenBotChannelBrowser,
   type OpenBotChannelDraft,
 } from "@t3tools/contracts";
+import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChannelPresentation";
 import { T, useGT } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useId, useRef, useState } from "react";
@@ -33,20 +35,6 @@ import { ChannelMemories } from "./ChannelMemories";
 import { ChannelPictureEditor } from "./ChannelPictureEditor";
 import { ChannelRoutines } from "./ChannelRoutines";
 import { closeChannelSettings } from "./channelSettingsStore";
-
-const browserKey = (browser: OpenBotChannelBrowser | undefined) =>
-  browser === undefined || browser.kind === "members"
-    ? "members"
-    : browser.kind === "none"
-      ? "none"
-      : `member:${browser.agentId}`;
-
-const browserOf = (key: string): OpenBotChannelBrowser =>
-  key === "none"
-    ? { kind: "none" }
-    : key.startsWith("member:")
-      ? { kind: "member", agentId: key.slice("member:".length) }
-      : { kind: "members" };
 
 /** The channel's settings beside its conversation, as OpenBot's channel panel. */
 export function ChannelSettingsSheet(props: {
@@ -89,6 +77,7 @@ function ChannelSettingsForm(props: {
 }) {
   const gt = useGT();
   const { environmentId, channel, bots } = props;
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const nameId = useId();
   const titleId = useId();
   const instructionsId = useId();
@@ -231,10 +220,10 @@ function ChannelSettingsForm(props: {
           <T>Browser</T>
         </span>
         <Select
-          value={browserKey(draft.browser)}
+          value={channelBrowserKey(draft.browser)}
           onValueChange={(value) => {
-            if (value && value != browserKey(draft.browser))
-              void commit({ browser: browserOf(value) });
+            if (value && value != channelBrowserKey(draft.browser))
+              void commit({ browser: channelBrowserOf(value) });
           }}
         >
           <SelectTrigger size="sm" className="w-44" aria-label={gt`Who may use the browser`}>
@@ -266,16 +255,18 @@ function ChannelSettingsForm(props: {
       {channel.archived ? null : (
         <ChannelContextActions environmentId={environmentId} channel={channel} />
       )}
-      <div className="grid gap-2 border-t pt-5">
-        <Button
-          type="button"
-          variant="destructive-outline"
-          onClick={() => void lifecycle.archive(environmentId, channel)}
-        >
-          <Trash2Icon aria-hidden />
-          <T>Delete channel</T>
-        </Button>
-      </div>
+      {canAdmin && !channel.archived ? (
+        <div className="grid gap-2 border-t pt-5">
+          <Button
+            type="button"
+            variant="destructive-outline"
+            onClick={() => void lifecycle.archive(environmentId, channel)}
+          >
+            <Trash2Icon aria-hidden />
+            <T>Delete channel</T>
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

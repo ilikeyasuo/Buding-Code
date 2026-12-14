@@ -12,8 +12,9 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
-import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
+import { channelBrowserAllowed, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import {
+  actor,
   channelsAt,
   designBot,
   fakeThreads,
@@ -72,6 +73,40 @@ const withChannels = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       ),
     );
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, Crypto.layerWebCrypto)));
+
+const botToolRunner = Effect.gen(function* () {
+  const scope: McpInvocationContext.McpInvocationScope = {
+    environmentId: EnvironmentId.make("env-local"),
+    capabilities: new Set(),
+    issuedAt: 0,
+    requestNamespace: "test",
+    thread: {
+      threadId: ThreadId.make("dm-thread-design"),
+      providerSessionId: "sess-1",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+    },
+    client: undefined,
+    openbotBotId: designBot.id,
+    openbotRunId: "run-design",
+  };
+
+  const built = yield* OpenBotBotToolkit.pipe(
+    Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
+  );
+  const runTool = <N extends keyof typeof OpenBotBotToolkit.tools>(
+    name: N,
+    params: Record<string, unknown>,
+  ) =>
+    built
+      .handle(name, params as never)
+      .pipe(
+        Stream.unwrap,
+        Stream.run(Sink.last()),
+        Effect.flatMap(Effect.fromOption),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+      );
+  return runTool;
+});
 
 describe("OpenBot channel tools", () => {
   it.effect("channel_result from a channel thread completes the task", () =>
@@ -311,65 +346,183 @@ describe("OpenBot channel tools", () => {
       ),
   );
 
+  it.effect(
+    "channel policy follows a running turn and routes isolated writes away from personal memory",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const threads = fakeThreads();
+          const { turn, watch } = yield* runningTurn(threads);
+          const link = channels.links.byT3Thread(turn.threadId)!;
+          expect(channelBrowserAllowed(channels, link)).toBe(true);
+          const channelId = "channel-1";
+          const current = channels.service.store.get(channelId);
+          yield* channels.service.command(
+            {
+              type: "save",
+              update: true,
+              operationId: "isolate",
+              channelId,
+              draft: {
+                name: current.name,
+                title: current.title,
+                instructions: current.instructions,
+                members: current.members,
+                leadAgentId: current.leadAgentId,
+                isolated: true,
+                browser: { kind: "none" },
+              },
+            },
+            actor,
+          );
+          expect(channelBrowserAllowed(channels, link)).toBe(false);
+          const built = yield* OpenBotBotToolkit.pipe(
+            Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
+          );
+          const remember = (memoryId?: string) =>
+            built
+              .handle("openbot_remember", {
+                text: "A fact only for this channel",
+                ...(memoryId ? { memoryId } : {}),
+              })
+              .pipe(
+                Stream.unwrap,
+                Stream.run(Sink.last()),
+                Effect.flatMap(Effect.fromOption),
+                Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                  environmentId: EnvironmentId.make("env-local"),
+                  capabilities: new Set<McpInvocationContext.McpCapability>(),
+                  issuedAt: 0,
+                  requestNamespace: "test",
+                  thread: {
+                    threadId: ThreadId.make(turn.threadId),
+                    providerSessionId: "sess-1",
+                    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                  },
+                  client: undefined,
+                  openbotBotId: designBot.id,
+                  openbotChannel: true,
+                }),
+              );
+          const personal = channels.botMemories.createWithInclusion(
+            designBot.id,
+            "Original personal memory",
+          );
+          expect((yield* remember(personal.id)).isFailure).toBe(true);
+          expect((yield* remember()).result).toMatchObject({ savedAs: "channel memory" });
+          expect(channels.botMemories.listWithSelection(designBot.id)).toMatchObject([
+            { text: "Original personal memory" },
+          ]);
+          expect(channels.service.listMemories(channelId)).toMatchObject([
+            { text: "A fact only for this channel" },
+          ]);
+          threads.finish(turn.turnId, "done");
+          yield* watch.replyLanded;
+        }),
+      ),
+  );
+
+  it.effect(
+    "local skill tools package only workspace sources and install a selected revision for another bot",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const fs = yield* FileSystem.FileSystem;
+          const workspacePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-source-" });
+          const other = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-target-" });
+          channels.bots.upsert({ ...designBot, workspacePath });
+          channels.bots.upsert({ ...frontendBot, workspacePath: other });
+          yield* fs.makeDirectory(workspacePath + "/source");
+          yield* fs.writeFileString(
+            workspacePath + "/source/SKILL.md",
+            "---\nname: spacing\ndescription: Check spacing\n---\n\nUse eight pixels.",
+          );
+          yield* fs.writeFileString(workspacePath + "/source/example.txt", "8px");
+
+          const runTool = yield* botToolRunner;
+
+          expect(yield* runTool("create_skill", { sourcePath: "../source" })).toMatchObject({
+            isFailure: true,
+          });
+          const created = yield* runTool("create_skill", { sourcePath: "source" });
+          expect(created).toMatchObject({
+            isFailure: false,
+            result: { name: "spacing", version: 1 },
+          });
+          const installed = yield* channels.skills
+            .live(designBot.id)
+            .pipe(Stream.runHead, Effect.flatMap(Effect.fromOption));
+          const skillId = installed.skills[0]!.id;
+          expect(yield* runTool("read_local_skill", { skillId })).toMatchObject({
+            result: { files: ["SKILL.md", "example.txt"] },
+          });
+          const target = { agentId: frontendBot.id, skillId };
+          const file = other + "/.claude/skills/spacing/example.txt";
+          expect(yield* fs.exists(file)).toBe(false);
+          expect(yield* runTool("install_local_skill", { ...target, revision: 1 })).toMatchObject({
+            isFailure: false,
+          });
+          expect(yield* fs.readFileString(file)).toBe("8px");
+          yield* fs.writeFileString(file, "changed");
+          expect(yield* runTool("uninstall_skill", target)).toMatchObject({ isFailure: true });
+          expect(yield* fs.readFileString(file)).toBe("changed");
+        }),
+      ),
+  );
   it.effect("bot memory tools remember, search, and forget memories for the calling bot", () =>
     withChannels(
       Effect.gen(function* () {
         const channels = yield* OpenBotChannels;
         channels.bots.upsert(designBot);
 
-        const scope: McpInvocationContext.McpInvocationScope = {
-          environmentId: EnvironmentId.make("env-local"),
-          capabilities: new Set(),
-          issuedAt: 0,
-          requestNamespace: "test",
-          thread: {
-            threadId: ThreadId.make("dm-thread-design"),
-            providerSessionId: "sess-1",
-            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-          },
-          client: undefined,
-          openbotBotId: designBot.id,
-        };
+        const runTool = yield* botToolRunner;
 
-        const built = yield* OpenBotBotToolkit.pipe(
-          Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
-        );
-        const runTool = <N extends keyof typeof OpenBotBotToolkit.tools>(
-          name: N,
-          params: Record<string, unknown>,
-        ) =>
-          built
-            .handle(name, params as never)
-            .pipe(
-              Stream.unwrap,
-              Stream.run(Sink.last()),
-              Effect.flatMap(Effect.fromOption),
-              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-            );
-
-        const remembered = yield* runTool("openbot_remember", {
-          text: "Use 8px spacing grid across all designs.",
-          inclusion: "essential",
+        const store = channels.botMemories;
+        const remember = () =>
+          runTool("openbot_remember", {
+            text: "Use 8px spacing grid across all designs.",
+            inclusion: "essential",
+          });
+        expect(yield* remember()).toMatchObject({ isFailure: false, result: { status: "staged" } });
+        expect(store.count(designBot.id)).toBe(0);
+        store.actions.finishTurn("run-design", "failed");
+        expect(store.count(designBot.id)).toBe(0);
+        yield* remember();
+        store.actions.finishTurn("run-design", "completed");
+        const found = yield* runTool("openbot_search_memories", { query: "spacing" });
+        expect(found).toMatchObject({
+          isFailure: false,
+          result: { hasMore: false, memories: [{ inclusion: "essential", userControlled: false }] },
         });
-        expect(remembered).toMatchObject({ isFailure: false });
-        if (remembered.isFailure || !("memory" in remembered.result)) return;
-        expect(remembered.result.memory.inclusion).toBe("essential");
-
-        const found = yield* runTool("openbot_search_memories", {
-          query: "spacing",
+        if (found.isFailure || !("memories" in found.result))
+          throw new Error("Expected memory results");
+        const memory = found.result.memories[0]!;
+        expect(memory.text).toContain("8px spacing grid");
+        const memoryId = memory.id;
+        expect(yield* runTool("openbot_list_memories", {})).toMatchObject({
+          isFailure: false,
+          result: { nextCursor: null, memories: [{ id: memoryId }] },
         });
-        expect(found.isFailure).toBe(false);
-        if (found.isFailure || !("memories" in found.result)) return;
-        expect(found.result.total).toBe(1);
-        expect(found.result.memories[0]?.text).toContain("8px spacing grid");
-
-        const forgotten = yield* runTool("openbot_forget_memory", {
-          memoryId: remembered.result.memory.id,
-        });
-        expect(forgotten.isFailure).toBe(false);
-        if (forgotten.isFailure || !("deleted" in forgotten.result)) return;
-        expect(forgotten.result.deleted).toBe(true);
-        expect(channels.botMemories.count(designBot.id)).toBe(0);
+        const select = (expectedRevision: number) =>
+          runTool("openbot_set_memory_inclusion", {
+            changes: [{ memoryId, inclusion: "searchable", expectedRevision }],
+          });
+        expect((yield* select(memory.revision + 1)).isFailure).toBe(true);
+        expect((yield* select(memory.revision)).isFailure).toBe(false);
+        store.actions.finishTurn("run-design", "completed");
+        expect(store.essentialBlock(designBot.id)).toBeNull();
+        const forget = () => runTool("openbot_forget_memory", { memoryId });
+        expect((yield* forget()).isFailure).toBe(false);
+        store.setInclusion(designBot.id, memoryId, "essential");
+        store.actions.finishTurn("run-design", "completed");
+        expect(store.count(designBot.id)).toBe(1);
+        expect((yield* forget()).isFailure).toBe(true);
+        store.setInclusion(designBot.id, memoryId, "automatic");
+        expect((yield* forget()).isFailure).toBe(false);
+        store.actions.finishTurn("run-design", "completed");
+        expect(store.count(designBot.id)).toBe(0);
       }),
     ),
   );

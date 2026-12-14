@@ -8,6 +8,8 @@ export {
   parseChannelToolArguments,
 } from "./tool-schemas";
 export type { ChannelTextModel } from "./src/backend/channel-history";
+export { isTeammateRequest } from "./packages/contracts/src/ipc-queue";
+export { channelAllowsBrowser } from "./packages/contracts/src/ipc-chat-channels";
 export { ChannelImages } from "./src/backend/channel-images";
 export { isValidAvatarImage } from "@openbot/contracts/avatar-images";
 export {
@@ -73,3 +75,42 @@ export type {
   RoutineSchedule,
   UpdateChannelRoutineInput,
 } from "./packages/contracts/src/ipc";
+export {
+  isMessageReaction,
+  MESSAGE_PIN_TEXT_LIMIT,
+  MESSAGE_PIN_THREAD_TITLE_LIMIT,
+  MESSAGE_PINS_LIST_LIMIT,
+  MESSAGE_PINS_LIMIT,
+} from "./packages/contracts/src/ipc";
+export { AgentMemories } from "./src/backend/agent/agent-memories";
+export { AgentMemoryStore } from "./src/backend/agent-memory-store";
+export { serializeEssentialMemories } from "./packages/contracts/src/agent-memory-context";
+export { extractJsonObject } from "./src/backend/structured-output";
+export { memoryReviewPrompt, MemoryReviewResult } from "./src/backend/agent/memory-review-prompt";
+export { redactSecrets } from "./packages/logging/src/index";
+export { LocalSkillLibrary, isLocalSkillId } from "./src/main/local-skill-library";
+export { SkillMarketplaceService } from "./src/main/skill-marketplace-service";
+export { localSkillLearner } from "./src/main/local-skill-learner";
+export {
+  acceptedSuggestion,
+  SkillReviewResult,
+  type SkillReviewSuggestion,
+  type SkillReviewInput,
+} from "./src/backend/agent/memory-review-prompt";
+export {
+  writerCanRevise,
+  revisionKeepsSkill,
+  SkillWriterResult,
+  skillWriterPrompt,
+} from "./src/backend/agent/skill-learning";
+export { INPUT_LIMITS } from "./packages/contracts/src/input-limits";
+export { localSkillTools } from "./src/main/local-skill-tools";
+export { runLocalSkillTool, LOCAL_SKILL_TOOL_DEFINITIONS } from "./src/backend/agent/skill-tools";
+export { ManagedSkillService, SKILL_CREATOR_SKILL_SLUG } from "./src/main/managed-skill-service";
+export { default as skillCreatorMarkdown } from "./resources/managed-skills/openbot-skill-creator/SKILL.md";
+export {
+  AgentNotificationLevelStore,
+  OWNER_NOTIFICATION_KEY,
+} from "./src/main/agent-notification-level-store";
+export { SidebarPinStore, OWNER_PIN_KEY } from "./src/main/sidebar-pin-store";
+export { sidebarPinKey, SIDEBAR_PIN_LIMIT } from "./packages/contracts/src/ipc-sidebar-pins";

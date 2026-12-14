@@ -193,6 +193,7 @@ export function ChannelMembersField(props: {
                   environmentId={props.environmentId}
                   avatarUrl={bot.avatarUrl}
                   avatarHue={bot.avatarHue}
+                  avatarSeed={bot.avatarSeed}
                   className="size-6 text-xs"
                 />
                 <span className="min-w-0 truncate text-sm">{bot.name}</span>

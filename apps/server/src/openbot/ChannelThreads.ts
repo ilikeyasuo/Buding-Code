@@ -1,7 +1,11 @@
 // Channel turns as threads, the way `WorkflowAgentThreads` runs workflow steps: ids derive from a
 // key, so a start asked for again after a crash finds the turn it already started.
+import type { ConversationMessage } from "@t3tools/openbot-vendor";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   type ChatAttachment,
+  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   CommandId,
   IDLE_COMPACTION_TEXT,
   MessageId,
@@ -10,7 +14,7 @@ import {
   isOpenBotWorkThreadId,
   type OrchestrationV2TurnItem,
   ProjectId,
-  type RunId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -51,7 +55,10 @@ export interface TurnEnd {
   readonly status: "completed" | "failed" | "interrupted";
   readonly messages: ReadonlyArray<TurnMessage>;
   /** Set when the turn failed at its model's usage limit; `resetAt` when the provider named it. */
-  readonly usageLimit: { readonly resetAt: string | null } | null;
+  readonly usageLimit: {
+    readonly resetAt: string | null;
+    readonly selection: ModelSelection;
+  } | null;
 }
 
 /** The provider conversation a thread continues, as far as a channel's history is concerned. */
@@ -68,9 +75,35 @@ export interface ChannelTurn {
   readonly turnId: string;
 }
 
+export interface BotChatMessage {
+  readonly id: MessageId;
+  readonly author: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly completed: boolean;
+}
+
 export class ChannelThreads extends Context.Service<
   ChannelThreads,
   {
+    /** Newest eligible targets in the active DM, excluding this run's instructions for a quote. */
+    readonly chatTargets: (
+      projectId: string,
+      threadId: ThreadId,
+      runId: string,
+      quote?: string,
+    ) => Effect.Effect<readonly MessageId[], ChannelThreadError>;
+    readonly chatMessages: (
+      projectId: string,
+      threadId: ThreadId,
+      ids: readonly MessageId[],
+    ) => Effect.Effect<
+      {
+        title: string;
+        messages: readonly BotChatMessage[];
+      } | null,
+      ChannelThreadError
+    >;
     /** Start the delivery's turn. The same `key` is the same turn, however often it is asked for. */
     readonly start: (input: {
       readonly key: string;
@@ -78,6 +111,8 @@ export class ChannelThreads extends Context.Service<
       readonly thread: string | undefined;
       /** Names the thread a first turn creates, so a retried first start finds it. */
       readonly threadKey: string;
+      readonly teammateMessage?: boolean;
+      readonly reactionTo?: BotChatMessage;
       readonly bot: BotProfile;
       /**
        * The bot's own model, or a backup while its own is at its usage limit. Null keeps the
@@ -90,6 +125,17 @@ export class ChannelThreads extends Context.Service<
       readonly attachments: ReadonlyArray<ChatAttachment>;
     }) => Effect.Effect<ChannelTurn, ChannelThreadError>;
     readonly wait: (turn: ChannelTurn) => Effect.Effect<TurnEnd, ChannelThreadError>;
+    readonly botChatProject: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ProjectId | null, ChannelThreadError>;
+    readonly reviewChat: (
+      threadId: ThreadId,
+      projectId: string,
+    ) => Effect.Effect<readonly ConversationMessage[] | null, ChannelThreadError>;
+    readonly finishedRuns: Stream.Stream<
+      { readonly id: string; readonly status: string; readonly threadId: ThreadId },
+      ChannelThreadError
+    >;
     readonly updates: Stream.Stream<OrchestrationV2TurnItem, ChannelThreadError>;
     readonly releaseQuestions: (turn: ChannelTurn) => Effect.Effect<void, ChannelThreadError>;
     readonly session: (threadId: string) => Effect.Effect<ThreadSession, ChannelThreadError>;
@@ -191,7 +237,152 @@ const make = Effect.gen(function* () {
         Effect.mapError(failed("Could not read the thread's replies")),
       );
 
+  const environmentId = yield* (yield* ServerEnvironment).getEnvironmentId;
   return ChannelThreads.of({
+    chatTargets: Effect.fn("ChannelThreads.chatTargets")(
+      function* (projectId, threadId, runId, quote) {
+        if (isOpenBotWorkThreadId(threadId)) return [];
+        const shell = yield* threads
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
+        if (
+          !shell ||
+          shell.deletedAt != null ||
+          shell.projectId != projectId ||
+          shell.activeRunId != runId
+        )
+          return [];
+        const records = yield* threads
+          .getThreadRecords(
+            threadId,
+            ["messages"],
+            quote ? {} : { messageRunIds: [RunId.make(runId)] },
+          )
+          .pipe(Effect.mapError(failed("Could not load messages.")));
+        const targets: MessageId[] = [];
+        for (let i = records.messages.length - 1; i >= 0; i--) {
+          const item = records.messages[i]!;
+          if (item.streaming || item.role == "system") continue;
+          const current = item.role == "user" && item.runId == runId;
+          if (!quote) {
+            if (current && item.createdBy == "user") return [item.id];
+          } else if (!current && item.text.includes(quote)) {
+            targets.push(item.id);
+            if (targets.length == 20) break;
+          }
+        }
+        return targets;
+      },
+    ),
+    chatMessages: Effect.fn("ChannelThreads.chatMessages")(function* (projectId, threadId, ids) {
+      if (isOpenBotWorkThreadId(threadId)) return null;
+      const shell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
+      if (!shell || shell.deletedAt != null || shell.projectId != projectId) return null;
+      const messages: BotChatMessage[] = [];
+      if (ids.length) {
+        const records = yield* threads
+          .getThreadRecords(threadId, ["messages"], { messageIds: ids })
+          .pipe(Effect.mapError(failed("Could not load messages.")));
+        const runs = records.messages.flatMap((item) =>
+          item.role == "assistant" && item.runId ? [item.runId] : [],
+        );
+        const completed = new Set<RunId>();
+        if (runs.length) {
+          const result = yield* threads
+            .getThreadRecords(threadId, ["runs"], { runIds: runs })
+            .pipe(Effect.mapError(failed("Could not load message status.")));
+          for (const run of result.runs) if (run.status == "completed") completed.add(run.id);
+        }
+        for (const item of records.messages) {
+          if (item.streaming || item.role == "system") continue;
+          const text = item.text.trim();
+          messages.push({
+            id: item.id,
+            author: item.role,
+            createdAt: DateTime.formatIso(item.createdAt),
+            text: text.length ? text : item.attachments.map((file) => file.name).join(", "),
+            completed: item.runId != null && completed.has(item.runId),
+          });
+        }
+      }
+      return { title: shell.title, messages };
+    }),
+    botChatProject: Effect.fn("ChannelThreads.botChatProject")(function* (threadId) {
+      if (isOpenBotWorkThreadId(threadId)) return null;
+      const shell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
+      return shell && shell.deletedAt == null && shell.archivedAt == null ? shell.projectId : null;
+    }),
+    reviewChat: Effect.fn("ChannelThreads.reviewChat")(function* (threadId, projectId) {
+      if (isOpenBotWorkThreadId(threadId)) return null;
+      const shell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(failed("Could not read the bot's conversation.")));
+      if (
+        !shell ||
+        shell.projectId != projectId ||
+        shell.deletedAt != null ||
+        shell.archivedAt != null ||
+        shell.activeRunId
+      )
+        return null;
+      const page = yield* threads
+        .getTimelinePage(threadId, {
+          view: "messages",
+          limit: 200,
+          beforePosition: Number.POSITIVE_INFINITY,
+        })
+        .pipe(Effect.mapError(failed("Could not read recent messages.")));
+      const ids = page.items.flatMap(({ sourceThreadId, item }) =>
+        sourceThreadId == threadId &&
+        (item.type == "user_message" ||
+          (item.type == "assistant_message" &&
+            item.phase != "commentary" &&
+            item.status == "completed"))
+          ? [item.messageId]
+          : [],
+      );
+      if (!ids.length) return [];
+      const records = yield* threads
+        .getThreadRecords(threadId, ["messages"], { messageIds: ids })
+        .pipe(Effect.mapError(failed("Could not read recent messages.")));
+      const byId = new Map(records.messages.map((item) => [item.id, item]));
+      const messages: ConversationMessage[] = [];
+      for (const id of ids) {
+        const item = byId.get(id);
+        if (
+          !item ||
+          item.streaming ||
+          item.role == "system" ||
+          (item.role == "user" && item.createdBy != "user")
+        )
+          continue;
+        messages.push({
+          id,
+          turnId: item.runId ?? undefined,
+          author: item.role,
+          createdAt: DateTime.formatIso(item.createdAt),
+          status: "completed",
+          text: item.text,
+        });
+      }
+      return messages;
+    }),
+    finishedRuns: Stream.suspend(() => threads.streamDomainEvents).pipe(
+      Stream.filter((event) => event.type == "run.updated"),
+      Stream.map((event) => event.payload),
+      Stream.filter(
+        (run) =>
+          run.status == "completed" ||
+          run.status == "failed" ||
+          run.status == "cancelled" ||
+          run.status == "interrupted",
+      ),
+      Stream.mapError(failed("Could not follow bot memory changes")),
+    ),
     updates: Stream.suspend(() => threads.streamDomainEvents).pipe(
       Stream.filter((event) => event.type === "turn-item.updated"),
       Stream.filter((event) => isOpenBotWorkThreadId(event.threadId)),
@@ -209,17 +400,39 @@ const make = Effect.gen(function* () {
       const messageId = MessageId.make(id);
       if (input.thread !== undefined) {
         const shell = yield* shellOf(input.thread);
+        if (shell.projectId != input.bot.projectId)
+          return yield* new ChannelThreadError({
+            reason: "This conversation belongs to a different bot.",
+          });
+        const reply = input.reactionTo;
+        const quote = reply?.text.slice(0, ASSISTANT_CITATION_MAX_TEXT_LENGTH);
+        const text =
+          reply && quote
+            ? serializeAssistantCitation({
+                version: 1,
+                environmentId,
+                threadId: shell.id,
+                messageId: reply.id,
+                text: quote,
+                start: 0,
+                end: quote.length,
+                prefix: "",
+                suffix: "",
+              }) +
+              " " +
+              input.prompt
+            : input.prompt;
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
             commandId,
             threadId: shell.id,
             messageId,
-            text: input.prompt,
+            text,
             attachments: input.attachments,
             ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
             mode: "queue",
-            createdBy: "system",
+            createdBy: reply ? "user" : "system",
             creationSource: "server",
           })
           .pipe(Effect.mapError(failed("Could not send to the bot's thread")));
@@ -234,7 +447,9 @@ const make = Effect.gen(function* () {
       const launched = yield* launches
         .launch({
           commandId,
-          threadId: ThreadId.make(yield* idOf(input.threadKey)),
+          threadId: ThreadId.make(
+            (input.teammateMessage ? "inbox-" : "") + (yield* idOf(input.threadKey)),
+          ),
           projectId: ProjectId.make(input.bot.projectId),
           title: input.title,
           titleRenamed: true,
@@ -276,7 +491,10 @@ const make = Effect.gen(function* () {
         return {
           usageLimit:
             failedShell?.lastErrorClass == "usage_limit"
-              ? { resetAt: failedShell.usageLimitResetAt ?? null }
+              ? {
+                  resetAt: failedShell.usageLimitResetAt ?? null,
+                  selection: failedShell.modelSelection,
+                }
               : null,
           status:
             status == "completed"

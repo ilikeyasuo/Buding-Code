@@ -1,0 +1,239 @@
+import {
+  MessageId,
+  OpenBotChannelError,
+  type OpenBotChatRef,
+  type OpenBotMessageChange,
+  type OpenBotMessageState,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  isMessageReaction,
+  MESSAGE_PIN_TEXT_LIMIT,
+  MESSAGE_PIN_THREAD_TITLE_LIMIT,
+  MESSAGE_PINS_LIST_LIMIT,
+  MESSAGE_PINS_LIMIT,
+} from "@t3tools/openbot-vendor";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as PubSub from "effect/PubSub";
+import * as Semaphore from "effect/Semaphore";
+import type * as Stream from "effect/Stream";
+import type { ChannelEvent } from "./channelHooks.ts";
+import type { ChannelThreadError, ChannelThreads } from "./ChannelThreads.ts";
+import type { OpenBotChannels } from "./OpenBotChannels.ts";
+
+const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
+const unavailable = () =>
+  new OpenBotChannelError({
+    reason: "not-found",
+    message: "This bot message is no longer available.",
+  });
+const failed = (error: ChannelThreadError) =>
+  new OpenBotChannelError({ reason: "failed", message: error.reason });
+
+export function makeBotMessageActions(
+  channels: OpenBotChannels["Service"],
+  threads: ChannelThreads["Service"],
+  viewer: Effect.Effect<{ readonly name: string }>,
+  random: { readonly uuidV4: () => Effect.Effect<string> },
+  changes: <A>(
+    relevant: (event: ChannelEvent) => boolean,
+    read: Effect.Effect<A, OpenBotChannelError>,
+  ) => Stream.Stream<A, OpenBotChannelError>,
+) {
+  const db = channels.database.connection;
+  // Keep references only. Deleted conversations and edited content must not survive in the pin list.
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_message_marks (
+    bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, message_id TEXT NOT NULL,
+    pinned_at TEXT, pinned_by TEXT, agent_pin INTEGER NOT NULL DEFAULT 0, emoji TEXT, agent_emoji TEXT,
+    PRIMARY KEY(bot_id, thread_id, message_id)
+  );
+  CREATE INDEX IF NOT EXISTS t3_bot_pins ON t3_bot_message_marks(bot_id, pinned_at DESC) WHERE pinned_at IS NOT NULL;`);
+  const lock = Semaphore.makeUnsafe(1);
+  const read = Effect.fn("BotMessageActions.read")(function* ({ botId, threadId }: OpenBotChatRef) {
+    const bot = channels.bots.get(botId);
+    if (!bot) return yield* unavailable();
+    const pins = db
+      .prepare(
+        "SELECT thread_id,message_id,pinned_at,pinned_by FROM t3_bot_message_marks WHERE bot_id=? AND pinned_at IS NOT NULL ORDER BY pinned_at DESC,rowid DESC LIMIT ?",
+      )
+      .all(botId, MESSAGE_PINS_LIST_LIMIT);
+    const groups = new Map<ThreadId, MessageId[]>([[threadId, []]]);
+    for (const pin of pins) {
+      const id = ThreadId.make(String(pin.thread_id));
+      const group = groups.get(id) ?? [];
+      group.push(MessageId.make(String(pin.message_id)));
+      groups.set(id, group);
+    }
+    const byId = new Map(pins.map((pin) => [pin.thread_id + "\u0000" + pin.message_id, pin]));
+    const resolved = new Map<string, OpenBotMessageState["pins"][number]>();
+    for (const [id, ids] of groups) {
+      const chat = yield* threads
+        .chatMessages(bot.projectId, id, ids)
+        .pipe(Effect.mapError(failed));
+      if (!chat && id == threadId) return yield* unavailable();
+      if (!chat) continue;
+      for (const item of chat.messages) {
+        const pin = byId.get(id + "\u0000" + item.id);
+        if (!pin) continue;
+        resolved.set(id + "\u0000" + item.id, {
+          messageId: item.id,
+          threadId: id,
+          threadTitle: chat.title.slice(0, MESSAGE_PIN_THREAD_TITLE_LIMIT),
+          author: item.author,
+          createdAt: item.createdAt,
+          pinnedAt: String(pin.pinned_at),
+          pinnedBy: String(pin.pinned_by),
+          text: item.text.slice(0, MESSAGE_PIN_TEXT_LIMIT),
+        });
+      }
+    }
+    const emojis = db
+      .prepare(
+        "SELECT message_id,emoji,agent_emoji FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND (emoji IS NOT NULL OR agent_emoji IS NOT NULL)",
+      )
+      .all(botId, threadId);
+    return {
+      skillSuggestion: channels.skills.suggestion(botId, threadId),
+      pins: pins.flatMap((pin) => resolved.get(pin.thread_id + "\u0000" + pin.message_id) ?? []),
+      reactions: Object.fromEntries(
+        emojis
+          .filter((item) => item.emoji != null)
+          .map((item) => [String(item.message_id), String(item.emoji)]),
+      ),
+      botReactions: Object.fromEntries(
+        emojis
+          .filter((item) => item.agent_emoji != null)
+          .map((item) => [String(item.message_id), String(item.agent_emoji)]),
+      ),
+    } satisfies OpenBotMessageState;
+  });
+  const change = Effect.fn("BotMessageActions.change")(function* (
+    { botId, threadId, messageId, change }: OpenBotMessageChange,
+    agent: boolean,
+  ) {
+    const bot = channels.bots.profile(botId);
+    if (!bot) return yield* unavailable();
+    const chat = yield* threads
+      .chatMessages(bot.projectId, threadId, [messageId])
+      .pipe(Effect.mapError(failed));
+    const message = chat?.messages.find((item) => item.id == messageId);
+    if (!message) return yield* unavailable();
+    const key = [botId, threadId, messageId] as const;
+    const previous = db
+      .prepare(
+        "SELECT pinned_at,agent_pin,emoji,agent_emoji FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND message_id=?",
+      )
+      .get(...key);
+    if (change._tag == "pin") {
+      if ((previous?.pinned_at != null) == change.pinned) return;
+      if (agent && !change.pinned && !previous?.agent_pin)
+        return yield* refused("Only a person can remove a person's pin.");
+      if (change.pinned) {
+        const row = db
+          .prepare(
+            "SELECT count(*) AS total FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND pinned_at IS NOT NULL",
+          )
+          .get(botId, threadId);
+        if (Number(row?.total) >= MESSAGE_PINS_LIMIT)
+          return yield* refused("This chat has reached its pin limit.");
+      }
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const person = agent ? bot : yield* viewer;
+      db.prepare(`INSERT INTO t3_bot_message_marks (bot_id,thread_id,message_id,pinned_at,pinned_by,agent_pin) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(bot_id,thread_id,message_id) DO UPDATE SET pinned_at=excluded.pinned_at,pinned_by=excluded.pinned_by,agent_pin=excluded.agent_pin`).run(
+        ...key,
+        change.pinned ? now : null,
+        change.pinned ? person.name : null,
+        Number(change.pinned && agent),
+      );
+    } else {
+      const emoji = change.emoji;
+      if (emoji != null && !isMessageReaction(emoji)) return yield* refused("Choose one emoji.");
+      if (agent && message.author != "user")
+        return yield* refused("React to the current user message only.");
+      const column = agent ? "agent_emoji" : "emoji";
+      if ((previous?.[column] ?? null) == emoji) return;
+      if (emoji && message.author == "assistant" && message.completed) {
+        const id = yield* random.uuidV4();
+        yield* threads
+          .start({
+            bot,
+            key: "reaction:" + id,
+            thread: threadId,
+            threadKey: threadId,
+            modelSelection: null,
+            title: bot.name,
+            prompt: emoji,
+            attachments: [],
+            reactionTo: message,
+          })
+          .pipe(Effect.mapError(failed));
+      }
+      db.prepare(`INSERT INTO t3_bot_message_marks (bot_id,thread_id,message_id,${column}) VALUES(?,?,?,?)
+      ON CONFLICT(bot_id,thread_id,message_id) DO UPDATE SET ${column}=excluded.${column}`).run(
+        ...key,
+        emoji,
+      );
+    }
+    db.prepare(
+      "DELETE FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND message_id=? AND emoji IS NULL AND agent_emoji IS NULL AND pinned_at IS NULL",
+    ).run(...key);
+    yield* PubSub.publish(channels.events, { type: "botMessages", botId });
+  }, lock.withPermits(1));
+  const agentMark = Effect.fn("BotMessageActions.agentMark")(function* (
+    ref: OpenBotChatRef,
+    runId: string,
+    action: { emoji: string } | { quote?: string | undefined; pinned?: boolean | undefined },
+  ) {
+    const bot = channels.bots.get(ref.botId);
+    if (!bot) return yield* unavailable();
+    const quote = "quote" in action ? action.quote?.trim() : undefined;
+    const targets = yield* threads
+      .chatTargets(bot.projectId, ref.threadId, runId, quote)
+      .pipe(Effect.mapError(failed));
+    const pinned = !("pinned" in action) || action.pinned != false;
+    const pins = () =>
+      db
+        .prepare(
+          "SELECT message_id,agent_pin FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND pinned_at IS NOT NULL ORDER BY pinned_at DESC,rowid DESC",
+        )
+        .all(ref.botId, ref.threadId);
+    const ids = quote && !pinned ? new Set(pins().map((row) => row.message_id)) : null;
+    const messageId = targets.find((id) => !ids || ids.has(id));
+    if (!messageId)
+      return yield* refused(
+        quote ? "No matching message in this chat." : "This turn has no user message.",
+      );
+    if ("emoji" in action) {
+      yield* change({ ...ref, messageId, change: { _tag: "reaction", emoji: action.emoji } }, true);
+      return { status: "reacted", messageId, emoji: action.emoji };
+    }
+    yield* change({ ...ref, messageId, change: { _tag: "pin", pinned } }, true);
+    const rows = pins();
+    const chat = yield* threads
+      .chatMessages(
+        bot.projectId,
+        ref.threadId,
+        rows.map((row) => MessageId.make(String(row.message_id))),
+      )
+      .pipe(Effect.mapError(failed));
+    const messages = new Map(chat?.messages.map((item) => [item.id, item.text]));
+    return {
+      status: pinned ? "pinned" : "unpinned",
+      messageId,
+      pinsInThisChat: rows.flatMap((row) => {
+        const text = messages.get(MessageId.make(String(row.message_id)));
+        return text == null
+          ? []
+          : [{ text: text.slice(0, 160), pinnedBy: row.agent_pin ? "you" : "person" }];
+      }),
+    };
+  });
+  return {
+    changeMessage: (input: OpenBotMessageChange) => change(input, false),
+    agentMark,
+    messageState: (ref: OpenBotChatRef) =>
+      changes((event) => event.type == "botMessages" && event.botId == ref.botId, read(ref)),
+  };
+}

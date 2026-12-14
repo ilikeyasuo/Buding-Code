@@ -196,6 +196,27 @@ function BotMemoryRow(props: {
           <Badge size="sm" variant={memory.origin === "automatic" ? "info" : "secondary"}>
             {memory.origin === "automatic" ? <T>Learned</T> : <T>Added by you</T>}
           </Badge>
+          {memory.userControlled ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={props.saving}
+              onClick={() =>
+                void props.onChange(
+                  {
+                    _tag: "set-inclusion",
+                    memoryId: memory.id,
+                    inclusion: "automatic",
+                    ...(memory.revision === undefined ? {} : { expectedRevision: memory.revision }),
+                  },
+                  gt`Could not update memory inclusion.`,
+                )
+              }
+            >
+              <T>Let the bot choose</T>
+            </Button>
+          ) : null}
           <span>{formatDateTimeTimestamp(memory.updatedAt, timestampFormat)}</span>
         </div>
       </div>
@@ -212,6 +233,7 @@ function BotMemoryRow(props: {
                 _tag: "set-inclusion",
                 memoryId: memory.id,
                 inclusion: essential ? "searchable" : "essential",
+                ...(memory.revision === undefined ? {} : { expectedRevision: memory.revision }),
               },
               gt`Could not update memory inclusion.`,
             )

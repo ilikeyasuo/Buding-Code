@@ -1,8 +1,10 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import {
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
-  OPENBOT_LOCAL_MEMBER_ID,
+  isOwnOpenBotMessage,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
   type ChatAttachment,
@@ -86,6 +88,7 @@ function ChannelView(props: {
   const navigation = useNavigation();
   const locale = useFormattingLocale();
   const { environmentId, page } = props;
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const channel = page.channel;
   const bots =
     AsyncResult.getOrElse(
@@ -145,13 +148,7 @@ function ChannelView(props: {
   const unreadFromId =
     unreadAtOpen > 0
       ? (rows
-          .filter(
-            (row) =>
-              row.kind == "message" &&
-              !(
-                row.entry.author.kind == "member" && row.entry.author.id == OPENBOT_LOCAL_MEMBER_ID
-              ),
-          )
+          .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
           .at(-unreadAtOpen)?.key ??
         rows.find((row) => row.kind != "day")?.key ??
         null)
@@ -531,12 +528,14 @@ function ChannelView(props: {
           <Text className="min-w-0 flex-1 text-sm text-foreground-muted">
             <T>This channel was deleted. You can read it, but not post in it.</T>
           </Text>
-          <Button
-            size="compact"
-            tone="secondary"
-            label={gt`Restore channel`}
-            onPress={() => void restore()}
-          />
+          {canAdmin ? (
+            <Button
+              size="compact"
+              tone="secondary"
+              label={gt`Restore channel`}
+              onPress={() => void restore()}
+            />
+          ) : null}
         </View>
       ) : (
         <OpenBotChannelComposer

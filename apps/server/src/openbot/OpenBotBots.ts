@@ -7,9 +7,11 @@ import {
   type OpenBotAvatarHue,
   type OpenBotAvatarImage,
   type OpenBotBackupModels,
+  type OpenBotQueueSettings,
   type OpenBotBot,
   OpenBotBotError,
   type OpenBotBotList,
+  type OpenBotNotificationLevel,
   type OpenBotBotMemories,
   type OpenBotBotMemoryInput,
   type OpenBotBotErrorReason,
@@ -21,6 +23,11 @@ import {
 import {
   type AgentInstructionsFileFailed,
   type AgentInstructionsFileRefused,
+  AgentNotificationLevelStore,
+  OWNER_NOTIFICATION_KEY,
+  ManagedSkillService,
+  SKILL_CREATOR_SKILL_SLUG,
+  skillCreatorMarkdown,
   readAgentInstructionsFile,
   saveAgentInstructionsFile,
 } from "@t3tools/openbot-vendor";
@@ -41,8 +48,9 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { BOT_ESSENTIAL_MEMORY_BUDGET_BYTES } from "./BotMemories.ts";
 import type { Bot, BotProfile } from "./BotRegistry.ts";
-import { copyBotWorkspace, seedBotWorkspace } from "./BotWorkspace.ts";
+import { copyBotWorkspace, seedBotWorkspace, reviewedBotRules } from "./BotWorkspace.ts";
 import { removePictures, resolvePicture, writePicture } from "./ChannelPictures.ts";
+import { ChannelViewer } from "./OpenBotChannelsApi.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const BOTS_SPACE_ID = ProjectSpaceId.make("openbot-bots");
@@ -145,27 +153,47 @@ export const botProjectsLayer = Layer.effect(
 export class OpenBotBots extends Context.Service<
   OpenBotBots,
   {
+    readonly skills: OpenBotChannels["Service"]["skills"];
+    readonly generateProfile: OpenBotChannels["Service"]["generateProfile"];
     readonly list: () => OpenBotBotList;
     /** The list now, then again whenever a bot or the settings it runs on change. */
-    readonly changes: Stream.Stream<OpenBotBotList>;
-    readonly create: (input: {
-      readonly name: string;
-      readonly title?: string | undefined;
-      readonly modelSelection?: ModelSelection | undefined;
-      readonly runtimeMode?: RuntimeMode | undefined;
-      readonly duties?: string | undefined;
-      readonly copyFromBotId?: string | undefined;
-    }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
-    readonly update: (input: {
-      readonly botId: string;
-      readonly name?: string | undefined;
-      readonly title?: string | undefined;
-      readonly modelSelection?: ModelSelection | undefined;
-      readonly runtimeMode?: RuntimeMode | undefined;
-      readonly backupModels?: OpenBotBackupModels | null | undefined;
-      readonly avatarHue?: OpenBotAvatarHue | null | undefined;
-      readonly avatarImage?: OpenBotAvatarImage | null | undefined;
-    }) => Effect.Effect<OpenBotBot, OpenBotBotError>;
+    readonly changes: Stream.Stream<OpenBotBotList, OpenBotBotError>;
+    /** T3 Connect sends activity for the linked account, independently of the requesting session. */
+    readonly ownerMutes: Stream.Stream<ProjectId>;
+    readonly ownerNotificationLevel: (
+      projectId: ProjectId,
+    ) => Effect.Effect<OpenBotNotificationLevel, OpenBotBotError>;
+    readonly setMuted: (botId: string, muted: boolean) => Effect.Effect<void, OpenBotBotError>;
+    readonly create: (
+      input: OpenBotQueueSettings & {
+        readonly name: string;
+        readonly title?: string | undefined;
+        readonly modelSelection?: ModelSelection | undefined;
+        readonly runtimeMode?: RuntimeMode | undefined;
+        readonly duties?: string | undefined;
+        readonly avatarSeed?: string | undefined;
+        readonly avatarHue?: OpenBotAvatarHue | null | undefined;
+        readonly copyFromBotId?: string | undefined;
+      },
+    ) => Effect.Effect<OpenBotBot, OpenBotBotError>;
+    readonly update: (
+      input: OpenBotQueueSettings & {
+        readonly botId: string;
+        readonly name?: string | undefined;
+        readonly title?: string | undefined;
+        readonly modelSelection?: ModelSelection | undefined;
+        readonly runtimeMode?: RuntimeMode | undefined;
+        readonly backupModels?: OpenBotBackupModels | null | undefined;
+        readonly avatarHue?: OpenBotAvatarHue | null | undefined;
+        readonly avatarSeed?: string | undefined;
+        readonly reviewedRules?: { readonly expected: string; readonly text: string } | undefined;
+        readonly avatarImage?: OpenBotAvatarImage | null | undefined;
+      },
+    ) => Effect.Effect<OpenBotBot, OpenBotBotError>;
+    readonly setHidden: (
+      botId: string,
+      hidden: boolean,
+    ) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     /** Sets the bot aside until restored. Its project, threads and files stay. */
     readonly remove: (botId: string) => Effect.Effect<void, OpenBotBotError>;
     readonly restore: (botId: string) => Effect.Effect<OpenBotBot, OpenBotBotError>;
@@ -220,9 +248,27 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { bots } = channels;
+  // The packaged server embeds this resource. OpenBot's synchronizer takes a file path.
+  const creator = yield* Effect.gen(function* () {
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-skill-" });
+    const source = path.join(dir, "SKILL.md");
+    yield* fs.writeFileString(source, skillCreatorMarkdown);
+    const managed = new ManagedSkillService(source, undefined, undefined, SKILL_CREATOR_SKILL_SLUG);
+    yield* managed.syncAll(bots.list().filter((agent) => agent.workspacePath.length > 0));
+    return managed;
+  }).pipe(
+    Effect.catch(() =>
+      Effect.as(Effect.logWarning("Could not prepare OpenBot's skill creator."), undefined),
+    ),
+  );
+  const syncCreator = (id: string) => {
+    const agent = bots.list().find((agent) => agent.id == id);
+    return creator && agent?.workspacePath ? creator.syncAgent(agent) : Effect.void;
+  };
 
   const workspaceOf = (bot: Bot) => bot.workspacePath || path.join(config.stateDir, "bots", bot.id);
   const view = (bot: BotProfile): OpenBotBot => ({
+    ...(bot.hiddenAt === undefined ? {} : { hiddenAt: bot.hiddenAt }),
     id: bot.id,
     name: bot.name,
     title: bot.title,
@@ -231,8 +277,11 @@ const make = Effect.gen(function* () {
     modelSelection: bot.modelSelection,
     runtimeMode: bot.runtimeMode,
     backupModels: bot.backupModels ?? null,
+    taskLimit: bot.taskLimit ?? null,
+    busyMessageMode: bot.busyMessageMode ?? null,
     avatarUrl: bot.avatarUrl,
     avatarHue: bot.avatarHue,
+    ...(bot.avatarSeed ? { avatarSeed: bot.avatarSeed } : {}),
   });
   const pictureKey = (botId: string) => `bot-${botId}`;
   const savePicture = (
@@ -264,6 +313,16 @@ const make = Effect.gen(function* () {
       projectId: ProjectId.make(bot.projectId),
     })),
   });
+  const ownerMutes = yield* PubSub.unbounded<ProjectId>();
+  const notifications = new AgentNotificationLevelStore(
+    path.join(config.stateDir, "openbot-notification-levels.json"),
+  );
+  const notificationKey = Effect.map(ChannelViewer, (viewer) =>
+    viewer.admin ? OWNER_NOTIFICATION_KEY : viewer.id,
+  );
+  const loadNotifications = yield* Effect.cached(
+    notifications.load().pipe(Effect.mapError(failed("Could not load notification preferences"))),
+  );
   const changed = PubSub.publish(channels.events, { type: "bots" }).pipe(Effect.asVoid);
   const known = (botId: string) => {
     const bot = bots.get(botId);
@@ -383,15 +442,33 @@ const make = Effect.gen(function* () {
   );
 
   return OpenBotBots.of({
+    skills: channels.skills,
+    generateProfile: channels.generateProfile,
     list,
     changes: Stream.unwrap(
       Effect.gen(function* () {
+        yield* loadNotifications;
+        const key = yield* notificationKey;
         const subscription = yield* PubSub.subscribe(channels.events);
+        const snapshot = () => {
+          const levels = notifications.levels(key);
+          const current = list();
+          return {
+            ...current,
+            bots: current.bots.map((bot) => ({
+              ...bot,
+              notificationLevel: levels.get(bot.id) ?? null,
+            })),
+          };
+        };
         return Stream.concat(
-          Stream.sync(list),
+          Stream.sync(snapshot),
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((event) => event.type == "bots"),
-            Stream.map(list),
+            Stream.filter(
+              (event) =>
+                event.type == "bots" || (event.type == "botNotifications" && event.key == key),
+            ),
+            Stream.map(snapshot),
           ),
         );
       }),
@@ -472,11 +549,15 @@ const make = Effect.gen(function* () {
         name,
         title,
         avatarUrl,
-        avatarHue: source?.avatarHue ?? null,
+        avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
+        avatarSeed: (source ?? input).avatarSeed,
         projectId,
         workspacePath,
         ...(source ? { backupModels: source.backupModels } : {}),
+        taskLimit: (source ?? input).taskLimit,
+        busyMessageMode: (source ?? input).busyMessageMode,
       });
+      yield* syncCreator(id);
       yield* changed;
       return yield* viewOf(id);
     }),
@@ -484,6 +565,14 @@ const make = Effect.gen(function* () {
       const bot = yield* known(input.botId);
       const name = input.name?.trim() ?? bot.name;
       const title = input.title?.trim() ?? bot.title;
+      if (input.reviewedRules) {
+        const { text, expected } = input.reviewedRules;
+        yield* saveAgentInstructionsFile(
+          workspaceOf(bot),
+          reviewedBotRules(text, bot, name, title),
+          expected,
+        ).pipe(Effect.mapError(instructionsFailure));
+      }
       if (name != bot.name) yield* projects.rename(ProjectId.make(bot.projectId), name);
       if (input.modelSelection !== undefined || input.runtimeMode !== undefined) {
         yield* placeProject(ProjectId.make(bot.projectId), input).pipe(
@@ -506,19 +595,56 @@ const make = Effect.gen(function* () {
                 mimeType: input.avatarImage.mimeType,
                 bytes: Buffer.from(input.avatarImage.base64, "base64"),
               })).url;
+      // Project and file writes can overlap edits from another device. Apply only the submitted fields.
+      const current = yield* known(input.botId);
       bots.upsert({
-        ...bot,
-        name,
-        title,
-        avatarUrl,
-        avatarHue: input.avatarHue === undefined ? bot.avatarHue : input.avatarHue,
+        ...current,
+        ...(input.name === undefined ? {} : { name }),
+        ...(input.title === undefined ? {} : { title }),
+        ...(input.avatarImage === undefined ? {} : { avatarUrl }),
+        ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
+        ...(input.avatarHue === undefined ? {} : { avatarHue: input.avatarHue }),
+        ...(input.taskLimit === undefined ? {} : { taskLimit: input.taskLimit }),
+        ...(input.busyMessageMode === undefined ? {} : { busyMessageMode: input.busyMessageMode }),
         ...(input.backupModels === undefined ? {} : { backupModels: input.backupModels }),
       });
+      if (input.taskLimit !== undefined && input.taskLimit != current.taskLimit) {
+        yield* channels
+          .wakeBot(bot.id)
+          .pipe(Effect.mapError(failed("Could not resume queued work")));
+      }
       if (previous !== null) {
         yield* fs.remove(previous.path, { force: true }).pipe(Effect.ignore);
       }
       yield* changed;
       return yield* viewOf(bot.id);
+    }),
+    ownerMutes: Stream.fromPubSub(ownerMutes),
+    ownerNotificationLevel: Effect.fn("OpenBotBots.ownerNotificationLevel")(function* (projectId) {
+      const bot = bots.forProject(projectId);
+      if (!bot) return "all" as const;
+      yield* loadNotifications;
+      const override = notifications.levels(OWNER_NOTIFICATION_KEY).get(bot.id);
+      return override ?? (bot.hiddenAt == null ? "all" : "needs-me");
+    }),
+    setMuted: Effect.fn("OpenBotBots.setMuted")(function* (botId, muted) {
+      yield* loadNotifications;
+      const bot = yield* known(botId);
+      const key = yield* notificationKey;
+      yield* notifications
+        .set(key, { agentId: botId, level: muted ? "nothing" : null })
+        .pipe(Effect.mapError(failed("Could not save notification preferences")));
+      if (muted && key == OWNER_NOTIFICATION_KEY)
+        yield* PubSub.publish(ownerMutes, ProjectId.make(bot.projectId));
+      yield* PubSub.publish(channels.events, { type: "botNotifications", key });
+    }),
+    setHidden: Effect.fn("OpenBotBots.setHidden")(function* (botId, hidden) {
+      const bot = yield* known(botId);
+      if (bot.hiddenAt === undefined || (bot.hiddenAt != null) != hidden) {
+        bots.upsert({ ...bot, hiddenAt: hidden ? DateTime.formatIso(yield* DateTime.now) : null });
+        yield* changed;
+      }
+      return yield* viewOf(botId);
     }),
     remove: Effect.fn("OpenBotBots.remove")(function* (botId) {
       yield* known(botId);
@@ -530,6 +656,7 @@ const make = Effect.gen(function* () {
         return yield* failure("not-found", `No removed bot ${botId}.`);
       }
       bots.restore(botId);
+      yield* syncCreator(botId);
       yield* syncMemberFolders(botId);
       yield* changed;
       return yield* viewOf(botId);
@@ -579,18 +706,25 @@ const make = Effect.gen(function* () {
           if (change._tag == "create") {
             channels.botMemories.createWithInclusion(botId, change.text, change.inclusion);
           } else if (change._tag == "update") {
-            channels.botMemories.updateText(botId, change.memoryId, change.text);
+            channels.botMemories.updateManual(botId, change.memoryId, change.text);
           } else if (change._tag == "set-inclusion") {
-            channels.botMemories.setInclusion(botId, change.memoryId, change.inclusion);
+            channels.botMemories.setInclusion(
+              botId,
+              change.memoryId,
+              change.inclusion,
+              change.expectedRevision,
+            );
           } else if (change._tag == "delete") {
             channels.botMemories.delete(botId, change.memoryId);
           } else {
-            channels.botMemories.clear(botId);
+            channels.botMemories.actions.clear(botId);
+            return;
           }
         },
         catch: failed("Could not update the bot's memories"),
       });
-      yield* PubSub.publish(channels.events, { type: "botMemories", botId });
+      if (change._tag != "clear")
+        yield* PubSub.publish(channels.events, { type: "botMemories", botId });
     }),
   });
 });

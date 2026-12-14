@@ -10,7 +10,7 @@ import {
   type ConversationInput,
 } from "@t3tools/client-runtime/voice-input";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
@@ -27,20 +27,6 @@ import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { readAloudController } from "./ReadAloud.tsx";
 import { globalVoiceSession } from "./voiceSession.ts";
-
-const botProjects = Atom.family((environmentId: EnvironmentId | null) =>
-  Atom.make((get) => {
-    if (!environmentId) return null;
-    const env = get(environmentPresentations.presentationAtom(environmentId));
-    if (
-      env?.connection.phase != "connected" ||
-      !env.serverConfig?.environment.capabilities.openbotBots
-    )
-      return null;
-    const result = get(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
-    return AsyncResult.isSuccess(result) ? result.value.bots : null;
-  }),
-);
 
 export function useBotThread(environmentId: EnvironmentId, projectId: ProjectId | null) {
   const settings = useAtomValue(preferencesAtom, (preferences) => preferences.readAloud);

@@ -1,12 +1,28 @@
 // @effect-diagnostics globalDate:off -- Day separators group messages by the viewer's local calendar day.
 import type {
   OpenBotAvatarHue,
+  OpenBotSidebarPin,
+  OpenBotChannelBrowser,
   OpenBotChannelMessage,
   OpenBotChannelSummary,
   OpenBotChannelTask,
   OpenBotChannelRoutineRunStatus,
   OpenBotConversationMessage,
 } from "@t3tools/contracts";
+
+export const channelBrowserKey = (browser: OpenBotChannelBrowser | undefined) =>
+  browser === undefined || browser.kind === "members"
+    ? "members"
+    : browser.kind === "none"
+      ? "none"
+      : `member:${browser.agentId}`;
+
+export const channelBrowserOf = (key: string): OpenBotChannelBrowser =>
+  key === "none"
+    ? { kind: "none" }
+    : key.startsWith("member:")
+      ? { kind: "member", agentId: key.slice("member:".length) }
+      : { kind: "members" };
 
 const ROUTING_PREFIX = "channel-routing-event:";
 /** Bookkeeping rows OpenBot keeps in the transcript but never shows as messages. */
@@ -215,4 +231,27 @@ export function openBotCopyName(
     const candidate = `${base}${suffix}`;
     if (!taken.has(candidate.toLocaleLowerCase())) return candidate;
   }
+}
+
+/** OpenBot lists hidden agents oldest first, with the agent id breaking ties. */
+export function compareHiddenBots(
+  a: { id: string; hiddenAt?: string | null | undefined },
+  b: { id: string; hiddenAt?: string | null | undefined },
+) {
+  const time = (a.hiddenAt ?? "").localeCompare(b.hiddenAt ?? "");
+  return time === 0 ? a.id.localeCompare(b.id) : time;
+}
+
+/** The phone keeps separate channel and bot sections, each in the member's pin order. */
+export function openBotPinOrder(items: readonly OpenBotSidebarPin[]) {
+  const ranks = new Map(items.map((item, index) => [item.kind + ":" + item.id, index]));
+  const rank = (kind: OpenBotSidebarPin["kind"], id: string) =>
+    ranks.get(kind + ":" + id) ?? items.length;
+  return {
+    has: (kind: OpenBotSidebarPin["kind"], id: string) => ranks.has(kind + ":" + id),
+    ordered: <T extends { readonly id: string }>(
+      kind: OpenBotSidebarPin["kind"],
+      rows: readonly T[],
+    ) => (items.length ? [...rows].sort((a, b) => rank(kind, a.id) - rank(kind, b.id)) : rows),
+  };
 }

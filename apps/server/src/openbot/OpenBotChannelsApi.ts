@@ -1,12 +1,17 @@
-// What the person does with channels from a client: the vendored channel service's calls, with
-// T3's errors and change streams. Single user: the person is always the local owner.
+import * as Hex from "effect/encoding/Hex";
+import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
+import { makeBotMessageActions } from "./BotMessageActions.ts";
 import {
   OPENBOT_LOCAL_MEMBER_ID,
+  AuthAccessWriteScope,
   type OpenBotChannel,
   type OpenBotChannelDraft,
   OpenBotChannelError,
   type OpenBotChannelErrorReason,
   type OpenBotChannelList,
+  type OpenBotSidebarPins,
+  type OpenBotSidebarPinChange,
+  type OpenBotSidebarPin,
   type OpenBotChannelPage,
   type OpenBotChannelSendInput,
   type OpenBotChannelTaskInput,
@@ -25,6 +30,10 @@ import {
 } from "@t3tools/contracts";
 import {
   type AttachmentSummary,
+  SidebarPinStore,
+  OWNER_PIN_KEY,
+  sidebarPinKey,
+  SIDEBAR_PIN_LIMIT,
   CHANNEL_FOLDER_LIMIT,
   type ChannelCommand,
   type ChannelDraft,
@@ -54,7 +63,31 @@ import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import type { ChannelEvent } from "./channelHooks.ts";
 
-const LOCAL_PERSON = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You" } as const;
+const localViewer = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You", admin: true };
+export const ChannelViewer = Context.Reference<typeof localViewer>("openbot/ChannelViewer", {
+  defaultValue: () => localViewer,
+});
+
+export const viewerForSession = Effect.fn("OpenBotChannelsApi.viewerForSession")(function* (
+  session: AuthenticatedSession,
+) {
+  const admin = session.scopes.includes(AuthAccessWriteScope);
+  if (session.subject == "desktop-bootstrap") return { ...localViewer, admin };
+  // Pairing subjects identify an authentication method, not a person. Never publish session ids.
+  const identity =
+    session.proofKeyThumbprint !== undefined
+      ? "key:" + session.proofKeyThumbprint
+      : "session:" + session.sessionId;
+  const bytes = yield* Effect.promise(() =>
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity)),
+  );
+  const digest = Hex.encode(new Uint8Array(bytes).subarray(0, 16));
+  return {
+    id: "member-" + digest,
+    name: session.clientLabel ?? "Member " + digest.slice(0, 6),
+    admin,
+  };
+});
 /** Streaming replies change a channel many times a second; clients get at most this often. */
 const PUSH_INTERVAL = Duration.millis(100);
 
@@ -78,6 +111,13 @@ const toDraft = (draft: OpenBotChannelDraft): ChannelDraft => ({
 export class OpenBotChannelsApi extends Context.Service<
   OpenBotChannelsApi,
   {
+    readonly pins: Stream.Stream<OpenBotSidebarPins, OpenBotChannelError>;
+    readonly changePin: (
+      input: OpenBotSidebarPinChange,
+    ) => Effect.Effect<OpenBotSidebarPins, OpenBotChannelError>;
+    readonly agentMark: ReturnType<typeof makeBotMessageActions>["agentMark"];
+    readonly messageState: ReturnType<typeof makeBotMessageActions>["messageState"];
+    readonly changeMessage: ReturnType<typeof makeBotMessageActions>["changeMessage"];
     /** Every channel, archived ones included, then again whenever one changes. */
     readonly list: Stream.Stream<OpenBotChannelList, OpenBotChannelError>;
     /** The channel's latest page, then again whenever the channel changes. */
@@ -183,7 +223,8 @@ const make = Effect.gen(function* () {
     build: (operationId: string) => ChannelCommand,
   ) {
     const operationId = yield* random.uuidV4();
-    return yield* service.command(build(operationId), LOCAL_PERSON).pipe(Effect.mapError(failed));
+    const { id, name } = yield* ChannelViewer;
+    return yield* service.command(build(operationId), { id, name }).pipe(Effect.mapError(failed));
   });
 
   // Coalesces bursts of changes into one read at most every PUSH_INTERVAL, always ending on the
@@ -261,19 +302,102 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const requireAdmin = ChannelViewer.pipe(
+    Effect.filterOrFail(
+      (viewer) => viewer.admin,
+      () => failure("refused", "Only administrators can archive, restore or delete channels."),
+    ),
+  );
+  const readPage = Effect.fn("OpenBotChannelsApi.readPage")(function* (
+    channelId: string,
+    before?: number,
+  ) {
+    const viewer = yield* ChannelViewer;
+    const page = yield* attempt(() => service.page(channelId, before));
+    return {
+      ...page,
+      messages: page.messages.map((entry) =>
+        entry.author.kind == "member" ? { ...entry, own: entry.author.id == viewer.id } : entry,
+      ),
+    };
+  });
+
+  const pinStore = new SidebarPinStore(path.join(config.stateDir, "openbot-sidebar-pins.json"));
+  const loadPins = yield* Effect.cached(pinStore.load().pipe(Effect.mapError(failed)));
+  const pinLock = yield* Semaphore.make(1);
+  // T3 grants host management to the owner's paired devices. Other members keep separate lists.
+  const pinKey = Effect.map(ChannelViewer, (viewer) => (viewer.admin ? OWNER_PIN_KEY : viewer.id));
+  const pinsFor = (key: string): OpenBotSidebarPins => {
+    const { items, folderItems = [], updatedAt } = pinStore.snapshot(key);
+    // A removed bot can be restored. Only validate new pins so edits don't erase its position.
+    return { items, folderItems, updatedAt };
+  };
+  const exists = (item: OpenBotSidebarPin) =>
+    item.kind == "agent" ? channels.bots.has(item.id) : service.store.exists(item.id);
   return OpenBotChannelsApi.of({
+    pins: Stream.unwrap(
+      Effect.gen(function* () {
+        yield* loadPins;
+        const key = yield* pinKey;
+        return changes(
+          (event) => event.type == "sidebarPins" && event.key == key,
+          Effect.sync(() => pinsFor(key)),
+        );
+      }),
+    ),
+    changePin: Effect.fn("OpenBotChannelsApi.changePin")(function* ({
+      change,
+    }: OpenBotSidebarPinChange) {
+      yield* loadPins;
+      const key = yield* pinKey;
+      if (change._tag == "seed") {
+        yield* pinStore
+          .seed(key, change.items.filter(exists), undefined, change.folderItems.filter(exists))
+          .pipe(Effect.mapError(failed));
+      } else {
+        const current = pinsFor(key);
+        const items = [...current.items],
+          folderItems = [...current.folderItems];
+        const list = change._tag == "set" && change.folder ? folderItems : items;
+        const index = list.findIndex((pin) => sidebarPinKey(pin) == sidebarPinKey(change.item));
+        if (change._tag == "move") {
+          const target = list.findIndex(
+            (pin) => sidebarPinKey(pin) == sidebarPinKey(change.target),
+          );
+          if (index < 0 || target < 0 || index == target) return current;
+          list.splice(index, 1);
+          list.splice(target, 0, change.item);
+        } else if (change.pinned) {
+          if (index >= 0) return current;
+          if (!exists(change.item))
+            return yield* failure("not-found", "The conversation is no longer available.");
+          if (list.length >= SIDEBAR_PIN_LIMIT)
+            return yield* failure("failed", "The pin list is full.");
+          list.push(change.item);
+        } else {
+          if (index < 0) return current;
+          list.splice(index, 1);
+        }
+        yield* pinStore.set(key, items, undefined, folderItems).pipe(Effect.mapError(failed));
+      }
+      yield* PubSub.publish(channels.events, { type: "sidebarPins", key });
+      return pinsFor(key);
+    }, pinLock.withPermits(1)),
+    ...makeBotMessageActions(channels, threads, ChannelViewer, random, changes),
     list: changes(
       (event) => event.type == "changed" || event.type == "bots",
-      attempt((): OpenBotChannelList => ({
-        // Clients open a member's work in the channel as its T3 thread, not OpenBot's.
-        channels: service.store.list(OPENBOT_LOCAL_MEMBER_ID).map((summary) => ({
-          ...summary,
-          threads: (summary.threads ?? []).flatMap((thread) => {
-            const link = channels.links.get(thread.threadId);
-            return link ? [{ agentId: thread.agentId, threadId: link.t3ThreadId }] : [];
-          }),
+      Effect.flatMap(ChannelViewer, (viewer) =>
+        attempt((): OpenBotChannelList => ({
+          // Clients open a member's work in the channel as its T3 thread, not OpenBot's.
+          channels: service.store.list(viewer.id).map((summary) => ({
+            ...summary,
+            threads: (summary.threads ?? []).flatMap((thread) => {
+              const link = channels.links.get(thread.threadId);
+              return link ? [{ agentId: thread.agentId, threadId: link.t3ThreadId }] : [];
+            }),
+          })),
         })),
-      })),
+      ),
     ),
     page: (channelId) =>
       Stream.unwrap(
@@ -284,16 +408,14 @@ const make = Effect.gen(function* () {
                 (event.type == "changed" && event.channelId == channelId) ||
                 event.type == "queue" ||
                 event.type == "bots",
-              Effect.suspend(() => known(channelId)).pipe(
-                Effect.andThen(attempt(() => service.page(channelId))),
-              ),
+              Effect.suspend(() => known(channelId)).pipe(Effect.andThen(readPage(channelId))),
             ),
           ),
         ),
       ),
     older: Effect.fn("OpenBotChannelsApi.older")(function* (channelId, beforeSequence) {
       yield* known(channelId);
-      return yield* attempt(() => service.page(channelId, beforeSequence));
+      return yield* readPage(channelId, beforeSequence);
     }),
     save: Effect.fn("OpenBotChannelsApi.save")(function* (input) {
       if (input.channelId !== undefined) yield* known(input.channelId);
@@ -308,14 +430,17 @@ const make = Effect.gen(function* () {
       return saved ?? service.store.get(channelId);
     }),
     archive: Effect.fn("OpenBotChannelsApi.archive")(function* (channelId) {
+      yield* requireAdmin;
       yield* known(channelId);
       yield* command((operationId) => ({ type: "archive", operationId, channelId }));
     }),
     restore: Effect.fn("OpenBotChannelsApi.restore")(function* (channelId) {
+      yield* requireAdmin;
       yield* known(channelId);
       yield* command((operationId) => ({ type: "restore", operationId, channelId }));
     }),
     remove: Effect.fn("OpenBotChannelsApi.remove")(function* (channelId) {
+      yield* requireAdmin;
       yield* known(channelId);
       yield* service.deleteChannel(channelId).pipe(Effect.mapError(failed));
     }),
@@ -542,14 +667,19 @@ const make = Effect.gen(function* () {
       const contexts = yield* attempt(() => service.store.contexts(channelId));
       const busy = yield* anyBusy(contexts);
       if (input.action == "new-conversation") {
+        const { id, name } = yield* ChannelViewer;
         return yield* service
-          .clearContext(channelId, LOCAL_PERSON, {
-            busy: () => busy,
-            end: (threadIds) =>
-              Effect.sync(() => {
-                for (const threadId of threadIds) channels.links.retire(threadId);
-              }),
-          })
+          .clearContext(
+            channelId,
+            { id, name },
+            {
+              busy: () => busy,
+              end: (threadIds) =>
+                Effect.sync(() => {
+                  for (const threadId of threadIds) channels.links.retire(threadId);
+                }),
+            },
+          )
           .pipe(Effect.mapError(failed));
       }
       if (input.action == "delete-history") {
@@ -587,11 +717,9 @@ const make = Effect.gen(function* () {
     }),
     deleteMessage: Effect.fn("OpenBotChannelsApi.deleteMessage")(function* (channelId, messageId) {
       yield* known(channelId);
+      const viewer = yield* ChannelViewer;
       yield* service
-        .deleteMessage(
-          { channelId, messageId },
-          { memberId: OPENBOT_LOCAL_MEMBER_ID, deleteAny: true },
-        )
+        .deleteMessage({ channelId, messageId }, { memberId: viewer.id, deleteAny: viewer.admin })
         .pipe(
           Effect.mapError((error) =>
             error._tag == "MessageDeleteRefused"

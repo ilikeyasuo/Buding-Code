@@ -9,13 +9,28 @@
     "src/backend/message-delete.ts",
     "src/backend/agent/routine-tools.ts",
     "src/backend/agent/routine-quiet-runs.ts",
-    "src/backend/agent/workspace-instructions.ts"
+    "src/backend/agent/workspace-instructions.ts",
+    "src/backend/agent/agent-memories.ts",
+    "src/backend/agent/memory-review-prompt.ts",
+    "src/main/local-skill-learner.ts",
+    "src/main/skill-marketplace-service.ts",
+    "src/main/local-skill-tools.ts",
+    "resources/managed-skills/openbot-skill-creator/SKILL.md",
+    "src/main/sidebar-pin-store.ts",
+    "src/main/agent-notification-level-store.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
     "src/backend/openbot-database.ts",
     "src/backend/agent/handoff-tool-steps.ts",
-    "packages/i18n/src/source-catalogs.ts"
+    "packages/i18n/src/source-catalogs.ts",
+    "src/backend/agent-store.ts",
+    "src/backend/agent/conversation-runtime.ts",
+    "src/backend/agent/side-question.ts",
+    "src/backend/user-browsing-log.ts",
+    "src/main/central-auth-manager.ts",
+    "src/main/agent-marketplace-service.ts",
+    "src/backend/agent-service.ts"
   ],
   "packages": {
     "@openbot/contracts": "packages/contracts",
@@ -33,6 +48,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/acp-registry-boundary.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/agent-memory-context.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/agent-providers.ts": {
@@ -806,8 +824,35 @@
     "packages/telemetry/src/transport.ts": {
       "status": "verbatim"
     },
+    "resources/managed-skills/openbot-skill-creator/SKILL.md": {
+      "status": "verbatim"
+    },
+    "src/backend/agent-memory-selection.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent-memory-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent-service.ts": {
+      "status": "shim"
+    },
+    "src/backend/agent-store.ts": {
+      "status": "shim"
+    },
+    "src/backend/agent/agent-memories.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/conversation-runtime.ts": {
+      "status": "shim"
+    },
     "src/backend/agent/handoff-tool-steps.ts": {
       "status": "shim"
+    },
+    "src/backend/agent/memory-review-prompt.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/memory-tool-inputs.ts": {
+      "status": "verbatim"
     },
     "src/backend/agent/openbot-personality.ts": {
       "status": "verbatim"
@@ -819,6 +864,21 @@
       "status": "verbatim"
     },
     "src/backend/agent/routine-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/side-question.ts": {
+      "status": "shim"
+    },
+    "src/backend/agent/skill-learning.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/skill-suggestion.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/skill-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/tool-operation.ts": {
       "status": "verbatim"
     },
     "src/backend/agent/workspace-instructions.ts": {
@@ -891,6 +951,9 @@
       "status": "verbatim"
     },
     "src/backend/file-errors.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/home-skills.ts": {
       "status": "verbatim"
     },
     "src/backend/kimi-region.ts": {
@@ -1157,16 +1220,70 @@
     "src/backend/routine-tool-schema.ts": {
       "status": "verbatim"
     },
+    "src/backend/skill-frontmatter.ts": {
+      "status": "verbatim"
+    },
     "src/backend/stored-state-effects.ts": {
       "status": "verbatim"
     },
     "src/backend/structured-output.ts": {
       "status": "verbatim"
     },
+    "src/backend/user-browsing-log.ts": {
+      "status": "shim"
+    },
     "src/backend/webhook-route-store.ts": {
       "status": "verbatim"
     },
     "src/backend/webhook-trigger.ts": {
+      "status": "verbatim"
+    },
+    "src/main/agent-marketplace-service.ts": {
+      "status": "shim"
+    },
+    "src/main/agent-notification-level-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/archive-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/central-auth-manager.ts": {
+      "status": "shim"
+    },
+    "src/main/github-device-flow.ts": {
+      "status": "verbatim"
+    },
+    "src/main/github-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/github-skill-source.ts": {
+      "status": "verbatim"
+    },
+    "src/main/local-skill-learner.ts": {
+      "status": "verbatim"
+    },
+    "src/main/local-skill-library.ts": {
+      "status": "verbatim"
+    },
+    "src/main/local-skill-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/main/managed-skill-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/preference-file.ts": {
+      "status": "verbatim"
+    },
+    "src/main/sidebar-pin-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/skill-folder-discovery.ts": {
+      "status": "verbatim"
+    },
+    "src/main/skill-marketplace-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/skill-package.ts": {
       "status": "verbatim"
     }
   }

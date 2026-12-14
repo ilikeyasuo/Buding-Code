@@ -1,9 +1,11 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type ChatAttachment,
   type EnvironmentId,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
-  OPENBOT_LOCAL_MEMBER_ID,
+  isOwnOpenBotMessage,
   type OpenBotChannelTaskWait,
   type OpenBotBot,
   type OpenBotChannelMessage,
@@ -106,6 +108,7 @@ function ChannelView(props: {
 }) {
   const gt = useGT();
   const { environmentId, page } = props;
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const channel = page.channel;
   const bots = useEnvironmentBots(environmentId);
   const listed = useOpenBotEnvironments().find((entry) => entry.environmentId === environmentId);
@@ -143,10 +146,7 @@ function ChannelView(props: {
     dictated === null
       ? undefined
       : page.messages.find(
-          (entry) =>
-            entry.sequence > dictated.afterSequence &&
-            entry.author.kind == "member" &&
-            entry.author.id == OPENBOT_LOCAL_MEMBER_ID,
+          (entry) => entry.sequence > dictated.afterSequence && isOwnOpenBotMessage(entry),
         );
   const dictatedReply = dictatedMessage ? openBotDictatedReply(page, dictatedMessage.id) : null;
   const dictatedAnswer = dictatedReply?.answer ?? null;
@@ -180,13 +180,7 @@ function ChannelView(props: {
   const unreadFromId =
     unreadAtOpen > 0
       ? (rows
-          .filter(
-            (row) =>
-              row.kind == "message" &&
-              !(
-                row.entry.author.kind == "member" && row.entry.author.id == OPENBOT_LOCAL_MEMBER_ID
-              ),
-          )
+          .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
           .at(-unreadAtOpen)?.key ??
         rows.find((row) => row.kind != "day")?.key ??
         null)
@@ -623,13 +617,15 @@ function ChannelView(props: {
           <p className="min-w-0 flex-1 text-sm text-muted-foreground">
             <T>This channel was deleted. You can read it, but not post in it.</T>
           </p>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void lifecycle.restore(environmentId, channel)}
-          >
-            <T>Restore channel</T>
-          </Button>
+          {canAdmin ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void lifecycle.restore(environmentId, channel)}
+            >
+              <T>Restore channel</T>
+            </Button>
+          ) : null}
         </div>
       ) : (
         <ChannelComposer

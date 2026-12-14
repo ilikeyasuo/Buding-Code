@@ -6,9 +6,13 @@ import {
   ProviderInstanceId,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
+import { serializeEssentialMemories } from "@t3tools/openbot-vendor";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -16,6 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
+import { ChannelViewer } from "./OpenBotChannelsApi.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { botsAt, fakeProjects } from "./OpenBotChannels.testkit.ts";
 
@@ -47,6 +52,16 @@ describe("OpenBotBots", () => {
           runtimeMode: "auto",
           duties: "Review every logo.",
         });
+        for (const folder of [".agents", ".claude"]) {
+          const file = path.join(
+            bot.workspacePath,
+            folder,
+            "skills",
+            "openbot-skill-creator",
+            "SKILL.md",
+          );
+          expect(yield* fs.readFileString(file)).toContain("name: openbot-skill-creator");
+        }
         const rules = yield* bots.readInstructions(bot.id);
         const saved = yield* bots.saveInstructions({
           botId: bot.id,
@@ -119,7 +134,29 @@ describe("OpenBotBots", () => {
         const bots = yield* OpenBotBots;
         const { service } = yield* OpenBotChannels;
         const bot = yield* bots.create({ name: "Dana" });
-        const renamed = yield* bots.update({ botId: bot.id, name: "Dana Lee", title: "Lead" });
+        const before = yield* bots.readInstructions(bot.id);
+        const proposed = {
+          botId: bot.id,
+          name: "Dana Lee",
+          title: "Lead",
+          avatarSeed: "dana-lead",
+          avatarHue: 150,
+        } as const;
+        const text = before.text + "Review every logo.\n\n## Notes\nPreserve this.\n";
+        expect(
+          (yield* bots
+            .update({ ...proposed, reviewedRules: { text, expected: "stale" } })
+            .pipe(Effect.flip)).reason,
+        ).toBe("changed");
+        expect(bots.list().bots[0]?.name).toBe("Dana");
+        const renamed = yield* bots.update({
+          ...proposed,
+          reviewedRules: { text, expected: before.text },
+        });
+        expect(renamed.avatarSeed).toBe("dana-lead");
+        const after = yield* bots.readInstructions(bot.id);
+        expect(after.text).toContain("You are Dana Lee (Lead)");
+        expect(after.text).toContain("Review every logo.\n\n## Notes\nPreserve this.");
         yield* bots.remove(bot.id);
         const missing = yield* bots.readInstructions(bot.id).pipe(Effect.flip);
         return {
@@ -198,8 +235,16 @@ describe("OpenBotBots", () => {
           path.join(copy.workspacePath, "notes", "plan.md"),
         );
         // The copy's id starts with the source's, so deleting the source must spare its picture.
-        yield* projects.emit({ type: "deleted", projectId: bot.projectId });
-        yield* until((list) => list.bots.length == 1);
+        // Subscribe before deletion so we wait for the event emitted after attachment cleanup.
+        yield* bots.changes.pipe(
+          Stream.tap((list) =>
+            list.bots.length == 2
+              ? projects.emit({ type: "deleted", projectId: bot.projectId })
+              : Effect.void,
+          ),
+          Stream.filter((list) => list.bots.length == 1),
+          Stream.runHead,
+        );
         return {
           pictured,
           copy,
@@ -304,6 +349,98 @@ describe("OpenBotBots", () => {
 
       expect(listed.bots).toEqual([expect.objectContaining({ name: "Dana Lee" })]);
       expect(projects.renamed).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("bot mutes survive restart, stay private and revert to the default on unmute", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-bot-notify-",
+      });
+      const layer = botsAt(baseDir, fakeProjects());
+      const member = { id: "other", name: "Other", admin: false };
+      const paired = { id: "phone", name: "Phone", admin: true };
+      const read = Effect.gen(function* () {
+        const list = yield* (yield* OpenBotBots).changes.pipe(
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        return list.bots[0]?.notificationLevel;
+      });
+      const botId = yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const bot = yield* bots.create({ name: "Dana" });
+        yield* bots.setMuted(bot.id, true).pipe(Effect.provideService(ChannelViewer, paired));
+        expect(yield* read).toBe("nothing");
+        expect(yield* bots.ownerNotificationLevel(bot.projectId)).toBe("nothing");
+        expect(yield* read.pipe(Effect.provideService(ChannelViewer, member))).toBeNull();
+        expect(bots.list().bots[0]?.notificationLevel).toBeUndefined();
+        return bot.id;
+      }).pipe(Effect.scoped, Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        expect(yield* read).toBe("nothing");
+        yield* bots.setMuted(botId, true).pipe(Effect.provideService(ChannelViewer, member));
+        yield* bots.setMuted(botId, false);
+        expect(yield* read).toBeNull();
+        const projectId = bots.list().bots[0]!.projectId;
+        expect(yield* bots.ownerNotificationLevel(projectId)).toBe("all");
+        yield* bots.setHidden(botId, true);
+        expect(yield* bots.ownerNotificationLevel(projectId)).toBe("needs-me");
+        expect(yield* read.pipe(Effect.provideService(ChannelViewer, member))).toBe("nothing");
+      }).pipe(Effect.scoped, Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+  it.effect("hiding is idempotent, survives restart and leaves the bot available to channels", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-openbot-visibility-",
+      });
+      const layer = botsAt(baseDir, fakeProjects());
+      const hidden = yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const bot = yield* bots.create({ name: "Dana" });
+        const first = yield* bots.setHidden(bot.id, true);
+        expect(first.hiddenAt).toEqual(expect.any(String));
+        expect(yield* bots.setHidden(bot.id, true)).toEqual(first);
+        expect((yield* OpenBotChannels).service.hooks.agents().map((agent) => agent.id)).toEqual([
+          bot.id,
+        ]);
+        return first;
+      }).pipe(Effect.scoped, Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        expect(bots.list().bots[0]?.hiddenAt).toBe(hidden.hiddenAt);
+        yield* bots.update({ botId: hidden.id, title: "Design" });
+        expect(bots.list().bots[0]?.hiddenAt).toBe(hidden.hiddenAt);
+        yield* bots.setHidden(hidden.id, false);
+        expect(bots.list().bots[0]).toMatchObject({ hiddenAt: null, title: "Design" });
+      }).pipe(Effect.scoped, Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a delayed profile save preserves a concurrent visibility change", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-openbot-profile-",
+      });
+      const started = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const projects = fakeProjects();
+      const service = {
+        ...projects.service,
+        rename: () =>
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+      };
+      yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const bot = yield* bots.create({ name: "Dana" });
+        const saving = yield* bots.update({ botId: bot.id, name: "Dan" }).pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        const hidden = yield* bots.setHidden(bot.id, true);
+        yield* Deferred.succeed(resume, undefined);
+        expect(yield* Fiber.join(saving)).toMatchObject({ name: "Dan", hiddenAt: hidden.hiddenAt });
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, { ...projects, service })));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -519,17 +656,28 @@ describe("OpenBotBots", () => {
             change: { _tag: "set-inclusion", memoryId: second.id, inclusion: "essential" },
           });
           const afterToggle = (yield* readOnce())[0]!;
-          const englishHit = botMemories.search(bot.id, "concise");
-          const cjkHit = botMemories.search(bot.id, "简体中文");
+          const englishHit = botMemories.search(bot.id, "concise").memories;
+          const cjkHit = botMemories.search(bot.id, "简体中文").memories;
           const block = botMemories.essentialBlock(bot.id);
 
           // Fill up the 8KB essential budget and verify an extra essential create fails cleanly.
-          for (let index = 0; index < 16; index += 1) {
+          const entryBytes =
+            Buffer.byteLength(
+              serializeEssentialMemories([
+                { id: first.id, text: "x".repeat(500), origin: "manual" },
+              ]),
+            ) -
+            initial.essentialBytes +
+            1;
+          const remaining = afterToggle.essentialBudgetBytes - afterToggle.essentialBytes;
+          const slots = Math.floor((remaining - 1) / entryBytes);
+          expect(slots).toBeGreaterThan(0);
+          for (let index = 0; index < slots; index += 1) {
             yield* bots.memory({
               botId: bot.id,
               change: {
                 _tag: "create",
-                text: `Rule ${index}: ${"x".repeat(480)}`,
+                text: `Rule ${index}: `.padEnd(500, "x"),
                 inclusion: "essential",
               },
             });
@@ -540,7 +688,7 @@ describe("OpenBotBots", () => {
               botId: bot.id,
               change: {
                 _tag: "create",
-                text: `Overflow: ${"y".repeat(480)}`,
+                text: "Overflow: ".padEnd(500, "y"),
                 inclusion: "essential",
               },
             })
@@ -572,7 +720,7 @@ describe("OpenBotBots", () => {
 
         expect(result.initial).toEqual({
           memories: [],
-          essentialBytes: 0,
+          essentialBytes: Buffer.byteLength(serializeEssentialMemories([])),
           essentialBudgetBytes: 8192,
         });
         expect(result.afterCreate.memories).toHaveLength(2);
@@ -588,7 +736,7 @@ describe("OpenBotBots", () => {
         expect(result.afterDelete.memories).toHaveLength(result.beforeOverflowCount - 1);
         expect(result.afterClear).toEqual({
           memories: [],
-          essentialBytes: 0,
+          essentialBytes: Buffer.byteLength(serializeEssentialMemories([])),
           essentialBudgetBytes: 8192,
         });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

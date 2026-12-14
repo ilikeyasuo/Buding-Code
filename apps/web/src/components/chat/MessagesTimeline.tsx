@@ -94,7 +94,7 @@ import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
-import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
+import { useBotPinJump, resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
@@ -633,7 +633,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
+  const { target: pinTarget, history: pinHistory, clear: clearPin } = useBotPinJump(routeThreadKey);
+  const revealedMessageId = pinTarget
+    ? pinTarget.messageId
+    : (citationRequest?.citation.messageId ?? null);
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId({
@@ -891,6 +894,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onManualNavigation: navigateTimeline,
   });
   const [findListReady, setFindListReady] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll the virtual list once the pinned message's history page is mounted.
+  useEffect(() => {
+    if (!pinTarget || pinHistory._tag == "loading") return;
+    if (pinHistory._tag == "failed") {
+      clearPin(null);
+      return;
+    }
+    if (!findListReady || restoringThreadPosition) return;
+    const index = rows.findIndex(
+      (row) => row.kind == "message" && row.message.id == pinTarget.messageId,
+    );
+    if (index < 0) return;
+    viewportRef.current?.navigate({ releasesFollow: true });
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+    });
+    clearPin(null);
+  }, [
+    pinTarget,
+    pinHistory,
+    findListReady,
+    restoringThreadPosition,
+    rows,
+    viewportRef,
+    listRef,
+    clearPin,
+  ]);
   const handleListLoad = () => {
     onCitationListLoad();
     setFindListReady(true);

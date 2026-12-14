@@ -4,6 +4,8 @@ import {
   type ModelSelection,
   type OpenBotAvatarHue,
   type OpenBotBackupModels,
+  type OpenBotQueueSettings,
+  OPENBOT_DEFAULT_TASK_LIMIT,
   ProjectId,
   resolveProjectProviderInstanceEnabled,
   type RuntimeMode,
@@ -14,13 +16,16 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { AGENT_PROVIDERS, type AgentProviderId, type AgentSummary } from "@t3tools/openbot-vendor";
 
 /** Who a bot is. What it runs on is its project's settings, so it is not kept here. */
-export interface Bot {
+export interface Bot extends OpenBotQueueSettings {
+  /** Hiding keeps the bot active in channels and scheduled work. */
+  readonly hiddenAt?: string | null;
   readonly id: string;
   readonly name: string;
   readonly title: string;
   /** A T3 attachment url; null shows the bot's initial. */
   readonly avatarUrl: string | null;
   readonly avatarHue: OpenBotAvatarHue | null;
+  readonly avatarSeed?: string | undefined;
   readonly projectId: string;
   /** Where its AGENTS.md lives; empty for bots made before bots had workspaces. */
   readonly workspacePath: string;
@@ -34,7 +39,9 @@ export interface BotProfile extends Bot {
   readonly runtimeMode: RuntimeMode;
 }
 
-const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_bots (id TEXT PRIMARY KEY, bot_json TEXT NOT NULL)`;
+const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_bots (id TEXT PRIMARY KEY, bot_json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS t3_bots_project ON t3_bots(json_extract(bot_json, '$.projectId'))
+WHERE json_extract(bot_json, '$.removedAt') IS NULL;`;
 
 const DRIVER_PROVIDERS: Record<string, AgentProviderId> = { claudeAgent: "claude" };
 
@@ -59,7 +66,7 @@ const agentSummaryOf = (bot: BotProfile): AgentSummary => ({
   workspacePath: bot.workspacePath,
   preview: "",
   updatedAt: null,
-  avatarSeed: bot.id,
+  avatarSeed: bot.avatarSeed ?? bot.id,
   avatarHue: bot.avatarHue,
   avatarUrl: bot.avatarUrl,
 });
@@ -70,13 +77,17 @@ type StoredBot = Partial<Bot> &
 const botOf = (stored: StoredBot): Bot => {
   return {
     id: stored.id,
+    ...(stored.hiddenAt === undefined ? {} : { hiddenAt: stored.hiddenAt }),
     name: stored.name,
     title: stored.title,
     avatarUrl: stored.avatarUrl ?? null,
     avatarHue: stored.avatarHue ?? null,
+    avatarSeed: stored.avatarSeed,
     projectId: stored.projectId,
     workspacePath: stored.workspacePath ?? "",
     backupModels: stored.backupModels ?? null,
+    taskLimit: stored.taskLimit ?? null,
+    busyMessageMode: stored.busyMessageMode ?? null,
   };
 };
 
@@ -126,6 +137,15 @@ export class BotRegistry {
       .map(botOf);
   }
 
+  forProject(projectId: string): Bot | undefined {
+    const row = this.#connection
+      .prepare(
+        "SELECT id FROM t3_bots WHERE json_extract(bot_json, '$.projectId') = ? AND json_extract(bot_json, '$.removedAt') IS NULL",
+      )
+      .get(projectId);
+    return row ? this.get(String(row.id)) : undefined;
+  }
+
   removed(): Bot[] {
     return this.#stored()
       .filter((stored) => stored.removedAt !== undefined)
@@ -155,6 +175,10 @@ export class BotRegistry {
   profile(id: string): BotProfile | undefined {
     const bot = this.get(id);
     return bot ? this.#resolve(bot, this.#settings()) : undefined;
+  }
+
+  taskLimit(id: string) {
+    return this.get(id)?.taskLimit ?? OPENBOT_DEFAULT_TASK_LIMIT;
   }
 
   driverOf(instanceId: string) {

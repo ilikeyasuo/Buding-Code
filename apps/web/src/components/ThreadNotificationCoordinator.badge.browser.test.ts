@@ -10,6 +10,7 @@ import { fakeTimers, stubGlobal } from "../../test/render";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
+  bot: {} as { hiddenAt?: string; notificationLevel?: "nothing" | "all" },
   mode: "notifications",
   inApp: false,
   toast: vi.fn(),
@@ -94,10 +95,12 @@ vi.mock(import("../state/botProjects"), async (original) => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   return {
     ...(await original()),
-    openBotEnvironmentsAtom: Atom.make(
+    openBotEnvironmentsAtom: Atom.make(() =>
       ["one", "two"].map((environmentId) => ({
         environmentId,
-        bots: AsyncResult.success({ bots: [{ id: "bot", projectId: "project" }] }),
+        bots: AsyncResult.success({
+          bots: [{ id: "bot", projectId: "project", ...(environmentId == "one" ? state.bot : {}) }],
+        }),
       })),
     ) as never,
   };
@@ -210,6 +213,7 @@ function setup() {
   registry = AtomRegistry.make();
   const testRegistry = registry;
   stack.defer(() => testRegistry.dispose());
+  state.bot = {};
   state.mode = "notifications";
   state.inApp = false;
   state.settingsListeners.clear();
@@ -402,6 +406,27 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
     ]);
   },
 );
+
+it.each([
+  { bot: { hiddenAt: "2026-12-13T00:00:00.000Z" }, expected: ["Approval needed"] },
+  { bot: { notificationLevel: "nothing" as const }, expected: [] },
+  {
+    bot: { hiddenAt: "2026-12-13T00:00:00.000Z", notificationLevel: "all" as const },
+    expected: ["Thread completed", "Approval needed"],
+  },
+])("applies the host's bot notification settings $bot", async ({ bot, expected }) => {
+  await using app = setup();
+  state.bot = bot;
+  app.start();
+  state.shells.set(
+    "one",
+    shell({
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
+    }),
+  );
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  expect(TestNotification.sent.map((entry) => entry.title)).toEqual(expected);
+});
 
 it("mutes bot completions only in the environment where the bot was muted", async () => {
   await using app = setup();

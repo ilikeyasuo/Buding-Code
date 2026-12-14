@@ -1,0 +1,240 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  isOpenBotWorkThreadId,
+  MessageId,
+  OPENBOT_MESSAGE_REACTIONS,
+  type OpenBotMessageChange,
+  type OpenBotMessageState,
+  type ProjectId,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { msg } from "gt-i18n";
+import { Button } from "../../ui/Button.tsx";
+import { createContext, type ReactNode, use, useState } from "react";
+import { botProjects } from "../../state/botProjects.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { reportOpenBotFailure } from "./openbotHelpers.ts";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { Text, View } from "nitro-ui-renderer";
+import { useMessages } from "../../i18n/messages.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { useEnvironmentScope } from "../../state/server.ts";
+import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { showAlert } from "../../ui/uikit.ts";
+import { useTheme } from "../../ui/theme.ts";
+
+type Action = OpenBotMessageChange["change"];
+const BotActions = createContext<{
+  state: OpenBotMessageState;
+  botId: string;
+  thread: ScopedThreadRef;
+  apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
+  canOperate: boolean;
+} | null>(null);
+type Props = { thread: ScopedThreadRef | null; projectId: ProjectId | null; children: ReactNode };
+
+export function BotMessageProvider({ thread, projectId, children }: Props) {
+  const botId = useAtomValue(
+    botProjects(thread?.environmentId ?? null),
+    (bots) => bots?.find((bot) => bot.projectId == projectId)?.id,
+  );
+  if (!thread || !botId || isOpenBotWorkThreadId(thread.threadId)) return children;
+  return (
+    <BotSession thread={thread} botId={botId}>
+      {children}
+    </BotSession>
+  );
+}
+
+function BotSession({
+  thread,
+  botId,
+  children,
+}: {
+  thread: ScopedThreadRef;
+  botId: string;
+  children: ReactNode;
+}) {
+  const m = useMessages();
+  const { threadId, environmentId } = thread;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+
+  const state = AsyncResult.getOrElse(
+    useAtomValue(
+      serverEnvironment.openbotMessageState({ environmentId, input: { botId, threadId } }),
+    ),
+    () => null,
+  );
+  const apply = async (messageId: MessageId, change: Action, source = threadId) => {
+    if (!canOperate) return;
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotMessage, {
+      environmentId,
+      input: { botId, threadId: source, messageId, change },
+    });
+    reportOpenBotFailure(m(msg("Could not update the message.")), result, m);
+  };
+  return (
+    <BotActions value={state ? { state, thread, botId, apply, canOperate } : null}>
+      {children}
+    </BotActions>
+  );
+}
+
+export function BotSkillQuestion() {
+  const chat = use(BotActions);
+  const suggestion = chat?.state.skillSuggestion;
+  if (!chat?.canOperate || !suggestion) return null;
+  return (
+    <SkillQuestion
+      key={suggestion.id}
+      thread={chat.thread}
+      botId={chat.botId}
+      suggestion={suggestion}
+    />
+  );
+}
+function SkillQuestion({
+  thread,
+  botId,
+  suggestion,
+}: {
+  thread: ScopedThreadRef;
+  botId: string;
+  suggestion: NonNullable<OpenBotMessageState["skillSuggestion"]>;
+}) {
+  const { environmentId } = thread;
+  const m = useMessages();
+  const canRead = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const theme = useTheme();
+  const [busy, setBusy] = useState(false);
+  if (!canRead) return null;
+  const decide = async (accept: boolean) => {
+    setBusy(true);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotSkill, {
+      environmentId,
+      input: { botId, change: { _tag: "decide", suggestionId: suggestion.id, accept } },
+    });
+    reportOpenBotFailure(m(msg("Could not update skill")), result, m);
+    setBusy(false);
+  };
+  return (
+    <View layout={{ gap: 4, paddingHorizontal: 14, paddingVertical: 8 }}>
+      <Text fontSize={14} color={theme.primaryText} numberOfLines={1}>
+        {m(msg("Skill learning"))} · {suggestion.name}
+      </Text>
+      <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+        {suggestion.message}
+      </Text>
+      <View layout={{ flexDirection: "row", gap: 6 }}>
+        <Button
+          compact
+          tone="secondary"
+          label={m(msg("Reject"))}
+          disabled={busy}
+          onPress={() => void decide(false)}
+        />
+        <Button
+          compact
+          tone="primary"
+          label={m(msg("Accept"))}
+          disabled={busy}
+          onPress={() => void decide(true)}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function BotPins({ open }: { open: (id: ThreadId) => void }) {
+  const chat = use(BotActions);
+  const m = useMessages();
+  const theme = useTheme();
+  if (!chat?.state.pins.length) return null;
+  const pins = chat.state.pins;
+  const title = m(msg("Pinned messages"));
+  const select = async (id: string) => {
+    const pin = pins[Number(id)];
+    if (!pin) return;
+    const options = [{ title: m(msg("Cancel")), style: "cancel" as const }];
+    const other = pin.threadId != chat.thread.threadId;
+    const index = await showAlert(pin.threadTitle, pin.text, [
+      ...options,
+      ...(other ? [{ title: m(msg("Open thread")) }] : []),
+      ...(chat.canOperate ? [{ title: m(msg("Unpin message")) }] : []),
+    ]);
+    if (index == 1 && other) open(pin.threadId);
+    else if (index == (other ? 2 : 1) && chat.canOperate)
+      await chat.apply(pin.messageId, { _tag: "pin", pinned: false }, pin.threadId);
+  };
+  return (
+    <View layout={{ padding: 8 }}>
+      <Text color={theme.secondary} fontSize={13}>
+        📌 {title} ({String(pins.length)})
+      </Text>
+      <MenuOverlay
+        accessibilityTitle={title}
+        items={pins.map((pin, i) => ({
+          id: String(i),
+          title: pin.text,
+          subtitle: pin.threadTitle,
+          on: false,
+          group: "pins",
+        }))}
+        onSelect={(id) => void select(id)}
+      />
+    </View>
+  );
+}
+
+export function BotMessageActions({ id }: { id: string }) {
+  const chat = use(BotActions);
+  const m = useMessages();
+  const theme = useTheme();
+  if (!chat) return null;
+  const messageId = MessageId.make(id);
+  const pinned = chat.state.pins.some(
+    (pin) => pin.threadId == chat.thread.threadId && pin.messageId == messageId,
+  );
+  const current = chat.state.reactions[messageId];
+  const botReaction = chat.state.botReactions[messageId];
+  if (!chat.canOperate && !current && !pinned && !botReaction) return null;
+  const title = m(msg("Message actions"));
+  const items = [
+    {
+      id: "pin",
+      title: pinned ? m(msg("Unpin message")) : m(msg("Pin message")),
+      systemImage: "pin",
+      on: false,
+      group: "pin",
+    },
+    ...OPENBOT_MESSAGE_REACTIONS.map((emoji) => ({
+      id: emoji,
+      title: emoji,
+      on: emoji == current,
+      group: "emoji",
+    })),
+  ];
+  const select = (key: string) =>
+    void chat.apply(
+      messageId,
+      key == "pin"
+        ? { _tag: "pin", pinned: !pinned }
+        : { _tag: "reaction", emoji: current == key ? null : key },
+    );
+  return (
+    <View layout={{ minWidth: 30, height: 30, alignItems: "center", justifyContent: "center" }}>
+      <Text color={theme.secondary} fontSize={14}>
+        {pinned ? "📌" : ""}
+        {botReaction ?? ""}
+        {current ?? (pinned ? "" : "☺")}
+      </Text>
+      {chat.canOperate ? (
+        <MenuOverlay accessibilityTitle={title} items={items} onSelect={select} />
+      ) : null}
+    </View>
+  );
+}

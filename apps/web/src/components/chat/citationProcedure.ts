@@ -1,4 +1,5 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import type * as Effect from "effect/Effect";
@@ -65,6 +66,7 @@ const UNAVAILABLE = {
  * the signal aborts.
  */
 export async function loadCitedHistory(input: {
+  readonly allowUserMessage?: boolean;
   readonly signal: AbortSignal;
   readonly readThread: () => Promise<CitedThreadSnapshot | null>;
   readonly loadThrough: () => Promise<HistoryPageResult>;
@@ -77,6 +79,7 @@ export async function loadCitedHistory(input: {
     if (thread.loadFailed) return COULD_NOT_LOAD;
     if (thread.message === "assistant") return { _tag: "found" };
     if (thread.message === "other") {
+      if (input.allowUserMessage) return { _tag: "found" };
       return {
         _tag: "failed",
         title: msg("The citation does not refer to an assistant response"),
@@ -175,6 +178,7 @@ export function citedThreadSnapshot(input: {
 }
 
 interface CitedHistoryKey {
+  readonly pin?: true;
   readonly key: string;
   readonly environmentId: AssistantCitationRequest["citation"]["environmentId"];
   readonly threadId: AssistantCitationRequest["citation"]["threadId"];
@@ -213,7 +217,7 @@ function waitForSettledThread(
  * Plain-object keys compare structurally, so one activation is one procedure.
  */
 const citedHistoryAtom = Atom.family(
-  ({ key, environmentId, threadId, messageId }: CitedHistoryKey) => {
+  ({ key, environmentId, threadId, messageId, pin }: CitedHistoryKey) => {
     const ref = { environmentId, threadId };
     const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
     const historyAtom = environmentThreadDetails.historyAtom(ref);
@@ -232,6 +236,7 @@ const citedHistoryAtom = Atom.family(
       const controller = new AbortController();
       get.addFinalizer(() => controller.abort());
       void loadCitedHistory({
+        allowUserMessage: pin == true,
         signal: controller.signal,
         readThread: () => waitForSettledThread(get.registry, settledThreadAtom, controller.signal),
         loadThrough: async () => {
@@ -250,8 +255,9 @@ const citedHistoryAtom = Atom.family(
         if (outcome._tag === "failed") {
           toastManager.add({
             type: "warning",
-            title: m(outcome.title),
-            description: m(outcome.description),
+            ...(pin
+              ? { title: m(msg("Could not load history.")) }
+              : { title: m(outcome.title), description: m(outcome.description) }),
           });
         }
         get.setSelf({ _tag: outcome._tag });
@@ -274,4 +280,13 @@ export function useCitedHistory(request: AssistantCitationRequest | null): Cited
           messageId: request.citation.messageId,
         }),
   );
+}
+
+export const botPinJump = Atom.make<CitedHistoryKey | null>(null).pipe(Atom.keepAlive);
+
+export function useBotPinJump(threadKey: string) {
+  const [jump, setJump] = useAtom(botPinJump);
+  const target = jump && scopedThreadKey(jump) == threadKey ? jump : null;
+  const history = useAtomValue(target ? citedHistoryAtom(target) : NO_CITED_HISTORY_ATOM);
+  return { target, history, clear: setJump };
 }

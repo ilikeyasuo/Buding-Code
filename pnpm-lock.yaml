@@ -1992,12 +1992,18 @@ importers:
       emoji-regex:
         specifier: 10.6.0
         version: 10.6.0
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       marked:
         specifier: 18.1.1
         version: 18.1.1
       ts-log:
         specifier: 3.0.3
         version: 3.0.3
+      yaml:
+        specifier: ^2.9.0
+        version: 2.9.0
       zod:
         specifier: ^4.6.5
         version: 4.6.7

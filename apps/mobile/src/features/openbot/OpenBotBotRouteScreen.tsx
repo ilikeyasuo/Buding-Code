@@ -1,3 +1,19 @@
+import {
+  emptySkill,
+  skillDraftChange,
+  skillRows,
+  type SkillAction,
+  type SkillDraft,
+} from "@t3tools/shared/openbotSkills";
+import { type OpenBotProfileDraft, OPENBOT_INSTRUCTIONS_MAX_LENGTH } from "@t3tools/contracts";
+import {
+  profileAppearance,
+  profileDraft,
+  profileDuties,
+  type ProfileAppearance,
+} from "@t3tools/shared/openbotProfile";
+import { MemberAvatar } from "./OpenBotAvatars";
+import { OpenBotMemoryText } from "./OpenBotMemoryText";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import {
@@ -6,6 +22,12 @@ import {
   type EnvironmentId,
   type OpenBotBackupModels,
   type OpenBotBot,
+  OPENBOT_TASK_LIMITS,
+  AuthFilesystemReadScope,
+  OPENBOT_SKILL_LEARNING_MODES,
+  AuthSettingsWriteScope,
+  OPENBOT_MEMORY_REVIEW_INTERVALS,
+  type OpenBotQueueSettings,
   type OpenBotBotMemoryInclusion,
 } from "@t3tools/contracts";
 import { openBotCopyName } from "@t3tools/shared/openbotChannelPresentation";
@@ -22,6 +44,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
@@ -67,6 +90,10 @@ function BotEditorForm({
   const navigation = useNavigation();
   const createBot = useAtomCommand(serverEnvironment.createOpenBotBot, { reportFailure: false });
   const updateBot = useAtomCommand(serverEnvironment.updateOpenBotBot, { reportFailure: false });
+  const canMute = useAtomValue(serverEnvironment.setOpenBotBotMuted.permissionAtom(environmentId));
+  const setMuted = useAtomCommand(serverEnvironment.setOpenBotBotMuted);
+  const canHide = useAtomValue(serverEnvironment.setOpenBotBotHidden.permissionAtom(environmentId));
+  const setHidden = useAtomCommand(serverEnvironment.setOpenBotBotHidden);
   const removeBot = useAtomCommand(serverEnvironment.removeOpenBotBot, { reportFailure: false });
   const readInstructions = useAtomCommand(serverEnvironment.readOpenBotInstructions, {
     reportFailure: false,
@@ -81,9 +108,54 @@ function BotEditorForm({
 
   const [name, setName] = useState(bot?.name ?? "");
   const [title, setTitle] = useState(bot?.title ?? "");
+  const [queueChanges, setQueueChanges] = useState<OpenBotQueueSettings>({});
+  const queueSettings = { ...bot, ...queueChanges };
+  const busyMode = queueSettings.busyMessageMode ?? "default";
+  const taskLimit = queueSettings.taskLimit ?? "default";
   const [duties, setDuties] = useState("");
   const [loadedDuties, setLoadedDuties] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const [appearance, setAppearance] = useState<ProfileAppearance | null>(null);
+  const [preview, setPreview] = useState<OpenBotProfileDraft | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const generate = useAtomCommand(serverEnvironment.generateOpenBotProfile, {
+    reportFailure: false,
+  });
+  const draft = profileDraft({ bot, name, title, duties, appearance, sectionId: null });
+  const generateProfile = async () => {
+    if (!runtime.selection) {
+      pickModel("model");
+      return;
+    }
+    if (!prompt.trim() || generating) return;
+    setGenerating(true);
+    const outcome = await generate({
+      environmentId,
+      input: {
+        modelSelection: runtime.selection,
+        prompt: prompt.trim(),
+        sections: [],
+        ...(preview || draft ? { draft: preview ?? draft } : {}),
+      },
+    });
+    setGenerating(false);
+    if (outcome._tag != "Success") {
+      reportOpenBotFailure(gt`Could not generate profile`, outcome);
+      return;
+    }
+    setPreview(outcome.value);
+    setPrompt("");
+  };
+  const applyProfile = (profile: OpenBotProfileDraft) => {
+    setAppearance(profileAppearance(profile));
+    setName(profile.name);
+    setTitle(profile.title);
+    setDuties(profileDuties(duties, bot != null).replace(profile.description));
+
+    setPreview(null);
+  };
+  const portrait = preview ?? appearance;
   const [copying, setCopying] = useState(false);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads AGENTS.md from the server when opening an existing bot editor
@@ -120,6 +192,8 @@ function BotEditorForm({
         environmentId,
         input: {
           name: trimmed,
+          ...appearance,
+          ...queueChanges,
           title: title.trim(),
           runtimeMode: runtime.runtimeMode,
           ...(runtime.selection ? { modelSelection: runtime.selection } : {}),
@@ -136,6 +210,11 @@ function BotEditorForm({
       environmentId,
       input: {
         botId: bot.id,
+        ...(appearance && loadedDuties != null
+          ? { reviewedRules: { expected: loadedDuties, text: duties }, avatarImage: null }
+          : {}),
+        ...appearance,
+        ...queueChanges,
         name: trimmed,
         title: title.trim(),
         ...(runtime.modeChanged ? { runtimeMode: runtime.runtimeMode } : {}),
@@ -148,7 +227,7 @@ function BotEditorForm({
       return;
     }
     clearBotRuntimePicks(runtime.key);
-    if (loadedDuties !== null && duties !== loadedDuties) {
+    if (!appearance && loadedDuties !== null && duties !== loadedDuties) {
       const saved = await saveInstructions({
         environmentId,
         input: { botId: bot.id, text: duties, expected: loadedDuties },
@@ -194,6 +273,57 @@ function BotEditorForm({
         {bot ? <BotPictureSection environmentId={environmentId} bot={bot} /> : null}
         <SettingsSection title={gt`Profile`}>
           <View className="gap-3 px-4 py-3">
+            {!bot || loadedDuties != null ? (
+              <View className="gap-2">
+                <TextInput
+                  value={prompt}
+                  onChangeText={setPrompt}
+                  editable={!generating}
+                  className="min-h-12 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+                  multiline
+                  placeholder={gt`Describe the bot or a change to its profile`}
+                />
+                <Button
+                  tone="secondary"
+                  label={generating ? gt`Generating…` : gt`Generate profile`}
+                  disabled={
+                    generating ||
+                    saving ||
+                    !prompt.trim() ||
+                    (draft != null && draft.description.length > 2000)
+                  }
+                  onPress={() => void generateProfile()}
+                />
+                {portrait ? (
+                  <MemberAvatar
+                    environmentId={environmentId}
+                    bots={[{ id: portrait.avatarSeed, avatarUrl: null, ...portrait }]}
+                    id={portrait.avatarSeed}
+                    name={preview ? preview.name : name}
+                    size={42}
+                  />
+                ) : null}
+                {preview ? (
+                  <View className="gap-2">
+                    <Text className="text-sm text-foreground">{preview.name}</Text>
+                    <Text className="text-sm text-foreground">{preview.title}</Text>
+                    <Text className="text-sm text-foreground">{preview.description}</Text>
+                    <Button
+                      tone="secondary"
+                      disabled={generating}
+                      label={gt`Apply`}
+                      onPress={() => applyProfile(preview)}
+                    />
+                    <Button
+                      tone="text"
+                      disabled={generating}
+                      label={gt`Discard`}
+                      onPress={() => setPreview(null)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
             <TextInput
               value={name}
               onChangeText={setName}
@@ -245,6 +375,38 @@ function BotEditorForm({
           </View>
         </SettingsSection>
 
+        <SettingsSection title={gt`When busy`}>
+          <View className="px-4 py-3">
+            <SegmentedControl
+              selected={busyMode}
+              onSelect={(mode) =>
+                setQueueChanges({
+                  ...queueChanges,
+                  busyMessageMode: mode == "default" ? null : mode,
+                })
+              }
+              options={[
+                { value: "default" as const, label: gt`Default` },
+                { value: "queue" as const, label: gt`Queue` },
+                { value: "steer" as const, label: gt`Steer` },
+              ]}
+            />
+          </View>
+        </SettingsSection>
+        <SettingsSection title={gt`Concurrent tasks`}>
+          <View className="px-4 py-3">
+            <SegmentedControl
+              selected={taskLimit}
+              onSelect={(limit) =>
+                setQueueChanges({ ...queueChanges, taskLimit: limit == "default" ? null : limit })
+              }
+              options={[
+                { value: "default" as const, label: gt`Default` },
+                ...OPENBOT_TASK_LIMITS.map((value) => ({ value, label: String(value) })),
+              ]}
+            />
+          </View>
+        </SettingsSection>
         {bot && runtime.selection ? (
           <BackupModelsSection
             botName={name.trim() || bot.name}
@@ -259,7 +421,13 @@ function BotEditorForm({
           fullWidth
           tone="primary"
           label={bot ? gt`Save bot` : gt`Create bot`}
-          disabled={name.trim().length === 0 || saving}
+          disabled={
+            name.trim().length === 0 ||
+            saving ||
+            preview != null ||
+            generating ||
+            duties.length > OPENBOT_INSTRUCTIONS_MAX_LENGTH
+          }
           loading={saving}
           onPress={() => void handleSave()}
         />
@@ -274,6 +442,35 @@ function BotEditorForm({
               disabled={copying}
               onPress={() => void handleCopy(bot)}
             />
+            {canMute ? (
+              <Button
+                fullWidth
+                tone="secondary"
+                label={bot.notificationLevel == "nothing" ? gt`Unmute bot` : gt`Mute bot`}
+                onPress={() =>
+                  void setMuted({
+                    environmentId,
+                    input: { botId: bot.id, muted: bot.notificationLevel != "nothing" },
+                  })
+                }
+              />
+            ) : null}
+            {canHide ? (
+              <Button
+                fullWidth
+                tone="secondary"
+                label={bot.hiddenAt == null ? gt`Hide bot` : gt`Show bot`}
+                onPress={() =>
+                  void setHidden({
+                    environmentId,
+                    input: { botId: bot.id, hidden: bot.hiddenAt == null },
+                  })
+                }
+              />
+            ) : null}
+            {bot.workspacePath ? (
+              <BotSkillSection environmentId={environmentId} botId={bot.id} />
+            ) : null}
             <BotMemoriesSection environmentId={environmentId} bot={bot} />
             <SettingsSection title={gt`Danger zone`}>
               <View className="px-4 py-3">
@@ -414,6 +611,16 @@ function BotMemoriesSection({
   readonly bot: OpenBotBot;
 }) {
   const gt = useGT();
+  const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const learning = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotSkillLearning,
+  );
+  const interval = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotMemoryReviewInterval,
+  );
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
   const result = useAtomValue(
     serverEnvironment.openbotBotMemoriesLive({ environmentId, input: { botId: bot.id } }),
   );
@@ -425,10 +632,22 @@ function BotMemoriesSection({
   const snapshot = AsyncResult.getOrElse(result, () => null);
   const memories = snapshot?.memories ?? [];
 
-  const changeInclusion = async (memoryId: string, next: OpenBotBotMemoryInclusion) => {
+  const changeInclusion = async (
+    memoryId: string,
+    next: OpenBotBotMemoryInclusion | "automatic",
+    expectedRevision?: number,
+  ) => {
     const outcome = await change({
       environmentId,
-      input: { botId: bot.id, change: { _tag: "set-inclusion", memoryId, inclusion: next } },
+      input: {
+        botId: bot.id,
+        change: {
+          _tag: "set-inclusion",
+          memoryId,
+          inclusion: next,
+          ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        },
+      },
     });
     reportOpenBotFailure(gt`Could not update memory`, outcome);
   };
@@ -445,6 +664,45 @@ function BotMemoriesSection({
 
   return (
     <SettingsSection title={gt`Memories`}>
+      {canConfigure && learning != null ? (
+        <View className="gap-2 px-4 py-3">
+          <Text className="text-sm text-foreground">{gt`Skill learning`}</Text>
+          <Text className="text-xs text-foreground-muted">{gt`During memory reviews, bots can learn reusable skills from private chats.`}</Text>
+          <SegmentedControl
+            selected={learning}
+            onSelect={(value) =>
+              void updateSettings({
+                environmentId,
+                input: { patch: { openbotSkillLearning: value } },
+              })
+            }
+            options={OPENBOT_SKILL_LEARNING_MODES.map((value) => ({
+              value,
+              label:
+                value == "automatic" ? gt`Automatic` : value == "ask" ? gt`Ask first` : gt`Off`,
+            }))}
+          />
+        </View>
+      ) : null}
+      {canConfigure && interval != null ? (
+        <View className="gap-2 px-4 py-3">
+          <Text className="text-sm text-foreground">{gt`Memory review interval (turns)`}</Text>
+          <Text className="text-xs text-foreground-muted">{gt`Applies to all bots on this server. After three turns, an idle chat is also reviewed after 15 minutes.`}</Text>
+          <SegmentedControl
+            selected={interval}
+            onSelect={(value) =>
+              void updateSettings({
+                environmentId,
+                input: { patch: { openbotMemoryReviewInterval: value } },
+              })
+            }
+            options={OPENBOT_MEMORY_REVIEW_INTERVALS.map((value) => ({
+              value,
+              label: value == 0 ? gt`Off` : String(value),
+            }))}
+          />
+        </View>
+      ) : null}
       {snapshot ? (
         <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-2.5">
           <Text className="text-xs text-foreground-muted">
@@ -482,7 +740,17 @@ function BotMemoriesSection({
         const essential = memory.inclusion === "essential";
         return (
           <View key={memory.id} className="gap-1.5 border-b border-border-subtle px-4 py-3">
-            <Text className="text-sm text-foreground">{memory.text}</Text>
+            <OpenBotMemoryText
+              text={memory.text}
+              kind="bot"
+              onSave={async (text) => {
+                const outcome = await change({
+                  environmentId,
+                  input: { botId: bot.id, change: { _tag: "update", memoryId: memory.id, text } },
+                });
+                return !reportOpenBotFailure(gt`Could not update memory`, outcome);
+              }}
+            />
             <View className="flex-row items-center justify-between gap-2">
               <Text className="text-xs text-foreground-muted">
                 {essential ? gt`Always included` : gt`Searchable`}
@@ -493,7 +761,11 @@ function BotMemoriesSection({
                   tone="text"
                   label={essential ? gt`Make searchable` : gt`Always include`}
                   onPress={() =>
-                    void changeInclusion(memory.id, essential ? "searchable" : "essential")
+                    void changeInclusion(
+                      memory.id,
+                      essential ? "searchable" : "essential",
+                      memory.revision,
+                    )
                   }
                 />
                 <Button
@@ -508,6 +780,14 @@ function BotMemoriesSection({
                   }
                 />
               </View>
+              {memory.userControlled ? (
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={gt`Let the bot choose`}
+                  onPress={() => void changeInclusion(memory.id, "automatic", memory.revision)}
+                />
+              ) : null}
             </View>
           </View>
         );
@@ -536,5 +816,150 @@ function BotMemoriesSection({
         </View>
       ) : null}
     </SettingsSection>
+  );
+}
+
+type SkillProps = { environmentId: EnvironmentId; botId: string };
+function BotSkillSection({ environmentId, botId }: SkillProps) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const canRead = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const canEdit = useAtomValue(serverEnvironment.changeOpenBotSkill.permissionAtom(environmentId));
+  if (!canRead || !canEdit) return null;
+  return (
+    <SettingsSection title={gt`Local skills`}>
+      <View className="gap-2 px-4 py-3">
+        <Button
+          size="compact"
+          tone="secondary"
+          label={open ? gt`Collapse` : gt`Manage skills`}
+          onPress={() => setOpen(!open)}
+        />
+        {open ? <BotSkillList environmentId={environmentId} botId={botId} /> : null}
+      </View>
+    </SettingsSection>
+  );
+}
+function BotSkillList({ environmentId, botId }: SkillProps) {
+  const gt = useGT();
+  const changeSkill = useAtomCommand(serverEnvironment.changeOpenBotSkill, {
+    reportFailure: false,
+  });
+  const readSkill = useAtomCommand(serverEnvironment.readOpenBotSkill, { reportFailure: false });
+  const resultState = useAtomValue(
+    serverEnvironment.openbotSkillsLive({ environmentId, input: { botId } }),
+  );
+  const [draft, setDraft] = useState<SkillDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const labels = {
+    accept: gt`Accept`,
+    reject: gt`Reject`,
+    install: gt`Install`,
+    update: gt`Update`,
+    enable: gt`Enable`,
+    disable: gt`Disable`,
+    uninstall: gt`Uninstall`,
+    edit: gt`Edit`,
+  };
+  const submit = draft && skillDraftChange(draft);
+  const apply = async (change: SkillAction) => {
+    setBusy(true);
+    if (change._tag == "edit") {
+      const result = await readSkill({ environmentId, input: change.source });
+      if (result._tag == "Success")
+        setDraft({ ...result.value, name: change.name, source: change.source });
+      else reportOpenBotFailure(gt`Could not update skill`, result);
+    } else {
+      const result = await changeSkill({ environmentId, input: { botId, change } });
+      if (result._tag != "Success") reportOpenBotFailure(gt`Could not update skill`, result);
+      else if (change._tag == "create" || change._tag == "revise") setDraft(null);
+    }
+    setBusy(false);
+  };
+  const data = AsyncResult.getOrElse(resultState, () => null);
+  if (!data)
+    return (
+      <Text className="text-xs text-foreground-muted">
+        {AsyncResult.isFailure(resultState) ? gt`Could not load skills` : gt`Loading…`}
+      </Text>
+    );
+  return (
+    <>
+      {skillRows(data).map((row) => (
+        <View key={row.id} className="gap-1.5">
+          <Text className="text-sm text-foreground">
+            {row.version == null ? row.name : row.name + " v" + row.version}
+          </Text>
+          <Text className="text-xs text-foreground-muted">{row.summary}</Text>
+          <View className="flex-row flex-wrap gap-2">
+            {row.actions.map(({ label, change }) => (
+              <Button
+                key={label}
+                size="compact"
+                tone="secondary"
+                label={labels[label]}
+                disabled={busy || draft != null}
+                onPress={() => void apply(change)}
+              />
+            ))}
+          </View>
+        </View>
+      ))}
+      {draft ? (
+        <>
+          {draft.source ? (
+            <Text className="text-sm text-foreground">{draft.name}</Text>
+          ) : (
+            <TextInput
+              value={draft.name}
+              onChangeText={(value) => setDraft({ ...draft, name: value })}
+              maxLength={80}
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              placeholder={gt`Skill name`}
+            />
+          )}
+          <TextInput
+            value={draft.description}
+            onChangeText={(value) => setDraft({ ...draft, description: value })}
+            maxLength={500}
+            className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+            placeholder={gt`Description`}
+            multiline
+          />
+          <TextInput
+            value={draft.instructions}
+            onChangeText={(value) => setDraft({ ...draft, instructions: value })}
+            maxLength={20000}
+            className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+            placeholder={gt`Instructions`}
+            multiline
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            label={gt`Save skill`}
+            disabled={!submit || busy}
+            onPress={() => {
+              if (submit) void apply(submit);
+            }}
+          />
+          <Button
+            size="compact"
+            tone="secondary"
+            label={gt`Cancel`}
+            disabled={busy}
+            onPress={() => setDraft(null)}
+          />
+        </>
+      ) : (
+        <Button
+          size="compact"
+          tone="secondary"
+          label={gt`New skill`}
+          disabled={busy}
+          onPress={() => setDraft(emptySkill)}
+        />
+      )}
+    </>
   );
 }

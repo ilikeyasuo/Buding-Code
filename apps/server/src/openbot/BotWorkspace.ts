@@ -18,12 +18,25 @@ export class BotWorkspaceError extends Schema.TaggedError<BotWorkspaceError>()(
   }
 }
 
+const header = (name: string, title: string) => `# ${name}\n\n${openBotIdentity(name, title)}\n\n`;
+
+// Leave a user's own introduction alone even if the reviewed title changes.
+export function reviewedBotRules(
+  text: string,
+  previous: { name: string; title: string },
+  name: string,
+  title: string,
+) {
+  const before = header(previous.name, previous.title);
+  return text.startsWith(before) ? header(name, title) + text.slice(before.length) : text;
+}
+
 const botRulesText = (
   identity: { readonly name: string; readonly title: string },
   duties: string,
 ) => {
   const body = duties.trim();
-  return `# ${identity.name}\n\n${openBotIdentity(identity.name, identity.title)}\n\n## Duties\n\n${body.length > 0 ? `${body}\n` : ""}`;
+  return `${header(identity.name, identity.title)}## Duties\n\n${body.length > 0 ? `${body}\n` : ""}`;
 };
 
 /** Creates the workspace and its instruction files, leaving files that already exist alone. */

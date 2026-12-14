@@ -1,4 +1,9 @@
-import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import {
+  isOpenBotWorkThreadId,
+  WORKSPACE_MISSING_ERROR_CODE,
+  missingWorkspaceMessage,
+} from "@t3tools/contracts";
 import { liveVoicePrompt } from "../openbot/liveVoicePrompt.ts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -422,6 +427,7 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const openbot = yield* Effect.serviceOption(OpenBotChannels);
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -1478,10 +1484,19 @@ export const layer: Layer.Layer<
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const promptText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+      const memories =
+        !slashCommand &&
+        !goalCommand &&
+        !isProviderCommand(providerMessage) &&
+        !isOpenBotWorkThreadId(projection.thread.id) &&
+        openbot._tag == "Some"
+          ? openbot.value.memoriesForProject(projection.thread.projectId)
+          : null;
+      const userText = memories && promptText ? `${memories}\n\n${promptText}` : promptText;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,

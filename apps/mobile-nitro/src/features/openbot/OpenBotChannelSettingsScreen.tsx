@@ -1,3 +1,6 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/server.ts";
+import { OpenBotMemoryText } from "./OpenBotMemoryText.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OpenBotChannel } from "@t3tools/contracts";
@@ -14,7 +17,7 @@ import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
-import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
+import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChannelPresentation";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { SettingsPage, ToggleRow } from "../settings/controls.tsx";
@@ -59,6 +62,7 @@ function ChannelSettingsForm({
   const theme = useTheme();
   const navigation = useNavigation<Navigation>();
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
 
   const [name, setName] = useState(existing?.name ?? "");
@@ -69,12 +73,21 @@ function ChannelSettingsForm({
   );
   const [leadAgentId, setLeadAgentId] = useState<string | null>(existing?.leadAgentId ?? null);
   const [isolated, setIsolated] = useState(existing?.isolated ?? false);
-  const [browserKind, setBrowserKind] = useState<"none" | "members">(
-    existing?.browser?.kind === "members" ? "members" : "none",
-  );
+  const [browserKey, setBrowserKey] = useState(() => channelBrowserKey(existing?.browser));
+  const browserOptions = [
+    { value: "none", label: m(msg("No one")) },
+    { value: "members", label: m(msg("All members")) },
+    ...bots
+      .filter((bot) => memberIds.includes(bot.id))
+      .map((bot) => ({
+        value: `member:${bot.id}`,
+        label: bot.name,
+      })),
+  ];
   const [saving, setSaving] = useState(false);
 
   const toggleMember = (botId: string) => {
+    if (browserKey == `member:${botId}`) setBrowserKey("none");
     setMemberIds((prev) => {
       if (prev.includes(botId)) {
         const next = prev.filter((id) => id !== botId);
@@ -101,7 +114,7 @@ function ChannelSettingsForm({
           members: memberIds.map((agentId) => ({ agentId })),
           leadAgentId: leadAgentId && memberIds.includes(leadAgentId) ? leadAgentId : memberIds[0]!,
           isolated,
-          browser: { kind: browserKind },
+          browser: channelBrowserOf(browserKey),
           ...(existing ? { icon: existing.icon ?? null } : {}),
         },
       },
@@ -224,14 +237,17 @@ function ChannelSettingsForm({
           <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
             {m(msg("Browser access"))}
           </Text>
-          <SegmentedControl
-            selected={browserKind}
-            onSelect={(value) => setBrowserKind(value)}
-            options={[
-              { value: "none" as const, label: m(msg("No one")) },
-              { value: "members" as const, label: m(msg("All members")) },
-            ]}
-          />
+          {browserOptions.map(({ value, label }) => (
+            <Pressable
+              key={value}
+              onPress={() => setBrowserKey(value)}
+              layout={{ paddingTop: 6, paddingBottom: 6 }}
+            >
+              <Text fontSize={15} color={value == browserKey ? theme.foreground : theme.secondary}>
+                {`${value == browserKey ? "✓ " : ""}${label}`}
+              </Text>
+            </Pressable>
+          ))}
         </View>
       </GroupedSection>
 
@@ -302,65 +318,67 @@ function ChannelSettingsForm({
             </View>
           </GroupedSection>
 
-          <GroupedSection title={m(msg("Danger zone"))}>
-            <View
-              layout={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                gap: 8,
-                paddingLeft: 18,
-                paddingRight: 18,
-                paddingTop: 12,
-                paddingBottom: 12,
-              }}
-            >
-              {!existing?.archived ? (
+          {canAdmin ? (
+            <GroupedSection title={m(msg("Danger zone"))}>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  paddingLeft: 18,
+                  paddingRight: 18,
+                  paddingTop: 12,
+                  paddingBottom: 12,
+                }}
+              >
+                {!existing?.archived ? (
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={m(msg("Archive channel"))}
+                    onPress={async () => {
+                      const confirmed = await confirmAlert({
+                        title: m(msg("Archive channel?")),
+                        message: m(msg("You can restore archived channels later.")),
+                        confirmTitle: m(msg("Archive")),
+                      });
+                      if (!confirmed) return;
+                      const outcome = await runAtomCommand(
+                        appAtomRegistry,
+                        serverEnvironment.archiveOpenBotChannel,
+                        { environmentId, input: { channelId } },
+                      );
+                      if (!reportOpenBotFailure(m(msg("Could not archive channel")), outcome, m)) {
+                        navigation.goBack();
+                      }
+                    }}
+                  />
+                ) : null}
                 <Button
                   compact
-                  tone="secondary"
-                  label={m(msg("Archive channel"))}
+                  tone="danger"
+                  label={m(msg("Delete permanently"))}
                   onPress={async () => {
                     const confirmed = await confirmAlert({
-                      title: m(msg("Archive channel?")),
-                      message: m(msg("You can restore archived channels later.")),
-                      confirmTitle: m(msg("Archive")),
+                      title: m(msg("Delete channel permanently?")),
+                      message: m(msg("This cannot be undone.")),
+                      confirmTitle: m(msg("Delete")),
+                      destructive: true,
                     });
                     if (!confirmed) return;
                     const outcome = await runAtomCommand(
                       appAtomRegistry,
-                      serverEnvironment.archiveOpenBotChannel,
+                      serverEnvironment.deleteOpenBotChannel,
                       { environmentId, input: { channelId } },
                     );
-                    if (!reportOpenBotFailure(m(msg("Could not archive channel")), outcome, m)) {
+                    if (!reportOpenBotFailure(m(msg("Could not delete channel")), outcome, m)) {
                       navigation.goBack();
                     }
                   }}
                 />
-              ) : null}
-              <Button
-                compact
-                tone="danger"
-                label={m(msg("Delete permanently"))}
-                onPress={async () => {
-                  const confirmed = await confirmAlert({
-                    title: m(msg("Delete channel permanently?")),
-                    message: m(msg("This cannot be undone.")),
-                    confirmTitle: m(msg("Delete")),
-                    destructive: true,
-                  });
-                  if (!confirmed) return;
-                  const outcome = await runAtomCommand(
-                    appAtomRegistry,
-                    serverEnvironment.deleteOpenBotChannel,
-                    { environmentId, input: { channelId } },
-                  );
-                  if (!reportOpenBotFailure(m(msg("Could not delete channel")), outcome, m)) {
-                    navigation.goBack();
-                  }
-                }}
-              />
-            </View>
-          </GroupedSection>
+              </View>
+            </GroupedSection>
+          ) : null}
         </>
       ) : null}
     </SettingsPage>
@@ -375,7 +393,6 @@ function ChannelMemoriesSection({
   readonly channelId: string;
 }) {
   const m = useMessages();
-  const theme = useTheme();
   const result = useAtomValue(
     serverEnvironment.openbotChannelMemoriesLive({ environmentId, input: { channelId } }),
   );
@@ -420,20 +437,23 @@ function ChannelMemoriesSection({
       {memories.map((memory) => (
         <View
           key={memory.id}
-          layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            paddingLeft: 18,
-            paddingRight: 18,
-            paddingTop: 10,
-            paddingBottom: 10,
-          }}
+          layout={{ gap: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 10 }}
         >
-          <Text fontSize={14} color={theme.foreground} numberOfLines={0} layout={{ flex: 1 }}>
-            {memory.text}
-          </Text>
+          <OpenBotMemoryText
+            text={memory.text}
+            kind="channel"
+            onSave={async (text) => {
+              const outcome = await runAtomCommand(
+                appAtomRegistry,
+                serverEnvironment.changeOpenBotChannelMemory,
+                {
+                  environmentId,
+                  input: { channelId, change: { _tag: "update", memoryId: memory.id, text } },
+                },
+              );
+              return !reportOpenBotFailure(m(msg("Could not update memory")), outcome, m);
+            }}
+          />
           <Button
             compact
             tone="text"

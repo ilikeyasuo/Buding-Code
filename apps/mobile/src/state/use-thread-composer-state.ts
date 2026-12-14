@@ -1,3 +1,4 @@
+import { botProjects } from "./botProjects";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -340,9 +341,15 @@ export function useThreadComposerState(input: {
   })();
 
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const followUpBehavior = AsyncResult.isSuccess(preferencesResult)
-    ? (preferencesResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
-    : DEFAULT_FOLLOW_UP_BEHAVIOR;
+  const botMode = useAtomValue(
+    botProjects(selectedThreadShell?.environmentId ?? null),
+    (bots) => bots?.find((bot) => bot.projectId == selectedThreadShell?.projectId)?.busyMessageMode,
+  );
+  const followUpBehavior =
+    botMode ??
+    (AsyncResult.isSuccess(preferencesResult)
+      ? (preferencesResult.value.followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR)
+      : DEFAULT_FOLLOW_UP_BEHAVIOR);
   const queueWorkflow = useAtomValue(
     selectedThreadDetailRef === null
       ? EMPTY_QUEUE_WORKFLOW_ATOM

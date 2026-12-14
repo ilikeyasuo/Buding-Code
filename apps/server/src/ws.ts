@@ -2086,6 +2086,11 @@ export const layerWsRpc = (
       ): Effect.Effect<A, E | OpenBotBotError> =>
         Option.isSome(openbotBots) ? use(openbotBots.value) : Effect.fail(openbotUnavailable());
       const openbotChannels = yield* Effect.serviceOption(OpenBotChannelsApi.OpenBotChannelsApi);
+      const channelViewer = yield* OpenBotChannelsApi.viewerForSession(currentSession);
+      const withChannelViewer = Stream.provideService(
+        OpenBotChannelsApi.ChannelViewer,
+        channelViewer,
+      );
       const channelsUnavailable = () =>
         new OpenBotChannelError({
           reason: "failed",
@@ -2095,7 +2100,9 @@ export const layerWsRpc = (
         use: (channels: OpenBotChannelsApi.OpenBotChannelsApi["Service"]) => Effect.Effect<A, E>,
       ): Effect.Effect<A, E | OpenBotChannelError> =>
         Option.isSome(openbotChannels)
-          ? use(openbotChannels.value)
+          ? use(openbotChannels.value).pipe(
+              Effect.provideService(OpenBotChannelsApi.ChannelViewer, channelViewer),
+            )
           : Effect.fail(channelsUnavailable());
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -3230,30 +3237,60 @@ export const layerWsRpc = (
             : Stream.fail(openbotUnavailable()),
         [WS_METHODS.openbotBotsSubscribe]: (_input) =>
           Option.isSome(openbotBots)
-            ? openbotBots.value.changes
+            ? openbotBots.value.changes.pipe(withChannelViewer)
             : Stream.fail(openbotUnavailable()),
+        [WS_METHODS.openbotGenerateProfile]: (input) =>
+          withBots((bots) => bots.generateProfile(input)),
         [WS_METHODS.openbotBotsCreate]: (input) => withBots((bots) => bots.create(input)),
         [WS_METHODS.openbotBotsUpdate]: (input) => withBots((bots) => bots.update(input)),
         [WS_METHODS.openbotBotsRemove]: (input) =>
           withBots((bots) => bots.remove(input.botId)).pipe(Effect.as({ botId: input.botId })),
+        [WS_METHODS.openbotBotsSetMuted]: ({ botId, muted }) =>
+          withBots((bots) => bots.setMuted(botId, muted)).pipe(
+            Effect.provideService(OpenBotChannelsApi.ChannelViewer, channelViewer),
+            Effect.as({ botId }),
+          ),
+        [WS_METHODS.openbotBotsSetHidden]: ({ botId, hidden }) =>
+          withBots((bots) => bots.setHidden(botId, hidden)),
         [WS_METHODS.openbotBotsRestore]: (input) => withBots((bots) => bots.restore(input.botId)),
         [WS_METHODS.openbotBotsReadInstructions]: (input) =>
           withBots((bots) => bots.readInstructions(input.botId)),
         [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
           withBots((bots) => bots.saveInstructions(input)),
+        [WS_METHODS.openbotReadSkill]: (input) => withBots((bots) => bots.skills.text(input)),
+        [WS_METHODS.openbotSkills]: (input) =>
+          Option.isSome(openbotBots)
+            ? openbotBots.value.skills.live(input.botId)
+            : Stream.fail(openbotUnavailable()),
+        [WS_METHODS.openbotSkillChange]: (input) =>
+          withBots((bots) => bots.skills.change(input)).pipe(Effect.as({ botId: input.botId })),
         [WS_METHODS.openbotBotsMemories]: (input) =>
           Option.isSome(openbotBots)
             ? openbotBots.value.memories(input.botId)
             : Stream.fail(openbotUnavailable()),
         [WS_METHODS.openbotBotsMemory]: (input) =>
           withBots((bots) => bots.memory(input)).pipe(Effect.as({ botId: input.botId })),
+        [WS_METHODS.openbotMessageState]: (input) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.messageState(input).pipe(withChannelViewer)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotMessageChange]: (input) =>
+          withChannels((api) => api.changeMessage(input)).pipe(
+            Effect.as({ botId: input.botId, threadId: input.threadId }),
+          ),
+        [WS_METHODS.openbotSidebarPins]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.pins.pipe(withChannelViewer)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotSidebarPinChange]: (input) =>
+          withChannels((api) => api.changePin(input)),
         [WS_METHODS.openbotChannelsSubscribe]: (_input) =>
           Option.isSome(openbotChannels)
-            ? openbotChannels.value.list
+            ? openbotChannels.value.list.pipe(withChannelViewer)
             : Stream.fail(channelsUnavailable()),
         [WS_METHODS.openbotChannelSubscribe]: (input) =>
           Option.isSome(openbotChannels)
-            ? openbotChannels.value.page(input.channelId)
+            ? openbotChannels.value.page(input.channelId).pipe(withChannelViewer)
             : Stream.fail(channelsUnavailable()),
         [WS_METHODS.openbotChannelMemories]: (input) =>
           Option.isSome(openbotChannels)

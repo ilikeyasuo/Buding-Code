@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotSidebarPins, OpenBotSidebarPin } from "@t3tools/contracts";
 import { openBotCopyName } from "@t3tools/shared/openbotChannelPresentation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -65,6 +65,36 @@ export const botItemKey = (environmentId: EnvironmentId, botId: string) =>
 export const channelItemKey = (environmentId: EnvironmentId, channelId: string) =>
   `channel:${environmentId}:${channelId}`;
 
+export function pinForHost(environmentId: EnvironmentId, key: string): OpenBotSidebarPin | null {
+  const agentPrefix = botItemKey(environmentId, "");
+  if (key.startsWith(agentPrefix)) return { kind: "agent", id: key.slice(agentPrefix.length) };
+  const channelPrefix = channelItemKey(environmentId, "");
+  if (key.startsWith(channelPrefix))
+    return { kind: "channel", id: key.slice(channelPrefix.length) };
+  return null;
+}
+
+export function pinsForHost(environmentId: EnvironmentId, keys: readonly string[]) {
+  return keys.flatMap((key) => pinForHost(environmentId, key) ?? []);
+}
+
+// Interleave hosts locally. A remote reorder can only replace slots belonging to that host.
+function mergePins(
+  environmentId: EnvironmentId,
+  keys: readonly string[],
+  pins: readonly OpenBotSidebarPin[],
+) {
+  const next = pins.map((pin) =>
+    pin.kind == "agent" ? botItemKey(environmentId, pin.id) : channelItemKey(environmentId, pin.id),
+  );
+  let index = 0;
+  const merged: string[] = [];
+  for (const key of keys) {
+    if (!pinForHost(environmentId, key)) merged.push(key);
+    else if (index < next.length) merged.push(next[index++]!);
+  }
+  return [...merged, ...next.slice(index)];
+}
 export function duplicateFolderName(sourceName: string, existingNames: Iterable<string>): string {
   return openBotCopyName(sourceName, existingNames, FOLDER_NAME_MAX_LENGTH);
 }
@@ -91,10 +121,10 @@ interface BotsSidebarStoreState extends PersistedState {
   readonly clearUnread: (key: string) => void;
   readonly clearUnreadItems: (keys: ReadonlySet<string>) => void;
   readonly removeChannels: (matches: (key: string) => boolean) => void;
+  readonly syncPins: (environmentId: EnvironmentId, pins: OpenBotSidebarPins) => void;
   readonly togglePin: (key: string, scope: "global" | "folder") => void;
   readonly movePin: (key: string, before: string) => void;
-  readonly toggleMuteBot: (key: string) => void;
-  readonly hideBot: (key: string) => void;
+  readonly clearLegacyMute: (key: string) => void;
   readonly unhideBot: (key: string) => void;
 }
 
@@ -216,6 +246,12 @@ export const useBotsSidebarStore = create<BotsSidebarStoreState>((set, get) => (
       folderPinnedKeys: folderPinnedKeys.filter(keep),
     });
   },
+  syncPins: (environmentId, pins) => {
+    const current = get();
+    const pinnedKeys = mergePins(environmentId, current.pinnedKeys, pins.items);
+    const folderPinnedKeys = mergePins(environmentId, current.folderPinnedKeys, pins.folderItems);
+    persistPatch(set, get, { pinnedKeys, folderPinnedKeys });
+  },
   togglePin: (key, scope) => {
     const field = scope === "global" ? "pinnedKeys" : "folderPinnedKeys";
     const current = get()[field];
@@ -232,15 +268,10 @@ export const useBotsSidebarStore = create<BotsSidebarStoreState>((set, get) => (
     pinnedKeys.splice(target, 0, key);
     persistPatch(set, get, { pinnedKeys });
   },
-  toggleMuteBot: (key) => {
+  clearLegacyMute: (key) => {
     const current = get().mutedBotKeys;
-    const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key];
-    persistPatch(set, get, { mutedBotKeys: next });
-  },
-  hideBot: (key) => {
-    const current = get().hiddenBotKeys;
-    if (current.includes(key)) return;
-    persistPatch(set, get, { hiddenBotKeys: [...current, key] });
+    if (current.includes(key))
+      persistPatch(set, get, { mutedBotKeys: current.filter((item) => item !== key) });
   },
   unhideBot: (key) => {
     const current = get().hiddenBotKeys;

@@ -165,17 +165,25 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     const { thread, status } = state;
-    const { mutedBotKeys } = useBotsSidebarStore.getState();
-    if (mutedBotKeys.length) {
-      const environment = registry
-        .get(openBotEnvironmentsAtom)
-        .find((entry) => entry.environmentId == environmentId);
-      const bot =
-        environment &&
-        AsyncResult.getOrElse(environment.bots, () => null)?.bots.find(
-          (entry) => entry.projectId == thread.projectId,
-        );
-      if (bot && mutedBotKeys.includes(botItemKey(environmentId, bot.id))) return;
+    const environment = registry
+      .get(openBotEnvironmentsAtom)
+      .find((entry) => entry.environmentId == environmentId);
+    const bot =
+      environment &&
+      AsyncResult.getOrElse(environment.bots, () => null)?.bots.find(
+        (entry) => entry.projectId == thread.projectId,
+      );
+    if (bot) {
+      const { mutedBotKeys, hiddenBotKeys } = useBotsSidebarStore.getState();
+      const key = botItemKey(environmentId, bot.id);
+      if (bot.notificationLevel == "nothing" || mutedBotKeys.includes(key)) return;
+      const hidden =
+        bot.hiddenAt === undefined ? hiddenBotKeys.includes(key) : bot.hiddenAt != null;
+      if (
+        (kind == "completion" || status == "failed") &&
+        (bot.notificationLevel == "needs-me" || (bot.notificationLevel == null && hidden))
+      )
+        return;
     }
     if (
       registry

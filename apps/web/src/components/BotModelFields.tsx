@@ -386,14 +386,13 @@ export function BotBackupModels({
           triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
           triggerLabel={gt`Add backup model`}
           getModelDisabledReason={(instanceId, model) =>
-            instanceId === own.instanceId
-              ? gt`A backup needs another provider than the bot's own model`
-              : value.order.some((choice) => sameModel(choice, { instanceId, model }))
-                ? gt`Already a backup model`
-                : null
+            sameModel(own, { instanceId, model }) ||
+            value.order.some((choice) => sameModel(choice, { instanceId, model }))
+              ? gt`Already a backup model`
+              : null
           }
           onInstanceModelChange={(instanceId, model) => {
-            if (instanceId === own.instanceId) return;
+            if (sameModel(own, { instanceId, model })) return;
             if (value.order.some((choice) => sameModel(choice, { instanceId, model }))) return;
             onChange({ ...value, order: [...value.order, { instanceId, model }] });
           }}

@@ -1,5 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
+import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import {
+  AuthSettingsWriteScope,
+  OPENBOT_SKILL_LEARNING_MODES,
+  OPENBOT_MEMORY_REVIEW_INTERVALS,
+  type EnvironmentId,
+  type OpenBotBot,
+} from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
   BrainIcon,
@@ -56,6 +64,16 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
     messages,
   );
   const canOperate = useAtomValue(serverEnvironment.createOpenBotBot.permissionAtom(environmentId));
+  const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const interval = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotMemoryReviewInterval,
+  );
+  const learning = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotSkillLearning,
+  );
+  const update = useAtomCommand(serverEnvironment.updateSettings);
   const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
   const { open } = useBotDirectMessages();
   const bots = query.data?.bots ?? [];
@@ -76,6 +94,57 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
         ) : null
       }
     >
+      {canConfigure && interval != null ? (
+        <SettingsRow
+          title={gt`Memory review interval (turns)`}
+          description={gt`Applies to all bots on this server. After three turns, an idle chat is also reviewed after 15 minutes.`}
+          control={
+            <ToggleGroup
+              aria-label={gt`Memory review interval (turns)`}
+              value={[String(interval)]}
+              onValueChange={([id]) => {
+                const value = OPENBOT_MEMORY_REVIEW_INTERVALS.find(
+                  (choice) => String(choice) == id,
+                );
+                if (value != null && value != interval)
+                  void update({
+                    environmentId,
+                    input: { patch: { openbotMemoryReviewInterval: value } },
+                  });
+              }}
+            >
+              {OPENBOT_MEMORY_REVIEW_INTERVALS.map((value) => (
+                <ToggleGroupItem key={value} value={String(value)}>
+                  {value == 0 ? gt`Off` : value}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          }
+        />
+      ) : null}
+      {canConfigure && learning != null ? (
+        <SettingsRow
+          title={gt`Skill learning`}
+          description={gt`During memory reviews, bots can learn reusable skills from private chats.`}
+          control={
+            <ToggleGroup
+              aria-label={gt`Skill learning`}
+              value={[learning]}
+              onValueChange={([id]) => {
+                const mode = OPENBOT_SKILL_LEARNING_MODES.find((value) => value == id);
+                if (mode && mode != learning)
+                  void update({ environmentId, input: { patch: { openbotSkillLearning: mode } } });
+              }}
+            >
+              {OPENBOT_SKILL_LEARNING_MODES.map((value) => (
+                <ToggleGroupItem key={value} value={value}>
+                  {value == "automatic" ? gt`Automatic` : value == "ask" ? gt`Ask first` : gt`Off`}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          }
+        />
+      ) : null}
       {query.error !== null && query.data === null ? (
         <p className="px-4 py-3 text-sm text-destructive">{query.error}</p>
       ) : bots.length === 0 ? (

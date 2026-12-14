@@ -7,6 +7,8 @@
     "./openbotMentionDraft": "./src/openbotMentionDraft.ts",
     "./openbotRoutineSchedule": "./src/openbotRoutineSchedule.ts",
     "./openbotQuote": "./src/openbotQuote.ts",
+    "./openbotSkills": "./src/openbotSkills.ts",
+    "./openbotProfile": "./src/openbotProfile.ts",
     "./openbotAvatar": "./src/openbotAvatar.ts",
     "./openbotChannelPresentation": "./src/openbotChannelPresentation.ts",
     "./read-aloud": "./src/readAloud.ts",

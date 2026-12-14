@@ -1,3 +1,4 @@
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -24,12 +25,13 @@ import {
   ServerIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { type MouseEvent, useEffect, useState } from "react";
+import { type MouseEvent, useContext, useEffect, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useBotDirectMessages } from "./botDirectMessages";
+import { SidebarPinSync } from "./SidebarPinSync";
 import { useBotLayoutMenu } from "./useBotLayoutMenu";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
@@ -46,7 +48,7 @@ import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
 import { MemberAvatar } from "../channels/ChannelAvatar";
 import { openChannelDialog } from "../channels/ChannelDialog";
-import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
+import { compareHiddenBots, sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -69,6 +71,7 @@ import {
   channelItemKey,
   duplicateFolderName,
   useBotsSidebarStore,
+  pinForHost,
 } from "./botsSidebarStore";
 import { ChannelRow, type ListedChannel, SidebarChannels } from "./SidebarChannels";
 import { SidebarFolderDialog, type SidebarFolderDialogRequest } from "./SidebarFolderDialog";
@@ -187,7 +190,23 @@ export function BotsSidebar() {
   const clearUnreadItems = useBotsSidebarStore((state) => state.clearUnreadItems);
   const pinnedKeys = useBotsSidebarStore((state) => state.pinnedKeys);
   const folderPinnedKeys = useBotsSidebarStore((state) => state.folderPinnedKeys);
-  const movePin = useBotsSidebarStore((state) => state.movePin);
+  const registry = useContext(RegistryContext);
+  const changePin = useAtomCommand(serverEnvironment.changeOpenBotSidebarPin);
+  const movePin = (key: string, before: string) => {
+    for (const { environmentId } of environments) {
+      const item = pinForHost(environmentId, key);
+      if (!item) continue;
+      const target = pinForHost(environmentId, before);
+      if (
+        !target ||
+        !registry.get(serverEnvironment.changeOpenBotSidebarPin.permissionAtom(environmentId))
+      )
+        break;
+      void changePin({ environmentId, input: { change: { _tag: "move", item, target } } });
+      return;
+    }
+    useBotsSidebarStore.getState().movePin(key, before);
+  };
   const visitThread = useAtomCommand(threadEnvironment.visit);
 
   const markChannelRead = useAtomCommand(serverEnvironment.markOpenBotChannelRead, {
@@ -213,8 +232,8 @@ export function BotsSidebar() {
         itemKey,
         working,
         unread,
-        muted: mutedBotKeys.includes(itemKey),
-        hidden: hiddenBotKeys.includes(itemKey),
+        muted: bot.notificationLevel == "nothing" || mutedBotKeys.includes(itemKey),
+        hidden: bot.hiddenAt === undefined ? hiddenBotKeys.includes(itemKey) : bot.hiddenAt != null,
       };
     }),
   );
@@ -283,7 +302,9 @@ export function BotsSidebar() {
     if (listFilter.working && !entry.working) return false;
     return matchesFolder(folderOf(entry.itemKey));
   });
-  const hiddenBots = allBots.filter((entry) => entry.hidden);
+  const hiddenBots = allBots
+    .filter((entry) => entry.hidden)
+    .sort((a, b) => compareHiddenBots(a.bot, b.bot));
 
   const visibleChannels = allLiveChannels.filter((entry) => {
     if (listFilter.show === "bots") return false;
@@ -450,6 +471,9 @@ export function BotsSidebar() {
 
   return (
     <>
+      {environments.map(({ environmentId }) => (
+        <SidebarPinSync key={environmentId} environmentId={environmentId} />
+      ))}
       <div className="flex flex-col gap-2 px-2 pt-2">
         <div className="flex items-center gap-1.5">
           <Menu>
@@ -847,12 +871,41 @@ function BotCard(props: {
       : null;
   const active = dms.some((thread) => thread.id === activeThreadId);
 
-  const layoutMenu = useBotLayoutMenu(itemKey, hidden);
+  const layoutMenu = useBotLayoutMenu(environmentId, itemKey, hidden);
   const markUnread = useBotsSidebarStore((state) => state.markUnread);
   const clearUnread = useBotsSidebarStore((state) => state.clearUnread);
-  const toggleMuteBot = useBotsSidebarStore((state) => state.toggleMuteBot);
-  const hideBot = useBotsSidebarStore((state) => state.hideBot);
-  const unhideBot = useBotsSidebarStore((state) => state.unhideBot);
+  const canMute = useAtomValue(serverEnvironment.setOpenBotBotMuted.permissionAtom(environmentId));
+  const setMuted = useAtomCommand(serverEnvironment.setOpenBotBotMuted);
+  const changeMute = async (next: boolean) => {
+    if (canMute) {
+      const result = await setMuted({ environmentId, input: { botId: bot.id, muted: next } });
+      if (result._tag != "Success") return;
+    }
+    useBotsSidebarStore.getState().clearLegacyMute(itemKey);
+  };
+  const canHide = useAtomValue(serverEnvironment.setOpenBotBotHidden.permissionAtom(environmentId));
+  const setHidden = useAtomCommand(serverEnvironment.setOpenBotBotHidden);
+  const changeVisibility = async (next: boolean) => {
+    // A personal hide from the old sidebar must remain reversible without host management.
+    if (!canHide) {
+      if (!next && bot.hiddenAt === undefined) useBotsSidebarStore.getState().unhideBot(itemKey);
+      return;
+    }
+    const result = await setHidden({ environmentId, input: { botId: bot.id, hidden: next } });
+    if (result._tag != "Success" || !next) return;
+    const id = toastManager.add({
+      type: "info",
+      title: gt`Bot hidden`,
+      description: bot.name,
+      actionProps: {
+        children: gt`Undo`,
+        onClick: () => {
+          toastManager.close(id);
+          void setHidden({ environmentId, input: { botId: bot.id, hidden: false } });
+        },
+      },
+    });
+  };
 
   const close = () => {
     if (isMobile) setOpenMobile(false);
@@ -880,17 +933,25 @@ function BotCard(props: {
       unread
         ? { id: "mark-read", label: gt`Mark read`, icon: "check-check" }
         : { id: "mark-unread", label: gt`Mark unread`, icon: "circle-dot" },
-      muted
-        ? { id: "unmute", label: gt`Unmute bot`, icon: "bell" }
-        : { id: "mute", label: gt`Mute bot`, icon: "bell-off" },
+      ...(canMute || (muted && bot.notificationLevel != "nothing")
+        ? [
+            muted
+              ? { id: "unmute", label: gt`Unmute bot`, icon: "bell" }
+              : { id: "mute", label: gt`Mute bot`, icon: "bell-off" },
+          ]
+        : []),
       { id: "edit", label: gt`Edit bot…`, icon: "pencil", separatorBefore: true },
       { id: "memories", label: gt`Memories…`, icon: "book-open" },
       { id: "duplicate", label: gt`Duplicate bot`, icon: "copy" },
       { id: "copy-path", label: gt`Copy path`, icon: "copy" },
       { id: "settings", label: gt`Bot settings`, icon: "settings" },
-      hidden
-        ? { id: "unhide", label: gt`Show bot`, icon: "eye" }
-        : { id: "hide", label: gt`Hide bot`, icon: "eye-off" },
+      ...(canHide || (hidden && bot.hiddenAt === undefined)
+        ? [
+            hidden
+              ? { id: "unhide", label: gt`Show bot`, icon: "eye" }
+              : { id: "hide", label: gt`Hide bot`, icon: "eye-off" },
+          ]
+        : []),
       {
         id: "remove",
         label: gt`Remove bot`,
@@ -918,7 +979,7 @@ function BotCard(props: {
         return markUnread(itemKey);
       case "mute":
       case "unmute":
-        return toggleMuteBot(itemKey);
+        return changeMute(choice == "mute");
       case "edit":
         return openBotDialog({ kind: "edit", environmentId, bot });
       case "memories":
@@ -931,9 +992,8 @@ function BotCard(props: {
         close();
         return void navigate({ to: "/settings/bots" });
       case "hide":
-        return hideBot(itemKey);
       case "unhide":
-        return unhideBot(itemKey);
+        return changeVisibility(choice == "hide");
       case "remove":
         return void removeBot(environmentId, bot);
       default:
@@ -974,6 +1034,7 @@ function BotCard(props: {
             environmentId={environmentId}
             avatarUrl={bot.avatarUrl}
             avatarHue={bot.avatarHue}
+            avatarSeed={bot.avatarSeed}
             className="size-10 rounded-xl text-base"
           />
           {working ? (

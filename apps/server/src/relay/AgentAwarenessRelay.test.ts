@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   EventId,
   NodeId,
+  type OpenBotNotificationLevel,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   ProjectId,
@@ -161,6 +162,8 @@ describe("startup agent activity", () => {
 
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
+    readonly ownerMutes?: Stream.Stream<ProjectId>;
+    readonly notificationLevel?: () => OpenBotNotificationLevel;
     readonly respond?: (attempt: number) => Response;
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
@@ -309,7 +312,11 @@ const makeTestRelay = Effect.fnUntraced(function* (
     updatedAt: NOW,
     deletedAt: null,
   };
-  const relay = yield* AgentAwarenessRelay.make.pipe(
+  const relay = yield* AgentAwarenessRelay.make({
+    ownerMutes: options.ownerMutes ?? Stream.empty,
+    ownerNotificationLevel: () =>
+      Effect.succeed(options.notificationLevel ? options.notificationLevel() : "all"),
+  }).pipe(
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -338,6 +345,43 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
+  it.effect("keeps approval prompts for hidden bots and clears activity on mute", () =>
+    Effect.gen(function* () {
+      let level: OpenBotNotificationLevel = "needs-me";
+      const changes = yield* Queue.unbounded<ProjectId>();
+      const pulls = yield* Queue.unbounded<void>();
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        notificationLevel: () => level,
+        ownerMutes: Stream.fromEffectRepeat(
+          Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(changes))),
+        ),
+      });
+      yield* relay.start();
+      yield* Queue.take(pulls);
+      yield* Ref.set(
+        currentShell,
+        shell({ status: "failed", latestRunCompletedAt: DateTime.makeUnsafe(NOW) }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("6 seconds");
+      yield* relay.drain;
+      assert.isFalse(publications.some((entry) => entry.state?.phase == "failed"));
+      yield* Ref.set(
+        currentShell,
+        shell({ pendingRuntimeRequest: waitingChild().pendingRuntimeRequest }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.at(-1)?.state?.phase, "waiting_for_approval");
+      level = "nothing";
+      yield* Queue.offer(changes, PROJECT_ID);
+      yield* Queue.take(pulls);
+      yield* relay.drain;
+      yield* TestClock.adjust("6 seconds");
+      yield* relay.drain;
+      assert.strictEqual(publications.at(-1)?.state, null);
+    }),
+  );
+
   it.effect("publishes the parent as needing approval while its subagent waits", () =>
     Effect.gen(function* () {
       const shells = yield* Ref.make(

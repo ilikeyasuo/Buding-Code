@@ -1,8 +1,14 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/server.ts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
-import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
+import {
+  compareHiddenBots,
+  openBotPinOrder,
+  sortChannels,
+} from "@t3tools/shared/openbotChannelPresentation";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { OpenBotChannelSummary } from "@t3tools/contracts";
+import type { OpenBotSidebarPin, OpenBotChannelSummary } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -57,6 +63,7 @@ function EnvironmentOpenBotSection({
   const theme = useTheme();
   const navigation = useNavigation<Navigation>();
   const environmentId = target.environmentId;
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
 
   const channelsResult = useAtomValue(
     serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
@@ -70,12 +77,41 @@ function EnvironmentOpenBotSection({
   );
   const [showArchived, setShowArchived] = useState(false);
 
+  const pins = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotSidebarPins({ environmentId, input: {} })),
+    () => null,
+  );
+  const canPin = useAtomValue(
+    serverEnvironment.changeOpenBotSidebarPin.permissionAtom(environmentId),
+  );
+  const pinOrder = openBotPinOrder(pins?.items ?? []);
+
+  const pinButton = (kind: OpenBotSidebarPin["kind"], id: string) => {
+    if (!pins || !canPin) return null;
+    const pinned = pinOrder.has(kind, id);
+    const toggle = () =>
+      runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotSidebarPin, {
+        environmentId,
+        input: { change: { _tag: "set", folder: false, item: { kind, id }, pinned: !pinned } },
+      });
+    return (
+      <Button
+        compact
+        tone="secondary"
+        label={pinned ? m(msg("Unpin")) : m(msg("Pin"))}
+        onPress={() => void toggle()}
+      />
+    );
+  };
   const channelList = AsyncResult.getOrElse(channelsResult, () => null);
   const botList = AsyncResult.getOrElse(botsResult, () => null);
   const { live: activeChannels, archived: archivedChannels } = sortChannels(
     channelList?.channels ?? [],
   );
   const bots = botList?.bots ?? [];
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenBots = bots.filter((bot) => bot.hiddenAt != null).sort(compareHiddenBots);
+  const visibleBots = bots.filter((bot) => bot.hiddenAt == null);
   const removedBots = botList?.removed ?? [];
 
   const handleRestoreChannel = async (channel: OpenBotChannelSummary) => {
@@ -125,62 +161,68 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          activeChannels.map((channel) => (
-            <Pressable
+          pinOrder.ordered("channel", activeChannels).map((channel) => (
+            <View
               key={channel.id}
-              onPress={() =>
-                navigation.push("OpenBotChannel", { environmentId, channelId: channel.id })
-              }
+              layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}
             >
-              <View
-                layout={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 12,
-                  paddingLeft: 18,
-                  paddingRight: 18,
-                  paddingTop: 12,
-                  paddingBottom: 12,
-                }}
+              <Pressable
+                layout={{ flex: 1 }}
+                onPress={() =>
+                  navigation.push("OpenBotChannel", { environmentId, channelId: channel.id })
+                }
               >
-                <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
-                <View layout={{ flex: 1, gap: 2 }}>
-                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-                      {channel.name}
-                    </Text>
-                    {channel.activeTasks > 0 ? (
-                      <Text fontSize={12} fontWeight="medium" color={theme.primary}>
-                        {m(msg("Working"))}
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                    paddingLeft: 18,
+                    paddingRight: 18,
+                    paddingTop: 12,
+                    paddingBottom: 12,
+                  }}
+                >
+                  <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
+                  <View layout={{ flex: 1, gap: 2 }}>
+                    <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                        {channel.name}
                       </Text>
-                    ) : null}
-                  </View>
-                  <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-                    {channel.lastMessage?.text
-                      ? expandChatTagReferences(channel.lastMessage.text)
-                      : channel.title || m(msg("No messages yet"))}
-                  </Text>
-                </View>
-                {channel.unreadCount > 0 ? (
-                  <View
-                    layout={{
-                      minWidth: 24,
-                      paddingLeft: 8,
-                      paddingRight: 8,
-                      paddingTop: 2,
-                      paddingBottom: 2,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                    style={{ background: theme.primary, cornerRadius: 12 }}
-                  >
-                    <Text fontSize={12} fontWeight="semibold" color={theme.primaryForeground}>
-                      {String(channel.unreadCount)}
+                      {channel.activeTasks > 0 ? (
+                        <Text fontSize={12} fontWeight="medium" color={theme.primary}>
+                          {m(msg("Working"))}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+                      {channel.lastMessage?.text
+                        ? expandChatTagReferences(channel.lastMessage.text)
+                        : channel.title || m(msg("No messages yet"))}
                     </Text>
                   </View>
-                ) : null}
-              </View>
-            </Pressable>
+                  {channel.unreadCount > 0 ? (
+                    <View
+                      layout={{
+                        minWidth: 24,
+                        paddingLeft: 8,
+                        paddingRight: 8,
+                        paddingTop: 2,
+                        paddingBottom: 2,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                      style={{ background: theme.primary, cornerRadius: 12 }}
+                    >
+                      <Text fontSize={12} fontWeight="semibold" color={theme.primaryForeground}>
+                        {String(channel.unreadCount)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </Pressable>
+              {pinButton("channel", channel.id)}
+            </View>
           ))
         )}
         {canOperateChannels ? (
@@ -245,7 +287,7 @@ function EnvironmentOpenBotSection({
                       {`#${channel.name}`}
                     </Text>
                   </Pressable>
-                  {canOperateChannels ? (
+                  {canOperateChannels && canAdmin ? (
                     <View layout={{ flexDirection: "row", gap: 8 }}>
                       <Button
                         compact
@@ -275,45 +317,109 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          bots.map((bot) => (
-            <Pressable
+          pinOrder.ordered("agent", visibleBots).map((bot) => (
+            <View
               key={bot.id}
-              onPress={() => navigation.push("OpenBotBot", { environmentId, botId: bot.id })}
+              layout={{ flexDirection: "row", alignItems: "center", paddingRight: 14 }}
             >
-              <View
-                layout={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  paddingLeft: 18,
-                  paddingRight: 18,
-                  paddingTop: 12,
-                  paddingBottom: 12,
-                }}
+              <Pressable
+                layout={{ flex: 1 }}
+                onPress={() => navigation.push("OpenBotBot", { environmentId, botId: bot.id })}
               >
-                <MemberAvatar
-                  environmentId={environmentId}
-                  bots={bots}
-                  id={bot.id}
-                  name={bot.name}
-                  size={36}
-                />
-                <View layout={{ flex: 1, gap: 2 }}>
-                  <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-                    {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}
-                  </Text>
-                  <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-                    {`${bot.modelSelection?.model ?? m(msg("Default model"))} · ${bot.runtimeMode}`}
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    paddingLeft: 18,
+                    paddingRight: 18,
+                    paddingTop: 12,
+                    paddingBottom: 12,
+                  }}
+                >
+                  <MemberAvatar
+                    environmentId={environmentId}
+                    bots={bots}
+                    id={bot.id}
+                    name={bot.name}
+                    size={36}
+                  />
+                  <View layout={{ flex: 1, gap: 2 }}>
+                    <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                      {bot.title.length > 0 ? `${bot.name} · ${bot.title}` : bot.name}
+                    </Text>
+                    <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+                      {`${bot.modelSelection?.model ?? m(msg("Default model"))} · ${bot.runtimeMode}`}
+                    </Text>
+                  </View>
+                  <Text fontSize={13} color={theme.primaryText}>
+                    {m(msg("Edit"))}
                   </Text>
                 </View>
-                <Text fontSize={13} color={theme.primaryText}>
-                  {m(msg("Edit"))}
-                </Text>
-              </View>
-            </Pressable>
+              </Pressable>
+              {pinButton("agent", bot.id)}
+            </View>
           ))
         )}
+        {hiddenBots.length > 0 ? (
+          <Pressable onPress={() => setShowHidden((expanded) => !expanded)}>
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingLeft: 18,
+                paddingRight: 18,
+                paddingTop: 12,
+                paddingBottom: 12,
+              }}
+            >
+              <Text fontSize={15} color={theme.secondary}>
+                {`${m(msg("Hidden bots"))} (${hiddenBots.length})`}
+              </Text>
+              <Text fontSize={13} color={theme.primaryText}>
+                {showHidden ? m(msg("Hide")) : m(msg("Show"))}
+              </Text>
+            </View>
+          </Pressable>
+        ) : null}
+        {showHidden
+          ? hiddenBots.map((bot) => (
+              <Pressable
+                key={bot.id}
+                onPress={() => navigation.push("OpenBotBot", { environmentId, botId: bot.id })}
+              >
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                    paddingLeft: 18,
+                    paddingRight: 18,
+                    paddingTop: 12,
+                    paddingBottom: 12,
+                  }}
+                >
+                  <MemberAvatar
+                    environmentId={environmentId}
+                    bots={bots}
+                    id={bot.id}
+                    name={bot.name}
+                    size={36}
+                  />
+                  <View layout={{ flex: 1 }}>
+                    <Text fontSize={15} color={theme.secondary} numberOfLines={1}>
+                      {bot.name}
+                    </Text>
+                  </View>
+                  <Text fontSize={13} color={theme.primaryText}>
+                    {m(msg("Edit"))}
+                  </Text>
+                </View>
+              </Pressable>
+            ))
+          : null}
         {removedBots.map((bot) => (
           <View
             key={bot.id}

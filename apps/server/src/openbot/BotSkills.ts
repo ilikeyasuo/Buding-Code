@@ -1,0 +1,354 @@
+import {
+  OpenBotBotError,
+  ThreadId,
+  type OpenBotSkillChange,
+  type OpenBotSkillRef,
+  type OpenBotSkills,
+  type ServerSettings,
+} from "@t3tools/contracts";
+import {
+  type ChannelHooks,
+  type ConversationMessage,
+  type OpenBotDatabase,
+  type SkillReviewInput,
+  type SkillReviewSuggestion,
+  INPUT_LIMITS,
+  LocalSkillLibrary,
+  SkillMarketplaceService,
+  SkillWriterResult,
+  extractJsonObject,
+  isLocalSkillId,
+  localSkillLearner,
+  localSkillTools,
+  runLocalSkillTool,
+  redactSecrets,
+  revisionKeepsSkill,
+  skillWriterPrompt,
+  writerCanRevise,
+} from "@t3tools/openbot-vendor";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import type { BotRegistry } from "./BotRegistry.ts";
+import type { ChannelThreads } from "./ChannelThreads.ts";
+
+const decodeWritten = Schema.decodeUnknownEffect(SkillWriterResult);
+const failure = (message: string) => new OpenBotBotError({ reason: "failed", message });
+const isBotError = Schema.is(OpenBotBotError);
+function skillError(error: unknown) {
+  if (isBotError(error)) return error;
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+  return failure(cause instanceof Error ? cause.message : "Could not change this skill.");
+}
+
+const offline = () =>
+  Effect.fail({
+    _tag: "CentralAuthOperationError" as const,
+    cause: new Error("OpenBot marketplace sign-in is unavailable."),
+  });
+
+export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
+  root: string,
+  database: OpenBotDatabase,
+  bots: BotRegistry,
+  mode: () => ServerSettings["openbotSkillLearning"],
+  hooks: ChannelHooks,
+  reviewChat: ChannelThreads["Service"]["reviewChat"],
+  notifyChat: (botId: string) => Effect.Effect<void>,
+) {
+  const db = database.connection;
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_skill_suggestions(
+ id TEXT PRIMARY KEY,bot_id TEXT NOT NULL,thread_id TEXT NOT NULL, first_message TEXT NOT NULL,
+ last_message TEXT NOT NULL, name TEXT NOT NULL,message TEXT NOT NULL,skill_id TEXT,revision INTEGER,
+ pending INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS t3_bot_skill_history ON t3_bot_skill_suggestions(bot_id,pending)`);
+  const pending = db.prepare(
+    "SELECT * FROM t3_bot_skill_suggestions WHERE bot_id=? AND pending=1 ORDER BY rowid DESC",
+  );
+  const latest = db.prepare(
+    "SELECT id,name,message FROM t3_bot_skill_suggestions WHERE bot_id=? AND thread_id=? AND pending=1 ORDER BY rowid DESC LIMIT 1",
+  );
+  const suggestion = (botId: string, threadId: ThreadId) => {
+    const row = latest.get(botId, threadId);
+    return row
+      ? { id: String(row.id), name: String(row.name), message: String(row.message) }
+      : undefined;
+  };
+  const find = db.prepare(
+    "SELECT * FROM t3_bot_skill_suggestions WHERE bot_id=? AND id=? AND pending=1",
+  );
+  const prune = db.prepare(`DELETE FROM t3_bot_skill_suggestions
+    WHERE bot_id=? AND thread_id=? AND pending=0 AND rowid NOT IN (
+      SELECT rowid FROM t3_bot_skill_suggestions WHERE bot_id=? AND thread_id=? ORDER BY rowid DESC LIMIT 5
+    )`);
+  const finish = db.prepare(
+    "UPDATE t3_bot_skill_suggestions SET pending=0 WHERE bot_id=? AND id=?",
+  );
+  const previous = db.prepare(
+    "SELECT message FROM t3_bot_skill_suggestions WHERE bot_id=? AND thread_id=? ORDER BY rowid DESC LIMIT 5",
+  );
+  const insert = db.prepare(
+    "INSERT INTO t3_bot_skill_suggestions(id,bot_id,thread_id,first_message,last_message,name,message,skill_id,revision,pending) VALUES(?,?,?,?,?,?,?,?,?,?)",
+  );
+  const events = yield* PubSub.unbounded<void>();
+  const random = yield* SecureRandom.SecureRandom;
+  const writes = Semaphore.makeUnsafe(1);
+  // Legacy projects without a workspace must never resolve managed skill paths against the server cwd.
+  const agents = () => bots.list().filter((agent) => agent.workspacePath.length > 0);
+  const library = new LocalSkillLibrary(root, agents);
+  const market = new SkillMarketplaceService(
+    { requestAuthorized: offline, downloadAuthorized: offline, resolveApiUrl: (path) => path },
+    agents,
+    undefined,
+    library,
+  );
+  const learner = localSkillLearner(market);
+  const readSkill = Effect.fn("BotSkills.readSkill")(learner.read, Effect.mapError(skillError));
+  const saveSkill = Effect.fn("BotSkills.saveSkill")(learner.save, Effect.mapError(skillError));
+  const requireBot = Effect.fn("BotSkills.requireBot")(function* (botId: string) {
+    const bot = bots.get(botId);
+    if (!bot?.workspacePath) return yield* failure("This bot needs a workspace for skills.");
+    return bot;
+  });
+  const read = Effect.fn("BotSkills.read")(function* (botId: string) {
+    yield* requireBot(botId);
+    const installed = new Map(
+      (yield* market.listInstalled(botId)).map((skill) => [skill.skillId, skill]),
+    );
+    const skills = (yield* library.list()).map(({ id, name, description, version }) => {
+      const item = installed.get(id);
+      return {
+        id,
+        name,
+        description,
+        version,
+        installed: item
+          ? { version: item.installedVersion, enabled: item.enabled != false, state: item.state }
+          : null,
+      };
+    });
+    const suggestions = pending
+      .all(botId)
+      .map((row) => ({ id: String(row.id), name: String(row.name), message: String(row.message) }));
+    return { skills, suggestions } satisfies OpenBotSkills;
+  }, Effect.mapError(skillError));
+  const text = Effect.fn("BotSkills.text")(function* ({ skillId, version }: OpenBotSkillRef) {
+    if (!isLocalSkillId(skillId)) return yield* failure("Invalid local skill ID.");
+    const { description, instructions } = yield* library.get(skillId, version);
+    return { description, instructions };
+  }, Effect.mapError(skillError));
+  const live = (botId: string) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(events);
+        return Stream.concat(
+          Stream.fromEffect(read(botId)),
+          Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => read(botId))),
+        );
+      }),
+    );
+  const enabled = (botId: string) => mode() != "off" && Boolean(bots.get(botId)?.workspacePath);
+  const input = Effect.fn("BotSkills.input")(function* (botId: string, threadId: ThreadId) {
+    if (!enabled(botId)) return;
+    const skills = yield* market.listInstalledForChatTags(botId);
+    return {
+      skills: skills.map(({ skillId, name, description }) => ({
+        skillId,
+        name: redactSecrets(name),
+        description: description == null ? undefined : redactSecrets(description),
+      })),
+      earlierSuggestions: previous.all(botId, threadId).map((row) => String(row.message)),
+      automatic: mode() == "automatic",
+      canCreate: (yield* market.lockedSkillIds(botId)).length < INPUT_LIMITS.agentSkills,
+    } satisfies SkillReviewInput;
+  });
+  const write = Effect.fn("BotSkills.write")(function* (
+    botId: string,
+    suggestion: SkillReviewSuggestion,
+    revision: number | null,
+    messages: readonly ConversationMessage[],
+    decision?: string,
+  ) {
+    const bot = yield* requireBot(botId);
+    const agent = agents().find((agent) => agent.id == botId);
+    if (!agent || !enabled(botId)) return yield* failure("Skill learning is unavailable.");
+    const skillId = suggestion.action == "update" ? suggestion.skillId : undefined;
+    const current = skillId ? yield* readSkill(skillId) : undefined;
+    if (
+      current &&
+      (current.revision != revision ||
+        !writerCanRevise(current) ||
+        redactSecrets(current.description) != current.description ||
+        redactSecrets(current.instructions) != current.instructions)
+    )
+      return yield* failure("This skill has changed or cannot be safely revised.");
+    const prompt = skillWriterPrompt(agent, suggestion, messages, current);
+    const answer = yield* hooks
+      .generate(agent, prompt, [], true)
+      .pipe(Effect.timeout("120 seconds"));
+    const written = yield* Effect.try({
+      try: () => extractJsonObject(answer),
+      catch: skillError,
+    }).pipe(Effect.flatMap(decodeWritten));
+    if (current && !revisionKeepsSkill(current, written.instructions))
+      return yield* failure("The revision would drop part of the skill.");
+    const content = {
+      description: redactSecrets(written.description),
+      instructions: redactSecrets(written.instructions),
+    };
+    return yield* Effect.gen(function* () {
+      if (
+        bots.get(botId)?.workspacePath != bot.workspacePath ||
+        !enabled(botId) ||
+        (decision ? !find.get(botId, decision) : mode() != "automatic")
+      )
+        return yield* failure("This suggestion is no longer available.");
+      if (
+        skillId &&
+        current &&
+        (yield* market.installedRevision(botId, skillId)) != current.revision
+      )
+        return yield* failure("The installed skill has changed.");
+      yield* saveSkill(
+        botId,
+        skillId && current
+          ? { action: "update", skillId, expectedRevision: current.revision, ...content }
+          : { action: "create", name: suggestion.name, ...content },
+      );
+      if (decision) finish.run(botId, decision);
+    }).pipe(writes.withPermits(1));
+  });
+  const learn = Effect.fn("BotSkills.learn")(function* (
+    botId: string,
+    threadId: ThreadId,
+    lesson: SkillReviewSuggestion,
+    automatic: boolean,
+    messages: readonly ConversationMessage[],
+  ) {
+    const first = messages.at(0),
+      last = messages.at(-1);
+    if (!first || !last || !enabled(botId) || automatic != (mode() == "automatic")) return;
+    const skillId = lesson.action == "update" ? lesson.skillId : undefined;
+    const revision = skillId ? yield* market.installedRevision(botId, skillId) : null;
+    if (skillId && revision == null) return;
+    const suggestion = {
+      ...lesson,
+      name: redactSecrets(lesson.name),
+      message: redactSecrets(lesson.message),
+    };
+    const id = yield* random.uuidV4();
+    if (automatic) {
+      if (hooks.spareGeneration?.() == false) return;
+      yield* write(botId, suggestion, revision, messages);
+    }
+    insert.run(
+      id,
+      botId,
+      threadId,
+      first.id,
+      last.id,
+      suggestion.name,
+      suggestion.message,
+      skillId ?? null,
+      revision,
+      automatic ? 0 : 1,
+    );
+    prune.run(botId, threadId, botId, threadId);
+    if (!automatic) yield* notifyChat(botId);
+    yield* PubSub.publish(events, undefined);
+  });
+  const change = Effect.fn("BotSkills.change")(
+    function* ({ botId, change }: OpenBotSkillChange) {
+      const bot = yield* requireBot(botId);
+      if (change._tag == "decide") {
+        const id = change.suggestionId;
+        const row = find.get(botId, id);
+        if (!row) return yield* failure("This suggestion is no longer available.");
+        if (!change.accept) {
+          finish.run(botId, id);
+          return;
+        }
+        const messages = yield* reviewChat(ThreadId.make(String(row.thread_id)), bot.projectId);
+        const start = messages?.findIndex((message) => message.id == row.first_message);
+        const end = messages?.findIndex((message) => message.id == row.last_message);
+        if (!messages || start == null || end == null || start < 0 || end < start)
+          return yield* failure("The original conversation is unavailable.");
+        const suggestion: SkillReviewSuggestion = {
+          name: String(row.name),
+          message: String(row.message),
+          ...(row.skill_id == null
+            ? { action: "create" }
+            : { action: "update", skillId: String(row.skill_id) }),
+        };
+        yield* write(
+          botId,
+          suggestion,
+          row.revision == null ? null : Number(row.revision),
+          messages
+            .slice(start, end + 1)
+            .map((message) => ({ ...message, text: redactSecrets(message.text) })),
+          id,
+        );
+        return;
+      }
+      yield* Effect.gen(function* () {
+        if (change._tag == "create") {
+          yield* saveSkill(botId, {
+            action: "create",
+            name: change.name,
+            description: change.description,
+            instructions: change.instructions,
+          });
+          return;
+        }
+        const { skillId } = change;
+        if (!isLocalSkillId(skillId)) return yield* failure("Invalid local skill ID.");
+        switch (change._tag) {
+          case "revise":
+            yield* saveSkill(botId, {
+              action: "update",
+              skillId,
+              expectedRevision: change.version,
+              description: change.description,
+              instructions: change.instructions,
+            });
+            break;
+          case "install":
+            yield* market.installLocal({ agentId: botId, skillId, revision: change.version });
+            break;
+          case "enable":
+            yield* market.setEnabled({ agentId: botId, skillId, enabled: change.enabled });
+            break;
+          case "uninstall":
+            yield* market.uninstall({ agentId: botId, skillId });
+            break;
+        }
+      }).pipe(writes.withPermits(1));
+    },
+    Effect.mapError(skillError),
+    (effect, input) =>
+      input.change._tag == "decide"
+        ? effect.pipe(Effect.tap(() => notifyChat(input.botId)))
+        : effect,
+    Effect.tap(() => PubSub.publish(events, undefined)),
+  );
+  const tools = localSkillTools(market);
+  const tool = Effect.fn("BotSkills.tool")(function* (botId: string, name: string, args: unknown) {
+    yield* requireBot(botId);
+    const call = runLocalSkillTool(tools, botId, name, args, (target) => {
+      const id = target ?? botId;
+      if (!bots.get(id)?.workspacePath) throw new Error("The target bot has no workspace.");
+      return id;
+    }).pipe(Effect.mapError((error) => skillError(error.cause)));
+    if (name == "list_local_skills" || name == "read_local_skill") return yield* call;
+    // OpenBot may save the library revision even when the install reports a conflict.
+    return yield* call.pipe(
+      writes.withPermits(1),
+      Effect.ensuring(PubSub.publish(events, undefined)),
+    );
+  });
+  return { live, change, enabled, input, learn, text, tool, suggestion };
+});

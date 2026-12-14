@@ -1,4 +1,5 @@
 import {
+  channelAllowsBrowser,
   ChannelRequestReturns,
   ChannelService,
   MailboxStore,
@@ -21,13 +22,15 @@ import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { makeBotSkills } from "./BotSkills.ts";
+import { makeBotMessages } from "./BotMessages.ts";
 import { BotMemoryStore } from "./BotMemories.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { BotUsageLimits } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
-import { ThreadLinks } from "./ThreadLinks.ts";
+import { ThreadLinks, type ThreadLink } from "./ThreadLinks.ts";
 import {
   type ChannelEvent,
   type DeliveryPort,
@@ -39,11 +42,16 @@ import {
 export class OpenBotChannels extends Context.Service<
   OpenBotChannels,
   {
+    readonly generateProfile: ReturnType<typeof makeChannelHooks>["generateProfile"];
     readonly service: ChannelService;
     readonly routines: ChannelRoutines;
     readonly returns: ChannelRequestReturns;
+    readonly skills: Effect.Success<ReturnType<typeof makeBotSkills>>;
     readonly botMemories: BotMemoryStore;
+    readonly reviewInterval: () => number;
+    readonly memoriesForProject: (projectId: string) => string | null;
     readonly mailbox: MailboxStore;
+    readonly sendMessage: Effect.Success<ReturnType<typeof makeBotMessages>>;
     readonly database: OpenBotDatabase;
     readonly bots: BotRegistry;
     readonly links: ThreadLinks;
@@ -54,6 +62,7 @@ export class OpenBotChannels extends Context.Service<
     readonly refreshSettings: Effect.Effect<void, ServerSettingsError>;
     readonly events: PubSub.PubSub<ChannelEvent>;
     /** Installs what runs deliveries; channels hold them in the mailbox until one is set. */
+    readonly wakeBot: (agentId: string) => ReturnType<ChannelService["wake"]>;
     readonly runWith: (port: DeliveryPort) => void;
   }
 >()("t3/openbot/OpenBotChannels") {}
@@ -101,13 +110,18 @@ const make = Effect.gen(function* () {
     () => settings,
     () => providers,
   );
-  const botMemories = new BotMemoryStore(database);
+
   const links = new ThreadLinks(database.connection);
-  const limits = new BotUsageLimits(() => runSync(Clock.currentTimeMillis));
+  const limits = new BotUsageLimits(() => runSync(Clock.currentTimeMillis), database.connection);
   const turns = new ChannelTurnState();
   let delivery = idleDeliveryPort;
   let channelService!: ChannelService;
   const logError = (message: string, error: unknown) => runSync(Effect.logError(message, error));
+  const botMemories = new BotMemoryStore(
+    database,
+    (botId) => runSync(PubSub.publish(events, { type: "botMemories", botId })),
+    logError,
+  );
   const routines = new ChannelRoutines(database, {
     service: () => channelService,
     usageLimited: (channelId) => {
@@ -133,6 +147,15 @@ const make = Effect.gen(function* () {
     emit: (event) => runSync(PubSub.publish(events, event)),
     logError,
   });
+  const skills = yield* makeBotSkills(
+    path.join(config.stateDir, "openbot-local-skills"),
+    database,
+    bots,
+    () => settings.openbotSkillLearning,
+    hooks,
+    (threadId, projectId) => delivery.reviewChat(threadId, projectId),
+    (botId) => PubSub.publish(events, { type: "botMessages", botId }).pipe(Effect.asVoid),
+  );
   const images = new ChannelPictures(
     config.attachmentsDir,
     path.join(config.stateDir, "openbot-channel-images"),
@@ -182,12 +205,23 @@ const make = Effect.gen(function* () {
     );
   }
 
+  const sendMessage = yield* makeBotMessages(bots, mailbox, config.attachmentsDir, (id) =>
+    delivery.schedule(id),
+  );
   return OpenBotChannels.of({
+    generateProfile: hooks.generateProfile,
     service,
     routines,
     returns,
     botMemories,
+    skills,
+    reviewInterval: () => settings.openbotMemoryReviewInterval,
+    memoriesForProject: (projectId) => {
+      const bot = bots.forProject(projectId);
+      return bot ? botMemories.essentialBlock(bot.id) : null;
+    },
     mailbox,
+    sendMessage,
     database,
     bots,
     links,
@@ -202,6 +236,10 @@ const make = Effect.gen(function* () {
       }),
     ),
     events,
+    wakeBot: Effect.fn("OpenBotChannels.wakeBot")(function* (agentId: string) {
+      delivery.schedule(agentId);
+      yield* service.wake();
+    }),
     runWith: (port) => {
       delivery = port;
     },
@@ -211,3 +249,17 @@ const make = Effect.gen(function* () {
 export const layer = Layer.effect(OpenBotChannels, make).pipe(
   Layer.provide(SecureRandom.layerWebCrypto),
 );
+
+/** Resolve against the live channel on each call, including after membership changes. */
+export function currentBotChannel(channels: OpenBotChannels["Service"], link: ThreadLink) {
+  const store = channels.service.store;
+  const id = store.channelForThread(link.openbotThreadId);
+  if (id == null || !store.exists(id)) return;
+  const channel = store.get(id);
+  if (channel.members.some((member) => member.agentId == link.agentId)) return channel;
+}
+
+export function channelBrowserAllowed(channels: OpenBotChannels["Service"], link: ThreadLink) {
+  const channel = currentBotChannel(channels, link);
+  return channel !== undefined && channelAllowsBrowser(channel, link.agentId);
+}

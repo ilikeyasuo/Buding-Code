@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -55,6 +56,9 @@ describe("ChannelThreads", () => {
               }),
               Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
               NodeCrypto.layerDigest,
+              Layer.mock(ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local")),
+              }),
             ),
           ),
         ),
@@ -102,6 +106,9 @@ describe("ChannelThreads", () => {
               }),
               Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
               NodeCrypto.layerDigest,
+              Layer.mock(ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local")),
+              }),
             ),
           ),
         ),
@@ -116,6 +123,9 @@ describe("ChannelThreads", () => {
           Layer.mock(ThreadManagement.ThreadManagementService)(management),
           Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
           NodeCrypto.layerDigest,
+          Layer.mock(ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local")),
+          }),
         ),
       ),
     );

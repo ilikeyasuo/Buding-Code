@@ -1,8 +1,14 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
-import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
+import {
+  compareHiddenBots,
+  openBotPinOrder,
+  sortChannels,
+} from "@t3tools/shared/openbotChannelPresentation";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import type { OpenBotChannelSummary } from "@t3tools/contracts";
+import type { OpenBotSidebarPin, OpenBotChannelSummary } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
@@ -64,6 +70,7 @@ function EnvironmentOpenBotSection({
   const gt = useGT();
   const navigation = useNavigation();
   const environmentId = target.environmentId;
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const channelsResult = useAtomValue(
     serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
   );
@@ -83,12 +90,41 @@ function EnvironmentOpenBotSection({
   const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot, { reportFailure: false });
   const [showArchived, setShowArchived] = useState(false);
 
+  const pins = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotSidebarPins({ environmentId, input: {} })),
+    () => null,
+  );
+  const canPin = useAtomValue(
+    serverEnvironment.changeOpenBotSidebarPin.permissionAtom(environmentId),
+  );
+  const pinOrder = openBotPinOrder(pins?.items ?? []);
+  const changePin = useAtomCommand(serverEnvironment.changeOpenBotSidebarPin);
+  const pinButton = (kind: OpenBotSidebarPin["kind"], id: string) => {
+    if (!pins || !canPin) return null;
+    const pinned = pinOrder.has(kind, id);
+    const toggle = () =>
+      changePin({
+        environmentId,
+        input: { change: { _tag: "set", folder: false, item: { kind, id }, pinned: !pinned } },
+      });
+    return (
+      <Button
+        size="compact"
+        tone="secondary"
+        label={pinned ? gt`Unpin` : gt`Pin`}
+        onPress={() => void toggle()}
+      />
+    );
+  };
   const channelList = AsyncResult.getOrElse(channelsResult, () => null);
   const botList = AsyncResult.getOrElse(botsResult, () => null);
   const { live: activeChannels, archived: archivedChannels } = sortChannels(
     channelList?.channels ?? [],
   );
   const bots = botList?.bots ?? [];
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenBots = bots.filter((bot) => bot.hiddenAt != null).sort(compareHiddenBots);
+  const visibleBots = bots.filter((bot) => bot.hiddenAt == null);
   const removedBots = botList?.removed ?? [];
 
   const push = (name: string, params: Record<string, unknown>) => {
@@ -131,41 +167,46 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          activeChannels.map((channel) => (
-            <Pressable
+          pinOrder.ordered("channel", activeChannels).map((channel) => (
+            <View
               key={channel.id}
-              accessibilityRole="button"
-              onPress={() =>
-                push("SettingsOpenBotChannel", { environmentId, channelId: channel.id })
-              }
-              className="flex-row items-center gap-3 border-b border-border-subtle px-4 py-3 active:bg-subtle"
+              className="flex-row items-center border-b border-border-subtle pr-4"
             >
-              <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
-              <View className="min-w-0 flex-1 gap-0.5">
-                <View className="flex-row items-center gap-2">
-                  <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
-                    {channel.name}
-                  </Text>
-                  {channel.activeTasks > 0 ? (
-                    <Text className="font-t3-medium text-xs text-primary">
-                      <T>Working</T>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() =>
+                  push("SettingsOpenBotChannel", { environmentId, channelId: channel.id })
+                }
+                className="flex-1 flex-row items-center gap-3 px-4 py-3 active:bg-subtle"
+              >
+                <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <View className="flex-1 flex-row items-center gap-2">
+                    <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
+                      {channel.name}
                     </Text>
-                  ) : null}
-                </View>
-                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                  {channel.lastMessage?.text
-                    ? expandChatTagReferences(channel.lastMessage.text)
-                    : channel.title || gt`No messages yet`}
-                </Text>
-              </View>
-              {channel.unreadCount > 0 ? (
-                <View className="min-w-6 items-center justify-center rounded-full bg-primary px-1.5 py-0.5">
-                  <Text className="font-t3-semibold text-xs text-primary-foreground">
-                    {channel.unreadCount}
+                    {channel.activeTasks > 0 ? (
+                      <Text className="font-t3-medium text-xs text-primary">
+                        <T>Working</T>
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    {channel.lastMessage?.text
+                      ? expandChatTagReferences(channel.lastMessage.text)
+                      : channel.title || gt`No messages yet`}
                   </Text>
                 </View>
-              ) : null}
-            </Pressable>
+                {channel.unreadCount > 0 ? (
+                  <View className="min-w-6 items-center justify-center rounded-full bg-primary px-1.5 py-0.5">
+                    <Text className="font-t3-semibold text-xs text-primary-foreground">
+                      {channel.unreadCount}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+              {pinButton("channel", channel.id)}
+            </View>
           ))
         )}
         {canOperateChannels ? (
@@ -218,7 +259,7 @@ function EnvironmentOpenBotSection({
                       #{channel.name}
                     </Text>
                   </Pressable>
-                  {canOperateChannels ? (
+                  {canOperateChannels && canAdmin ? (
                     <View className="flex-row items-center gap-2">
                       <Button
                         size="compact"
@@ -248,44 +289,83 @@ function EnvironmentOpenBotSection({
             </Text>
           </View>
         ) : (
-          bots.map((bot) => (
-            <Pressable
-              key={bot.id}
-              accessibilityRole="button"
-              onPress={() => push("SettingsOpenBotBot", { environmentId, botId: bot.id })}
-              className="flex-row items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 active:bg-subtle"
-            >
-              <MemberAvatar
-                environmentId={environmentId}
-                bots={bots}
-                id={bot.id}
-                name={bot.name}
-                size={36}
-              />
-              <View className="min-w-0 flex-1 gap-0.5">
-                <View className="flex-row items-baseline gap-2">
-                  <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
-                    {bot.name}
-                  </Text>
-                  {bot.title.length > 0 ? (
-                    <Text
-                      className="min-w-0 flex-1 text-xs text-foreground-muted"
-                      numberOfLines={1}
-                    >
-                      {bot.title}
+          pinOrder.ordered("agent", visibleBots).map((bot) => (
+            <View key={bot.id} className="flex-row items-center border-b border-border-subtle pr-4">
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => push("SettingsOpenBotBot", { environmentId, botId: bot.id })}
+                className="flex-1 flex-row items-center justify-between gap-3 px-4 py-3 active:bg-subtle"
+              >
+                <MemberAvatar
+                  environmentId={environmentId}
+                  bots={bots}
+                  id={bot.id}
+                  name={bot.name}
+                  size={36}
+                />
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <View className="flex-row items-baseline gap-2">
+                    <Text className="font-t3-medium text-base text-foreground" numberOfLines={1}>
+                      {bot.name}
                     </Text>
-                  ) : null}
+                    {bot.title.length > 0 ? (
+                      <Text
+                        className="min-w-0 flex-1 text-xs text-foreground-muted"
+                        numberOfLines={1}
+                      >
+                        {bot.title}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    {bot.modelSelection?.model ?? gt`Default model`} · {bot.runtimeMode}
+                  </Text>
                 </View>
-                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                  {bot.modelSelection?.model ?? gt`Default model`} · {bot.runtimeMode}
+                <Text className={cn("text-xs text-primary-text")}>
+                  <T>Edit</T>
                 </Text>
-              </View>
-              <Text className={cn("text-xs text-primary-text")}>
-                <T>Edit</T>
-              </Text>
-            </Pressable>
+              </Pressable>
+              {pinButton("agent", bot.id)}
+            </View>
           ))
         )}
+        {hiddenBots.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showHidden }}
+            onPress={() => setShowHidden((expanded) => !expanded)}
+            className="flex-row items-center justify-between px-4 py-3 active:bg-subtle"
+          >
+            <Text className="text-sm text-foreground-muted">
+              {gt`Hidden bots`} ({hiddenBots.length})
+            </Text>
+            <Text className="text-xs text-primary-text">{showHidden ? gt`Hide` : gt`Show`}</Text>
+          </Pressable>
+        ) : null}
+        {showHidden
+          ? hiddenBots.map((bot) => (
+              <Pressable
+                key={bot.id}
+                accessibilityRole="button"
+                onPress={() => push("SettingsOpenBotBot", { environmentId, botId: bot.id })}
+                className="flex-row items-center gap-3 px-4 py-3 active:bg-subtle"
+              >
+                <MemberAvatar
+                  environmentId={environmentId}
+                  bots={bots}
+                  id={bot.id}
+                  name={bot.name}
+                  size={36}
+                />
+                <Text numberOfLines={1} className="flex-1 text-sm text-foreground-muted">
+                  {bot.name}
+                </Text>
+                <Text className="text-xs text-primary-text">
+                  <T>Edit</T>
+                </Text>
+              </Pressable>
+            ))
+          : null}
         {removedBots.map((bot) => (
           <View
             key={bot.id}

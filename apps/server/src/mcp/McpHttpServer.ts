@@ -21,6 +21,7 @@ import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effec
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   AuthSessionId,
+  isOpenBotWorkThreadId,
   DeviceToolError,
   OrchestratorMcpFailure,
   PreviewAutomationError,
@@ -98,7 +99,7 @@ import {
   OpenBotToolkit,
 } from "./toolkits/openbot/tools.ts";
 import * as OpenBotHandlers from "./toolkits/openbot/handlers.ts";
-import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import { channelBrowserAllowed, OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -450,26 +451,31 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread !== undefined && Option.isSome(openbot)
         ? openbot.value.links.byT3Thread(limited.thread.threadId)
         : undefined;
-    const openbotChannel = openbotLink !== undefined;
+    const openbotChannel =
+      openbotLink !== undefined ||
+      (limited.thread !== undefined && isOpenBotWorkThreadId(limited.thread.threadId));
+    const restrictPreview =
+      openbotChannel &&
+      limited.capabilities.has("preview") &&
+      (!openbotLink ||
+        Option.isNone(openbot) ||
+        !channelBrowserAllowed(openbot.value, openbotLink));
     let openbotBotId: string | undefined = openbotLink?.agentId;
-    if (
-      openbotBotId === undefined &&
-      limited.thread !== undefined &&
-      Option.isSome(openbot) &&
-      Option.isSome(projections) &&
-      openbot.value.bots.all().length > 0
-    ) {
+    let openbotRunId: string | undefined;
+    if (limited.thread !== undefined && Option.isSome(openbot) && Option.isSome(projections)) {
       const shell = yield* projections.value
         .getThreadShell(limited.thread.threadId)
         .pipe(Effect.orElseSucceed(() => null));
       if (shell !== null) {
-        openbotBotId = openbot.value.bots
-          .all()
-          .find((bot) => bot.projectId === shell.projectId)?.id;
+        if (!openbotChannel) openbotBotId = openbot.value.bots.forProject(shell.projectId)?.id;
+        if (openbotBotId && shell.activeRunId) openbotRunId = shell.activeRunId;
       }
     }
     return {
       ...limited,
+      ...(restrictPreview
+        ? { capabilities: new Set([...limited.capabilities].filter((item) => item != "preview")) }
+        : {}),
       linkedEnvironments,
       agentFeedback,
       workflows,
@@ -479,6 +485,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ...(toolExposure === undefined ? {} : { toolExposure }),
       ...(openbotChannel ? { openbotChannel } : {}),
       ...(openbotBotId === undefined ? {} : { openbotBotId }),
+      ...(openbotRunId === undefined ? {} : { openbotRunId }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.

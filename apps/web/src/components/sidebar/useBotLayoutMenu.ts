@@ -1,8 +1,15 @@
-import type { ContextMenuItem } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import type { ContextMenuItem, EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { useBotsSidebarStore } from "./botsSidebarStore";
+import { pinForHost, useBotsSidebarStore } from "./botsSidebarStore";
 
-export function useBotLayoutMenu(key: string, hidden = false) {
+export function useBotLayoutMenu(environmentId: EnvironmentId, key: string, hidden = false) {
+  const change = useAtomCommand(serverEnvironment.changeOpenBotSidebarPin);
+  const canPin = useAtomValue(
+    serverEnvironment.changeOpenBotSidebarPin.permissionAtom(environmentId),
+  );
   const gt = useGT();
   const folders = useBotsSidebarStore((state) => state.folders);
   const assigned = useBotsSidebarStore((state) => state.assignments[key]);
@@ -31,8 +38,17 @@ export function useBotLayoutMenu(key: string, hidden = false) {
   }
   const select = (choice: string) => {
     const store = useBotsSidebarStore.getState();
-    if (choice === "pin") store.togglePin(key, "global");
-    if (choice === "folder-pin") store.togglePin(key, "folder");
+    if (choice == "pin" || choice == "folder-pin") {
+      const folder = choice == "folder-pin";
+      const item = pinForHost(environmentId, key);
+      if (!canPin || !item) return store.togglePin(key, folder ? "folder" : "global");
+      void change({
+        environmentId,
+        input: {
+          change: { _tag: "set", item, folder, pinned: folder ? !folderPinned : !pinned },
+        },
+      });
+    }
     if (choice === "unassign") store.assignItem(key, null);
     if (choice.startsWith("move:")) store.assignItem(key, choice.slice("move:".length));
   };

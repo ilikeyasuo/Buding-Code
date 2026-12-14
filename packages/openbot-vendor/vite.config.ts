@@ -8,6 +8,7 @@ export default defineConfig({
   // The same aliases as tsconfig `paths`, for tests that load the vendored sources directly.
   resolve: {
     alias: [
+      { find: /^(.*\/SKILL\.md)$/u, replacement: "$1?raw" },
       { find: /^@openbot\/contracts\/(.*)$/, replacement: here("./packages/contracts/src/$1") },
       { find: "@openbot/i18n/source", replacement: here("./packages/i18n/src/source-text.ts") },
       { find: "@openbot/logging", replacement: here("./packages/logging/src/index.ts") },
@@ -21,6 +22,7 @@ export default defineConfig({
     outDir: "dist",
     format: "esm",
     platform: "node",
+    loader: { ".md": "text" },
     tsconfig: "tsconfig.json",
     dts: true,
     clean: true,

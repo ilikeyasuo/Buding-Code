@@ -45,6 +45,8 @@ export const designBot = {
   projectId: "project-dana",
   workspacePath: "",
   backupModels: null,
+  taskLimit: null,
+  busyMessageMode: null,
 } as const;
 
 /** Test settings that tell subscribers about changes, as the real service does. */
@@ -115,6 +117,11 @@ export const fakeThreads = () => {
   const sessions = new Map<string, ThreadSession>();
   const updates = Effect.runSync(Queue.unbounded<OrchestrationV2TurnItem>());
   const service = ChannelThreads.of({
+    chatTargets: () => Effect.succeed([]),
+    chatMessages: () => Effect.succeed(null),
+    botChatProject: () => Effect.succeed(null),
+    reviewChat: () => Effect.succeed(null),
+    finishedRuns: Stream.empty,
     updates: Stream.fromQueue(updates),
     releaseQuestions: (turn) =>
       Effect.sync(() => {
@@ -200,11 +207,14 @@ export const fakeThreads = () => {
     );
   };
   /** The turn's model reaches its usage limit before it answers. */
-  const limit = (turnId: string, resetAt: string | null) =>
-    Deferred.doneUnsafe(
+  const limit = (turnId: string, resetAt: string | null) => {
+    const selection = [...turns.values()].find((turn) => turn.turnId == turnId)?.modelSelection;
+    if (!selection) throw new Error("A limit needs a model.");
+    return Deferred.doneUnsafe(
       ends.get(turnId)!,
-      Effect.succeed({ status: "failed", messages: [], usageLimit: { resetAt } }),
+      Effect.succeed({ status: "failed", messages: [], usageLimit: { resetAt, selection } }),
     );
+  };
   /** The T3 side loses the turn, e.g. its thread was deleted mid-turn. */
   const lose = (turnId: string, reason: string) =>
     Deferred.doneUnsafe(ends.get(turnId)!, Effect.fail(new ChannelThreadError({ reason })));

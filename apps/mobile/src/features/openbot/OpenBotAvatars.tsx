@@ -15,7 +15,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
 
-type Look = Pick<OpenBotBot, "id" | "avatarUrl" | "avatarHue">;
+type Look = Pick<OpenBotBot, "id" | "avatarUrl" | "avatarHue" | "avatarSeed">;
 
 /** OpenBot's channel icon names, drawn with the closest symbol both platforms have. */
 const CHANNEL_ICON_SYMBOLS: Record<string, AppSymbolName> = {
@@ -74,7 +74,8 @@ export const hueName = (hue: number) => `hsl(${hue}, 50%, 50%)`;
 
 export function lookOf(bots: ReadonlyArray<Look>, id: string) {
   const bot = bots.find((candidate) => candidate.id === id);
-  return { avatarUrl: bot?.avatarUrl ?? null, hue: bot?.avatarHue ?? memberHue(id) };
+  const seed = bot?.avatarSeed ?? id;
+  return { seed, avatarUrl: bot?.avatarUrl ?? null, hue: bot?.avatarHue ?? memberHue(seed) };
 }
 
 /** The attachment behind a picture OpenBot stored as `t3-attachment:<id>`. */
@@ -121,7 +122,7 @@ export function MemberAvatar(props: {
   const size = props.size ?? 30;
   const radius = props.square ? size * 0.25 : size / 2;
   const look = lookOf(props.bots, props.id);
-  const avatar = openBotAvatar(props.id, look.hue);
+  const avatar = openBotAvatar(look.seed, look.hue);
   const generated = (
     <View style={{ width: size, height: size }}>
       <Image source={avatar.body} style={{ width: size, height: size }} />

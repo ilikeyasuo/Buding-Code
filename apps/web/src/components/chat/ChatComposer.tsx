@@ -147,7 +147,7 @@ import {
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
 import { isListedThreadLineage, isOpenBotWorkThreadId } from "@t3tools/contracts";
-import { useBotProjectKeys } from "../../state/botProjects";
+import { useProjectBot } from "../../state/botProjects";
 import { BotVoiceButton } from "./BotVoiceButton";
 import { followDictatedBotReply } from "../../speech/dictatedBotReply";
 import { readAloudController } from "../../speech/readAloud";
@@ -1459,11 +1459,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
+  const projectBot = useProjectBot(environmentId, activeProjectId);
   const followUpBehavior = pendingApprovals.some(
     (approval) => !heldRequestIds.has(approval.requestId),
   )
     ? "steer"
-    : settings.followUpBehavior;
+    : (projectBot?.busyMessageMode ?? settings.followUpBehavior);
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
@@ -2177,11 +2178,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const readComposerSnapshotStable = useStableCallback(readComposerSnapshot);
 
-  const botProjectKeys = useBotProjectKeys();
   const botDm =
     activeThread &&
     activeProjectId &&
-    botProjectKeys.has(`${environmentId}:${activeProjectId}`) &&
+    projectBot &&
     isListedThreadLineage(activeThread.lineage) &&
     !isOpenBotWorkThreadId(activeThread.id);
   const dictationDisabled =

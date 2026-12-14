@@ -1,3 +1,5 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type {
   ContextMenuItem,
@@ -152,7 +154,8 @@ export function ChannelRow({ environment, channel, bots, itemKey }: ListedChanne
     reportFailure: false,
   });
   const environmentId: EnvironmentId = environment.environmentId;
-  const layoutMenu = useBotLayoutMenu(itemKey);
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const layoutMenu = useBotLayoutMenu(environmentId, itemKey);
   const manuallyUnread = useBotsSidebarStore((state) => state.unreadKeys.includes(itemKey));
   const markUnread = useBotsSidebarStore((state) => state.markUnread);
   const clearUnread = useBotsSidebarStore((state) => state.clearUnread);
@@ -174,7 +177,7 @@ export function ChannelRow({ environment, channel, bots, itemKey }: ListedChanne
   const showMenu = async (event: MouseEvent) => {
     event.preventDefault();
     const api = readLocalApi();
-    if (!api) return;
+    if (!api || (channel.archived && !canAdmin)) return;
     const items: ContextMenuItem[] = channel.archived
       ? [
           { id: "restore", label: gt`Restore channel`, icon: "refresh-cw" },
@@ -193,14 +196,18 @@ export function ChannelRow({ environment, channel, bots, itemKey }: ListedChanne
           hasUnread
             ? { id: "mark-read", label: gt`Mark read`, icon: "check-check" }
             : { id: "mark-unread", label: gt`Mark unread`, icon: "circle-dot" },
-          {
-            id: "archive",
-            label: gt`Delete channel`,
-            disabled: channel.activeTasks > 0,
-            icon: "trash",
-            destructive: true,
-            separatorBefore: true,
-          },
+          ...(canAdmin
+            ? [
+                {
+                  id: "archive",
+                  label: gt`Delete channel`,
+                  disabled: channel.activeTasks > 0,
+                  icon: "trash" as const,
+                  destructive: true,
+                  separatorBefore: true,
+                },
+              ]
+            : []),
         ];
     const clicked = await settlePromise(() =>
       api.contextMenu.show(

@@ -50,6 +50,7 @@ const rules = (text: string) => ({ fileName: "AGENTS.md" as const, exists: true,
 
 const state = vi.hoisted(() => ({
   create: vi.fn(),
+  generate: vi.fn(),
   update: vi.fn(),
   read: vi.fn(),
   save: vi.fn(),
@@ -62,6 +63,10 @@ vi.mock(import("../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       providersValueAtom: (() => providers) as never,
+      generateOpenBotProfile: {
+        ...actual.serverEnvironment.generateOpenBotProfile,
+        run: state.generate,
+      },
       createOpenBotBot: { ...actual.serverEnvironment.createOpenBotBot, run: state.create },
       updateOpenBotBot: { ...actual.serverEnvironment.updateOpenBotBot, run: state.update },
       readOpenBotInstructions: {
@@ -77,6 +82,47 @@ vi.mock(import("../state/server"), async (original) => {
 });
 
 describe("BotDialog", () => {
+  it("reviews and revises a generated profile without creating a bot before submission", async () => {
+    const profile = {
+      name: "Dana",
+      title: "Designer",
+      description: "Review every logo.",
+      avatarSeed: "dana:designer",
+      avatarHue: 150,
+      sectionId: null,
+    };
+    state.generate
+      .mockReset()
+      .mockReturnValueOnce(Effect.succeed(profile))
+      .mockReturnValueOnce(Effect.succeed({ ...profile, title: "Lead" }));
+    state.create.mockReset().mockReturnValue(Effect.succeed(dana));
+    await using screen = await render(<BotDialogHost />);
+    openBotDialog({ kind: "create", environmentId });
+    await userEvent.click(screen.getByRole("radio", { name: "Claude" }));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await userEvent.click(screen.getByText("Generate profile"));
+    const prompt = screen.getByPlaceholder("Describe the bot or a change to its profile");
+    await userEvent.fill(prompt, "Design reviewer");
+    await userEvent.click(screen.getByRole("button", { name: "Generate", exact: true }));
+    await expect.element(screen.getByText("Designer", { exact: true })).toBeVisible();
+    await userEvent.fill(prompt, "Change the title to Lead");
+    await userEvent.click(screen.getByRole("button", { name: "Generate", exact: true }));
+    await expect.element(screen.getByText("Lead", { exact: true })).toBeVisible();
+    expect(state.generate.mock.calls[1]?.[1].input.draft).toEqual(profile);
+    await userEvent.click(screen.getByRole("button", { name: "Apply", exact: true }));
+    expect(state.create).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await vi.waitFor(() =>
+      expect(state.create.mock.calls[0]?.[1].input).toMatchObject({
+        name: "Dana",
+        title: "Lead",
+        avatarHue: 150,
+        avatarSeed: "dana:designer",
+        duties: "Review every logo.",
+      }),
+    );
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+  });
   it("creates a bot on the provider picked first, with its title and duties", async () => {
     state.create.mockReset().mockReturnValue(Effect.succeed(dana));
     await using screen = await render(<BotDialogHost />);
@@ -109,6 +155,23 @@ describe("BotDialog", () => {
       }),
     );
     await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("saves independent concurrency and follow-up choices without changing the bot model", async () => {
+    state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
+    state.update.mockReset().mockReturnValue(Effect.succeed(dana));
+    await using screen = await render(<BotDialogHost />);
+    openBotDialog({ kind: "edit", environmentId, bot: dana });
+    await expect.element(screen.getByRole("textbox", { name: "Duties" })).toHaveValue("# Dana\n");
+    await userEvent.click(screen.getByText("Queue", { exact: true }));
+    await userEvent.click(screen.getByText("2", { exact: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() =>
+      expect(state.update).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: { botId: dana.id, taskLimit: 2, busyMessageMode: "queue" },
+      }),
+    );
   });
 
   it("edits a bot's title and duties", async () => {

@@ -74,11 +74,16 @@ export const tint = (hue: number) => ({
 /** What MemberAvatar needs to draw bot `id` as it was set up. */
 export const botLook = (
   environmentId: EnvironmentId,
-  bots: ReadonlyArray<Pick<OpenBotBot, "id" | "avatarUrl" | "avatarHue">>,
+  bots: ReadonlyArray<Pick<OpenBotBot, "id" | "avatarUrl" | "avatarHue" | "avatarSeed">>,
   id: string,
 ) => {
   const bot = bots.find((candidate) => candidate.id === id);
-  return { environmentId, avatarUrl: bot?.avatarUrl, avatarHue: bot?.avatarHue };
+  return {
+    environmentId,
+    avatarSeed: bot?.avatarSeed,
+    avatarUrl: bot?.avatarUrl,
+    avatarHue: bot?.avatarHue,
+  };
 };
 
 /** A custom picture takes priority over the generated face. */
@@ -87,6 +92,7 @@ export function MemberAvatar(props: {
   readonly name: string;
   readonly environmentId?: EnvironmentId | undefined;
   readonly avatarUrl?: string | null | undefined;
+  readonly avatarSeed?: string | undefined;
   readonly avatarHue?: OpenBotBot["avatarHue"] | undefined;
   readonly className?: string;
 }) {
@@ -104,7 +110,7 @@ export function MemberAvatar(props: {
       />
     );
   }
-  const avatar = openBotAvatar(props.id, props.avatarHue);
+  const avatar = openBotAvatar(props.avatarSeed ?? props.id, props.avatarHue);
   return (
     <span aria-hidden className={cn("relative inline-block shrink-0", props.className)}>
       <img className="absolute inset-0 size-full" src={avatar.body} alt="" draggable={false} />

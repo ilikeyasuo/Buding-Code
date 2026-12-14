@@ -115,6 +115,8 @@ export const clientSessionLabel = (client: AuthClientMetadata | undefined): stri
     "T3 Code client");
 
 export interface AuthenticatedSession {
+  /** Display name recorded when this device paired. Never an authorization input. */
+  readonly clientLabel?: string;
   readonly sessionId: AuthSessionId;
   readonly subject: string;
   readonly method: ServerAuthSessionMethod;
@@ -882,6 +884,7 @@ export const make = Effect.gen(function* () {
       Effect.map((session) => ({
         sessionId: session.sessionId,
         subject: session.subject,
+        ...(session.client.label ? { clientLabel: session.client.label } : {}),
         method: session.method,
         scopes: session.scopes,
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
@@ -1658,6 +1661,7 @@ export const make = Effect.gen(function* () {
           return {
             sessionId: session.sessionId,
             subject: session.subject,
+            ...(session.client.label ? { clientLabel: session.client.label } : {}),
             method: session.method,
             scopes: session.scopes,
             ...(session.proofKeyThumbprint

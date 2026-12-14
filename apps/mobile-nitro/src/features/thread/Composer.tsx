@@ -1,5 +1,6 @@
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { beginNewChat } from "../../state/newChat.ts";
+import { botProjects } from "../../state/botProjects.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import {
@@ -636,6 +637,10 @@ export function Composer(props: {
   );
 
   const botThread = useBotThread(environmentId, picks.projectId);
+  const botMode = useAtomValue(
+    botProjects(environmentId),
+    (bots) => bots?.find((bot) => bot.projectId == picks.projectId)?.busyMessageMode,
+  );
   const [dictated, setDictated] = useState(false);
   if (dictated && !draft) setDictated(false);
   const dictation = useDictation({
@@ -703,7 +708,7 @@ export function Composer(props: {
       editingQueuedMessage: queuedEdit !== null,
       running: controls?.busy === true && !draftRunsLocally,
       canSteer: controls?.canSteer === true,
-      followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
+      followUpBehavior: redirectsApproval ? "steer" : (botMode ?? followUpBehavior),
       deliveryDeferred: !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0),
     },
     m,

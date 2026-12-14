@@ -2202,9 +2202,33 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-bots:live",
       tag: WS_METHODS.openbotBotsSubscribe,
     }),
+    readOpenBotSkill: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:read-skill",
+      tag: WS_METHODS.openbotReadSkill,
+    }),
+    openbotSkillsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-bot:skills",
+      tag: WS_METHODS.openbotSkills,
+    }),
+    changeOpenBotSkill: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:change-skill",
+      tag: WS_METHODS.openbotSkillChange,
+    }),
     openbotBotMemoriesLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-bot:memories",
       tag: WS_METHODS.openbotBotsMemories,
+    }),
+    openbotMessageState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-bot:message-state",
+      tag: WS_METHODS.openbotMessageState,
+    }),
+    openbotSidebarPins: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-sidebar:pins",
+      tag: WS_METHODS.openbotSidebarPins,
+    }),
+    changeOpenBotSidebarPin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-sidebar:pin-change",
+      tag: WS_METHODS.openbotSidebarPinChange,
     }),
     openbotChannelsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-channels:live",
@@ -2598,6 +2622,10 @@ export function createServerEnvironmentAtoms<R, E>(
     // Deliberately not on the config lane: run-now blocks until the run is
     // dispatched, and a slow run must not stall settings/keybinding/provider
     // mutations (or other scheduled-task edits) queued behind it.
+    generateOpenBotProfile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:generate-profile",
+      tag: WS_METHODS.openbotGenerateProfile,
+    }),
     createOpenBotBot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-bot:create",
       tag: WS_METHODS.openbotBotsCreate,
@@ -2616,6 +2644,18 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    setOpenBotBotMuted: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:set-muted",
+      tag: WS_METHODS.openbotBotsSetMuted,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    setOpenBotBotHidden: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:set-hidden",
+      tag: WS_METHODS.openbotBotsSetHidden,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     restoreOpenBotBot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-bot:restore",
       tag: WS_METHODS.openbotBotsRestore,
@@ -2631,6 +2671,10 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.openbotBotsSaveInstructions,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    changeOpenBotMessage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bot:message-change",
+      tag: WS_METHODS.openbotMessageChange,
     }),
     changeOpenBotBotMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-bot:memory",

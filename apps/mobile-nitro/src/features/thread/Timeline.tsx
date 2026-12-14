@@ -1,3 +1,4 @@
+import { BotMessageActions } from "../openbot/BotMessageActions.tsx";
 import { ReadAloudButton } from "../voice/ReadAloud.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -576,6 +577,7 @@ const UserMessage = memo(function UserMessage(props: {
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>
+          <BotMessageActions id={message.id} />
           {text.length > 0 ? <CopyButton text={shown} /> : null}
         </View>
       </View>
@@ -632,6 +634,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       )}
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
+          {!message.streaming ? <BotMessageActions id={message.id} /> : null}
           <CopyButton text={message.text} size={30} />
           {hasText && !message.streaming ? (
             <ReadAloudButton

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -52,6 +52,14 @@ export const openBotEnvironmentsAtom = Atom.make((get): ReadonlyArray<OpenBotEnv
 
 export function useOpenBotEnvironments(): ReadonlyArray<OpenBotEnvironment> {
   return useAtomValue(openBotEnvironmentsAtom);
+}
+
+export function useProjectBot(environmentId: EnvironmentId, projectId: ProjectId | null) {
+  return useAtomValue(openBotEnvironmentsAtom, (environments) => {
+    const current = environments.find((entry) => entry.environmentId == environmentId);
+    if (!current || !AsyncResult.isSuccess(current.bots)) return undefined;
+    return current.bots.value.bots.find((bot) => bot.projectId == projectId);
+  });
 }
 
 const sameKeys = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>

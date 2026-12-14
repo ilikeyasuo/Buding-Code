@@ -11,7 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { ChatAttachmentId } from "@t3tools/contracts";
+import { MessageId, ThreadId, ChatAttachmentId } from "@t3tools/contracts";
 
 import { createPendingAttachmentId } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -19,7 +19,11 @@ import * as DocumentText from "../provider/DocumentText.ts";
 
 import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
-import { OpenBotChannelsApi, layer as channelsApiLayer } from "./OpenBotChannelsApi.ts";
+import {
+  ChannelViewer,
+  OpenBotChannelsApi,
+  layer as channelsApiLayer,
+} from "./OpenBotChannelsApi.ts";
 import {
   channelsAt,
   designBot,
@@ -45,6 +49,211 @@ const draft = {
 };
 
 describe("OpenBotChannelsApi", () => {
+  it.effect(
+    "pins resolve the original bot chat and only a new assistant reaction sends a reply",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-pins-" });
+        const threads = fakeThreads();
+        const ref = { botId: designBot.id, threadId: ThreadId.make("direct") };
+        const messageId = MessageId.make("original");
+        const question = MessageId.make("question");
+        const source = {
+          ...threads,
+          service: {
+            ...threads.service,
+            chatTargets: (_project: string, _thread: ThreadId, _run: string, quote?: string) =>
+              Effect.succeed(quote == "Design" ? [messageId] : [question]),
+            chatMessages: (project: string, id: ThreadId) =>
+              Effect.succeed(
+                project == designBot.projectId && id == ref.threadId
+                  ? {
+                      title: "Review",
+                      messages: [
+                        {
+                          id: question,
+                          author: "user" as const,
+                          text: "What next?",
+                          createdAt: "2026-12-11T00:00:00.000Z",
+                          completed: false,
+                        },
+                        {
+                          id: messageId,
+                          author: "assistant" as const,
+                          text: "Design",
+                          createdAt: "2026-12-12T00:00:00.000Z",
+                          completed: true,
+                        },
+                      ],
+                    }
+                  : null,
+              ),
+          },
+        };
+        yield* Effect.gen(function* () {
+          const api = yield* OpenBotChannelsApi;
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          const snapshot = api
+            .messageState(ref)
+            .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          const pin = api.changeMessage({
+            ...ref,
+            messageId,
+            change: { _tag: "pin", pinned: true },
+          });
+          yield* pin;
+          yield* pin;
+          expect((yield* snapshot).pins).toMatchObject([
+            { messageId, text: "Design", threadTitle: "Review" },
+          ]);
+          expect(
+            (yield* api.agentMark(ref, "run", { quote: "Design", pinned: false }).pipe(Effect.flip))
+              .reason,
+          ).toBe("refused");
+          yield* api.agentMark(ref, "run", { emoji: "🎉" });
+          yield* api.changeMessage({
+            ...ref,
+            messageId: question,
+            change: { _tag: "reaction", emoji: "👏" },
+          });
+          expect(yield* snapshot).toMatchObject({
+            reactions: { question: "👏" },
+            botReactions: { question: "🎉" },
+          });
+          yield* api.changeMessage({
+            ...ref,
+            messageId: question,
+            change: { _tag: "reaction", emoji: null },
+          });
+          expect((yield* snapshot).botReactions).toEqual({ question: "🎉" });
+          const react = (emoji: string | null) =>
+            api.changeMessage({ ...ref, messageId, change: { _tag: "reaction", emoji } });
+          expect((yield* react("two emojis 👍👍").pipe(Effect.flip)).reason).toBe("refused");
+          yield* react("👍");
+          yield* react("👍");
+          expect((yield* snapshot).reactions[messageId]).toBe("👍");
+          yield* react(null);
+          expect(threads.startCalls()).toBe(1);
+          expect((yield* snapshot).reactions).toEqual({});
+          expect(
+            (yield* api
+              .changeMessage({
+                ...ref,
+                threadId: ThreadId.make("other"),
+                messageId,
+                change: { _tag: "pin", pinned: true },
+              })
+              .pipe(Effect.flip)).reason,
+          ).toBe("not-found");
+          yield* api.changeMessage({ ...ref, messageId, change: { _tag: "pin", pinned: false } });
+          expect((yield* snapshot).pins).toEqual([]);
+          expect(yield* api.agentMark(ref, "run", { quote: "Design" })).toMatchObject({
+            status: "pinned",
+            pinsInThisChat: [{ text: "Design", pinnedBy: "you" }],
+          });
+          yield* api.agentMark(ref, "run", { quote: "Design", pinned: false });
+          expect((yield* snapshot).pins).toEqual([]);
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, source)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "seeds sidebar pins once, scopes members and preserves the owner order across restarts",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+          prefix: "t3-sidebar-pins-",
+        });
+        const item = { kind: "agent", id: designBot.id } as const;
+        const target = yield* Effect.gen(function* () {
+          const api = yield* OpenBotChannelsApi;
+          (yield* OpenBotChannels).bots.upsert(designBot);
+          const { id } = yield* api.save({ draft });
+          const target = { kind: "channel", id } as const;
+          const initial = yield* api.changePin({
+            change: { _tag: "seed", items: [item, item], folderItems: [target] },
+          });
+          expect(initial.items).toEqual([item]);
+          const { bots } = yield* OpenBotChannels;
+          bots.remove(item.id, "2026-12-13T00:00:00.000Z");
+          const paired = { id: "admin-device", name: "Owner", admin: true };
+          yield* api
+            .changePin({ change: { _tag: "set", item: target, pinned: true, folder: false } })
+            .pipe(Effect.provideService(ChannelViewer, paired));
+          bots.restore(item.id);
+          const other = { id: "member", name: "M", admin: false };
+          const get = api.pins.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          expect((yield* get.pipe(Effect.provideService(ChannelViewer, other))).items).toEqual([]);
+          expect((yield* get).items).toEqual([item, target]);
+          yield* api.changePin({ change: { _tag: "move", item, target } });
+          const later = yield* api.changePin({
+            change: { _tag: "seed", items: [item], folderItems: [] },
+          });
+          expect(later.items).toEqual([target, item]);
+          expect(later.folderItems).toEqual([target]);
+          return target;
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+        yield* Effect.gen(function* () {
+          const api = yield* OpenBotChannelsApi;
+          const restored = yield* api.pins.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          expect(restored.items).toEqual([target, item]);
+          const unpin = yield* api.changePin({
+            change: { _tag: "set", item: target, folder: false, pinned: false },
+          });
+          expect(unpin.items).toEqual([item]);
+          expect(unpin.folderItems).toEqual([target]);
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+  it.effect("two members have distinct authors, ownership and read cursors", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-openbot-members-",
+      });
+      yield* Effect.gen(function* () {
+        const api = yield* OpenBotChannelsApi;
+        const { bots } = yield* OpenBotChannels;
+        bots.upsert(designBot);
+        const { id: channelId } = yield* api.save({ draft });
+        const member = { id: "member-b", name: "B", admin: false };
+        yield* api
+          .send({
+            channelId,
+            text: "Hello",
+            recipientAgentId: null,
+            replyToMessageId: null,
+            attachments: [],
+          })
+          .pipe(Effect.provideService(ChannelViewer, member));
+        const page = Stream.runHead(api.page(channelId)).pipe(Effect.map(Option.getOrThrow));
+        const own = yield* page.pipe(Effect.provideService(ChannelViewer, member));
+        const message = own.messages.find((item) => item.author.kind == "member")!;
+        expect(message).toMatchObject({ own: true, author: { id: member.id, name: member.name } });
+        expect((yield* page).messages.find((item) => item.id == message.id)?.own).toBe(false);
+        const other = { id: "member-c", name: "C", admin: false };
+        const denied = yield* api
+          .deleteMessage(channelId, message.id)
+          .pipe(Effect.provideService(ChannelViewer, other), Effect.flip);
+        expect(denied.reason).toBe("refused");
+        expect(
+          (yield* api
+            .archive(channelId)
+            .pipe(Effect.provideService(ChannelViewer, member), Effect.flip)).reason,
+        ).toBe("refused");
+        yield* api
+          .read(channelId, own.throughSequence)
+          .pipe(Effect.provideService(ChannelViewer, member));
+        const unread = Stream.runHead(api.list).pipe(
+          Effect.map((value) => Option.getOrThrow(value).channels[0]!.unreadCount),
+        );
+        expect(yield* unread.pipe(Effect.provideService(ChannelViewer, member))).toBe(0);
+        expect(yield* unread.pipe(Effect.provideService(ChannelViewer, other))).toBeGreaterThan(0);
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("a channel made from a client takes messages, and archives and restores", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

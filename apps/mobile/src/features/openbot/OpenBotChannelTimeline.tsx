@@ -1,6 +1,8 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
 import {
   ChatAttachmentId,
-  OPENBOT_LOCAL_MEMBER_ID,
+  isOwnOpenBotMessage,
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
@@ -72,6 +74,7 @@ export function ChannelTimeline(props: {
   readonly actions: ChannelTimelineActions;
 }) {
   const { rows, bots } = props;
+  const canAdmin = useEnvironmentScope(props.environmentId, AuthAccessWriteScope);
   const statusLabel = useRunStatusLabel();
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
   return (
@@ -126,6 +129,7 @@ export function ChannelTimeline(props: {
             <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
           ) : (
             <MessageRow
+              canAdmin={canAdmin}
               environmentId={props.environmentId}
               entry={row.entry}
               continued={row.continued}
@@ -246,6 +250,7 @@ function Commentary({
 }
 
 function MessageRow(props: {
+  readonly canAdmin: boolean;
   readonly environmentId: EnvironmentId;
   readonly entry: OpenBotChannelMessage;
   readonly continued: boolean;
@@ -260,7 +265,7 @@ function MessageRow(props: {
   const formatTime = useMessageTimeFormatter();
   const { entry, continued } = props;
   const message = entry.message;
-  const own = entry.author.kind == "member" && entry.author.id == OPENBOT_LOCAL_MEMBER_ID;
+  const own = isOwnOpenBotMessage(entry);
   const text = expandChatTagReferences(message.text);
   const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
   const hue = lookOf(props.bots, entry.author.id).hue;
@@ -273,7 +278,7 @@ function MessageRow(props: {
   const actions = [
     ...(props.archived ? [] : [{ id: "reply", title: gt`Reply`, image: "arrow.uturn.backward" }]),
     ...(text.length > 0 ? [{ id: "copy", title: gt`Copy`, image: "doc.on.doc" }] : []),
-    ...(props.archived || streaming
+    ...(props.archived || streaming || (!own && !props.canAdmin)
       ? []
       : [
           {

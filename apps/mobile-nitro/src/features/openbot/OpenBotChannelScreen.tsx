@@ -1,8 +1,10 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/server.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
-  OPENBOT_LOCAL_MEMBER_ID,
+  isOwnOpenBotMessage,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
   ThreadId,
@@ -107,6 +109,7 @@ function ChannelView(props: {
   const locale = useFormattingLocale();
   const navigation = useNavigation<Navigation>();
   const { environmentId, page } = props;
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const channel = page.channel;
   const bots =
     AsyncResult.getOrElse(
@@ -148,13 +151,7 @@ function ChannelView(props: {
   const unreadFromId =
     unreadAtOpen > 0
       ? (rows
-          .filter(
-            (row) =>
-              row.kind == "message" &&
-              !(
-                row.entry.author.kind == "member" && row.entry.author.id == OPENBOT_LOCAL_MEMBER_ID
-              ),
-          )
+          .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
           .at(-unreadAtOpen)?.key ??
         rows.find((row) => row.kind != "day")?.key ??
         null)
@@ -561,7 +558,7 @@ function ChannelView(props: {
         />
       ) : null}
       {channel.archived ? (
-        <ArchivedBar onRestore={() => void restore()} />
+        <ArchivedBar onRestore={canAdmin ? () => void restore() : undefined} />
       ) : (
         <ChannelComposer
           afterSequence={page.throughSequence}
@@ -577,7 +574,7 @@ function ChannelView(props: {
   );
 }
 
-function ArchivedBar(props: { readonly onRestore: () => void }) {
+function ArchivedBar(props: { readonly onRestore: (() => void) | undefined }) {
   const m = useMessages();
   const theme = useTheme();
   const insets = useSafeArea();
@@ -597,12 +594,14 @@ function ArchivedBar(props: { readonly onRestore: () => void }) {
       <Text fontSize={14} color={theme.secondary} numberOfLines={0} layout={{ flex: 1 }}>
         {m(msg("This channel was deleted. You can read it, but not post in it."))}
       </Text>
-      <Button
-        compact
-        tone="secondary"
-        label={m(msg("Restore channel"))}
-        onPress={props.onRestore}
-      />
+      {props.onRestore ? (
+        <Button
+          compact
+          tone="secondary"
+          label={m(msg("Restore channel"))}
+          onPress={props.onRestore}
+        />
+      ) : null}
     </View>
   );
 }
