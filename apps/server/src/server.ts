@@ -129,6 +129,7 @@ import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
+import { layerBotWebhookRoute } from "./openbot/webhookRoute.ts";
 import { OpenBotChannels } from "./openbot/OpenBotChannels.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
@@ -961,6 +962,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
     ),
+    layerBotWebhookRoute,
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,
@@ -1108,6 +1110,8 @@ const layerMakeServer = Layer.unwrap(
           return;
         }
 
+        const { webhooks } = yield* OpenBotChannels;
+        yield* webhooks.bind(`http://${loopbackUrlHostForAddress(address)}:${address.port}`);
         const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
         const state = yield* makePersistedServerRuntimeState({
           config,

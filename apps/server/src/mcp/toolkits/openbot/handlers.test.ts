@@ -130,6 +130,48 @@ const botToolRunner = (threadId = "dm-thread-design", runId = "run-design") =>
   });
 
 describe("OpenBot channel tools", () => {
+  it.effect(
+    "only a live personal request can manage webhook routines and never sees a signing secret",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          yield* channels.webhooks.bind("http://localhost:4193");
+          const stale = yield* botToolRunner();
+          const run = yield* botToolRunner("dm-thread-design", "run-1");
+          const draft = {
+            name: "Build",
+            instruction: "Report this build.",
+            eventType: "completed",
+          };
+          expect((yield* stale("create_webhook_routine", draft)).isFailure).toBe(true);
+          const result = yield* run("create_webhook_routine", draft);
+          expect(result.isFailure).toBe(false);
+          expect(JSON.stringify(result)).not.toContain("whsec_");
+          const first = channels.webhooks.list({ botId: designBot.id }).routines[0]!;
+          const cards = () =>
+            channels.agentRoutines.cards(designBot.id, ThreadId.make("dm-thread-design"));
+          const ref = { routineId: first.id };
+          expect(cards()).toEqual([{ ...ref, messageId: "request-message", action: "created" }]);
+          expect(channels.agentRoutines.cards(designBot.id, ThreadId.make("other"))).toEqual([]);
+          expect(JSON.stringify(result)).toContain("a card in this chat");
+          expect((yield* run("test_routine", ref)).isFailure).toBe(true);
+          expect((yield* run("update_webhook_routine", { ...ref, active: false })).isFailure).toBe(
+            false,
+          );
+          expect(channels.webhooks.list({ botId: designBot.id }).routines[0]).toMatchObject({
+            ...first,
+            active: false,
+          });
+          expect(cards()).toEqual([{ ...ref, messageId: "request-message", action: "updated" }]);
+          expect((yield* stale("delete_routine", ref)).isFailure).toBe(true);
+          expect((yield* run("delete_routine", ref)).isFailure).toBe(false);
+          expect(cards()).toEqual([]);
+        }),
+      ),
+  );
+
   it.effect("creates, connects, edits and tests bot routines using OpenBot tool calls", () =>
     withChannels(
       Effect.gen(function* () {

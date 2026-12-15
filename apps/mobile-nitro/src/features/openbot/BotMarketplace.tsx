@@ -3,12 +3,13 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   marketplaceItems,
   marketplaceResult,
+  requestMarketplace,
   type MarketplaceAction,
   type MarketplaceProps,
   type MarketplaceState,
 } from "@t3tools/shared/openbotMarketplace";
 import { msg } from "gt-i18n";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
@@ -21,7 +22,7 @@ import { promptSecret } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 export function BotMarketplace(
-  props: MarketplaceProps & { environmentId: EnvironmentId; onInstall: () => void },
+  props: MarketplaceProps & { environmentId: EnvironmentId; onInstall?: () => void },
 ) {
   const m = useMessages();
   const [state, setState] = useState<MarketplaceState | null>(null);
@@ -29,20 +30,36 @@ export function BotMarketplace(
   const { environmentId } = props;
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const theme = useTheme();
-  if (!allowed) return null;
   const title = m(msg("OpenBot marketplace"));
   const run = async (input: MarketplaceAction) => {
     if (input._tag == "display") return setState(input.state);
     setBusy(true);
-    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openBotMarketplace, {
-      environmentId,
+    const result = await requestMarketplace(
       input,
-    });
+      !state || input._tag == "verify" ? props.incoming?.preview : undefined,
+      (command) =>
+        runAtomCommand(appAtomRegistry, serverEnvironment.openBotMarketplace, {
+          environmentId,
+          input: command,
+        }),
+    );
     setBusy(false);
     if (result._tag != "Success") return reportOpenBotFailure(title, result, m);
-    if (result.value._tag == "installed" && !props.botId) return props.onInstall();
+    if (result.value._tag == "installed" && !props.botId && props.onInstall)
+      return props.onInstall();
     setState(marketplaceResult(state, input, result.value));
   };
+  const opened = useRef(false);
+  const previewLink = useEffectEvent(() => {
+    void run({ _tag: "account" });
+  });
+  // Resume the inbound link when this host first grants access.
+  useEffect(() => {
+    if (opened.current || !allowed || !props.incoming?.autoOpen) return;
+    opened.current = true;
+    previewLink();
+  }, [allowed, props.incoming?.autoOpen]);
+  if (!allowed) return null;
 
   const enterCode = async (challengeId: string) => {
     const code = await promptSecret({
@@ -60,7 +77,7 @@ export function BotMarketplace(
           compact
           tone="secondary"
           disabled={busy}
-          label={state ? m(msg("Collapse")) : m(msg("Open"))}
+          label={state ? m(msg("Collapse")) : props.incoming ? m(msg("Preview")) : m(msg("Open"))}
           onPress={() => (state ? setState(null) : void run({ _tag: "account" }))}
         />
         {state

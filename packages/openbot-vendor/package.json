@@ -3,6 +3,12 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./agent-template-links": "./packages/contracts/src/agent-template-links.ts",
+    "./marketplace-links": "./packages/contracts/src/marketplace-links.ts",
+    "./event-filter-value": {
+      "types": "./dist/packages/contracts/src/event-filter-value.d.mts",
+      "import": "./dist/packages/contracts/src/event-filter-value.mjs"
+    },
     "./calendar-dates": "./packages/team-client/src/routine-calendar-dates.ts",
     "./chart-view": "./apps/mobile/src/features/dashboard/model/chart-view-document.generated.ts",
     "./database-host": {

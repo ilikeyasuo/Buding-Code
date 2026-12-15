@@ -46,7 +46,13 @@
     "src/backend/agent-waits/agent-waits.ts",
     "src/main/automation-server.ts",
     "src/backend/automation-command.ts",
-    "src/backend/agent/model-tools.ts"
+    "src/backend/agent/model-tools.ts",
+    "src/main/host-events-service.ts",
+    "src/main/webhook-event-files.ts",
+    "src/backend/agent-api-keys.ts",
+    "src/backend/agent/webhook-routine-tool.ts",
+    "packages/contracts/src/event-filter-value.ts",
+    "src/main/agent-import-service.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
@@ -60,7 +66,13 @@
     "src/main/central-auth-manager.ts",
     "src/backend/agent-service.ts",
     "src/backend/agent-client.ts",
-    "src/backend/agent/thread-items.ts"
+    "src/backend/agent/thread-items.ts",
+    "src/main/signal-ingress.ts",
+    "src/backend/workflows/workflows.ts",
+    "src/backend/agent/routine-scheduler.ts",
+    "src/backend/channel-routine-scheduler.ts",
+    "src/backend/password-vault.ts",
+    "src/backend/storage-usage.ts"
   ],
   "packages": {
     "@openbot/contracts": "packages/contracts",
@@ -147,6 +159,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/custom-server-plans.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/event-filter-value.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/extension-sign-in.ts": {
@@ -653,6 +668,9 @@
     "packages/contracts/src/team-protocol/context-reset-v1.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/team-protocol/events-v1.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/team-protocol/host-appearance-v1.ts": {
       "status": "verbatim"
     },
@@ -695,7 +713,13 @@
     "packages/contracts/src/team-protocol/route-pathname.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/team-protocol/routine-recovery-v1.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/team-protocol/sync-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/webhook-domain-v1.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/webrtc-framing.ts": {
@@ -881,6 +905,9 @@
     "resources/managed-skills/openbot-skill-creator/SKILL.md": {
       "status": "verbatim"
     },
+    "src/backend/agent-api-keys.ts": {
+      "status": "verbatim"
+    },
     "src/backend/agent-client.ts": {
       "status": "shim"
     },
@@ -968,6 +995,9 @@
     "src/backend/agent/routine-quiet-runs.ts": {
       "status": "verbatim"
     },
+    "src/backend/agent/routine-scheduler.ts": {
+      "status": "shim"
+    },
     "src/backend/agent/routine-tools.ts": {
       "status": "verbatim"
     },
@@ -987,6 +1017,9 @@
       "status": "shim"
     },
     "src/backend/agent/tool-operation.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/webhook-routine-tool.ts": {
       "status": "verbatim"
     },
     "src/backend/agent/workspace-instructions.ts": {
@@ -1021,6 +1054,9 @@
     },
     "src/backend/channel-request-returns.ts": {
       "status": "verbatim"
+    },
+    "src/backend/channel-routine-scheduler.ts": {
+      "status": "shim"
     },
     "src/backend/channel-service.ts": {
       "status": "verbatim"
@@ -1319,6 +1355,9 @@
     "src/backend/openbot-database.ts": {
       "status": "shim"
     },
+    "src/backend/password-vault.ts": {
+      "status": "shim"
+    },
     "src/backend/path-containment.ts": {
       "status": "verbatim"
     },
@@ -1355,6 +1394,9 @@
     "src/backend/routine-flows/routine-flows.ts": {
       "status": "verbatim"
     },
+    "src/backend/routine-records.ts": {
+      "status": "verbatim"
+    },
     "src/backend/routine-store.ts": {
       "status": "verbatim"
     },
@@ -1373,6 +1415,9 @@
     "src/backend/stderr-diagnostics.ts": {
       "status": "verbatim"
     },
+    "src/backend/storage-usage.ts": {
+      "status": "shim"
+    },
     "src/backend/stored-state-effects.ts": {
       "status": "verbatim"
     },
@@ -1381,6 +1426,9 @@
     },
     "src/backend/user-browsing-log.ts": {
       "status": "shim"
+    },
+    "src/backend/vault-items.ts": {
+      "status": "verbatim"
     },
     "src/backend/versioned-json-store.ts": {
       "status": "verbatim"
@@ -1392,6 +1440,18 @@
       "status": "verbatim"
     },
     "src/backend/windows-process-tree.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflows.ts": {
+      "status": "shim"
+    },
+    "src/main/agent-archive.ts": {
+      "status": "verbatim"
+    },
+    "src/main/agent-import-manifest.ts": {
+      "status": "verbatim"
+    },
+    "src/main/agent-import-service.ts": {
       "status": "verbatim"
     },
     "src/main/agent-marketplace-service.ts": {
@@ -1427,6 +1487,12 @@
     "src/main/github-skill-source.ts": {
       "status": "verbatim"
     },
+    "src/main/host-events-api.ts": {
+      "status": "verbatim"
+    },
+    "src/main/host-events-service.ts": {
+      "status": "verbatim"
+    },
     "src/main/http-body.ts": {
       "status": "verbatim"
     },
@@ -1451,6 +1517,9 @@
     "src/main/preference-file.ts": {
       "status": "verbatim"
     },
+    "src/main/provider-credential-store.ts": {
+      "status": "verbatim"
+    },
     "src/main/routine-feed-ics.ts": {
       "status": "verbatim"
     },
@@ -1459,6 +1528,9 @@
     },
     "src/main/sidebar-pin-store.ts": {
       "status": "verbatim"
+    },
+    "src/main/signal-ingress.ts": {
+      "status": "shim"
     },
     "src/main/skill-folder-discovery.ts": {
       "status": "verbatim"
@@ -1470,6 +1542,15 @@
       "status": "verbatim"
     },
     "src/main/team-api/http-error.ts": {
+      "status": "verbatim"
+    },
+    "src/main/webhook-domain.ts": {
+      "status": "verbatim"
+    },
+    "src/main/webhook-event-files.ts": {
+      "status": "verbatim"
+    },
+    "src/main/webhook-security.ts": {
       "status": "verbatim"
     }
   }

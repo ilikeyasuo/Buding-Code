@@ -5,8 +5,11 @@ import {
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
   type EnvironmentId,
+  type OpenBotRoutineCard,
   type OpenBotRoutineTarget,
-  type OpenBotChannelRoutine,
+  type OpenBotWebhook,
+  type OpenBotWebhookResult,
+  type OpenBotWebhooks,
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
@@ -17,19 +20,30 @@ import {
   ROUTINE_TIMEZONE_PLACEHOLDER,
   routineScheduleFields,
   botRoutineMessages as botLabels,
-  routineSave,
-  type RoutineSave,
+  submitRoutine,
+  type RoutineSubmit,
+  type RoutineRow,
+  type WebhookChange,
+  type WebhookAction,
+  webhookMessages as wh,
+  webhookDraft,
+  eventFilterDraftsValid,
+  webhookReceiptLabel,
+  webhookCommand,
+  type WebhookSecret,
+  webhookSecretAfter,
   routineScheduleHint,
   routineScheduleSummary,
   routineScheduleToDraft,
   switchDraftKind,
   type RoutineScheduleDraft,
 } from "@t3tools/shared/openbotRoutineSchedule";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 
+import { SecretTextInput } from "../../components/ui/SecretTextInput";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -44,6 +58,7 @@ import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { useRunStatusLabel } from "./OpenBotChannelTimeline";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
+const noWebhooks = Atom.make(AsyncResult.initial<OpenBotWebhooks>());
 type RoutineChange = OpenBotChannelRoutineInput["change"];
 
 const INPUT =
@@ -77,9 +92,10 @@ function RoutineEditor(props: {
   readonly slot?: CalendarSlot | undefined;
   readonly forBot: boolean;
   readonly onRemoveScript: (routineId: string) => Promise<boolean>;
-  readonly initial: OpenBotChannelRoutine | null;
+  readonly initial: RoutineRow | null;
+  readonly allowWebhook: boolean;
   readonly saving: boolean;
-  readonly onSave: (change: RoutineSave) => Promise<boolean>;
+  readonly onSave: (change: RoutineSubmit) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
@@ -87,7 +103,16 @@ function RoutineEditor(props: {
   const [name, setName] = useState(props.initial?.name ?? "");
   const [instruction, setInstruction] = useState(props.initial?.instruction ?? "");
   const savedBot = props.initial && "botId" in props.initial ? props.initial : null;
-  const [separate, setSeparate] = useState(savedBot?.runIn == "thread");
+  const [separate, setSeparate] = useState(
+    props.initial && "runIn" in props.initial ? props.initial.runIn == "thread" : false,
+  );
+  const [hook, setHook] = useState(() => webhookDraft(props.initial));
+  const adjustFilter = (index: number, value: Partial<(typeof hook.filters)[number]>) =>
+    setHook({
+      ...hook,
+      filters: hook.filters.map((row, i) => (i == index ? { ...row, ...value } : row)),
+    });
+  const validFilters = eventFilterDraftsValid(hook.filters);
   const [removed, setRemoved] = useState(false);
   const removeScript = async () => {
     if (savedBot && (await props.onRemoveScript(savedBot.id))) setRemoved(true);
@@ -103,7 +128,11 @@ function RoutineEditor(props: {
     () => props.initial?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
   const [edited, setSchedule] = useState<RoutineScheduleDraft | null>(props.slot ?? null);
-  const schedule = edited ?? routineScheduleToDraft(props.initial?.trigger.schedule);
+  const schedule =
+    edited ??
+    routineScheduleToDraft(
+      props.initial && !("url" in props.initial) ? props.initial.trigger.schedule : undefined,
+    );
   const fields = routineScheduleFields(schedule, m);
   const hint = routineScheduleHint(schedule, m);
   const trimmedName = name.trim();
@@ -113,16 +142,17 @@ function RoutineEditor(props: {
     trimmedName.length > 0 &&
     trimmedInstruction.length > 0 &&
     timezone.trim().length > 0 &&
-    fields.every((field) => field.type == "choices" || field.valid);
+    (hook.enabled ? validFilters : fields.every((field) => field.type == "choices" || field.valid));
 
   const save = () =>
     props.onSave(
-      routineSave(
+      submitRoutine(
         props.initial,
         { name: trimmedName, instruction: trimmedInstruction, active, limitPolicy, missedPolicy },
         edited,
         timezone,
         props.forBot ? separate : undefined,
+        hook,
       ),
     );
 
@@ -149,63 +179,139 @@ function RoutineEditor(props: {
         multiline
         className={cn(INPUT, "min-h-20")}
       />
-      <Text className="text-xs text-foreground-muted">
-        <T>Schedule</T>
-      </Text>
-      <View className="flex-row flex-wrap gap-1.5">
-        {ROUTINE_DRAFT_KINDS.map((kind) => (
-          <Chip
-            key={kind}
-            label={m(ROUTINE_KINDS[kind])}
-            selected={schedule.kind == kind}
-            onPress={() => {
-              if (kind == schedule.kind) return;
-              if (kind == "once") setMissedPolicy("run-once");
-              setSchedule(switchDraftKind(schedule, kind, new Date()));
-            }}
+      {props.allowWebhook ? (
+        <SegmentedControl
+          selected={hook.enabled ? ("webhook" as const) : ("schedule" as const)}
+          onSelect={(value) => setHook({ ...hook, enabled: value == "webhook" })}
+          options={[
+            { value: "schedule" as const, label: m(wh.schedule) },
+            { value: "webhook" as const, label: m(wh.webhook) },
+          ]}
+        />
+      ) : null}
+      {hook.enabled ? (
+        <View className="gap-2">
+          <Text className="text-xs text-foreground-muted">{m(wh.help)}</Text>
+          <Text className="text-xs text-foreground-muted">{m(wh.type)}</Text>
+          <TextInput
+            className={INPUT}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={m(wh.any)}
+            maxLength={256}
+            value={hook.eventType}
+            onChangeText={(value) => setHook({ ...hook, eventType: value })}
           />
-        ))}
-      </View>
-      {fields.map((field) => (
-        <View key={field.label} className="gap-1.5">
-          <Text className="text-xs text-foreground-muted">{field.label}</Text>
-          {field.type == "choices" ? (
-            <View className="flex-row flex-wrap gap-1.5">
-              {field.options.map((option) => (
-                <Chip
-                  key={option.value}
-                  label={option.label}
-                  selected={option.selected}
-                  onPress={() => {
-                    if (field.multiple || !option.selected) setSchedule(option.select());
-                  }}
-                />
-              ))}
+          {hook.filters.length > 0 ? (
+            <Text className="text-xs text-foreground-muted">{m(wh.filters)}</Text>
+          ) : null}
+          {hook.filters.map((row, index) => (
+            <View key={row.id} className="gap-2">
+              <TextInput
+                className={INPUT}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder={m(wh.pointer)}
+                maxLength={2048}
+                value={row.pointer}
+                onChangeText={(value) => adjustFilter(index, { pointer: value })}
+              />
+              <TextInput
+                className={INPUT}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder={m(wh.value)}
+                value={row.value}
+                onChangeText={(value) => adjustFilter(index, { value })}
+              />
+              <Button
+                size="compact"
+                tone="text"
+                label={m(wh.remove)}
+                onPress={() =>
+                  setHook({ ...hook, filters: hook.filters.filter((_, i) => index != i) })
+                }
+              />
             </View>
-          ) : (
-            <TextInput
-              accessibilityLabel={field.label}
-              keyboardType={field.type == "number" ? "number-pad" : "default"}
-              value={field.value}
-              onChangeText={(text) => setSchedule(field.change(text))}
-              maxLength={field.maxLength}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder={
-                field.type == "time"
-                  ? "09:00"
-                  : field.type == "date"
-                    ? "2026-01-31"
-                    : field.type == "text"
-                      ? "0 9 * * 1-5"
-                      : undefined
-              }
-              className={cn(INPUT, field.type == "text" ? "font-mono" : "w-32")}
-            />
+          ))}
+          {validFilters ? null : (
+            <Text className="text-xs text-foreground-muted">{m(wh.invalid)}</Text>
           )}
+          <Button
+            size="compact"
+            tone="secondary"
+            label={m(wh.add)}
+            disabled={hook.filters.length >= 128}
+            onPress={() =>
+              setHook({
+                ...hook,
+                nextId: hook.nextId + 1,
+                filters: [...hook.filters, { id: hook.nextId, pointer: "", value: "" }],
+              })
+            }
+          />
         </View>
-      ))}
-      {hint ? <Text className="text-xs text-foreground-muted">{hint}</Text> : null}
+      ) : (
+        <>
+          <Text className="text-xs text-foreground-muted">
+            <T>Schedule</T>
+          </Text>
+          <View className="flex-row flex-wrap gap-1.5">
+            {ROUTINE_DRAFT_KINDS.map((kind) => (
+              <Chip
+                key={kind}
+                label={m(ROUTINE_KINDS[kind])}
+                selected={schedule.kind == kind}
+                onPress={() => {
+                  if (kind == schedule.kind) return;
+                  if (kind == "once") setMissedPolicy("run-once");
+                  setSchedule(switchDraftKind(schedule, kind, new Date()));
+                }}
+              />
+            ))}
+          </View>
+          {fields.map((field) => (
+            <View key={field.label} className="gap-1.5">
+              <Text className="text-xs text-foreground-muted">{field.label}</Text>
+              {field.type == "choices" ? (
+                <View className="flex-row flex-wrap gap-1.5">
+                  {field.options.map((option) => (
+                    <Chip
+                      key={option.value}
+                      label={option.label}
+                      selected={option.selected}
+                      onPress={() => {
+                        if (field.multiple || !option.selected) setSchedule(option.select());
+                      }}
+                    />
+                  ))}
+                </View>
+              ) : (
+                <TextInput
+                  accessibilityLabel={field.label}
+                  keyboardType={field.type == "number" ? "number-pad" : "default"}
+                  value={field.value}
+                  onChangeText={(text) => setSchedule(field.change(text))}
+                  maxLength={field.maxLength}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder={
+                    field.type == "time"
+                      ? "09:00"
+                      : field.type == "date"
+                        ? "2026-01-31"
+                        : field.type == "text"
+                          ? "0 9 * * 1-5"
+                          : undefined
+                  }
+                  className={cn(INPUT, field.type == "text" ? "font-mono" : "w-32")}
+                />
+              )}
+            </View>
+          ))}
+          {hint ? <Text className="text-xs text-foreground-muted">{hint}</Text> : null}
+        </>
+      )}
       {!props.initial ? (
         <View className="gap-1.5">
           <Text className="text-xs text-foreground-muted">
@@ -233,24 +339,28 @@ function RoutineEditor(props: {
           { value: "skip" as const, label: gt`Skip this run` },
         ]}
       />
-      <Text className="text-xs text-foreground-muted">
-        <T>If the server was offline at the scheduled time</T>
-      </Text>
-      <SegmentedControl
-        selected={missedPolicy}
-        onSelect={setMissedPolicy}
-        options={[
-          { value: "skip" as const, label: gt`Skip this run` },
-          { value: "run-once" as const, label: gt`Run once when the server starts` },
-        ]}
-      />
+      {!hook.enabled ? (
+        <>
+          <Text className="text-xs text-foreground-muted">
+            <T>If the server was offline at the scheduled time</T>
+          </Text>
+          <SegmentedControl
+            selected={missedPolicy}
+            onSelect={setMissedPolicy}
+            options={[
+              { value: "skip" as const, label: gt`Skip this run` },
+              { value: "run-once" as const, label: gt`Run once when the server starts` },
+            ]}
+          />
+        </>
+      ) : null}
       {props.forBot ? (
         <View className="flex-row items-center justify-between gap-2">
           <Text className="flex-1 text-sm text-foreground">{m(botLabels.separate)}</Text>
           <ThemedSwitch value={separate} onValueChange={setSeparate} />
         </View>
       ) : null}
-      {!removed && savedBot?.checkScript ? (
+      {!hook.enabled && !removed && savedBot?.checkScript ? (
         <View className="gap-2">
           <Text className="text-sm text-foreground">
             {m(botLabels.script) + " · scripts/" + savedBot.checkScript}
@@ -334,17 +444,34 @@ function RoutineRuns(props: {
 export function ChannelRoutinesSection(props: {
   readonly environmentId: EnvironmentId;
   readonly selection?: CalendarSelection;
+  readonly card?: OpenBotRoutineCard;
   readonly target: OpenBotRoutineTarget;
 }) {
   const gt = useGT();
   const { environmentId, target } = props;
+  const { card } = props;
   const forBot = "botId" in target;
   const m = useMessages();
   const result = useAtomValue(
     serverEnvironment.openbotChannelRoutinesLive({ environmentId, input: target }),
   );
   const data = AsyncResult.getOrElse(result, () => null);
-  const routines = data?.routines ?? [];
+  const canManageWebhooks = useAtomValue(
+    serverEnvironment.changeOpenBotWebhook.permissionAtom(environmentId),
+  );
+  const hookResult = useAtomValue(
+    canManageWebhooks
+      ? serverEnvironment.openbotWebhooks({ environmentId: environmentId, input: { target } })
+      : noWebhooks,
+  );
+  const hooks = AsyncResult.getOrElse(hookResult, () => null);
+  const [secret, setSecret] = useState<WebhookSecret | null>(null);
+  const canEdit = useAtomValue(
+    serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(props.environmentId),
+  );
+  const rows: readonly RoutineRow[] = [...(data?.routines ?? []), ...(hooks?.routines ?? [])];
+  const routines = card ? rows.filter((row) => row.id == card.routineId) : rows;
+  const [expanded, setExpanded] = useState(false);
   const changeRoutine = useAtomCommand(serverEnvironment.changeOpenBotChannelRoutine, {
     reportFailure: false,
   });
@@ -361,7 +488,7 @@ export function ChannelRoutinesSection(props: {
   const canManageScripts = useAtomValue(
     serverEnvironment.openbotRoutineAutomation.permissionAtom(environmentId),
   );
-  const showAutomation = forBot && canManageScripts && data?.allowAutomation != null;
+  const showAutomation = !card && forBot && canManageScripts && data?.allowAutomation != null;
   const automation = useAtomCommand(serverEnvironment.openbotRoutineAutomation, {
     reportFailure: false,
   });
@@ -380,7 +507,28 @@ export function ChannelRoutinesSection(props: {
       await copyTextWithHaptic(response.value);
   };
 
-  const run = async (change: RoutineChange, failure: string) => {
+  const changeWebhook = useAtomCommand(serverEnvironment.changeOpenBotWebhook, {
+    reportFailure: false,
+  });
+  const webhookAction: WebhookAction = async (change) => {
+    if (!canManageWebhooks) return null;
+    setSaving(true);
+    const input = { target, change };
+    const response = await changeWebhook({ environmentId, input }).finally(() => setSaving(false));
+    reportOpenBotFailure(m(wh.error), response);
+    if (response._tag != "Success") return null;
+    const result = response.value;
+    setSecret((previous) => webhookSecretAfter(previous, change, result, hooks?.routines ?? []));
+    return result;
+  };
+
+  const run = async (
+    change: RoutineChange | Extract<WebhookChange, { _tag: "save" }>,
+    failure: string,
+  ) => {
+    if (change._tag == "save") return (await webhookAction(change)) != null;
+    const command = webhookCommand(change, hooks?.routines);
+    if (command) return (await webhookAction(command)) != null;
     setSaving(true);
     const outcome = await changeRoutine({
       environmentId,
@@ -393,7 +541,7 @@ export function ChannelRoutinesSection(props: {
   const removeScript = (routineId: string) =>
     run({ _tag: "update", routineId, checkScript: null }, m(botLabels.failed));
 
-  const save = async (change: RoutineSave) => {
+  const save = async (change: RoutineSubmit) => {
     const ok = await run(
       change,
       change._tag == "create"
@@ -404,34 +552,84 @@ export function ChannelRoutinesSection(props: {
     return ok;
   };
 
-  const testNow = async (routine: OpenBotChannelRoutine) => {
+  const testNow = async (routine: RoutineRow) => {
     const ok = await run({ _tag: "test", routineId: routine.id }, gt`Could not run the routine.`);
     if (ok) Dialog.alert(gt`Started ${{ routine: routine.name }}`);
   };
 
-  const remove = (routine: OpenBotChannelRoutine) =>
+  const remove = (routine: RoutineRow) =>
     Dialog.confirm({
       title: gt`Delete ${{ routine: routine.name }}?`,
-      message: forBot
-        ? gt`Its schedule stops running. Existing chats stay with the bot.`
-        : gt`Its schedule stops running. Existing messages stay in the channel.`,
+      message:
+        "url" in routine
+          ? m(wh.delete)
+          : forBot
+            ? gt`Its schedule stops running. Existing chats stay with the bot.`
+            : gt`Its schedule stops running. Existing messages stay in the channel.`,
       confirmText: gt`Delete`,
       destructive: true,
       onConfirm: () =>
         void run({ _tag: "delete", routineId: routine.id }, gt`Could not delete the routine.`),
     });
 
+  const current = routines[0];
+  if (card && (!current || !canEdit)) return null;
+  const title = card && current ? m(botLabels[card.action]) + " · " + current.name : gt`Routines`;
+  const toggle = card ? (
+    <View className="px-4 py-3">
+      <Button
+        size="compact"
+        tone="secondary"
+        label={title}
+        disabled={saving}
+        onPress={() => {
+          if (expanded) {
+            setSecret(null);
+            setEditing(null);
+            setRunsOpenId(null);
+          }
+          setExpanded(!expanded);
+        }}
+      />
+    </View>
+  ) : null;
+  if (card && !expanded) return toggle;
   return (
-    <SettingsSection title={gt`Routines`}>
-      <View className="border-b border-border-subtle px-4 py-3">
-        <Text className="text-xs text-foreground-muted">
-          {forBot ? (
-            <T>Scheduled work this bot runs automatically.</T>
-          ) : (
-            <T>Scheduled work this channel runs automatically.</T>
-          )}
-        </Text>
-      </View>
+    <SettingsSection title={card ? undefined : title}>
+      {card ? (
+        toggle
+      ) : (
+        <View className="border-b border-border-subtle px-4 py-3">
+          <Text className="text-xs text-foreground-muted">
+            {hooks?.enabled ? (
+              m(wh.description)
+            ) : forBot ? (
+              <T>Scheduled work this bot runs automatically.</T>
+            ) : (
+              <T>Scheduled work this channel runs automatically.</T>
+            )}
+          </Text>
+        </View>
+      )}
+      {secret && canManageWebhooks ? (
+        <View className="gap-2 border-b border-border-subtle px-4 py-3">
+          <Text className="text-xs text-foreground-muted">{secret.name + " · " + m(wh.once)}</Text>
+          <View className="flex-row flex-wrap gap-2">
+            <Button
+              size="compact"
+              tone="secondary"
+              label={m(wh.copySecret)}
+              onPress={() => void copyTextWithHaptic(secret.value)}
+            />
+            <Button
+              size="compact"
+              tone="text"
+              label={m(wh.close)}
+              onPress={() => setSecret(null)}
+            />
+          </View>
+        </View>
+      ) : null}
       {showAutomation ? (
         <View className="flex-row items-center gap-3 border-b border-border-subtle px-4 py-3">
           <View className="min-w-0 flex-1">
@@ -451,6 +649,7 @@ export function ChannelRoutinesSection(props: {
       {routines.map((routine) =>
         editing !== "new" && editing?.id === routine.id ? (
           <RoutineEditor
+            allowWebhook={hooks?.enabled == true}
             forBot={forBot}
             onRemoveScript={removeScript}
             key={routine.id}
@@ -465,7 +664,9 @@ export function ChannelRoutinesSection(props: {
               <View className="min-w-0 flex-1">
                 <Text className="font-t3-medium text-sm text-foreground">{routine.name}</Text>
                 <Text className="text-xs text-foreground-muted" numberOfLines={3}>
-                  {routineScheduleSummary(routine.trigger.schedule, m)}
+                  {"url" in routine
+                    ? m(wh.webhook) + " · " + (routine.trigger.eventType ?? m(wh.any))
+                    : routineScheduleSummary(routine.trigger.schedule, m)}
                 </Text>
                 <Text className="text-xs text-foreground-muted" numberOfLines={2}>
                   {routine.instruction}
@@ -517,14 +718,25 @@ export function ChannelRoutinesSection(props: {
                 onPress={() => remove(routine)}
               />
             </View>
+            {"url" in routine && hooks?.enabled ? (
+              <WebhookSettings
+                inChat={!!card}
+                routine={routine}
+                domain={hooks.domain}
+                forBot={forBot}
+                saving={saving}
+                act={webhookAction}
+              />
+            ) : null}
             {runsOpenId === routine.id ? (
               <RoutineRuns environmentId={environmentId} target={target} routineId={routine.id} />
             ) : null}
           </View>
         ),
       )}
-      {editing === "new" ? (
+      {card ? null : editing === "new" ? (
         <RoutineEditor
+          allowWebhook={hooks?.enabled == true}
           forBot={forBot}
           onRemoveScript={removeScript}
           initial={null}
@@ -545,5 +757,193 @@ export function ChannelRoutinesSection(props: {
         </View>
       )}
     </SettingsSection>
+  );
+}
+
+function WebhookSettings(props: {
+  readonly routine: OpenBotWebhook;
+  readonly inChat: boolean;
+  readonly domain: string | null;
+  readonly forBot: boolean;
+  readonly saving: boolean;
+  readonly act: WebhookAction;
+}) {
+  const m = useMessages();
+  const { forBot, saving, act, routine } = props;
+  const routineId = routine.id;
+  const [open, setOpen] = useState(props.inChat);
+  const [domain, setDomain] = useState<string | null>(null);
+  const [last, setLast] = useState<OpenBotWebhookResult | null>(null);
+  const invoke = async (change: WebhookChange) => {
+    const result = await act(change);
+    if (result) {
+      setLast(result._tag == "saved" ? null : result);
+      if (change._tag == "domain") setDomain(null);
+    }
+    return result != null;
+  };
+  const replace = async (tag: "give" | "rotate") => {
+    const title = m(tag == "give" ? wh.give : wh.rotate);
+    Dialog.confirm({
+      title,
+      message: m(wh.changed),
+      confirmText: title,
+      destructive: true,
+      onConfirm: () => void invoke({ _tag: tag, routineId }),
+    });
+  };
+  const [sender, setSender] = useState("");
+  const [inputOpen, setInputOpen] = useState(false);
+  const enterSenderSecret = () => {
+    setInputOpen(!inputOpen);
+    setSender("");
+  };
+  const saveSender = async (text: string) => {
+    if (saving || !/^[!-~]{16,1024}$/.test(text.trim())) return;
+    if (await invoke({ _tag: "setSecret", routineId, secret: text.trim() })) {
+      setSender("");
+      setInputOpen(false);
+    }
+  };
+  return (
+    <View className="gap-2">
+      <Button
+        size="compact"
+        tone="text"
+        label={m(open ? wh.close : wh.details)}
+        onPress={() => {
+          setOpen(!open);
+          setLast(null);
+          setSender("");
+          setInputOpen(false);
+        }}
+      />
+      {open ? (
+        <>
+          <Text className="text-xs text-foreground-muted">{m(wh.help)}</Text>
+          <Text className="text-xs text-foreground-muted">{routine.url ?? m(wh.pending)}</Text>
+          <View className="flex-row flex-wrap gap-2">
+            {routine.url ? (
+              <Button
+                size="compact"
+                tone="secondary"
+                label={m(wh.copyUrl)}
+                onPress={() => {
+                  if (routine.url) void copyTextWithHaptic(routine.url);
+                }}
+              />
+            ) : null}
+            <Button
+              size="compact"
+              tone="secondary"
+              label={m(wh.test)}
+              disabled={saving}
+              onPress={() => void invoke({ _tag: "sendTest", routineId })}
+            />
+            <Button
+              size="compact"
+              tone="secondary"
+              label={m(wh.history)}
+              disabled={saving}
+              onPress={() => void invoke({ _tag: "activity", routineId })}
+            />
+          </View>
+          {last?._tag == "tested" ? (
+            <Text className="text-xs text-foreground-muted">
+              {m(last.status == "started" ? wh.success : webhookReceiptLabel(last.reason))}
+            </Text>
+          ) : null}
+          {last?._tag == "activity" ? (
+            last.receipts.length ? (
+              last.receipts.map((row) => (
+                <View key={row.deliveryId} className="gap-2">
+                  <Text className="text-xs text-foreground-muted">
+                    {row.eventType + " · " + m(webhookReceiptLabel(row.reason))}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {new Date(row.occurredAt).toLocaleString() + " · " + row.deliveryId}
+                  </Text>
+                </View>
+              ))
+            ) : (
+              <Text className="text-xs text-foreground-muted">{m(wh.empty)}</Text>
+            )
+          ) : null}
+          <Text className="text-xs text-foreground-muted">{m(wh.secret)}</Text>
+          <View className="flex-row flex-wrap gap-2">
+            <Button
+              size="compact"
+              tone="secondary"
+              label={m(wh.rotate)}
+              disabled={saving}
+              onPress={() => void replace("rotate")}
+            />
+            {forBot ? (
+              <Button
+                size="compact"
+                tone="secondary"
+                label={m(wh.give)}
+                disabled={saving}
+                onPress={() => void replace("give")}
+              />
+            ) : null}
+            <Button
+              size="compact"
+              tone="text"
+              label={m(wh.sender)}
+              disabled={saving}
+              onPress={() => void enterSenderSecret()}
+            />
+          </View>
+          {inputOpen ? (
+            <View className="gap-2">
+              <Text className="text-xs text-foreground-muted">{m(wh.changed)}</Text>
+              <SecretTextInput
+                accessibilityLabel={m(wh.secret)}
+                value={sender}
+                onChangeText={setSender}
+                placeholder={m(wh.secret)}
+                editable={!saving}
+                onSubmitEditing={(value) => void saveSender(value)}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                label={m(wh.save)}
+                disabled={saving || !/^[!-~]{16,1024}$/.test(sender.trim())}
+                onPress={() => void saveSender(sender)}
+              />
+            </View>
+          ) : null}
+          {last?._tag == "given" ? (
+            <Text className="text-xs text-foreground-muted">{m(wh.given) + " " + last.name}</Text>
+          ) : null}
+          {!props.inChat ? (
+            <>
+              <Text className="text-xs text-foreground-muted">{m(wh.domain)}</Text>
+              <Text className="text-xs text-foreground-muted">{m(wh.domainHelp)}</Text>
+              <TextInput
+                className={INPUT}
+                autoCapitalize="none"
+                autoCorrect={false}
+                key={props.domain}
+                placeholder="hooks.example.com"
+                value={domain ?? props.domain ?? ""}
+                onChangeText={setDomain}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                label={m(wh.domainSave)}
+                disabled={saving || domain == null || domain.trim() == (props.domain ?? "")}
+                onPress={() =>
+                  void invoke({ _tag: "domain", domain: domain?.trim() ? domain.trim() : null })
+                }
+              />
+            </>
+          ) : null}
+        </>
+      ) : null}
+    </View>
   );
 }

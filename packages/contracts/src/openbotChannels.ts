@@ -502,7 +502,7 @@ export const OpenBotChannelMemoryInput = Schema.Struct({
 });
 export type OpenBotChannelMemoryInput = typeof OpenBotChannelMemoryInput.Type;
 
-export const OPENBOT_CHANNEL_FOLDER_LIMIT = 8;
+const OPENBOT_CHANNEL_FOLDER_LIMIT = 8;
 export const OPENBOT_BOT_FOLDER_LIMIT = 32;
 const OPENBOT_CHANNEL_FOLDER_PATH_MAX_LENGTH = 4096;
 
@@ -833,6 +833,105 @@ const RoutineName = TrimmedNonEmptyString.check(
 const RoutineInstruction = TrimmedNonEmptyString.check(
   Schema.isMaxLength(OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH),
 );
+
+const WebhookFilter = Schema.Struct({
+  /** JSON Pointer into the sender's event data. */
+  pointer: Schema.String.check(
+    Schema.isMaxLength(2048),
+    Schema.isPattern(/^(?:\/(?:[^~]|~[01])*)?$/u),
+  ),
+  /** Match the JSON scalar without coercion. */
+  value: Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]),
+});
+const WebhookTrigger = Schema.Struct({
+  kind: Schema.Literal("webhook"),
+  /** Null accepts every event type. */
+  eventType: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  /** All filters have to match the same event. */
+  filters: Schema.Array(WebhookFilter).check(Schema.isMaxLength(128)),
+});
+const WebhookFields = {
+  name: RoutineName,
+  instruction: RoutineInstruction,
+  active: Schema.Boolean,
+  timezone: TrimmedNonEmptyString,
+  runIn: Schema.optional(RoutineRunPlace),
+  limitPolicy: Schema.optional(OpenBotRoutineLimitPolicy),
+  missedPolicy: Schema.optional(OpenBotRoutineMissedPolicy),
+};
+export const OpenBotWebhook = Schema.Struct({
+  ...WebhookFields,
+  id: TrimmedNonEmptyString,
+  trigger: WebhookTrigger,
+  /** Current delivery endpoint, never the signing secret. */
+  url: Schema.NullOr(Schema.String),
+});
+export type OpenBotWebhook = typeof OpenBotWebhook.Type;
+
+export const OpenBotWebhooks = Schema.Struct({
+  /** Disabled by managed host policy. */
+  enabled: Schema.Boolean,
+  /** Verified custom domain shared by this host's routes. */
+  domain: Schema.NullOr(Schema.String),
+  routines: Schema.Array(OpenBotWebhook),
+});
+export type OpenBotWebhooks = typeof OpenBotWebhooks.Type;
+const WebhookRef = { routineId: TrimmedNonEmptyString };
+export const OpenBotWebhookInput = Schema.Struct({
+  target: OpenBotRoutineTarget,
+  change: Schema.Union([
+    Schema.TaggedStruct("save", {
+      ...WebhookFields,
+      /** Omitted when creating a new routine. */
+      routineId: Schema.optional(TrimmedNonEmptyString),
+      /** Existing routines may switch between schedule and webhook. */
+      trigger: Schema.Union([
+        WebhookTrigger,
+        Schema.Struct({ kind: Schema.Literal("schedule"), schedule: OpenBotRoutineSchedule }),
+      ]),
+    }),
+    Schema.TaggedStruct("domain", { domain: Schema.NullOr(TrimmedNonEmptyString) }),
+    Schema.TaggedStruct("rotate", WebhookRef),
+    Schema.TaggedStruct("give", WebhookRef),
+    Schema.TaggedStruct("setSecret", {
+      ...WebhookRef,
+      /** The sender's signing secret, never returned from a read. */
+      secret: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+    }),
+    Schema.TaggedStruct("sendTest", WebhookRef),
+    Schema.TaggedStruct("test", WebhookRef),
+    Schema.TaggedStruct("activity", WebhookRef),
+    Schema.TaggedStruct("delete", WebhookRef),
+  ]),
+});
+export type OpenBotWebhookInput = typeof OpenBotWebhookInput.Type;
+
+const WebhookReceipt = {
+  eventType: Schema.String,
+  status: Schema.Literals(["started", "ignored"]),
+  reason: Schema.NullOr(Schema.Literals(["event-type", "filter", "inactive"])),
+  runId: Schema.NullOr(Schema.String),
+};
+export const OpenBotWebhookResult = Schema.Union([
+  Schema.TaggedStruct("saved", {
+    ...WebhookRef,
+    /** Only returned once on creation or rotation. */
+    secret: Schema.NullOr(Schema.String),
+  }),
+  Schema.TaggedStruct("given", { name: Schema.String }),
+  Schema.TaggedStruct("tested", WebhookReceipt),
+  Schema.TaggedStruct("activity", {
+    receipts: Schema.Array(
+      Schema.Struct({
+        ...WebhookReceipt,
+        deliveryId: Schema.String,
+        occurredAt: Schema.String,
+      }),
+    ),
+  }),
+  Schema.TaggedStruct("done", {}),
+]);
+export type OpenBotWebhookResult = typeof OpenBotWebhookResult.Type;
 
 const OpenBotChannelRoutineInputFields = {
   change: Schema.Union([

@@ -110,7 +110,9 @@ export function makeBotMessageActions(
               : ("waiting" as const),
       };
     });
+    const routineCards = channels.agentRoutines.cards(botId, threadId);
     return {
+      ...(routineCards.length ? { routineCards } : {}),
       ...(waits.length ? { waits } : {}),
       skillSuggestion: channels.skills.suggestion(botId, threadId),
       pins: pins.flatMap((pin) => resolved.get(pin.thread_id + "\u0000" + pin.message_id) ?? []),

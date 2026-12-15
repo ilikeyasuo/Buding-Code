@@ -3,11 +3,12 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   marketplaceItems,
   marketplaceResult,
+  requestMarketplace,
   type MarketplaceAction,
   type MarketplaceProps,
   type MarketplaceState,
 } from "@t3tools/shared/openbotMarketplace";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { msg, useMessages } from "gt-react-native";
 import { View, TextInput } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -18,7 +19,7 @@ import { reportOpenBotFailure } from "./openbotHelpers";
 import { SettingsSection } from "../settings/components/SettingsSection";
 
 export function BotMarketplace(
-  props: MarketplaceProps & { environmentId: EnvironmentId; onInstall: () => void },
+  props: MarketplaceProps & { environmentId: EnvironmentId; onInstall?: () => void },
 ) {
   const m = useMessages();
   const [state, setState] = useState<MarketplaceState | null>(null);
@@ -26,17 +27,33 @@ export function BotMarketplace(
   const { environmentId } = props;
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const request = useAtomCommand(serverEnvironment.openBotMarketplace, { reportFailure: false });
-  if (!allowed) return null;
   const title = m(msg("OpenBot marketplace"));
   const run = async (input: MarketplaceAction) => {
     if (input._tag == "display") return setState(input.state);
     setBusy(true);
-    const result = await request({ environmentId, input });
+    const result = await requestMarketplace(
+      input,
+      !state || input._tag == "verify" ? props.incoming?.preview : undefined,
+      (command) => request({ environmentId, input: command }),
+    );
     setBusy(false);
     if (result._tag != "Success") return reportOpenBotFailure(title, result);
-    if (result.value._tag == "installed" && !props.botId) return props.onInstall();
+    if (result.value._tag == "installed" && !props.botId && props.onInstall)
+      return props.onInstall();
     setState(marketplaceResult(state, input, result.value));
   };
+  const opened = useRef(false);
+  const previewLink = useEffectEvent(() => {
+    void run({ _tag: "account" });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resume the inbound link when this host first grants access.
+  useEffect(() => {
+    if (opened.current || !allowed || !props.incoming?.autoOpen) return;
+    opened.current = true;
+    previewLink();
+  }, [allowed, props.incoming?.autoOpen]);
+  if (!allowed) return null;
+
   return (
     <SettingsSection title={title}>
       <View className="gap-2 px-4 py-3">
@@ -44,7 +61,7 @@ export function BotMarketplace(
           size="compact"
           tone="secondary"
           disabled={busy}
-          label={state ? m(msg("Collapse")) : m(msg("Open"))}
+          label={state ? m(msg("Collapse")) : props.incoming ? m(msg("Preview")) : m(msg("Open"))}
           onPress={() => (state ? setState(null) : void run({ _tag: "account" }))}
         />
         {state

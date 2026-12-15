@@ -1,3 +1,4 @@
+import { MessageId, type OpenBotRoutineCard, type ThreadId } from "@t3tools/contracts";
 import {
   AgentRoutineStore,
   AgentWaitStore,
@@ -11,6 +12,7 @@ import {
   RoutineInputError,
   type MailboxStore,
   type OpenBotDatabase,
+  type ReceivedWebhookEvent,
 } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -35,7 +37,7 @@ type Host = {
   readonly canCheck: (botId: string) => boolean;
   readonly check: (run: Run, script: string) => Effect.Effect<boolean>;
   readonly startCheck: (check: Effect.Effect<void>) => Effect.Effect<void>;
-  readonly waitsChanged: (botId: string) => void;
+  readonly messagesChanged: (botId: string) => void;
   readonly changed: (botId: string) => void;
 };
 
@@ -45,7 +47,7 @@ export class BotRoutines extends AgentRoutineStore {
   readonly #checking = new Set<string>();
 
   waitDeliveryEnded(agentId: string, deliveryId: string) {
-    if (this.waits.wokenBy(deliveryId).length) this.#host.waitsChanged(agentId);
+    if (this.waits.wokenBy(deliveryId).length) this.#host.messagesChanged(agentId);
   }
 
   canCheck(botId: string) {
@@ -59,13 +61,21 @@ export class BotRoutines extends AgentRoutineStore {
     database.connection.exec(`CREATE TABLE IF NOT EXISTS t3_routine_wait_target (
       run_id TEXT PRIMARY KEY REFERENCES projection_routine_runs(run_id) ON DELETE CASCADE,
       wait_id TEXT NOT NULL
-    )`);
+    );
+    CREATE TABLE IF NOT EXISTS t3_routine_cards (
+      thread_id TEXT NOT NULL,
+      routine_id TEXT NOT NULL REFERENCES projection_agent_routines(routine_id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL,
+      action TEXT NOT NULL CHECK (action IN ('created', 'updated')),
+      PRIMARY KEY(thread_id, routine_id)
+    );
+    CREATE INDEX IF NOT EXISTS t3_routine_cards_by_routine ON t3_routine_cards(routine_id)`);
     this.waits = new AgentWaits({
       store: new AgentWaitStore({ database }),
       mailbox: host.mailbox,
       hooks: {
         emit(event) {
-          if (event.type == "waits-changed") host.waitsChanged(event.snapshot.agentId);
+          if (event.type == "waits-changed") host.messagesChanged(event.snapshot.agentId);
         },
         ownsRoutine: (id, routineId) => this.getRecord(id, routineId) != null,
         hasRoutine: (id) => this.listRecords(id).length > 0,
@@ -76,6 +86,28 @@ export class BotRoutines extends AgentRoutineStore {
         isSideThread: () => true,
       },
     });
+  }
+
+  cards(botId: string, threadId: ThreadId): OpenBotRoutineCard[] {
+    return this.database.connection
+      .prepare(`SELECT c.routine_id, c.message_id, c.action FROM t3_routine_cards c
+        JOIN projection_agent_routines r USING(routine_id)
+        WHERE c.thread_id = ? AND r.agent_id = ? ORDER BY c.rowid`)
+      .all(threadId, botId)
+      .map((row) => ({
+        messageId: MessageId.make(String(row.message_id)),
+        routineId: String(row.routine_id),
+        action: row.action as OpenBotRoutineCard["action"],
+      }));
+  }
+
+  recordCard(botId: string, threadId: ThreadId, card: OpenBotRoutineCard) {
+    this.database.connection
+      .prepare(`INSERT INTO t3_routine_cards(thread_id, routine_id, message_id, action)
+        VALUES (?, ?, ?, ?) ON CONFLICT(thread_id, routine_id) DO UPDATE
+        SET message_id = excluded.message_id, action = excluded.action`)
+      .run(threadId, card.routineId, card.messageId, card.action);
+    this.#host.messagesChanged(botId);
   }
 
   prompt(bot: { id: string; name: string }, threadId: string, turnId: string, deliveryId: string) {
@@ -101,7 +133,7 @@ export class BotRoutines extends AgentRoutineStore {
       routineRun: run,
       wokenWaits: this.waits.wokenBy(deliveryId),
       continuesWait: context.continuesWait == true,
-      routineTimezone: this.get(run.agentId, run.routineId)?.timezone,
+      routineTimezone: this.getRecord(run.agentId, run.routineId)?.timezone,
       skippedRoutineRuns: skipped?.rows.length
         ? {
             count: skipped.rows.reduce((sum, row) => sum + row.count, 0),
@@ -221,6 +253,7 @@ export class BotRoutines extends AgentRoutineStore {
   override delete(botId: string, routineId: string) {
     const pending = this.activeRuns(botId, routineId);
     super.delete(botId, routineId);
+    this.#host.messagesChanged(botId);
     for (const run of pending) {
       if (
         run.deliveryId &&
@@ -261,7 +294,38 @@ export class BotRoutines extends AgentRoutineStore {
     return deliveryId;
   });
 
+  readonly deliverWebhook = Effect.fn("BotRoutines.deliverWebhook")(function* (
+    this: BotRoutines,
+    agentId: string,
+    routineId: string,
+    event: ReceivedWebhookEvent,
+  ) {
+    if (!this.#host.known(agentId)) return { kind: "unavailable" } as const;
+    const result = yield* Effect.try({
+      try: () => {
+        const received = this.receiveWebhook(agentId, routineId, event);
+        if (received.kind == "started") this.#checking.add(received.run.id);
+        return received;
+      },
+      catch: channelFailure,
+    });
+    if (result.kind == "started") {
+      yield* this.#dispatch(result.run).pipe(
+        Effect.catch(() => Effect.logWarning("OpenBot will retry the pending webhook delivery.")),
+        Effect.ensuring(Effect.sync(() => this.#checking.delete(result.run.id))),
+      );
+    }
+    this.#host.changed(agentId);
+    return result;
+  }, Effect.uninterruptible);
+
   readonly #dispatch = Effect.fn("BotRoutines.dispatch")(function* (this: BotRoutines, run: Run) {
+    const record = this.getRecord(run.agentId, run.routineId);
+    if (record?.limitPolicy == "skip" && this.#host.limited(run.agentId)) {
+      this.updateRunStatus(run.id, "cancelled");
+      this.#host.changed(run.agentId);
+      return;
+    }
     const target =
       run.source == "script"
         ? this.database.connection
@@ -274,11 +338,7 @@ export class BotRoutines extends AgentRoutineStore {
       waitId ? wait.id == waitId : wait.routineId == null || wait.routineId == run.routineId,
     )
       ? yield* this.#host
-          .waitChats(
-            run.agentId,
-            run.routineId,
-            this.getRecord(run.agentId, run.routineId)?.runIn ?? "chat",
-          )
+          .waitChats(run.agentId, run.routineId, record?.runIn ?? "chat")
           .pipe(Effect.mapError(channelFailure))
       : null;
     const requestedChat = waitId ? this.waits.sideThreadOfWait(run.agentId, waitId) : null;
@@ -387,9 +447,14 @@ export class BotRoutines extends AgentRoutineStore {
     botId: string,
     routineId: string,
   ) {
-    const routine = this.get(botId, routineId);
+    const routine = this.getRecord(botId, routineId);
     if (!routine || !this.#host.known(botId)) return yield* channelFailure("Unknown bot routine.");
-    const run = this.createRun(routine, null, "test", DateTime.formatIso(yield* DateTime.now));
+    const run = this.createRun(
+      { ...routine, agentId: botId },
+      null,
+      "test",
+      DateTime.formatIso(yield* DateTime.now),
+    );
     yield* this.#dispatch(run);
     return this.run(run.id);
   });

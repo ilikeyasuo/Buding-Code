@@ -253,6 +253,7 @@ const config: ExpoConfig = {
     fallbackToCacheTimeout: 0,
   },
   ios: {
+    scheme: "openbot",
     icon: variant.assets.iosIcon,
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
@@ -321,6 +322,14 @@ const config: ExpoConfig = {
         action: "VIEW",
         autoVerify: true,
         data: [{ scheme: "https", host: HOSTED_APP_HOST, pathPrefix: "/threads/" }],
+        category: ["BROWSABLE", "DEFAULT"],
+      },
+      {
+        action: "VIEW",
+        data: [
+          { scheme: "openbot", host: "agents" },
+          { scheme: "openbot", host: "marketplace" },
+        ],
         category: ["BROWSABLE", "DEFAULT"],
       },
     ],

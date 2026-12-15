@@ -1,0 +1,98 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { BotImportSession } from "@t3tools/shared/openbotImport";
+import { T, useMessages } from "gt-react";
+import { useRef, useState, useSyncExternalStore } from "react";
+
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
+
+export function BotImport({ environmentId }: { environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const allowed = useAtomValue(serverEnvironment.openBotImport.permissionAtom(environmentId));
+  const request = useAtomCommand(serverEnvironment.openBotImport);
+  const [session] = useState(
+    () =>
+      new BotImportSession(async (input) => {
+        const result = await request({ environmentId, input });
+        return result._tag == "Success" ? result.value : null;
+      }),
+  );
+  const page = useSyncExternalStore(session.subscribe, session.snapshot);
+  if (!allowed) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 p-3">
+      {page._tag == "idle" || page._tag == "error" || page._tag == "review" ? (
+        <>
+          <input
+            hidden
+            ref={fileInput}
+            type="file"
+            accept=".zip,application/zip"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file)
+                void session.choose(async () => ({
+                  size: file.size,
+                  read: async (offset, length) =>
+                    new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
+                }));
+            }}
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => fileInput.current?.click()}
+          >
+            {page._tag == "review" ? <T>Choose file</T> : <T>Import bots from ZIP</T>}
+          </Button>
+        </>
+      ) : null}
+      {session.items(page, m).map((item) => {
+        if (item.kind == "note")
+          return (
+            <p className="w-full text-xs text-muted-foreground wrap-anywhere" key={item.key}>
+              {item.label}
+            </p>
+          );
+        if (item.kind == "choice")
+          return (
+            <label
+              key={item.key}
+              className="flex w-full cursor-pointer items-start gap-2 rounded-lg border p-3 has-disabled:opacity-60"
+            >
+              <Checkbox
+                checked={item.checked}
+                disabled={item.disabled}
+                onCheckedChange={item.run}
+                aria-label={item.label}
+              />
+              <span className="min-w-0 text-sm wrap-anywhere">
+                {item.label}
+                <span className="block text-xs whitespace-pre-wrap text-muted-foreground">
+                  {item.detail}
+                </span>
+              </span>
+            </label>
+          );
+        return (
+          <Button
+            key={item.key}
+            type="button"
+            variant={item.primary ? "default" : "outline"}
+            size="sm"
+            disabled={item.disabled}
+            onClick={item.run}
+          >
+            {item.label}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}

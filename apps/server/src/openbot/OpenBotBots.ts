@@ -45,7 +45,8 @@ import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
-import { makeBotMarketplace } from "./BotMarketplace.ts";
+import type { makeBotImport } from "./BotImport.ts";
+import { makeBotInstallers } from "./BotMarketplace.ts";
 import * as ServerConfig from "../config.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ProjectService } from "../project/ProjectService.ts";
@@ -157,6 +158,7 @@ export const botProjectsLayer = Layer.effect(
 export class OpenBotBots extends Context.Service<
   OpenBotBots,
   {
+    readonly importArchive: ReturnType<typeof makeBotImport>;
     readonly marketplace: (
       input: OpenBotMarketplaceInput,
     ) => Effect.Effect<OpenBotMarketplaceResult, OpenBotBotError>;
@@ -409,7 +411,8 @@ const make = Effect.gen(function* () {
       if (bot === undefined) return Effect.void;
       if (change.type == "deleted") {
         bots.forget(bot.id);
-        return channels.sidebar.removeAgent(bot.id).pipe(
+        return channels.webhooks.forget(bot.id).pipe(
+          Effect.andThen(channels.sidebar.removeAgent(bot.id)),
           Effect.catch((error) =>
             Effect.logWarning("Could not forget the deleted bot’s folder.", error),
           ),
@@ -440,7 +443,7 @@ const make = Effect.gen(function* () {
             ),
           );
 
-  const actions: Omit<OpenBotBots["Service"], "marketplace"> = {
+  const actions: Omit<OpenBotBots["Service"], "marketplace" | "importArchive"> = {
     skills: channels.skills,
     generateProfile: channels.generateProfile,
     list,
@@ -791,7 +794,9 @@ const make = Effect.gen(function* () {
   const discard = Effect.fn("OpenBotBots.discardImport")(function* (id: string) {
     const bot = yield* known(id);
     yield* projects.remove(ProjectId.make(bot.projectId));
+    channels.botMemories.actions.clear(id);
     bots.forget(id);
+    yield* channels.webhooks.forget(id);
     yield* removePictures(config.attachmentsDir, pictureKey(id));
     yield* fs
       .remove(path.join(config.stateDir, "bots", id), { recursive: true, force: true })
@@ -800,7 +805,14 @@ const make = Effect.gen(function* () {
   });
   return OpenBotBots.of({
     ...actions,
-    marketplace: makeBotMarketplace(channels, actions, config.attachmentsDir, discard, fs),
+    ...makeBotInstallers(
+      channels,
+      actions,
+      config.attachmentsDir,
+      path.join(config.stateDir, "openbot-import-uploads"),
+      discard,
+      fs,
+    ),
   });
 });
 

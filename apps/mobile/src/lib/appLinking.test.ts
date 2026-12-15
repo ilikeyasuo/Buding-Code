@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { NavigationState } from "@react-navigation/native";
 import {
   consumeInitialAppURL,
+  openBotSettingsPath,
   FILE_PATH_LINK_PARAM,
   findLinkedRoute,
   findStackRoute,
@@ -13,6 +14,16 @@ import {
 } from "./appLinking";
 
 describe("shouldHandleAppLink", () => {
+  it("keeps unrelated OpenBot callbacks out of navigation and routes previews into Settings", () => {
+    expect(shouldHandleAppLink("openbot://mcp-auth?code=test", true)).toBe(false);
+    expect(shouldHandleAppLink("openbot://marketplace/skills/translate", false)).toBe(true);
+    const target =
+      "settings/bots?openbot=" +
+      encodeURIComponent("https://openbot.run/marketplace/skills/translate");
+    expect(openBotSettingsPath("marketplace/skills/translate")).toEqual(target);
+    expect(openBotSettingsPath("/app?marketplaceSkill=translate")).toEqual(target);
+    expect(openBotSettingsPath("threads/env/task")).toEqual("threads/env/task");
+  });
   it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
   });

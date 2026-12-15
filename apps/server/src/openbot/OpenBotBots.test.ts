@@ -6,7 +6,7 @@ import {
   ProviderInstanceId,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
-import { serializeEssentialMemories } from "@t3tools/openbot-vendor";
+import { archiveDirectory, serializeEssentialMemories } from "@t3tools/openbot-vendor";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -307,6 +307,132 @@ describe("OpenBotBots", () => {
       expect(result.spaces.spaces).toEqual([]);
       expect(result.spaces.assignments).toEqual({});
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "imports only reviewed ZIP members once and keeps previews private to the uploading session",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = yield* fs.makeTempDirectoryScoped();
+        const source = yield* fs.makeTempDirectoryScoped();
+        const folder = path.join(source, "agents", "dana", "files");
+        yield* fs.makeDirectory(folder, { recursive: true });
+        yield* fs.writeFileString(path.join(folder, "notes.txt"), "archive contents");
+        const skill = path.join(source, "agents", "dana", "skills", "digest");
+        yield* fs.makeDirectory(skill, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(skill, "SKILL.md"),
+          "---\nname: digest\ndescription: Summarize the day.\n---\nRead the notes.",
+        );
+        const routine = {
+          name: "Digest",
+          instruction: "Summarize the day.",
+          active: false,
+          schedule: { kind: "daily", time: "09:00" },
+        };
+        yield* fs.writeFileString(
+          path.join(source, "openbot-import.json"),
+          JSON.stringify({
+            format: "openbot-agent-import",
+            version: 1,
+            source: { app: "grok-bot" },
+            agents: [
+              {
+                key: "dana",
+                name: "Dana",
+                description: "Read notes.",
+                files: "agents/dana/files",
+                skills: ["agents/dana/skills/digest"],
+                memories: ["Remember the blue notebook."],
+                routines: [routine],
+              },
+              { key: "skip", name: "Skip", description: "Unused." },
+            ],
+            channels: [
+              {
+                key: "team",
+                name: "Team",
+                members: ["dana", "skip"],
+                lead: "dana",
+                routines: [routine],
+                memories: ["Record decisions."],
+              },
+            ],
+          }),
+        );
+        const bytes = yield* archiveDirectory(source);
+        yield* Effect.gen(function* () {
+          const bots = yield* OpenBotBots;
+          const channels = yield* OpenBotChannels;
+          const actor = yield* ChannelViewer;
+          const first = yield* bots.create({ name: "Dana" });
+          const opened = yield* bots.importArchive(
+            { _tag: "open", size: bytes.length },
+            "owner",
+            actor,
+          );
+          if (opened._tag != "opened") throw new Error("Upload did not start");
+          const { uploadId } = opened;
+          const part = { _tag: "part", uploadId, offset: 0, bytes: bytes.subarray(0, 22) } as const;
+          yield* Effect.flip(bots.importArchive(part, "other", actor));
+          yield* bots.importArchive(part, "owner", actor);
+          yield* Effect.flip(bots.importArchive(part, "owner", actor));
+          yield* bots.importArchive(
+            { ...part, offset: 22, bytes: bytes.subarray(22) },
+            "owner",
+            actor,
+          );
+          const preview = yield* bots.importArchive({ _tag: "preview", uploadId }, "owner", actor);
+          if (preview._tag != "preview") throw new Error("Missing preview");
+          expect(preview.agents[0]).toMatchObject({
+            nameExists: true,
+            fileCount: 1,
+            skillCount: 1,
+          });
+          const input = {
+            _tag: "apply",
+            token: preview.token,
+            keys: ["dana"],
+            channelKeys: ["team"],
+            timezone: "Asia/Shanghai",
+          } as const;
+          yield* Effect.flip(bots.importArchive(input, "other", actor));
+          expect(bots.list().bots).toHaveLength(1);
+          const result = yield* bots.importArchive(input, "owner", actor);
+          expect(result).toMatchObject({
+            _tag: "imported",
+            skipped: [],
+            skippedChannels: [],
+            warnings: [],
+          });
+          if (result._tag != "imported") throw new Error("Import failed");
+          yield* Effect.flip(bots.importArchive(input, "owner", actor));
+          expect(bots.list().bots).toHaveLength(2);
+          const id = result.agents[0]!.id;
+          expect(id).not.toBe(first.id);
+          expect(channels.botMemories.list(id)[0]?.text).toBe("Remember the blue notebook.");
+          expect(channels.agentRoutines.list(id)[0]).toMatchObject({
+            timezone: "Asia/Shanghai",
+            active: false,
+          });
+          const channelId = result.channels[0]!.id;
+          expect(channels.service.store.get(channelId)).toMatchObject({
+            leadAgentId: id,
+            members: [{ agentId: id }],
+          });
+          expect(channels.routines.list(channelId)[0]?.name).toBe("Digest");
+          const bot = channels.bots.get(id)!;
+          expect(
+            yield* fs.readFileString(path.join(bot.workspacePath, "imported", "notes.txt")),
+          ).toBe("archive contents");
+          const config = yield* ServerConfig.ServerConfig;
+          expect(
+            yield* fs.readDirectory(path.join(config.stateDir, "openbot-import-uploads")),
+          ).toEqual([]);
+        }).pipe(Effect.scoped, Effect.provide(botsAt(base, fakeProjects())));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("two bots with one name get separate workspaces", () =>

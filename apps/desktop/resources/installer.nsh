@@ -34,7 +34,34 @@
   Pop $0
 !macroend
 
+!macro customUnInstall
+  Push $0
+  ReadRegStr $0 SHCTX "Software\Classes\openbot\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+    DeleteRegValue SHCTX "Software\Classes\openbot\shell\open\command" ""
+    DeleteRegKey /ifempty SHCTX "Software\Classes\openbot\shell\open\command"
+    DeleteRegKey /ifempty SHCTX "Software\Classes\openbot\shell\open"
+    DeleteRegKey /ifempty SHCTX "Software\Classes\openbot\shell"
+    DeleteRegValue SHCTX "Software\Classes\openbot" "URL Protocol"
+    DeleteRegValue SHCTX "Software\Classes\openbot" ""
+    DeleteRegKey /ifempty SHCTX "Software\Classes\openbot"
+  ${EndIf}
+  Pop $0
+  ClearErrors
+!macroend
+
 !macro customInstall
+  # Keep a registered OpenBot installation in control of its own scheme.
+  Push $0
+  ReadRegStr $0 HKCR "openbot\shell\open\command" ""
+  ${If} $0 == ""
+    WriteRegStr SHCTX "Software\Classes\openbot" "" "URL:OpenBot"
+    WriteRegStr SHCTX "Software\Classes\openbot" "URL Protocol" ""
+    WriteRegStr SHCTX "Software\Classes\openbot\shell\open\command" "" '"$appExe" -- "%1"'
+  ${EndIf}
+  Pop $0
+  ClearErrors
+
   !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT
     ${IfNot} ${FileExists} "$newStartMenuLink"
       !insertmacro createMenuDirectory

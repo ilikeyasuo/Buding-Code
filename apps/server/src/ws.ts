@@ -1220,6 +1220,7 @@ const SPLIT_WS_RPC_PREFIXES = [
   "issueTrackers",
   "provider",
   "orchestration",
+  "openbot",
 ] as const;
 type SplitWsRpc = Extract<
   ServerWsRpc,
@@ -3257,6 +3258,8 @@ export const layerWsRpc = (
           withBots((bots) => bots.readInstructions(input.botId)),
         [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
           withBots((bots) => bots.saveInstructions(input)),
+        [WS_METHODS.openbotImport]: (input) =>
+          withBots((bots) => bots.importArchive(input, currentSessionId, channelViewer)),
         [WS_METHODS.openbotMarketplace]: (input) => withBots((bots) => bots.marketplace(input)),
         [WS_METHODS.openbotGithubSkills]: ({ link }) =>
           withBots((bots) => bots.skills.github(link)),
@@ -3293,6 +3296,12 @@ export const layerWsRpc = (
           Option.isSome(openbotChannels)
             ? openbotChannels.value.routineCalendar(input)
             : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotWebhooks]: ({ target }) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.webhooks(target)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotWebhookChange]: (input) =>
+          withChannels((api) => api.changeWebhook(input)),
         [WS_METHODS.openbotRoutineFeed]: () =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.routineFeed

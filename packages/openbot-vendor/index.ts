@@ -66,13 +66,22 @@ export {
 export { automationRoot, automationRunCommand } from "./src/backend/automation-command";
 export { DEFAULT_AGENT_DEFAULTS } from "./packages/contracts/src/ipc-agents";
 export { RoutineFeedServer } from "./src/main/routine-feed-server";
-export {
-  localRoutineFeedDocument,
-  localRoutineCalendarSource,
+import {
+  localRoutineFeedDocument as feedDocument,
+  localRoutineCalendarSource as calendarSource,
 } from "./src/main/local-routine-calendar";
+import type { AgentService, RoutineCalendarHost } from "./src/backend/agent-service";
+
+// The calendar only needs the read side of OpenBot's combined AgentService.
+export const localRoutineCalendarSource = (host: RoutineCalendarHost) =>
+  calendarSource(host as AgentService);
+export const localRoutineFeedDocument = (
+  host: RoutineCalendarHost,
+  t: Parameters<typeof feedDocument>[1],
+) => feedDocument(host as AgentService, t);
 export { buildRoutineCalendar } from "./packages/team-client/src/routine-calendar";
 export { routineFeedTranslation } from "./routine-feed";
-export { userSendKey, type AgentService as RoutineCalendarHost } from "./src/backend/agent-service";
+export { userSendKey, type RoutineCalendarHost } from "./src/backend/agent-service";
 export { AgentWaits } from "./src/backend/agent-waits/agent-waits";
 export { AgentWaitStore } from "./src/backend/agent-waits/agent-wait-store";
 export { AgentRoutineStore } from "./src/backend/agent-routine-store";
@@ -216,3 +225,43 @@ export {
   createMarketplaceShareUrl,
   parseMarketplaceUrl,
 } from "./packages/contracts/src/marketplace-links";
+
+export {
+  HostEventsService,
+  agentWebhookRoutineWriter,
+  hostAgentWebhookKeys,
+  type HostWebhookRelay,
+} from "./src/main/host-events-service";
+export { HostEventsFailure, hostEventsFailureMessage } from "./src/main/host-events-api";
+export {
+  hostWebhookDomain,
+  webhookDomainUrl,
+  WEBHOOK_DOMAIN_PREFERENCE_FILE,
+} from "./src/main/webhook-domain";
+export { webhookEventFiles, WEBHOOK_EVENT_FILES_DIRECTORY } from "./src/main/webhook-event-files";
+export { RoutineRecords } from "./src/backend/routine-records";
+export { AgentApiKeys } from "./src/backend/agent-api-keys";
+export {
+  webhookToolTrigger,
+  webhookRoutineToolResult,
+  webhookSecretKeyName,
+  removeWebhookSecretKey,
+} from "./src/backend/agent/webhook-routine-tool";
+export type {
+  ReceivedWebhookEvent,
+  WebhookReceiveResult,
+  RoutineRecordInput,
+} from "./src/backend/routine-store";
+export type { WebhookIngressDelivery } from "./src/main/signal-ingress";
+export type {
+  EventRoutineOwner,
+  EventRoutine,
+  SaveEventRoutineInput,
+} from "@openbot/contracts/ipc-events";
+export { isEventFilter } from "@openbot/contracts/ipc-events";
+export { WEBHOOK_DELIVERY_BODY_BYTES_LIMIT } from "@openbot/contracts/signal-protocol/messages";
+export * as WebhookProtocol from "@openbot/contracts/signal-protocol/webhook-route";
+
+export { archiveDirectory } from "./src/main/skill-package";
+export { AgentImportService, type AgentImportAgents } from "./src/main/agent-import-service";
+export { HOST_AGENT_LIMIT_DEFAULT, parseApplyAgentImportInput } from "./packages/contracts/src/ipc";

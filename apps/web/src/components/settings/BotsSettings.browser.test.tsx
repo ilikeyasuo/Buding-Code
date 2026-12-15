@@ -34,6 +34,7 @@ const state = vi.hoisted(() => ({
   read: vi.fn(),
   save: vi.fn(),
   restore: vi.fn(),
+  archive: vi.fn(),
   changeMemory: vi.fn(),
   memories: {
     memories: [
@@ -96,6 +97,11 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.saveOpenBotInstructions,
         run: state.save,
       },
+      openBotImport: {
+        ...actual.serverEnvironment.openBotImport,
+        permissionAtom: () => allowed,
+        run: state.archive,
+      },
       restoreOpenBotBot: {
         ...actual.serverEnvironment.restoreOpenBotBot,
         run: state.restore,
@@ -126,6 +132,70 @@ describe("BotsSettings", () => {
     await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Dana");
     await expect.element(screen.getByRole("textbox", { name: "Duties" })).toHaveValue("# Dana\n");
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+
+  it("reviews a ZIP before creating copies and omits channels with no selected bot", async () => {
+    const bot = {
+      name: "Dana",
+      key: "dana",
+      title: "",
+      description: "Read notes.",
+      skillCount: 1,
+      fileCount: 0,
+      fileBytes: 0,
+      memoryCount: 1,
+      routineCount: 0,
+      nameExists: true,
+    };
+    const preview = {
+      _tag: "preview",
+      sourceApp: "Grok",
+      token: "review",
+      exportedAt: null,
+      warnings: [],
+      agents: [bot, { ...bot, key: "eli", name: "Eli", nameExists: false }],
+      channels: [
+        {
+          key: "weekly",
+          name: "Weekly",
+          title: "",
+          memberKeys: ["eli"],
+          leadKey: "eli",
+          memoryCount: 0,
+          routineCount: 0,
+        },
+      ],
+    };
+    state.archive
+      .mockReset()
+      .mockReturnValueOnce(Effect.succeed({ _tag: "opened", uploadId: "zip" }))
+      .mockReturnValueOnce(Effect.succeed({ _tag: "received", received: 3 }))
+      .mockReturnValueOnce(Effect.succeed(preview))
+      .mockReturnValueOnce(
+        Effect.succeed({
+          _tag: "imported",
+          agents: [{ id: "new", name: "Dana" }],
+          channels: [],
+          skipped: [],
+          skippedChannels: [],
+          warnings: [],
+        }),
+      );
+    await using screen = await render(<BotsSettingsPanel />);
+    const input = document.querySelector<HTMLInputElement>('input[accept=".zip,application/zip"]')!;
+    await userEvent.upload(input, new File(["zip"], "team.zip", { type: "application/zip" }));
+    const eli = screen.getByRole("checkbox", { name: "Eli" });
+    await expect.element(eli).toBeChecked();
+    await userEvent.click(eli);
+    await expect.element(screen.getByRole("checkbox", { name: "Weekly" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Import", exact: true }));
+    expect(state.archive).toHaveBeenCalledTimes(3);
+    await userEvent.click(screen.getByRole("button", { name: "Import copies" }));
+    await expect.element(screen.getByText("Imported · Dana")).toBeVisible();
+    expect(state.archive.mock.calls[3]?.[1]).toMatchObject({
+      environmentId,
+      input: { _tag: "apply", token: "review", keys: ["dana"], channelKeys: [] },
+    });
   });
 
   it("lists removed bots apart and restores one", async () => {

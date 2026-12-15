@@ -22,6 +22,7 @@ import * as Semaphore from "effect/Semaphore";
 import { profileDuties } from "@t3tools/shared/openbotProfile";
 import type * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
+import { makeBotImport } from "./BotImport.ts";
 import { resolvePicture } from "./ChannelPictures.ts";
 import type { OpenBotBots } from "./OpenBotBots.ts";
 import type { OpenBotChannels } from "./OpenBotChannels.ts";
@@ -43,10 +44,11 @@ const previewKey = Effect.fn("BotMarketplace.previewKey")(function* (profile: un
   );
   return Hex.encode(new Uint8Array(digest));
 });
-export function makeBotMarketplace(
+export function makeBotInstallers(
   channels: OpenBotChannels["Service"],
   actions: Pick<OpenBotBots["Service"], "create" | "readInstructions" | "update">,
   attachmentsDir: string,
+  importDirectory: string,
   discard: (id: string) => Effect.Effect<void, OpenBotBotError>,
   fs: FileSystem.FileSystem,
 ) {
@@ -190,7 +192,7 @@ export function makeBotMarketplace(
     ...detail,
     shareUrl: createMarketplaceShareUrl({ kind: "skill", id: detail.slug }),
   });
-  return Effect.fn("BotMarketplace.command")(
+  const marketplace = Effect.fn("BotMarketplace.command")(
     function* (
       input: OpenBotMarketplaceInput,
     ): Effect.fn.Return<OpenBotMarketplaceResult, unknown> {
@@ -350,4 +352,5 @@ export function makeBotMarketplace(
     Effect.mapError(marketplaceError),
     gate.withPermits(1),
   );
+  return { marketplace, importArchive: makeBotImport(channels, agents, importDirectory, gate) };
 }

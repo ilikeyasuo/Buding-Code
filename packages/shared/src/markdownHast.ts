@@ -8,6 +8,7 @@ import {
   normalizeMarkdownLinkDestination,
   parseMarkdownSandboxFileLink,
 } from "./markdownLinks.ts";
+import { openBotMarketLink } from "./openbotLinks.ts";
 import { THREAD_LINK_PROTOCOL } from "./threadLinks.ts";
 
 type MarkdownImageHastNode = {
@@ -199,7 +200,11 @@ export function rehypeNormalizeLocalFileLinks() {
     const visit = (node: MarkdownImageHastNode) => {
       const href = node.properties?.href;
       if (node.type === "element" && node.tagName === "a" && typeof href === "string") {
-        const normalized = normalizeLocalFileHref(normalizeHrefScheme(href));
+        // Convert only validated marketplace links. Other native callbacks stay blocked.
+        const marketplace = openBotMarketLink(href);
+        const normalized = marketplace
+          ? marketplace.link
+          : normalizeLocalFileHref(normalizeHrefScheme(href));
         if (normalized !== href) node.properties = { ...node.properties, href: normalized };
       }
       node.children?.forEach(visit);

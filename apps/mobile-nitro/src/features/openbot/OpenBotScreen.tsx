@@ -1,3 +1,6 @@
+import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { BotImport } from "./BotImport.tsx";
+import { BotMarketplace } from "./BotMarketplace.tsx";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -33,7 +36,7 @@ import type { OpenBotSidebarPin, OpenBotChannelSummary } from "@t3tools/contract
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useState } from "react";
-import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
+import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -57,6 +60,8 @@ type Navigation = StackNavigationProp<SettingsRoutes>;
 export function OpenBotScreen() {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
+  const params = useRoute().params as SettingsRoutes["OpenBot"];
+  const preview = openBotMarketLink(params?.openbot);
 
   return (
     <SettingsPage>
@@ -67,6 +72,7 @@ export function OpenBotScreen() {
           <EnvironmentOpenBotSection
             key={target.environmentId}
             target={target}
+            preview={preview}
             showHeader={targets.length > 1}
           />
         ))
@@ -78,9 +84,11 @@ export function OpenBotScreen() {
 function EnvironmentOpenBotSection({
   target,
   showHeader,
+  preview,
 }: {
   readonly target: SettingsTarget;
   readonly showHeader: boolean;
+  readonly preview: OpenBotMarketLink | null;
 }) {
   const m = useMessages();
   const theme = useTheme();
@@ -520,6 +528,15 @@ function EnvironmentOpenBotSection({
         </Text>
       ) : null}
 
+      {preview ? (
+        <BotMarketplace
+          key={preview.link}
+          environmentId={environmentId}
+          botId={null}
+          modelSelection={null}
+          incoming={{ preview, bots, autoOpen: !showHeader }}
+        />
+      ) : null}
       <BotDashboard environmentId={environmentId} bots={bots} menu={menu} />
       <BotSchedule
         environmentId={environmentId}
@@ -794,6 +811,7 @@ function EnvironmentOpenBotSection({
           </View>
         ) : null}
       </GroupedSection>
+      <BotImport key={environmentId} environmentId={environmentId} />
     </View>
   );
 }

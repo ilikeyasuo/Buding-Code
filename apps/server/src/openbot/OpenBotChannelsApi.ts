@@ -19,6 +19,9 @@ import {
   type OpenBotRoutineFeed,
   type OpenBotRoutineFeedAction,
   type OpenBotRoutineAutomationInput,
+  type OpenBotWebhooks,
+  type OpenBotWebhookInput,
+  type OpenBotWebhookResult,
   type OpenBotSharedTable,
   type OpenBotDashboard,
   type OpenBotDashboardAction,
@@ -137,6 +140,12 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly routineCalendar: (
       input: OpenBotRoutineCalendarInput,
     ) => Stream.Stream<OpenBotRoutineCalendar, OpenBotChannelError>;
+    readonly webhooks: (
+      target: OpenBotRoutineTarget,
+    ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
+    readonly changeWebhook: (
+      input: OpenBotWebhookInput,
+    ) => Effect.Effect<OpenBotWebhookResult, OpenBotChannelError>;
     readonly routineAutomation: (
       input: OpenBotRoutineAutomationInput,
     ) => Effect.Effect<string | null, OpenBotChannelError>;
@@ -487,6 +496,20 @@ const make = Effect.gen(function* () {
         channels.routineFeed.calendar(DateTime.toDateUtc(from.value), DateTime.toDateUtc(to.value)),
       );
     },
+    webhooks: (target) =>
+      changes(
+        (event) =>
+          event.type == "webhookDomain" ||
+          ("botId" in target
+            ? event.type == "botRoutines" && event.botId == target.botId
+            : event.type == "routines" && event.channelId == target.channelId),
+        Effect.gen(function* () {
+          if ("botId" in target) yield* knownBot(target.botId);
+          else yield* known(target.channelId);
+          return yield* attempt(() => channels.webhooks.list(target));
+        }),
+      ),
+    changeWebhook: channels.webhooks.change,
     routineAutomation: Effect.fn("OpenBotChannelsApi.routineAutomation")(function* (input) {
       const result = yield* channels.routineAutomation.change(input);
       if (input._tag == "configure")
@@ -882,6 +905,12 @@ const make = Effect.gen(function* () {
         if (!isBot) return yield* failure("refused", "Waits belong to a bot chat.");
         return yield* attempt(() => channels.agentRoutines.waits.cancel(id, change.waitId));
       }
+      if (
+        "routineId" in change &&
+        (isBot ? channels.agentRoutines : channels.routines.records).getRecord(id, change.routineId)
+          ?.trigger.kind == "webhook"
+      )
+        return yield* failure("refused", "Manage webhook routines in webhook settings.");
       const store = isBot ? channels.agentRoutines : channels.routines;
       if (change._tag == "test") {
         if (isBot)

@@ -16,7 +16,16 @@ import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Button } from "../../ui/Button.tsx";
 import { useIsFocused } from "../../lib/screenState.ts";
-import { createContext, type ReactNode, use, useState, useEffect, useRef } from "react";
+import {
+  createContext,
+  lazy,
+  Suspense,
+  type ReactNode,
+  use,
+  useState,
+  useEffect,
+  useRef,
+} from "react";
 import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
@@ -272,6 +281,29 @@ export function BotPins({ open }: { open: (id: ThreadId) => void }) {
         onSelect={(id) => void select(id)}
       />
     </View>
+  );
+}
+
+const RoutineCard = lazy(async () => ({
+  default: (await import("./OpenBotChannelRoutines.tsx")).ChannelRoutinesSection,
+}));
+
+export function BotRoutineCards({ id }: { id: string }) {
+  const chat = use(BotActions);
+  if (!chat?.canOperate || !chat.state.routineCards) return null;
+  const cards = chat.state.routineCards.filter((card) => card.messageId == id);
+  if (!cards.length) return null;
+  return (
+    <Suspense fallback={null}>
+      {cards.map((card) => (
+        <RoutineCard
+          key={card.routineId}
+          card={card}
+          environmentId={chat.thread.environmentId}
+          target={{ botId: chat.botId }}
+        />
+      ))}
+    </Suspense>
   );
 }
 

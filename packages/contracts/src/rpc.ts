@@ -1,3 +1,4 @@
+import { OpenBotImportInput, OpenBotImportResult } from "./openbotImport.ts";
 import { OpenBotMarketplaceInput, OpenBotMarketplaceResult } from "./openbotMarketplace.ts";
 import {
   OrchestrationV2SearchThreadError,
@@ -525,6 +526,9 @@ import {
   OpenBotRoutineFeed,
   OpenBotRoutineFeedAction,
   OpenBotRoutineAutomationInput,
+  OpenBotWebhooks,
+  OpenBotWebhookInput,
+  OpenBotWebhookResult,
   OpenBotSharedTable,
   OpenBotDeleteSharedTable,
   OpenBotDashboard,
@@ -779,6 +783,7 @@ export const WS_METHODS = {
   openbotBotsSetHidden: "openbot.bots.setHidden",
   openbotBotsReadInstructions: "openbot.bots.readInstructions",
   openbotBotsSaveInstructions: "openbot.bots.saveInstructions",
+  openbotImport: "openbot.import",
   openbotMarketplace: "openbot.marketplace",
   openbotGithubSkills: "openbot.bots.githubSkills",
   openbotReadSkill: "openbot.bots.readSkill",
@@ -791,6 +796,8 @@ export const WS_METHODS = {
   openbotUnread: "openbot.conversation.unread",
   openbotUnreadChange: "openbot.conversation.unread.change",
   openbotRoutineCalendar: "openbot.routineCalendar",
+  openbotWebhooks: "openbot.webhooks",
+  openbotWebhookChange: "openbot.webhooks.change",
   openbotRoutineFeed: "openbot.routineFeed",
   openbotRoutineFeedChange: "openbot.routineFeed.change",
   openbotRoutineAutomation: "openbot.routines.automation",
@@ -2872,6 +2879,12 @@ const WsOpenBotBotsSaveInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsSaveInst
   error: OpenBotBotRpcError,
 });
 
+const WsOpenBotImportRpc = Rpc.make(WS_METHODS.openbotImport, {
+  payload: OpenBotImportInput,
+  success: OpenBotImportResult,
+  error: OpenBotBotRpcError,
+});
+
 const WsOpenBotMarketplaceRpc = Rpc.make(WS_METHODS.openbotMarketplace, {
   payload: OpenBotMarketplaceInput,
   success: OpenBotMarketplaceResult,
@@ -2941,6 +2954,17 @@ const WsOpenBotRoutineCalendarRpc = Rpc.make(WS_METHODS.openbotRoutineCalendar, 
   success: OpenBotRoutineCalendar,
   error: OpenBotChannelRpcError,
   stream: true,
+});
+const WsOpenBotWebhooksRpc = Rpc.make(WS_METHODS.openbotWebhooks, {
+  payload: Schema.Struct({ target: OpenBotRoutineTarget }),
+  success: OpenBotWebhooks,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotWebhookChangeRpc = Rpc.make(WS_METHODS.openbotWebhookChange, {
+  payload: OpenBotWebhookInput,
+  success: OpenBotWebhookResult,
+  error: OpenBotChannelRpcError,
 });
 const WsOpenBotRoutineFeedRpc = Rpc.make(WS_METHODS.openbotRoutineFeed, {
   payload: Schema.Struct({}),
@@ -3279,6 +3303,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotBotsSetHiddenRpc,
   WsOpenBotBotsReadInstructionsRpc,
   WsOpenBotBotsSaveInstructionsRpc,
+  WsOpenBotImportRpc,
   WsOpenBotMarketplaceRpc,
   WsOpenBotGithubSkillsRpc,
   WsOpenBotReadSkillRpc,
@@ -3291,6 +3316,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotUnreadRpc,
   WsOpenBotUnreadChangeRpc,
   WsOpenBotRoutineCalendarRpc,
+  WsOpenBotWebhooksRpc,
+  WsOpenBotWebhookChangeRpc,
   WsOpenBotRoutineFeedRpc,
   WsOpenBotRoutineFeedChangeRpc,
   WsOpenBotRoutineAutomationRpc,

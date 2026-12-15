@@ -12,6 +12,9 @@ import {
   handleDataTool,
   handleRoutineFlowTool,
   quietRoutineRun,
+  agentWebhookRoutineWriter,
+  webhookToolTrigger,
+  webhookRoutineToolResult,
   routineToolSchedule,
   routineToolSchema,
   type OpenBotToolResponse,
@@ -420,6 +423,46 @@ const readToolResult = Effect.fn("OpenBotTools.result")(function* (result: OpenB
   return yield* decodeToolResult(text).pipe(Effect.mapError((error) => invalid(stated(error))));
 });
 
+const routineRequest = Effect.fn("OpenBotTools.routineRequest")(function* (
+  channels: OpenBotChannels["Service"],
+  botId: string,
+) {
+  const context = yield* loadCaller();
+  yield* assertNotLinked(context, "manage webhook routines");
+  const { caller, scope, threads } = context;
+  const turn = scope.openbotRunId;
+  const denied = invalid(
+    "Only a person's message in a direct bot chat or a thread they opened can change webhook routines.",
+  );
+  if (
+    !caller ||
+    scope.openbotChannel ||
+    !turn ||
+    caller.activeRunId != turn ||
+    caller.projectId != channels.bots.get(botId)?.projectId ||
+    caller.id.startsWith("inbox-")
+  )
+    return yield* denied;
+  const deliveries = channels.mailbox.findDeliveriesByTurn(botId, turn);
+  if (deliveries.length) {
+    if (
+      deliveries.some(
+        ({ delivery, taskId }) => delivery.sender.kind != "user" || taskId != caller.id,
+      )
+    )
+      return yield* denied;
+  }
+  // Direct T3 user messages are stored in the thread, outside OpenBot's mailbox.
+  const { messages } = yield* threads
+    .getThreadRecords(caller.id, ["messages"], { messageRunIds: [RunId.make(turn)] })
+    .pipe(Effect.mapError((error) => invalid(stated(error))));
+  const request = messages.findLast(
+    (m) => m.runId == turn && m.role == "user" && m.createdBy == "user" && !m.streaming,
+  );
+  if (!request && !deliveries.length) return yield* denied;
+  return request ? { threadId: caller.id, messageId: request.id } : null;
+});
+
 const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, input: unknown) {
   const { channels, botId } = yield* currentBot();
   const parsed = routineToolSchema.safeParse({ name, input });
@@ -429,6 +472,96 @@ const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, i
   if (!channels.bots.get(agentId)) return yield* invalid("Unknown routine agent.");
   const store = channels.agentRoutines;
   const { openbotRunId } = yield* McpInvocationContext.McpInvocationContext;
+  const current =
+    "routineId" in command.input && command.input.routineId
+      ? store.getRecord(agentId, command.input.routineId)
+      : null;
+  const recordCard = (
+    request: Effect.Success<ReturnType<typeof routineRequest>>,
+    routineId: string,
+  ) => {
+    if (!request || agentId != botId) return Effect.succeed(false);
+    // The mutation is committed. A missing chat marker must not make the model retry it.
+    return Effect.try({
+      try: () =>
+        store.recordCard(botId, request.threadId, {
+          messageId: request.messageId,
+          routineId,
+          action: current ? "updated" : "created",
+        }),
+      catch: stated,
+    }).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.logWarning("Could not record routine card", error).pipe(Effect.as(false)),
+      ),
+    );
+  };
+  if (
+    command.name == "create_webhook_routine" ||
+    command.name == "update_webhook_routine" ||
+    (command.name == "delete_routine" && current?.trigger.kind == "webhook")
+  ) {
+    if (!channels.webhooks.enabled)
+      return yield* invalid("Webhook tasks are disabled by host policy.");
+    const request = yield* routineRequest(channels, botId);
+    const events = yield* channels.webhooks.open.pipe(
+      Effect.mapError(() => invalid("The signing key store is unavailable.")),
+    );
+    const writer = agentWebhookRoutineWriter(events);
+    if (command.name == "delete_routine") {
+      const { routineId } = command.input;
+      yield* writer
+        .delete({ agentId, routineId })
+        .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+      yield* events.syncRoutes({ all: false });
+      return { deleted: true, agentId, routineId };
+    }
+    if (command.name == "update_webhook_routine" && current?.trigger.kind != "webhook")
+      return yield* invalid("No webhook routine has this routineId.");
+    const fields = command.input;
+    const name = fields.name === undefined ? current?.name : fields.name.trim();
+    const instruction =
+      fields.instruction === undefined ? current?.instruction : fields.instruction.trim();
+    if (!name || !instruction)
+      return yield* invalid("A routine name and instruction are required.");
+    if (
+      store
+        .listRecords(agentId)
+        .some(
+          (routine) =>
+            routine.id != current?.id && routine.name.trim().toLowerCase() == name.toLowerCase(),
+        )
+    )
+      return yield* invalid("A routine with this name already exists.");
+    const trigger = yield* Effect.try({
+      try: () =>
+        webhookToolTrigger(
+          fields,
+          current?.trigger.kind == "webhook" ? current.trigger : undefined,
+        ),
+      catch: (cause) => invalid(stated(cause)),
+    });
+    const routine = yield* writer
+      .save({
+        ...(current ? { routineId: current.id } : {}),
+        agentId,
+        name,
+        instruction,
+        active: fields.active === undefined ? (current?.active ?? true) : fields.active,
+        timezone: current ? current.timezone : channels.routines.timezone(),
+        ...trigger,
+        ...(fields.limitPolicy ? { limitPolicy: fields.limitPolicy } : {}),
+        ...(fields.runIn ? { runIn: fields.runIn } : {}),
+      })
+      .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+    const recorded = yield* recordCard(request, routine.id);
+    return webhookRoutineToolResult(routine, recorded, current != null);
+  }
+  if (current?.trigger.kind == "webhook" && command.name == "test_routine")
+    return yield* invalid("Only the user can test a webhook in routine settings.");
+  if (current?.trigger.kind == "webhook" && command.name == "update_routine")
+    return yield* invalid("Use update_webhook_routine to edit this routine.");
   if (command.name == "test_routine")
     return yield* store
       .test(agentId, command.input.routineId)
@@ -444,6 +577,12 @@ const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, i
         return yield* invalid("This bot cannot run routine check scripts.");
     }
   }
+  const request =
+    agentId == botId &&
+    openbotRunId &&
+    (command.name == "create_routine" || command.name == "update_routine")
+      ? Option.getOrNull(yield* routineRequest(channels, botId).pipe(Effect.option))
+      : null;
   const result = yield* Effect.try({
     try: () => {
       if (command.name == "list_routines") return store.describe(agentId, command.input.routineId);
@@ -463,7 +602,9 @@ const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, i
       if (command.name == "create_routine") {
         const create = command.input;
         const key = create.name.trim().toLowerCase();
-        const existing = store.list(agentId).find((row) => row.name.trim().toLowerCase() == key);
+        const existing = store
+          .listRecords(agentId)
+          .find((row) => row.name.trim().toLowerCase() == key);
         if (existing)
           throw new Error(
             `Routine "${existing.name}" already exists with routineId ${existing.id}. Call update_routine to change it instead of creating another.`,
@@ -499,6 +640,7 @@ const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, i
     },
     catch: (cause) => invalid(stated(cause)),
   });
+  if ("id" in result) yield* recordCard(request, result.id);
   if (command.name != "list_routines")
     yield* PubSub.publish(channels.events, { type: "botRoutines", botId: agentId });
   return result;
@@ -637,6 +779,21 @@ const skillTool = Effect.fn("OpenBotTools.skill")(function* (name: string, input
 
 export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   list_routines: McpToolAccess.readsAsCaller((input) => routineTool("list_routines", input)),
+  list_api_keys: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const keys = yield* channels.webhooks.keys
+        .list(botId)
+        .pipe(Effect.mapError(() => invalid("Could not list the saved keys.")));
+      return { keys };
+    }),
+  ),
+  create_webhook_routine: McpToolAccess.actsAsCaller((input) =>
+    routineTool("create_webhook_routine", input),
+  ),
+  update_webhook_routine: McpToolAccess.actsAsCaller((input) =>
+    routineTool("update_webhook_routine", input),
+  ),
   create_routine: McpToolAccess.actsAsCaller((input) => routineTool("create_routine", input)),
   update_routine: McpToolAccess.actsAsCaller((input) => routineTool("update_routine", input)),
   test_routine: McpToolAccess.actsAsCaller((input) => routineTool("test_routine", input)),

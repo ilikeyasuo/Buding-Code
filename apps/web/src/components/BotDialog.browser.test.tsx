@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  MessageId,
   type OpenBotBot,
   OpenBotBotError,
   ProjectId,
@@ -7,14 +8,18 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { assert, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../test/render";
+import { createWebHistory } from "../lib/webHistory";
 import { BotDialogHost, openBotDialog } from "./BotDialog";
+import { ChannelRoutines } from "./channels/ChannelRoutines";
+import { BotMarketplace } from "./settings/BotMarketplace";
 
 const environmentId = EnvironmentId.make("laptop");
 const dana: OpenBotBot = {
@@ -55,6 +60,7 @@ const state = vi.hoisted(() => ({
   update: vi.fn(),
   folder: vi.fn(),
   routine: vi.fn(),
+  webhook: vi.fn(),
   automation: vi.fn(),
   preview: vi.fn(),
   skill: vi.fn(),
@@ -100,6 +106,23 @@ vi.mock(import("../state/server"), async (original) => {
       ],
     }),
   );
+  const hooks = Atom.make(() =>
+    AsyncResult.success({
+      enabled: true,
+      domain: null,
+      routines: [
+        {
+          id: "deployed",
+          name: "Deploy",
+          instruction: "Check the release",
+          active: true,
+          timezone: "UTC",
+          url: "https://hooks.example.com/v1/webhooks/test",
+          trigger: { kind: "webhook" as const, eventType: "push", filters: [] },
+        },
+      ],
+    }),
+  );
   const tables = Atom.make(() =>
     AsyncResult.success([{ name: "orders", ownerAgentId: dana.id, rowCount: 3 }]),
   );
@@ -121,6 +144,12 @@ vi.mock(import("../state/server"), async (original) => {
       },
       openbotBotsLive: () => bots,
       openbotChannelRoutinesLive: () => routines,
+      openbotWebhooks: () => hooks,
+      changeOpenBotWebhook: {
+        ...actual.serverEnvironment.changeOpenBotWebhook,
+        permissionAtom: () => canChangeFolders,
+        run: state.webhook,
+      },
       openbotRoutineAutomation: {
         ...actual.serverEnvironment.openbotRoutineAutomation,
         permissionAtom: () => canChangeFolders,
@@ -412,6 +441,139 @@ describe("BotDialog", () => {
     );
   });
 
+  it("previews an incoming skill and installs its displayed version only on the chosen bot", async () => {
+    using cleanup = new DisposableStack();
+    const { href } = window.location;
+    const previous = window.history.state;
+    cleanup.defer(() => window.history.replaceState(previous, "", href));
+    window.history.replaceState(null, "", "/app?marketplaceSkill=summary&machine=laptop#details");
+    const history = createWebHistory();
+    cleanup.defer(() => history.destroy());
+    expect(history.location.href).toBe("/settings/bots?machine=laptop#details");
+    const preview = openBotMarketLink(history.location.state.openBotMarketLink);
+    expect(preview).toEqual({
+      _tag: "listingLink",
+      kind: "skill",
+      link: "https://openbot.run/marketplace/skills/summary",
+    });
+    assert.isNotNull(preview);
+    state.marketplace
+      .mockReset()
+      .mockReturnValueOnce(Effect.succeed({ _tag: "account", email: "author@example.org" }))
+      .mockReturnValueOnce(
+        Effect.succeed({
+          _tag: "skill",
+          name: "Summarize",
+          id: "summary",
+          creatorName: "Team",
+          version: "2",
+          versionId: "v2",
+          shareUrl: preview.link,
+          description: "Summarize reports.",
+          files: [],
+          instructions: "Read the file.",
+        }),
+      )
+      .mockReturnValueOnce(Effect.succeed({ _tag: "installed", botId: dana.id }));
+    await using screen = await render(
+      <BotMarketplace
+        environmentId={environmentId}
+        botId={null}
+        modelSelection={null}
+        incoming={{ preview, bots: [dana], autoOpen: true }}
+      />,
+    );
+    await expect.element(screen.getByText("Summarize reports.")).toBeVisible();
+    expect(state.marketplace.mock.calls.map(([, request]) => request.input)).toEqual([
+      { _tag: "account" },
+      preview,
+    ]);
+    await userEvent.click(screen.getByRole("button", { name: "Install · Dana" }));
+    await expect.element(screen.getByText("Installed")).toBeVisible();
+    expect(state.marketplace.mock.calls[2]?.[1].input).toEqual({
+      _tag: "installSkill",
+      skillId: "summary",
+      versionId: "v2",
+      botId: dana.id,
+    });
+  });
+
+  it("keeps the chat card scoped to the referenced routine and its live webhook controls", async () => {
+    state.webhook.mockReset().mockReturnValue(Effect.succeed({ _tag: "activity", receipts: [] }));
+    await using screen = await render(
+      <ChannelRoutines
+        environmentId={environmentId}
+        target={{ botId: dana.id }}
+        card={{ messageId: MessageId.make("request"), routineId: "deployed", action: "created" }}
+      />,
+    );
+    await expect.element(screen.getByText("Routine created")).toBeVisible();
+    await expect.element(screen.getByText("Morning")).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "New routine" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByLabelText("Webhook URL"))
+      .toHaveValue("https://hooks.example.com/v1/webhooks/test");
+    await expect.element(screen.getByText("Webhook domain")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Edit Deploy" }));
+    await expect.element(screen.getByLabelText("Event type")).toHaveValue("push");
+  });
+
+  it("saves typed filters, shows the one-time signing action and sends test events", async () => {
+    state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
+    state.webhook
+      .mockReset()
+      .mockReturnValueOnce(
+        Effect.succeed({ _tag: "saved", routineId: "job", secret: "test-secret-do-not-display" }),
+      )
+      .mockReturnValueOnce(
+        Effect.succeed({
+          _tag: "tested",
+          eventType: "push",
+          reason: null,
+          status: "started",
+          runId: "r1",
+        }),
+      );
+    await using screen = await render(<BotDialogHost />);
+    openBotDialog({ kind: "edit", environmentId, bot: dana });
+    await userEvent.click(screen.getByRole("button", { name: /^Routines / }));
+    await userEvent.click(page.getByRole("button", { name: "New routine" }));
+    await userEvent.fill(page.getByLabelText("Routine name"), "Job");
+    await userEvent.fill(page.getByLabelText("Instruction"), "Summarize job results");
+    await userEvent.click(page.getByRole("button", { name: "Webhook", exact: true }));
+    await userEvent.fill(page.getByLabelText("Event type"), "job.completed");
+    await userEvent.click(page.getByRole("button", { name: "Add filter" }));
+    await userEvent.fill(page.getByLabelText("JSON Pointer"), "bad");
+    const create = page.getByRole("button", { name: "Create routine" });
+    await expect.element(create).toBeDisabled();
+    await userEvent.fill(page.getByLabelText("JSON Pointer"), "/success");
+    await userEvent.fill(page.getByLabelText("Expected value"), "true");
+    await userEvent.click(create);
+    await expect.element(page.getByRole("button", { name: "Copy signing secret" })).toBeVisible();
+    await expect.element(page.getByText("test-secret-do-not-display")).not.toBeInTheDocument();
+    expect(state.webhook.mock.calls[0]?.[1].input).toMatchObject({
+      target: { botId: dana.id },
+      change: {
+        _tag: "save",
+        name: "Job",
+        trigger: {
+          kind: "webhook",
+          eventType: "job.completed",
+          filters: [{ pointer: "/success", value: true }],
+        },
+      },
+    });
+    await userEvent.click(page.getByText("Webhook settings"));
+    await userEvent.click(page.getByRole("button", { name: "Send test event" }));
+    await expect.element(page.getByText("Test event started a run.")).toBeVisible();
+    expect(state.webhook.mock.calls[1]?.[1].input.change).toEqual({
+      _tag: "sendTest",
+      routineId: "deployed",
+    });
+  });
+
   it("removes a check script and changes the conversation without resetting the schedule", async () => {
     state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
     state.update.mockClear();
@@ -419,8 +581,11 @@ describe("BotDialog", () => {
     state.routine.mockReset().mockReturnValue(Effect.void);
     await using screen = await render(<BotDialogHost />);
     openBotDialog({ kind: "edit", environmentId, bot: dana });
-    await userEvent.click(screen.getByRole("button", { name: /Routines Scheduled work this bot/ }));
-    await userEvent.click(page.getByRole("button", { name: "Copy run command" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Routines / }));
+    const morning = page.elementLocator(
+      page.getByRole("button", { name: "Edit Morning" }).element().closest("li")!,
+    );
+    await userEvent.click(morning.getByRole("button", { name: "Copy run command" }));
     await userEvent.click(page.getByRole("switch", { name: "Allow local scripts" }));
     await vi.waitFor(() => expect(state.automation).toHaveBeenCalledTimes(2));
     expect(state.automation.mock.calls.map(([, request]) => request.input)).toEqual([

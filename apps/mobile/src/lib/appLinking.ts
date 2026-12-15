@@ -1,3 +1,4 @@
+import { openBotMarketLink, openBotMarketPath } from "@t3tools/shared/openbotLinks";
 import type { NavigationState, PartialState } from "@react-navigation/native";
 
 /**
@@ -8,6 +9,7 @@ import type { NavigationState, PartialState } from "@react-navigation/native";
  */
 export function shouldHandleAppLink(url: string, cloudConfigured: boolean): boolean {
   // Only the route: a thread link's ?prompt= may mention either lifecycle URL.
+  if (url.startsWith("openbot:")) return openBotMarketLink(url) != null;
   const route = url.split(/[?#]/)[0] ?? "";
   return (
     !route.includes("://expo-development-client") &&
@@ -15,6 +17,11 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
     !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
+}
+
+export function openBotSettingsPath(path: string): string {
+  const preview = openBotMarketPath(path);
+  return preview ? "settings/bots?openbot=" + encodeURIComponent(preview.link) : path;
 }
 
 /**

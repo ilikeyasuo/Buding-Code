@@ -603,7 +603,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const sender = context.delivery.sender;
     const runIn =
       sender.kind == "routine"
-        ? (channels.agentRoutines.get(agentId, sender.routineId)?.runIn ?? "chat")
+        ? (channels.agentRoutines.getRecord(agentId, sender.routineId)?.runIn ?? "chat")
         : "chat";
     const lane = laneOf(context, runIn);
     if (

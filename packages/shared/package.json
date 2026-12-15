@@ -12,6 +12,8 @@
     "./openbotTables": "./src/openbotTables.ts",
     "./openbotDashboard": "./src/openbotDashboard.ts",
     "./openbotDashboardChart": "./src/openbotDashboardChart.ts",
+    "./openbotImport": "./src/openbotImport.ts",
+    "./openbotLinks": "./src/openbotLinks.ts",
     "./openbotMarketplace": "./src/openbotMarketplace.ts",
     "./openbotSkills": "./src/openbotSkills.ts",
     "./openbotProfile": "./src/openbotProfile.ts",

@@ -1,10 +1,12 @@
 import {
   OPENBOT_MARKET_CATEGORIES,
   type ModelSelection,
+  type OpenBotBot,
   type OpenBotMarketplaceInput as Command,
   type OpenBotMarketplaceResult as Result,
 } from "@t3tools/contracts";
 import { msg, type M } from "gt-i18n";
+import type { OpenBotMarketLink } from "./openbotLinks.ts";
 import { routineScheduleSummary } from "./openbotRoutineSchedule.ts";
 
 type Listing = Extract<Result, { _tag: "skills" | "agents" }>;
@@ -26,7 +28,33 @@ export type MarketplaceAction = Command | { _tag: "display"; state: MarketplaceS
 export type MarketplaceProps = {
   readonly botId: string | null;
   readonly modelSelection: ModelSelection | null;
+  /** An external link can only preview a listing. Installing still requires a separate choice. */
+  readonly incoming?: {
+    readonly preview: OpenBotMarketLink;
+    readonly bots: readonly Pick<OpenBotBot, "id" | "name">[];
+    readonly autoOpen: boolean;
+  };
 };
+
+export async function requestMarketplace<
+  T extends { _tag: "Success"; value: Result } | { _tag: "Failure" },
+>(
+  input: Command,
+  preview: OpenBotMarketLink | undefined,
+  request: (command: Command) => Promise<T>,
+) {
+  const result = await request(input);
+  if (
+    preview &&
+    (input._tag == "account" || input._tag == "verify") &&
+    result._tag == "Success" &&
+    result.value._tag == "account" &&
+    result.value.email
+  ) {
+    return request(preview);
+  }
+  return result;
+}
 
 type Item =
   | { kind: "field"; label: string; type: "email" | "code" | "link" | "search"; maxLength: number }
@@ -295,12 +323,20 @@ export function marketplaceItems(state: MarketplaceState, props: MarketplaceProp
     text(page.description);
     text(page.files.join("\n"));
     text(page.instructions);
-    if (botId && page._tag == "skill")
-      button(
-        m(msg("Install")),
-        { _tag: "installSkill", botId, skillId: page.id, versionId: page.versionId },
-        true,
-      );
+    if (page._tag == "skill") {
+      const install = (target: string): Command => ({
+        _tag: "installSkill",
+        botId: target,
+        skillId: page.id,
+        versionId: page.versionId,
+      });
+      if (botId) button(m(msg("Install")), install(botId), true);
+      else if (props.incoming) {
+        if (!props.incoming.bots.length) text(m(msg("No bots yet.")));
+        for (const bot of props.incoming.bots)
+          button(m(msg("Install")) + " · " + bot.name, install(bot.id), true);
+      }
+    }
   }
   if (page._tag == "localSkills") {
     if (!page.items.length) text(m(msg("No results")));

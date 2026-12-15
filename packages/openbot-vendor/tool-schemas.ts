@@ -61,6 +61,12 @@ export const DASHBOARD_TOOL: ChannelToolSchema = {
 const botTools = [
   ...DATA_TOOL_DEFINITIONS,
   ...ROUTINE_FLOW_TOOL_DEFINITIONS,
+  {
+    name: "list_api_keys",
+    description:
+      'List the API keys you can use, from request_api_key or the Vault ("source":"vault"): the name and the file path of each. Values are never shown.',
+    shape: {},
+  },
   ...routineToolDefinitions,
   {
     name: AWAIT_EVENT_TOOL,

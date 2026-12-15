@@ -42,6 +42,7 @@ export type ChannelEvent =
   | { readonly type: "sidebarPins"; readonly key: string }
   | { readonly type: "botMessages"; readonly botId: string }
   | { readonly type: "botMemories"; readonly botId: string }
+  | { readonly type: "webhookDomain" }
   | { readonly type: "botRoutines"; readonly botId: string }
   | { readonly type: "routines"; readonly channelId: string }
   | { readonly type: "memberFolders"; readonly agentIds: ReadonlyArray<string> }

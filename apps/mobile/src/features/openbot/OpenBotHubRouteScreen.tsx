@@ -1,3 +1,6 @@
+import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { BotImport } from "./BotImport";
+import { BotMarketplace } from "./BotMarketplace";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -27,7 +30,7 @@ import {
   sortChannels,
 } from "@t3tools/shared/openbotChannelPresentation";
 import { useAtomValue } from "@effect/atom-react";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { OpenBotSidebarPin, OpenBotChannelSummary } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react-native";
@@ -54,10 +57,13 @@ import { BotSchedule } from "./BotSchedule.tsx";
 import { BotDashboard } from "./BotDashboard.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars";
 
-export function OpenBotHubRouteScreen() {
+export function OpenBotHubRouteScreen({
+  route,
+}: StaticScreenProps<{ openbot: string } | undefined>) {
   const gt = useGT();
   const environmentMenu = useSettingsEnvironmentMenu();
   const { selectedTargets } = useSettingsEnvironmentFilter();
+  const preview = openBotMarketLink(route.params?.openbot);
 
   return (
     <SettingsScreen title={gt`Bots & channels`} menus={[environmentMenu]}>
@@ -73,6 +79,7 @@ export function OpenBotHubRouteScreen() {
             <EnvironmentOpenBotSection
               key={target.environmentId}
               target={target}
+              preview={preview}
               showHeader={selectedTargets.length > 1}
             />
           ))
@@ -85,9 +92,11 @@ export function OpenBotHubRouteScreen() {
 function EnvironmentOpenBotSection({
   target,
   showHeader,
+  preview,
 }: {
   readonly target: SettingsTarget;
   readonly showHeader: boolean;
+  readonly preview: OpenBotMarketLink | null;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -476,6 +485,15 @@ function EnvironmentOpenBotSection({
         <Text className="px-1 font-t3-semibold text-sm text-foreground-muted">{target.label}</Text>
       ) : null}
 
+      {preview ? (
+        <BotMarketplace
+          key={preview.link}
+          environmentId={environmentId}
+          botId={null}
+          modelSelection={null}
+          incoming={{ preview, bots, autoOpen: !showHeader }}
+        />
+      ) : null}
       <BotDashboard environmentId={environmentId} bots={bots} menu={menu} />
       <BotSchedule
         environmentId={environmentId}
@@ -703,6 +721,7 @@ function EnvironmentOpenBotSection({
           </View>
         ) : null}
       </SettingsSection>
+      <BotImport key={environmentId} environmentId={environmentId} />
     </View>
   );
 }

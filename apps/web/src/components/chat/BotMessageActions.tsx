@@ -17,7 +17,16 @@ import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
 import { ClockIcon, MailIcon, PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
-import { createContext, type ReactNode, use, useState, useEffect, useRef } from "react";
+import {
+  createContext,
+  lazy,
+  Suspense,
+  type ReactNode,
+  use,
+  useState,
+  useEffect,
+  useRef,
+} from "react";
 
 import { useProjectBot } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
@@ -30,7 +39,8 @@ import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popov
 type Action = OpenBotMessageChange["change"];
 const BotActions = createContext<{
   state: OpenBotMessageState;
-  threadId: ThreadId;
+  thread: ScopedThreadRef;
+  botId: string;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, threadId?: ThreadId) => Promise<void>;
   canOperate: boolean;
@@ -129,7 +139,7 @@ function BotSession({
     reportChannelFailure(gt`Could not update the message.`, result);
   };
   return (
-    <BotActions value={state ? { state, threadId, canOperate, apply, markUnread } : null}>
+    <BotActions value={state ? { state, thread, botId, canOperate, apply, markUnread } : null}>
       {state && state.pins.length ? (
         <div className="flex justify-start border-b px-4 py-1">
           <Popover open={showPins} onOpenChange={setShowPins}>
@@ -295,6 +305,29 @@ function SkillQuestion({
   );
 }
 
+const RoutineCard = lazy(async () => ({
+  default: (await import("../channels/ChannelRoutines")).ChannelRoutines,
+}));
+
+export function BotRoutineCards({ id }: { id: string }) {
+  const chat = use(BotActions);
+  if (!chat?.canOperate || !chat.state.routineCards) return null;
+  const cards = chat.state.routineCards.filter((card) => card.messageId == id);
+  if (!cards.length) return null;
+  return (
+    <Suspense fallback={null}>
+      {cards.map((card) => (
+        <RoutineCard
+          key={card.routineId}
+          card={card}
+          environmentId={chat.thread.environmentId}
+          target={{ botId: chat.botId }}
+        />
+      ))}
+    </Suspense>
+  );
+}
+
 export function BotMessageActions({ id }: { id: string }) {
   const gt = useGT();
   const chat = use(BotActions);
@@ -302,7 +335,7 @@ export function BotMessageActions({ id }: { id: string }) {
   if (!chat) return null;
   const messageId = MessageId.make(id);
   const pinned = chat.state.pins.some(
-    (pin) => pin.threadId == chat.threadId && pin.messageId == messageId,
+    (pin) => pin.threadId == chat.thread.threadId && pin.messageId == messageId,
   );
   const current = chat.state.reactions[messageId];
   const botReaction = chat.state.botReactions[messageId];

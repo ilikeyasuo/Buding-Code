@@ -2,9 +2,17 @@
 import {
   OPENBOT_ROUTINE_CRON_MAX_LENGTH,
   type OpenBotChannelRoutine,
+  type OpenBotWebhook,
+  type OpenBotWebhookInput,
+  type OpenBotWebhookResult,
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineSchedule as RoutineSchedule,
 } from "@t3tools/contracts";
+import {
+  eventFilterDraft,
+  eventFiltersFromDrafts,
+  eventFilterDraftsValid,
+} from "@t3tools/openbot-vendor/event-filter-value";
 import { mFallback, msg, type M } from "gt-i18n";
 
 // OpenBot's routine-schedule-draft presets, plus lossless editing for interval and advanced triggers.
@@ -38,6 +46,8 @@ export const waitMessages = {
 };
 
 export const botRoutineMessages = {
+  created: msg("Routine created"),
+  updated: msg("Routine updated"),
   allowAutomation: msg("Allow local scripts"),
   automationHelp: msg(
     "Host scripts can message this bot, run routines, read results, answer questions, approve actions, switch models and accounts, and reset chat context.",
@@ -838,4 +848,157 @@ export function routineScheduleHint(draft: RoutineScheduleDraft, m: M = mFallbac
   if (draft.kind == "custom")
     return m(msg("Use five fields for minute, hour, day of month, month and day of week."));
   return null;
+}
+
+export type RoutineRow = OpenBotChannelRoutine | OpenBotWebhook;
+export type WebhookChange = OpenBotWebhookInput["change"];
+export type RoutineSubmit = RoutineSave | Extract<WebhookChange, { _tag: "save" }>;
+export type WebhookAction = (change: WebhookChange) => Promise<OpenBotWebhookResult | null>;
+
+export const webhookMessages = {
+  description: msg("Run tasks on a schedule or when a signed webhook arrives."),
+  trigger: msg("Trigger"),
+  webhook: msg("Webhook"),
+  schedule: msg("Schedule"),
+  type: msg("Event type"),
+  any: msg("Any event type"),
+  filters: msg("Match all filters"),
+  pointer: msg("JSON Pointer"),
+  value: msg("Expected value"),
+  add: msg("Add filter"),
+  remove: msg("Remove filter"),
+  invalid: msg(
+    "Use a JSON Pointer such as /repository/name, or leave it blank for the entire event data.",
+  ),
+  details: msg("Webhook settings"),
+  copyUrl: msg("Copy webhook URL"),
+  endpoint: msg("Webhook URL"),
+  pending: msg("The webhook URL is not ready yet."),
+  help: msg(
+    "Send a signed JSON POST with type and data. OpenBot, Standard Webhooks and Svix signatures are supported.",
+  ),
+  domain: msg("Webhook domain"),
+  domainHelp: msg(
+    "Forward /v1/webhooks/ to this host over HTTPS. Changing the domain updates all webhook URLs on this host. Clear it to use the host address.",
+  ),
+  domainSave: msg("Verify and save domain"),
+  secret: msg("Signing secret"),
+  copySecret: msg("Copy signing secret"),
+  once: msg("Copy this secret now. You cannot view it again."),
+  rotate: msg("Generate new secret"),
+  give: msg("Give secret to bot"),
+  changed: msg("The previous secret will stop working. Update your sender after this change."),
+  sender: msg("Use sender’s secret"),
+  save: msg("Save secret"),
+  given: msg("The bot can now use the signing key."),
+  saved: msg("Signing secret updated."),
+  test: msg("Send test event"),
+  success: msg("Test event started a run."),
+  history: msg("Event activity"),
+  empty: msg("No events received yet."),
+  started: msg("Started"),
+  paused: msg("Routine paused"),
+  mismatch: msg("Event type did not match"),
+  filtered: msg("Filters did not match"),
+  error: msg("Could not update the webhook."),
+  delete: msg("The webhook URL will stop accepting events. Existing messages stay in the chat."),
+  close: msg("Close"),
+};
+
+export function webhookDraft(initial: RoutineRow | null) {
+  const trigger = initial && "url" in initial ? initial.trigger : null;
+  return {
+    enabled: !!trigger,
+    eventType: trigger?.eventType ?? "",
+    nextId: trigger?.filters.length ?? 0,
+    filters: trigger
+      ? trigger.filters.map((filter, id) => ({ id, ...eventFilterDraft(filter) }))
+      : [],
+  };
+}
+export type WebhookDraft = ReturnType<typeof webhookDraft>;
+export { eventFilterDraftsValid };
+
+export function submitRoutine(
+  initial: RoutineRow | null,
+  fields: Pick<
+    OpenBotChannelRoutine,
+    "name" | "instruction" | "active" | "limitPolicy" | "missedPolicy"
+  >,
+  edited: RoutineScheduleDraft | null,
+  timezone: string,
+  separate: boolean | undefined,
+  draft: WebhookDraft,
+): RoutineSubmit {
+  if (!draft.enabled && (!initial || !("url" in initial)))
+    return routineSave(initial, fields, edited, timezone, separate);
+  const eventType = draft.eventType.trim();
+  return {
+    _tag: "save",
+    ...fields,
+    ...(initial ? { routineId: initial.id } : {}),
+    ...(separate == null ? {} : { runIn: separate ? "thread" : "chat" }),
+    timezone: initial ? initial.timezone : timezone.trim(),
+    trigger: draft.enabled
+      ? {
+          kind: "webhook",
+          eventType: eventType.length ? eventType : null,
+          filters: eventFiltersFromDrafts(draft.filters),
+        }
+      : {
+          kind: "schedule",
+          schedule: edited ? routineScheduleFromDraft(edited) : DEFAULT_SCHEDULE,
+        },
+  };
+}
+
+export function webhookCommand(
+  change: OpenBotChannelRoutineInput["change"],
+  hooks: readonly OpenBotWebhook[] | undefined,
+): WebhookChange | null {
+  if (!("routineId" in change)) return null;
+  const routine = hooks?.find((item) => item.id == change.routineId);
+  if (!routine) return null;
+  if (change._tag == "delete" || change._tag == "test") return change;
+  if (change._tag != "update" || change.active == null) return null;
+  const { id, url: _url, ...fields } = routine;
+  return { _tag: "save", ...fields, routineId: id, active: change.active };
+}
+
+export type WebhookSecret = { routineId: string; name: string; value: string };
+
+export function webhookSecretAfter(
+  previous: WebhookSecret | null,
+  change: WebhookChange,
+  result: OpenBotWebhookResult,
+  hooks: readonly OpenBotWebhook[],
+): WebhookSecret | null {
+  if (result._tag == "saved" && result.secret) {
+    const name =
+      change._tag == "save" ? change.name : hooks.find((item) => item.id == result.routineId)?.name;
+    return name ? { routineId: result.routineId, name, value: result.secret } : null;
+  }
+  if (!previous || !("routineId" in change) || change.routineId != previous.routineId)
+    return previous;
+  if (change._tag == "save" && change.trigger.kind == "webhook")
+    return { ...previous, name: change.name };
+  return change._tag == "save" ||
+    change._tag == "give" ||
+    change._tag == "setSecret" ||
+    change._tag == "delete"
+    ? null
+    : previous;
+}
+
+export function webhookReceiptLabel(reason: "event-type" | "filter" | "inactive" | null) {
+  switch (reason) {
+    case "event-type":
+      return webhookMessages.mismatch;
+    case "filter":
+      return webhookMessages.filtered;
+    case "inactive":
+      return webhookMessages.paused;
+    case null:
+      return webhookMessages.started;
+  }
 }

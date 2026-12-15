@@ -1,3 +1,5 @@
+import { useRouter } from "@tanstack/react-router";
+import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -429,6 +431,45 @@ type MarkdownComponents = {
     React.JSX.IntrinsicElements[Tag] & { node?: HastElement | undefined }
   >;
 };
+
+function MarketplaceLink({
+  href,
+  environmentId,
+  children,
+}: {
+  href: string;
+  environmentId: EnvironmentId;
+  children: React.ReactNode;
+}) {
+  const router = useRouter({ warn: false });
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(event) => {
+        if (
+          !router ||
+          event.defaultPrevented ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        void router.navigate({
+          to: "/settings/bots",
+          search: { machine: environmentId },
+          state: { openBotMarketLink: href },
+        });
+      }}
+    >
+      {children}
+    </a>
+  );
+}
 
 // react-markdown's defaultUrlTransform: relative URLs, and absolute ones with a safe protocol.
 const SAFE_PROTOCOL = /^(?:https?|ircs?|mailto|xmpp)$/i;
@@ -1428,6 +1469,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <span>{label}</span>
       );
     }
+    const preview = openBotMarketLink(href);
+    if (preview && environmentId)
+      return (
+        <MarketplaceLink href={preview.link} environmentId={environmentId}>
+          {children}
+        </MarketplaceLink>
+      );
     const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";
     const fileLinkMeta = normalizedHref
       ? (markdownFileLinkMetaByHref.get(normalizedHref) ??

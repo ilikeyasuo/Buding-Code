@@ -174,7 +174,8 @@ export const makeBotRoutineAutomation = Effect.fn("OpenBot.routineAutomation")(f
       if (input._tag == "command") {
         if (!server.running || !enabled(botId))
           return yield* refused("Local scripts are disabled for this bot.");
-        if (!routines.get(botId, input.routineId)) return yield* refused("Unknown bot routine.");
+        if (!routines.getRecord(botId, input.routineId))
+          return yield* refused("Unknown bot routine.");
         return automationRunCommand({
           root,
           agentId: botId,

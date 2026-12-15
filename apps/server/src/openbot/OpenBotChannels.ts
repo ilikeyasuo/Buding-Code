@@ -44,6 +44,7 @@ import { ChannelPictures } from "./ChannelPictures.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
+import { makeBotWebhooks } from "./BotWebhooks.ts";
 import { BotRoutines } from "./BotRoutines.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
@@ -61,6 +62,7 @@ export class OpenBotChannels extends Context.Service<
   {
     readonly generateProfile: ReturnType<typeof makeChannelHooks>["generateProfile"];
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
+    readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
     readonly routineFeed: Effect.Success<ReturnType<typeof makeBotRoutineFeed>>;
     readonly tables: Effect.Success<ReturnType<typeof makeBotTables>>;
@@ -235,7 +237,7 @@ const make = Effect.gen(function* () {
     return fullAccessAllowed() && bot?.runtimeMode == "full-access" && !!bot.workspacePath;
   };
   const agentRoutines = new BotRoutines(database, {
-    waitsChanged: (botId) => runSync(PubSub.publish(events, { type: "botMessages", botId })),
+    messagesChanged: (botId) => runSync(PubSub.publish(events, { type: "botMessages", botId })),
     waitChats: (agentId, routineId, runIn) => {
       const bot = bots.get(agentId);
       return bot
@@ -314,6 +316,25 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const webhooks = yield* makeBotWebhooks(
+    database,
+    config.stateDir,
+    bots,
+    agentRoutines,
+    routines,
+    (id) => service.store.exists(id),
+    (owner) =>
+      runSync(
+        PubSub.publish(
+          events,
+          owner.kind == "agent"
+            ? { type: "botRoutines", botId: owner.id }
+            : { type: "routines", channelId: owner.id },
+        ),
+      ),
+    serverSettings.managedPolicy?.limits?.webhookTasks != false,
+    () => runSync(PubSub.publish(events, { type: "webhookDomain" })),
+  );
   const routineAutomation = yield* makeBotRoutineAutomation(
     database,
     bots,
@@ -380,6 +401,7 @@ const make = Effect.gen(function* () {
     delivery.schedule(id),
   );
   return OpenBotChannels.of({
+    webhooks,
     routineAutomation,
     flows,
     routineFeed: yield* makeBotRoutineFeed(

@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- OpenBot requires synchronous authenticated encryption for its local feed.
-import * as NodeCrypto from "node:crypto";
+import { routineCipher } from "./routineCipher.ts";
 import {
   RoutineFeedServer,
   buildRoutineCalendar,
@@ -13,24 +12,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 
-function feedCipher(key: Uint8Array) {
-  return {
-    encrypt(value: string) {
-      const iv = NodeCrypto.randomBytes(12);
-      const cipher = NodeCrypto.createCipheriv("aes-256-gcm", key, iv);
-      const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-      return Buffer.concat([iv, cipher.getAuthTag(), body]);
-    },
-    decrypt(bytes: Buffer) {
-      const decipher = NodeCrypto.createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
-      decipher.setAuthTag(bytes.subarray(12, 28));
-      return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString(
-        "utf8",
-      );
-    },
-  };
-}
-
 export const makeBotRoutineFeed = Effect.fn("OpenBot.routineFeed")(function* (
   path: string,
   host: RoutineCalendarHost,
@@ -43,7 +24,7 @@ export const makeBotRoutineFeed = Effect.fn("OpenBot.routineFeed")(function* (
       const key = yield* secrets.getOrCreateRandom("openbot-routine-feed-key", 32);
       server = new RoutineFeedServer({
         path,
-        cipher: feedCipher(key),
+        cipher: routineCipher(key),
         document: localRoutineFeedDocument(host, routineFeedTranslation()),
       });
       return server;

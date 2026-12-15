@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import type { Effect } from "effect";
 import type {
+  AgentSummary,
+  AvatarImageInput,
   ConversationMessageSender,
   ChannelRoutine,
   ChannelRoutineRun,
@@ -19,7 +22,20 @@ export function userSendKey(
     .digest("hex")}`;
 }
 
-export interface AgentService {
+export interface AgentService extends RoutineCalendarHost {
+  createAgentProfile(input: {
+    name: string;
+    title?: string;
+    description: string;
+    avatarSeed: string;
+    avatarHue: null;
+  }): Effect.Effect<AgentSummary, AgentLifecycleFailed>;
+  setAvatar(agentId: string, image: AvatarImageInput | null): Effect.Effect<AgentSummary, AgentLifecycleFailed>;
+  deleteAgent(agentId: string): Effect.Effect<void, AgentLifecycleFailed>;
+  deleteChannel(channelId: string): Effect.Effect<void, AgentLifecycleFailed>;
+}
+
+export interface RoutineCalendarHost {
   channels: Pick<ChannelService, "store">;
   listAgents(): { id: string; name: string }[];
   listRoutines(agentId: string): Routine[];

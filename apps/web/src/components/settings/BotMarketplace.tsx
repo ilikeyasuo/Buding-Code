@@ -3,19 +3,20 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   marketplaceItems,
   marketplaceResult,
+  requestMarketplace,
   type MarketplaceAction,
   type MarketplaceProps,
   type MarketplaceState,
 } from "@t3tools/shared/openbotMarketplace";
 import { useMessages, T } from "gt-react";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 
 export function BotMarketplace(
-  props: MarketplaceProps & { environmentId: EnvironmentId; onInstall: () => void },
+  props: MarketplaceProps & { environmentId: EnvironmentId; onInstall?: () => void },
 ) {
   const m = useMessages();
   const [state, setState] = useState<MarketplaceState | null>(null);
@@ -23,16 +24,32 @@ export function BotMarketplace(
   const { environmentId } = props;
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const request = useAtomCommand(serverEnvironment.openBotMarketplace);
-  if (!allowed) return null;
   const run = async (input: MarketplaceAction) => {
     if (input._tag == "display") return setState(input.state);
     setBusy(true);
-    const result = await request({ environmentId, input });
+    const result = await requestMarketplace(
+      input,
+      !state || input._tag == "verify" ? props.incoming?.preview : undefined,
+      (command) => request({ environmentId, input: command }),
+    );
     setBusy(false);
     if (result._tag != "Success") return;
-    if (result.value._tag == "installed" && !props.botId) return props.onInstall();
+    if (result.value._tag == "installed" && !props.botId && props.onInstall)
+      return props.onInstall();
     setState(marketplaceResult(state, input, result.value));
   };
+  const opened = useRef(false);
+  const previewLink = useEffectEvent(() => {
+    void run({ _tag: "account" });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resume the inbound link when this host first grants access.
+  useEffect(() => {
+    if (opened.current || !allowed || !props.incoming?.autoOpen) return;
+    opened.current = true;
+    previewLink();
+  }, [allowed, props.incoming?.autoOpen]);
+  if (!allowed) return null;
+
   return (
     <section className="grid min-w-0 gap-2" aria-busy={busy}>
       <Button
@@ -42,7 +59,7 @@ export function BotMarketplace(
         disabled={busy}
         onClick={() => (state ? setState(null) : void run({ _tag: "account" }))}
       >
-        {state ? <T>Collapse</T> : <T>OpenBot marketplace</T>}
+        {state ? <T>Collapse</T> : props.incoming ? <T>Preview</T> : <T>OpenBot marketplace</T>}
       </Button>
       {state ? (
         <div

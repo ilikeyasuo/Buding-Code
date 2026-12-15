@@ -30,6 +30,9 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { runtimeModeConfig } from "../chat/runtimeModeConfig";
+import type { OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { BotImport } from "./BotImport";
+import { BotMarketplace } from "./BotMarketplace";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
@@ -38,7 +41,11 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
-export function BotsSettingsPanel() {
+export function BotsSettingsPanel({
+  preview = null,
+}: {
+  readonly preview?: OpenBotMarketLink | null;
+}) {
   const setting = useSearchableSetting();
   const { environment } = useSettingsScope();
   const connected =
@@ -46,7 +53,11 @@ export function BotsSettingsPanel() {
   return (
     <SettingsPageContainer>
       {connected ? (
-        <EnvironmentBots key={environment.environmentId} environment={environment} />
+        <EnvironmentBots
+          key={environment.environmentId}
+          environment={environment}
+          preview={preview}
+        />
       ) : (
         <SettingsSection {...setting("bots")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
@@ -58,7 +69,13 @@ export function BotsSettingsPanel() {
   );
 }
 
-function EnvironmentBots({ environment }: { readonly environment: EnvironmentPresentation }) {
+function EnvironmentBots({
+  environment,
+  preview,
+}: {
+  readonly environment: EnvironmentPresentation;
+  readonly preview: OpenBotMarketLink | null;
+}) {
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
@@ -105,6 +122,16 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
         ) : null
       }
     >
+      {preview ? (
+        <BotMarketplace
+          key={preview.link}
+          environmentId={environmentId}
+          botId={null}
+          modelSelection={null}
+          incoming={{ preview, bots, autoOpen: true }}
+        />
+      ) : null}
+      <BotImport key={environmentId} environmentId={environmentId} />
       {canConfigure &&
         pools.map((pool) => (
           <div key={pool.driver}>

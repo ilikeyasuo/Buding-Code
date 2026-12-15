@@ -154,6 +154,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotMessageState]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotUnread]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotRoutineCalendar]: AuthOrchestrationReadScope,
+  [WS_METHODS.openbotWebhooks]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineFeed]: AuthAccessWriteScope,
   [WS_METHODS.openbotSharedTables]: AuthOrchestrationReadScope,
   [WS_METHODS.openbotDashboard]: AuthOrchestrationReadScope,

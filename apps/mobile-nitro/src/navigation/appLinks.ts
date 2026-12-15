@@ -1,4 +1,5 @@
 import { promptLinkSearchFromQuery } from "../features/prompt-links/prompt-link-model.ts";
+import { openBotMarketLink, openBotMarketPath } from "@t3tools/shared/openbotLinks";
 import type { ServerSettingsPage, SettingsRoutes } from "../routes.ts";
 
 /**
@@ -88,6 +89,7 @@ export type SettingsLinkScreen =
   | { readonly name: "Environment"; readonly environmentId: string }
   | { readonly name: "AddEnvironment"; readonly pairingUrl?: string }
   | { readonly name: "ServerSettings"; readonly page: ServerSettingsPage }
+  | { readonly name: "OpenBot"; readonly openbot: string }
   | { readonly name: "ScheduledTaskNew"; readonly environmentId?: string }
   | {
       readonly name: Exclude<
@@ -117,6 +119,7 @@ const IGNORED_LIFECYCLE_LINK =
 
 const SETTINGS_PAGES: Readonly<Record<string, SettingsLinkScreen>> = {
   "": { name: "Settings" },
+  bots: { name: "OpenBot" },
   environments: { name: "Environments" },
   "environment-new": { name: "AddEnvironment" },
   notifications: { name: "Notifications" },
@@ -179,6 +182,8 @@ export function parseAppLink(href: string): AppLink | null {
   const routeOnly = trimmed.split(/[?#]/)[0] ?? "";
   if (IGNORED_LIFECYCLE_LINK.test(routeOnly)) return null;
 
+  const market = openBotMarketLink(trimmed);
+  if (market) return { kind: "settings", screen: { name: "OpenBot", openbot: market.link } };
   let rest: string;
   if (APP_SCHEME.test(trimmed)) {
     rest = trimmed.replace(APP_SCHEME, "");
@@ -190,6 +195,8 @@ export function parseAppLink(href: string): AppLink | null {
     return null;
   }
 
+  const preview = openBotMarketPath(rest);
+  if (preview) return { kind: "settings", screen: { name: "OpenBot", openbot: preview.link } };
   const queryStart = rest.search(/[?#]/);
   const path = (queryStart === -1 ? rest : rest.slice(0, queryStart)).replace(/\/+$/, "");
   const query = new URLSearchParams(

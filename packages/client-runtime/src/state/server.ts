@@ -2202,6 +2202,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-bots:live",
       tag: WS_METHODS.openbotBotsSubscribe,
     }),
+    openBotImport: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-import",
+      tag: WS_METHODS.openbotImport,
+    }),
     openBotMarketplace: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-marketplace",
       tag: WS_METHODS.openbotMarketplace,
@@ -2243,6 +2247,16 @@ export function createServerEnvironmentAtoms<R, E>(
     openbotRoutineCalendar: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-routine-calendar",
       tag: WS_METHODS.openbotRoutineCalendar,
+    }),
+    openbotWebhooks: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-webhooks",
+      tag: WS_METHODS.openbotWebhooks,
+    }),
+    changeOpenBotWebhook: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-webhooks:change",
+      tag: WS_METHODS.openbotWebhookChange,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
     }),
     openbotRoutineFeed: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-routine-feed",

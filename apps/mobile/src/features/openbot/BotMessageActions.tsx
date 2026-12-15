@@ -16,7 +16,16 @@ import {
 import { AsyncResult } from "effect/reactivity";
 
 import { Button } from "../../components/ui/Button";
-import { createContext, type ReactNode, use, useState, useEffect, useRef } from "react";
+import {
+  createContext,
+  lazy,
+  Suspense,
+  type ReactNode,
+  use,
+  useState,
+  useEffect,
+  useRef,
+} from "react";
 import { botProjects } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { reportOpenBotFailure } from "./openbotHelpers";
@@ -271,6 +280,29 @@ export function BotPins() {
         </Text>
       </View>
     </Menu>
+  );
+}
+
+const RoutineCard = lazy(async () => ({
+  default: (await import("./OpenBotChannelRoutines")).ChannelRoutinesSection,
+}));
+
+export function BotRoutineCards({ id }: { id: string }) {
+  const chat = use(BotActions);
+  if (!chat?.canOperate || !chat.state.routineCards) return null;
+  const cards = chat.state.routineCards.filter((card) => card.messageId == id);
+  if (!cards.length) return null;
+  return (
+    <Suspense fallback={null}>
+      {cards.map((card) => (
+        <RoutineCard
+          key={card.routineId}
+          card={card}
+          environmentId={chat.thread.environmentId}
+          target={{ botId: chat.botId }}
+        />
+      ))}
+    </Suspense>
   );
 }
 

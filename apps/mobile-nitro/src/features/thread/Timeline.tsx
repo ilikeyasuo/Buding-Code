@@ -1,4 +1,4 @@
-import { BotMessageActions } from "../openbot/BotMessageActions.tsx";
+import { BotMessageActions, BotRoutineCards } from "../openbot/BotMessageActions.tsx";
 import { ReadAloudButton } from "../voice/ReadAloud.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -581,6 +581,7 @@ const UserMessage = memo(function UserMessage(props: {
           {text.length > 0 ? <CopyButton text={shown} /> : null}
         </View>
       </View>
+      <BotRoutineCards id={message.id} />
     </View>
   );
 });

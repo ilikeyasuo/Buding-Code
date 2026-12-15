@@ -4,6 +4,19 @@ import { parseAppLink } from "./appLinks.ts";
 import { notificationLinkFromBody } from "./notificationLinks.ts";
 
 describe("parseAppLink", () => {
+  it("opens native marketplace and web listing links on the bot settings page", () => {
+    for (const url of [
+      "openbot://marketplace/agents/ops",
+      "https://app.t3.codes/app?marketplaceAgent=ops",
+      "t3nitro://marketplace/agents/ops",
+    ]) {
+      expect(parseAppLink(url)).toEqual({
+        kind: "settings",
+        screen: { name: "OpenBot", openbot: "https://openbot.run/marketplace/agents/ops" },
+      });
+    }
+    expect(parseAppLink("openbot://marketplace/skills/ops?install=1")).toBeNull();
+  });
   it("maps apps/mobile paths across t3nitro, t3code, and https://app.t3.codes", () => {
     expect(parseAppLink("t3nitro://threads/env%201/thread-1")).toEqual({
       kind: "thread",

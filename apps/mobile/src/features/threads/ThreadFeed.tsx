@@ -1,4 +1,5 @@
-import { BotMessageActions } from "../openbot/BotMessageActions";
+import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { BotMessageActions, BotRoutineCards } from "../openbot/BotMessageActions";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -2820,6 +2821,7 @@ function renderFeedEntry(
               ) : null}
             </View>
           ) : null}
+          <BotRoutineCards id={message.id} />
         </Animated.View>
       );
     }
@@ -3654,6 +3656,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     markdownLinkRequest.current?.abort();
     const request = new AbortController();
     markdownLinkRequest.current = request;
+    const marketplace = openBotMarketLink(href);
+    if (marketplace && !imageEmbed) {
+      openSettings(navigation, "SettingsOpenBot", { openbot: marketplace.link });
+      return;
+    }
     const skill = enrichedSkillReference(href, props.skills);
     if (skill) {
       const instructionsPath = enrichedSkillInstructionsPath(skill);

@@ -482,6 +482,9 @@ const openBotTool = <Name extends string>(name: Name) =>
 
 export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("list_routines").annotate(Tool.Readonly, true),
+  openBotTool("list_api_keys").annotate(Tool.Readonly, true),
+  openBotTool("create_webhook_routine"),
+  openBotTool("update_webhook_routine"),
   openBotTool("create_routine"),
   openBotTool("update_routine"),
   openBotTool("test_routine"),

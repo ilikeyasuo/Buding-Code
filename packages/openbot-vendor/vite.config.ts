@@ -25,7 +25,12 @@ export default defineConfig({
   },
   test: { include: ["test/**/*.test.ts"] },
   pack: {
-    entry: ["index.ts", "dashboard.ts", "database-host.ts"],
+    entry: [
+      "index.ts",
+      "dashboard.ts",
+      "database-host.ts",
+      "packages/contracts/src/event-filter-value.ts",
+    ],
     outDir: "dist",
     format: "esm",
     platform: "node",

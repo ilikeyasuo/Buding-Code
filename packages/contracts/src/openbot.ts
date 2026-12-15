@@ -326,7 +326,19 @@ const OpenBotSkillSuggestion = Schema.Struct({
   name: Schema.String,
   message: Schema.String,
 });
+export const OpenBotRoutineCard = Schema.Struct({
+  /** The user message that initiated this change. */
+  messageId: MessageId,
+  /** The current routine is resolved through its owner's permission-checked subscription. */
+  routineId: TrimmedNonEmptyString,
+  /** How the bot last changed this routine in this conversation. */
+  action: Schema.Literals(["created", "updated"]),
+});
+export type OpenBotRoutineCard = typeof OpenBotRoutineCard.Type;
+
 export const OpenBotMessageState = Schema.Struct({
+  /** Latest routine change per task in this direct conversation. */
+  routineCards: Schema.optional(Schema.Array(OpenBotRoutineCard)),
   /** Open requests resumed on a routine event, shared across this bot's chats. */
   waits: Schema.optional(
     Schema.Array(

@@ -7,6 +7,8 @@ import {
   type CreateChannelRoutineInput,
   type DueRoutine,
   type OpenBotDatabase,
+  type ReceivedWebhookEvent,
+  type WebhookReceiveResult,
   type OwnedRoutine,
   type OwnedRoutineRun,
   ROUTINE_TABLES,
@@ -95,6 +97,15 @@ export class ChannelRoutineStore extends RoutineStore {
     withSkipped = false,
   ): ChannelRoutineRun[] {
     return this.listRunRows(channelId, routineId, limit, withSkipped).map(toChannelRun);
+  }
+
+  receiveWebhook(
+    channelId: string,
+    routineId: string,
+    event: ReceivedWebhookEvent,
+  ): WebhookReceiveResult<ChannelRoutineRun> {
+    const result = this.receiveWebhookRow(channelId, routineId, event);
+    return result.kind == "started" ? { kind: "started", run: toChannelRun(result.run) } : result;
   }
 
   pendingRuns(): ChannelRoutineRun[] {
@@ -199,6 +210,36 @@ export class ChannelRoutines {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   }
 
+  get records() {
+    return this.#store;
+  }
+
+  readonly deliverWebhook = Effect.fn("ChannelRoutines.deliverWebhook")(function* (
+    this: ChannelRoutines,
+    channelId: string,
+    routineId: string,
+    event: ReceivedWebhookEvent,
+  ) {
+    const channels = this.#host.service().store;
+    if (!channels.exists(channelId) || channels.archivedIds().has(channelId))
+      return { kind: "unavailable" } as const;
+    const result = yield* step(() => this.#store.receiveWebhook(channelId, routineId, event));
+    if (result.kind == "ignored") this.#host.changed(channelId);
+    if (result.kind != "started") return result;
+    const { run } = result;
+    if (
+      this.#store.getRecord(channelId, routineId)?.limitPolicy == "skip" &&
+      this.#host.usageLimited(channelId)
+    ) {
+      yield* step(() => this.#settle(run, { status: "cancelled", error: null }));
+    } else {
+      const request = yield* step(() => this.#store.attachRequest(run.id, this.#host.randomUuid()));
+      yield* this.#issue(request);
+    }
+    this.#host.changed(channelId);
+    return result;
+  }, Effect.uninterruptible);
+
   get toolPort(): ChannelRoutineToolPort {
     return {
       list: (channelId) => this.list(channelId),
@@ -231,7 +272,9 @@ export class ChannelRoutines {
     return routine;
   }
 
-  delete(channelId: string, routineId: string): void {
+  delete(channelId: string, routineId: string, webhook = false): void {
+    if (!webhook && this.#store.getRecord(channelId, routineId)?.trigger.kind == "webhook")
+      throw new Error("Manage webhook routines in webhook settings.");
     const knownChannelId = this.#requireChannel(channelId);
     this.#host
       .service()
@@ -271,12 +314,14 @@ export class ChannelRoutines {
     this: ChannelRoutines,
     channelId: string,
     routineId: string,
+    webhook = false,
   ) {
     const routine = yield* step(() => {
       const knownChannelId = this.#requireChannel(channelId);
-      const stored = this.#store.get(knownChannelId, routineId);
-      if (!stored) throw new Error(`No routine ${routineId} in channel ${knownChannelId}.`);
-      return stored;
+      const stored = this.#store.getRecord(knownChannelId, routineId);
+      if (!stored || (!webhook && stored.trigger.kind == "webhook"))
+        throw new Error(`No routine ${routineId} in channel ${knownChannelId}.`);
+      return { ...stored, channelId };
     });
     const now = DateTime.formatIso(yield* DateTime.now);
     const run =

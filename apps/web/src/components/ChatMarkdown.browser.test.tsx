@@ -959,6 +959,16 @@ describe("ChatMarkdown editor deep links", () => {
     ]);
   });
 
+  it("allows only supported OpenBot marketplace links through the markdown URL filter", async () => {
+    setup();
+    await using screen = await renderText(
+      "[bot](openbot://marketplace/agents/daily-brief) [auth](openbot://mcp-auth?code=invalid) [extra](openbot://marketplace/skills/demo?install=1)",
+    );
+    expect(hrefs(screen.container).filter(Boolean)).toEqual([
+      "https://openbot.run/marketplace/agents/daily-brief",
+    ]);
+  });
+
   it("still drops other editor links and unknown schemes", async () => {
     setup();
     await using screen = await renderText(

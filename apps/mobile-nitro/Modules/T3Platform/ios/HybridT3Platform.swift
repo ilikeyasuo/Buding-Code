@@ -151,6 +151,20 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     }
   }
 
+  func readCacheFilePart(path: String, offset: Double, length: Double) throws -> any Promise<ArrayBuffer> {
+    return .async {
+      guard let start = UInt64(exactly: offset), let count = Int(exactly: length),
+            (1...8_388_608).contains(count) else { throw RuntimeError("Invalid file range") }
+      let file = try FileHandle(forReadingFrom: Self.cacheURL(path))
+      defer { try? file.close() }
+      try file.seek(toOffset: start)
+      guard let data = try file.read(upToCount: count), data.count == count else {
+        throw RuntimeError("The file changed during upload")
+      }
+      return try ArrayBuffer.copy(data: data)
+    }
+  }
+
   func uploadCacheFile(
     id: String, url: String, path: String, contentType: String,
     onProgress: any Callback<(Double), Void>

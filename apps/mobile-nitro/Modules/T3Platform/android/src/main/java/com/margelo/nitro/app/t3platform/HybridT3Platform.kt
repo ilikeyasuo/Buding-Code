@@ -39,6 +39,7 @@ import com.margelo.nitro.core.Promise
 import com.margelo.nitro.core.callAndForget
 import com.margelo.nitro.renderer.AndroidHost
 import java.io.File
+import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.net.URI
 import java.nio.ByteBuffer
@@ -190,6 +191,18 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     Promise.async {
       val bytes = cacheFile(path).readBytes()
       ArrayBuffer.copy(ByteBuffer.wrap(bytes))
+    }
+
+  override fun readCacheFilePart(path: String, offset: Double, length: Double): Promise<ArrayBuffer> =
+    Promise.async {
+      require(offset >= 0 && offset.toLong().toDouble() == offset)
+      require(length.toInt() in 1..8_388_608 && length.toInt().toDouble() == length)
+      RandomAccessFile(cacheFile(path), "r").use { file ->
+        file.seek(offset.toLong())
+        val bytes = ByteArray(length.toInt())
+        file.readFully(bytes)
+        ArrayBuffer.copy(ByteBuffer.wrap(bytes))
+      }
     }
 
   override fun cacheFilesSize(path: String): Promise<Double> =

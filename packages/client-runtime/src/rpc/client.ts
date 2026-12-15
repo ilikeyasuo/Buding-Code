@@ -78,6 +78,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.openbotMessageState
   | typeof WS_METHODS.openbotUnread
   | typeof WS_METHODS.openbotRoutineCalendar
+  | typeof WS_METHODS.openbotWebhooks
   | typeof WS_METHODS.openbotRoutineFeed
   | typeof WS_METHODS.openbotSharedTables
   | typeof WS_METHODS.openbotDashboard

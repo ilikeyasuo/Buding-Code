@@ -1,3 +1,5 @@
+import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { useAtomValue } from "@effect/atom-react";
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
@@ -264,6 +266,11 @@ function openMessageLink(
   directory: string | null,
   openInspectorPreview: ((target: ThreadInspectorPreviewTarget) => void) | null,
 ) {
+  const marketplace = openBotMarketLink(href);
+  if (marketplace) {
+    openAppLink({ kind: "settings", screen: { name: "OpenBot", openbot: marketplace.link } });
+    return;
+  }
   const target = messageLinkTarget(href, readEnvironmentPreviewTunnelOff(threadRef.environmentId));
   switch (target.kind) {
     case "thread":
