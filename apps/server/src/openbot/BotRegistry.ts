@@ -1,22 +1,38 @@
 import type * as NodeSqlite from "node:sqlite";
 import {
   isProviderAvailable,
+  isOpenBotPlanAccount,
   type ModelSelection,
   type OpenBotAvatarHue,
   type OpenBotBackupModels,
-  type OpenBotQueueSettings,
+  type OpenBotRunSettings,
   OPENBOT_DEFAULT_TASK_LIMIT,
   ProjectId,
   resolveProjectProviderInstanceEnabled,
   type RuntimeMode,
   type ServerProvider,
+  type ServerProviderModel,
+  type SelectProviderOptionDescriptor,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { AGENT_PROVIDERS, type AgentProviderId, type AgentSummary } from "@t3tools/openbot-vendor";
+import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import {
+  AGENT_PROVIDERS,
+  type AgentProviderId,
+  type AgentSummary,
+  type AgentModelOption,
+  type LocalRuntime,
+  type AutomationSettings,
+  AgentSettingsRefused,
+  requestedRuntime,
+  isReasoningEffort,
+} from "@t3tools/openbot-vendor";
 
 /** Who a bot is. What it runs on is its project's settings, so it is not kept here. */
-export interface Bot extends OpenBotQueueSettings {
+export interface Bot extends OpenBotRunSettings {
+  /** Listing revisions and installed resources owned by OpenBot marketplace updates. */
+  readonly marketplaceSource?: AgentSummary["marketplaceSource"];
   /** Hiding keeps the bot active in channels and scheduled work. */
   readonly hiddenAt?: string | null;
   readonly id: string;
@@ -29,6 +45,10 @@ export interface Bot extends OpenBotQueueSettings {
   readonly projectId: string;
   /** Where its AGENTS.md lives; empty for bots made before bots had workspaces. */
   readonly workspacePath: string;
+  /** Host directories granted directly to this bot, independent of channel membership. */
+  readonly additionalFolders?: readonly string[] | undefined;
+  /** Readable subdirectories excluded from workspace writes. */
+  readonly excludedFolders?: readonly string[] | undefined;
   /** Unset on bots saved before bots had backup models. */
   readonly backupModels?: OpenBotBackupModels | null;
 }
@@ -41,7 +61,9 @@ export interface BotProfile extends Bot {
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS t3_bots (id TEXT PRIMARY KEY, bot_json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS t3_bots_project ON t3_bots(json_extract(bot_json, '$.projectId'))
-WHERE json_extract(bot_json, '$.removedAt') IS NULL;`;
+WHERE json_extract(bot_json, '$.removedAt') IS NULL;
+CREATE INDEX IF NOT EXISTS t3_bots_removed_project ON t3_bots(json_extract(bot_json, '$.projectId'))
+WHERE json_extract(bot_json, '$.removedAt') IS NOT NULL;`;
 
 const DRIVER_PROVIDERS: Record<string, AgentProviderId> = { claudeAgent: "claude" };
 
@@ -53,17 +75,46 @@ const providerOf = (providerInstanceId: string | undefined): AgentProviderId =>
       AGENT_PROVIDERS.find((provider) => providerInstanceId.startsWith(provider)) ??
       "acp");
 
-const agentSummaryOf = (bot: BotProfile): AgentSummary => ({
+const reasoning = (model: ServerProviderModel) =>
+  model.capabilities?.optionDescriptors?.find(
+    (option): option is SelectProviderOptionDescriptor =>
+      option.type == "select" &&
+      (option.role == "reasoning" || option.id == "reasoningEffort" || option.id == "effort"),
+  );
+
+function scriptModel(provider: AgentProviderId, model: ServerProviderModel): AgentModelOption {
+  const effort = reasoning(model);
+  const supported = effort?.options.map((option) => option.id).filter(isReasoningEffort) ?? [];
+  const selected = effort?.options.find((option) => option.isDefault)?.id;
+  const defaultReasoningEffort = isReasoningEffort(selected)
+    ? selected
+    : isReasoningEffort(effort?.currentValue)
+      ? effort.currentValue
+      : "medium";
+  return {
+    provider,
+    id: model.slug,
+    name: model.name,
+    description: "",
+    defaultReasoningEffort,
+    supportedReasoningEfforts: supported.length ? supported : [defaultReasoningEffort],
+    reasoningEffortConfigurable: supported.length > 0,
+  };
+}
+
+const agentSummaryOf = (bot: BotProfile, runtime: LocalRuntime): AgentSummary => ({
   id: bot.id,
   name: bot.name,
   title: bot.title,
   description: "",
+  ...(bot.marketplaceSource ? { marketplaceSource: bot.marketplaceSource } : {}),
   notifications: false,
-  provider: providerOf(bot.modelSelection?.instanceId),
-  model: bot.modelSelection?.model ?? "",
-  reasoningEffort: "medium",
+  ...runtime,
   threadId: null,
   workspacePath: bot.workspacePath,
+  ...(bot.access ? { access: bot.access } : {}),
+  ...(bot.excludedFolders?.length ? { excludedFolders: [...bot.excludedFolders] } : {}),
+  ...(bot.additionalFolders?.length ? { additionalFolders: [...bot.additionalFolders] } : {}),
   preview: "",
   updatedAt: null,
   avatarSeed: bot.avatarSeed ?? bot.id,
@@ -77,6 +128,7 @@ type StoredBot = Partial<Bot> &
 const botOf = (stored: StoredBot): Bot => {
   return {
     id: stored.id,
+    marketplaceSource: stored.marketplaceSource,
     ...(stored.hiddenAt === undefined ? {} : { hiddenAt: stored.hiddenAt }),
     name: stored.name,
     title: stored.title,
@@ -85,6 +137,9 @@ const botOf = (stored: StoredBot): Bot => {
     avatarSeed: stored.avatarSeed,
     projectId: stored.projectId,
     workspacePath: stored.workspacePath ?? "",
+    additionalFolders: stored.additionalFolders,
+    excludedFolders: stored.excludedFolders,
+    access: stored.access,
     backupModels: stored.backupModels ?? null,
     taskLimit: stored.taskLimit ?? null,
     busyMessageMode: stored.busyMessageMode ?? null,
@@ -146,6 +201,16 @@ export class BotRegistry {
     return row ? this.get(String(row.id)) : undefined;
   }
 
+  hasRemovedProject(projectId: string): boolean {
+    return (
+      this.#connection
+        .prepare(
+          "SELECT 1 FROM t3_bots WHERE json_extract(bot_json, '$.projectId') = ? AND json_extract(bot_json, '$.removedAt') IS NOT NULL",
+        )
+        .get(projectId) !== undefined
+    );
+  }
+
   removed(): Bot[] {
     return this.#stored()
       .filter((stored) => stored.removedAt !== undefined)
@@ -181,6 +246,34 @@ export class BotRegistry {
     return this.get(id)?.taskLimit ?? OPENBOT_DEFAULT_TASK_LIMIT;
   }
 
+  accountPool(bot: BotProfile, selection: ModelSelection) {
+    const settings = this.#settings();
+    const providers = this.#providers();
+    const source = providers.find((item) => item.instanceId == selection.instanceId);
+    if (!source) return;
+    const pool = settings.openbotAccountPools[source.driver];
+    if (
+      !pool ||
+      pool.strategy == "off" ||
+      pool.leftOut.includes(source.instanceId) ||
+      !isOpenBotPlanAccount(source)
+    )
+      return;
+    const projectId = ProjectId.make(bot.projectId);
+    const members = providers.filter(
+      (item) =>
+        item.driver == source.driver &&
+        item.enabled &&
+        item.status == "ready" &&
+        isProviderAvailable(item) &&
+        isOpenBotPlanAccount(item) &&
+        !pool.leftOut.includes(item.instanceId) &&
+        resolveProjectProviderInstanceEnabled(settings, projectId, item.instanceId) &&
+        item.models.some((model) => model.slug == selection.model),
+    );
+    return { driver: source.driver, strategy: pool.strategy, members };
+  }
+
   driverOf(instanceId: string) {
     return this.#providers().find((provider) => provider.instanceId == instanceId)?.driver;
   }
@@ -191,8 +284,84 @@ export class BotRegistry {
     return driver == "pi" || driver == "opencode";
   }
 
+  #runtime(bot: BotProfile): LocalRuntime {
+    const selection = bot.modelSelection;
+    const instance = this.#providers().find((entry) => entry.instanceId == selection?.instanceId);
+    const provider = providerOf(instance ? instance.driver : selection?.instanceId);
+    const model = instance?.models.find((entry) => entry.slug == selection?.model);
+    const descriptor = model && reasoning(model);
+    const current = descriptor && getModelSelectionStringOptionValue(selection, descriptor.id);
+    return {
+      provider,
+      model: selection?.model ?? "",
+      reasoningEffort: isReasoningEffort(current)
+        ? current
+        : model
+          ? scriptModel(provider, model).defaultReasoningEffort
+          : "medium",
+      ...(instance && String(instance.driver) != instance.instanceId
+        ? { providerAccountId: instance.instanceId }
+        : {}),
+    };
+  }
+
+  /** T3 distinguishes accounts by provider instance id. Only an explicit switch can leave the current instance. */
+  scriptSelection(bot: BotProfile, { runtime, providerAccountId }: AutomationSettings) {
+    const target = this.#runtime(bot);
+    const provider = runtime.provider ?? target.provider;
+    const account =
+      providerAccountId === undefined && target.provider == provider
+        ? target.providerAccountId
+        : providerAccountId;
+    const instance = this.#providers().find((entry) => {
+      if (providerOf(entry.driver) != provider) return false;
+      return account == null || account == "default"
+        ? entry.instanceId == String(entry.driver)
+        : entry.instanceId == account;
+    });
+    const projectId = ProjectId.make(bot.projectId);
+    if (
+      !instance ||
+      !instance.enabled ||
+      !instance.installed ||
+      !isProviderAvailable(instance) ||
+      instance.status == "disabled" ||
+      instance.status == "error" ||
+      !resolveProjectProviderInstanceEnabled(this.#settings(), projectId, instance.instanceId)
+    ) {
+      throw new AgentSettingsRefused("This provider account is not available to the bot.");
+    }
+    const models = instance.models.toSorted(
+      (a, b) => Number(b.isDefault == true) - Number(a.isDefault == true),
+    );
+    const requested = requestedRuntime(
+      target,
+      runtime,
+      models.map((model) => scriptModel(provider, model)),
+      [],
+    );
+    const slug = requested.model ?? target.model;
+    const model = models.find((entry) => entry.slug == slug);
+    if (!model)
+      throw new AgentSettingsRefused("This model is not available on the selected account.");
+    const option = reasoning(model);
+    const effort = requested.reasoningEffort ?? target.reasoningEffort;
+    const unchanged = instance.instanceId == bot.modelSelection?.instanceId && slug == target.model;
+    const options = unchanged ? [...(bot.modelSelection?.options ?? [])] : [];
+    if (
+      option &&
+      (runtime.reasoningEffort != null || !unchanged) &&
+      option.options.some((entry) => entry.id == effort)
+    ) {
+      const index = options.findIndex((entry) => entry.id == option.id);
+      if (index >= 0) options.splice(index, 1);
+      options.push({ id: option.id, value: effort });
+    }
+    return { instanceId: instance.instanceId, model: slug, ...(options.length ? { options } : {}) };
+  }
+
   list(): AgentSummary[] {
-    return this.profiles().map(agentSummaryOf);
+    return this.profiles().map((bot) => agentSummaryOf(bot, this.#runtime(bot)));
   }
 
   upsert(bot: Bot): void {

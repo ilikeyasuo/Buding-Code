@@ -14,6 +14,8 @@ import {
   type SkillReviewSuggestion,
   INPUT_LIMITS,
   LocalSkillLibrary,
+  githubSkillSource,
+  parseGithubSkillId,
   SkillMarketplaceService,
   SkillWriterResult,
   extractJsonObject,
@@ -26,12 +28,14 @@ import {
   skillWriterPrompt,
   writerCanRevise,
 } from "@t3tools/openbot-vendor";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import { makeBotMarketplaceAccount } from "./BotMarketplaceAccount.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
 import type { ChannelThreads } from "./ChannelThreads.ts";
 
@@ -43,12 +47,6 @@ function skillError(error: unknown) {
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
   return failure(cause instanceof Error ? cause.message : "Could not change this skill.");
 }
-
-const offline = () =>
-  Effect.fail({
-    _tag: "CentralAuthOperationError" as const,
-    cause: new Error("OpenBot marketplace sign-in is unavailable."),
-  });
 
 export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
   root: string,
@@ -99,11 +97,17 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
   // Legacy projects without a workspace must never resolve managed skill paths against the server cwd.
   const agents = () => bots.list().filter((agent) => agent.workspacePath.length > 0);
   const library = new LocalSkillLibrary(root, agents);
+  const fetch = yield* FetchHttpClient.Fetch;
+  const marketplace = yield* makeBotMarketplaceAccount();
   const market = new SkillMarketplaceService(
-    { requestAuthorized: offline, downloadAuthorized: offline, resolveApiUrl: (path) => path },
+    marketplace.api,
     agents,
     undefined,
     library,
+    githubSkillSource((url, init) => fetch(url, { ...init, redirect: "error" })),
+  );
+  const github = Effect.fn("BotSkills.github")((link: string) =>
+    market.readGithub(link).pipe(Effect.mapError(skillError)),
   );
   const learner = localSkillLearner(market);
   const readSkill = Effect.fn("BotSkills.readSkill")(learner.read, Effect.mapError(skillError));
@@ -118,18 +122,37 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
     const installed = new Map(
       (yield* market.listInstalled(botId)).map((skill) => [skill.skillId, skill]),
     );
-    const skills = (yield* library.list()).map(({ id, name, description, version }) => {
-      const item = installed.get(id);
-      return {
-        id,
-        name,
-        description,
-        version,
-        installed: item
-          ? { version: item.installedVersion, enabled: item.enabled != false, state: item.state }
-          : null,
-      };
-    });
+    const skills: Array<OpenBotSkills["skills"][number]> = (yield* library.list()).map(
+      ({ id, name, description, version }) => {
+        const item = installed.get(id);
+        return {
+          id,
+          name,
+          description,
+          version,
+          installed: item
+            ? { version: item.installedVersion, enabled: item.enabled != false, state: item.state }
+            : null,
+        };
+      },
+    );
+    for (const item of installed.values()) {
+      if (item.origin != "marketplace") continue;
+      skills.push({
+        id: item.skillId,
+        ...(parseGithubSkillId(item.skillId)
+          ? { github: true as const }
+          : { marketplace: true as const }),
+        name: item.name,
+        description: item.description ?? "",
+        version: item.availableVersion,
+        installed: {
+          version: item.installedVersion,
+          enabled: item.enabled != false,
+          state: item.state,
+        },
+      });
+    }
     const suggestions = pending
       .all(botId)
       .map((row) => ({ id: String(row.id), name: String(row.name), message: String(row.message) }));
@@ -305,7 +328,19 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
           return;
         }
         const { skillId } = change;
-        if (!isLocalSkillId(skillId)) return yield* failure("Invalid local skill ID.");
+        if (change._tag == "github") {
+          if (!parseGithubSkillId(skillId)) return yield* failure("Invalid GitHub skill ID.");
+          yield* market.install({ agentId: botId, skillId });
+          return;
+        }
+        if (
+          !isLocalSkillId(skillId) &&
+          !(
+            (change._tag == "enable" || change._tag == "uninstall") &&
+            (yield* market.installedRevision(botId, skillId)) != null
+          )
+        )
+          return yield* failure("Invalid skill ID.");
         switch (change._tag) {
           case "revise":
             yield* saveSkill(botId, {
@@ -350,5 +385,19 @@ export const makeBotSkills = Effect.fn("BotSkills.make")(function* (
       Effect.ensuring(PubSub.publish(events, undefined)),
     );
   });
-  return { live, change, enabled, input, learn, text, tool, suggestion };
+  return {
+    marketplace,
+    market,
+    library,
+    refresh: PubSub.publish(events, undefined),
+    live,
+    github,
+    change,
+    enabled,
+    input,
+    learn,
+    text,
+    tool,
+    suggestion,
+  };
 });

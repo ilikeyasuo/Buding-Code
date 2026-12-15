@@ -117,10 +117,15 @@ export const fakeThreads = () => {
   const sessions = new Map<string, ThreadSession>();
   const updates = Effect.runSync(Queue.unbounded<OrchestrationV2TurnItem>());
   const service = ChannelThreads.of({
+    chatBoundary: () => Effect.succeed(null),
+    localAttention: () => Effect.succeed([]),
+    routineChats: () =>
+      Effect.succeed({ threadId: undefined, prefix: "chat-", available: new Set<string>() }),
     chatTargets: () => Effect.succeed([]),
     chatMessages: () => Effect.succeed(null),
     botChatProject: () => Effect.succeed(null),
     reviewChat: () => Effect.succeed(null),
+    resumeLimitedChat: () => Effect.void,
     finishedRuns: Stream.empty,
     updates: Stream.fromQueue(updates),
     releaseQuestions: (turn) =>

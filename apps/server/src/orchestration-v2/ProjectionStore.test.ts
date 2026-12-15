@@ -3458,6 +3458,14 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
       }
     }
 
+    const waiting = yield* store.listActiveThreads(
+      ProjectId.make("project:pending-request-window"),
+      true,
+    );
+    assert.deepEqual(
+      waiting.map((entry) => entry.id),
+      [threadId],
+    );
     const pendingCardIds = [
       TurnItemId.make("item:pending-request-window:question:pending"),
       TurnItemId.make("item:pending-request-window:approval:pending"),
@@ -7856,6 +7864,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     ["T3 Code's idle compaction", "agent", "server", undefined, true, "/compact"],
     ["compacting on return", "user", "web", "onReturn", true, "/compact"],
     ["a typed /compact", "user", "mobile", undefined, false, "/compact"],
+    ["a quiet bot routine", "system", "server", undefined, false, "Check for changes"],
   ] as const)(
     "keeps the shell on the user's last turn only during %s",
     ([name, createdBy, creationSource, idleCompaction, silent, text]) =>
@@ -7973,6 +7982,73 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           silent ? hidden : visible,
           silent ? hidden : visible,
         ]);
+
+        if (createdBy == "system") {
+          const running = (yield* projectionStore.getThreadProjection(threadId)).runs[0]!;
+          for (const [ordinal, phase] of [
+            [1, "commentary"],
+            [2, "final_answer"],
+          ] as const) {
+            yield* projectionStore.apply({
+              id: EventId.make(`event:projection-shell-silent:${key}:item:${ordinal}`),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`turn-item:projection-shell-silent:${key}:${ordinal}`),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "assistant_message",
+                phase,
+                messageId: MessageId.make(`message:projection-shell-silent:${key}:${ordinal}`),
+                text: phase == "commentary" ? "Checking" : "No updates",
+                streaming: false,
+              },
+            });
+          }
+          for (const status of ["completed", "failed"] as const) {
+            yield* projectionStore.apply({
+              id: EventId.make(`event:projection-shell-silent:${key}:${status}`),
+              type: "run.updated",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: { ...running, openbotNoUpdate: true, status, completedAt: now },
+            });
+            assert.deepStrictEqual(
+              (yield* presented).map((shell) => shell.latestRunId),
+              status == "completed" ? [null, null] : [runId, runId],
+            );
+            const expected = status == "completed" ? [1] : [1, 2];
+            const full = yield* projectionStore.getThreadProjection(threadId);
+            const page = yield* projectionStore.getTimelinePage(threadId, {
+              view: "activity",
+              limit: 10,
+            });
+            assert.deepStrictEqual(
+              full.visibleTurnItems.map(({ item }) => item.ordinal),
+              expected,
+            );
+            assert.deepStrictEqual(
+              page.items.map(({ item }) => item.ordinal),
+              expected,
+            );
+            assert.equal(full.turnItems.length, 2);
+          }
+          return;
+        }
 
         // A follow-up removed before it started stays latest unless a visible run outlives it.
         const removedRunId = RunId.make(`run:projection-shell-silent:${key}:removed`);

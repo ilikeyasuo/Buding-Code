@@ -54,6 +54,8 @@ export function useRunStatusLabel() {
         return m(msg("Succeeded"));
       case "failed":
         return m(msg("Failed"));
+      case "interrupted":
+        return m(msg("Interrupted"));
       case "cancelled":
         return m(msg("Cancelled"));
     }

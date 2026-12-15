@@ -9,10 +9,19 @@ import {
   OpenBotChannelError,
   type OpenBotChannelErrorReason,
   type OpenBotChannelList,
+  type OpenBotChannelReadInput,
   MessageId,
   ThreadId,
   type OpenBotUnreadMarker,
   type OpenBotUnreadChange,
+  type OpenBotRoutineCalendar,
+  type OpenBotRoutineCalendarInput,
+  type OpenBotRoutineFeed,
+  type OpenBotRoutineFeedAction,
+  type OpenBotRoutineAutomationInput,
+  type OpenBotSharedTable,
+  type OpenBotDashboard,
+  type OpenBotDashboardAction,
   type OpenBotSidebarLayout,
   type OpenBotSidebarAction,
   type OpenBotSidebarPins,
@@ -25,9 +34,12 @@ import {
   type OpenBotChannelImageInput,
   type OpenBotChannelMemories,
   type OpenBotChannelMemoryInput,
+  type OpenBotFolderTarget,
+  OPENBOT_BOT_FOLDER_LIMIT,
   type OpenBotChannelFolderList,
   type OpenBotChannelFolderInput,
   type OpenBotChannelFolderChange,
+  type OpenBotRoutineTarget,
   type OpenBotChannelRoutineList,
   type OpenBotChannelRoutineInput,
   type OpenBotChannelRoutineRunsInput,
@@ -40,6 +52,7 @@ import {
   OWNER_PIN_KEY,
   sidebarPinKey,
   SIDEBAR_PIN_LIMIT,
+  INPUT_LIMITS,
   CHANNEL_FOLDER_LIMIT,
   type ChannelCommand,
   type ChannelDraft,
@@ -49,6 +62,8 @@ import {
 } from "@t3tools/openbot-vendor";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -119,6 +134,22 @@ export class OpenBotChannelsApi extends Context.Service<
   {
     readonly unread: Stream.Stream<readonly OpenBotUnreadMarker[], OpenBotChannelError>;
     readonly changeUnread: (input: OpenBotUnreadChange) => Effect.Effect<void, OpenBotChannelError>;
+    readonly routineCalendar: (
+      input: OpenBotRoutineCalendarInput,
+    ) => Stream.Stream<OpenBotRoutineCalendar, OpenBotChannelError>;
+    readonly routineAutomation: (
+      input: OpenBotRoutineAutomationInput,
+    ) => Effect.Effect<string | null, OpenBotChannelError>;
+    readonly routineFeed: Stream.Stream<OpenBotRoutineFeed, OpenBotChannelError>;
+    readonly changeRoutineFeed: (
+      action: OpenBotRoutineFeedAction,
+    ) => Effect.Effect<void, OpenBotChannelError>;
+    readonly tables: Stream.Stream<readonly OpenBotSharedTable[], OpenBotChannelError>;
+    readonly deleteTable: (name: string) => Effect.Effect<void, OpenBotChannelError>;
+    readonly dashboard: Stream.Stream<OpenBotDashboard, OpenBotChannelError>;
+    readonly changeDashboard: (
+      action: OpenBotDashboardAction,
+    ) => Effect.Effect<OpenBotDashboard, OpenBotChannelError>;
     readonly layout: Stream.Stream<OpenBotSidebarLayout, OpenBotChannelError>;
     readonly changeLayout: (
       action: OpenBotSidebarAction,
@@ -153,13 +184,13 @@ export class OpenBotChannelsApi extends Context.Service<
     ) => Stream.Stream<OpenBotChannelMemories, OpenBotChannelError>;
     readonly memory: (input: OpenBotChannelMemoryInput) => Effect.Effect<void, OpenBotChannelError>;
     readonly folders: (
-      channelId: string,
+      target: OpenBotFolderTarget,
     ) => Effect.Effect<OpenBotChannelFolderList, OpenBotChannelError>;
     readonly folder: (
       input: OpenBotChannelFolderInput,
     ) => Effect.Effect<OpenBotChannelFolderChange, OpenBotChannelError>;
     readonly routines: (
-      channelId: string,
+      target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotChannelRoutineList, OpenBotChannelError>;
     readonly routine: (
       input: OpenBotChannelRoutineInput,
@@ -173,10 +204,7 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly context: (
       input: OpenBotChannelContextInput,
     ) => Effect.Effect<void, OpenBotChannelError>;
-    readonly read: (
-      channelId: string,
-      throughSequence: number,
-    ) => Effect.Effect<void, OpenBotChannelError>;
+    readonly read: (input: OpenBotChannelReadInput) => Effect.Effect<void, OpenBotChannelError>;
     readonly deleteMessage: (
       channelId: string,
       messageId: string,
@@ -200,7 +228,6 @@ const make = Effect.gen(function* () {
   const threads = yield* ChannelThreads;
   const config = yield* ServerConfig.ServerConfig;
   const { attachmentsDir } = config;
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const folderLock = yield* Semaphore.make(1);
   const claiming = yield* Effect.context<
@@ -226,6 +253,10 @@ const make = Effect.gen(function* () {
     ];
   };
 
+  const knownBot = (botId: string) =>
+    channels.bots.get(botId) != null
+      ? Effect.void
+      : Effect.fail(failure("not-found", `No bot ${botId}.`));
   const known = (channelId: string) =>
     service.store.exists(channelId)
       ? Effect.succeed(channelId)
@@ -281,39 +312,60 @@ const make = Effect.gen(function* () {
   const attempt = <A>(read: () => A) =>
     Effect.try({ try: read, catch: (cause) => failure("failed", stated(cause)) });
 
-  const isDirectory = (target: string) =>
-    fs.stat(target).pipe(
-      Effect.map((info) => info.type == "Directory"),
-      Effect.orElseSucceed(() => false),
-    );
-  const realFolder = (target: string) =>
-    fs.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+  const folderOwner = Effect.fn("OpenBotChannelsApi.folderOwner")(function* (
+    target: OpenBotFolderTarget,
+  ) {
+    if ("channelId" in target) {
+      const channelId = yield* known(target.channelId);
+      const channel = yield* attempt(() => service.store.get(channelId));
+      return {
+        current: channel.folders ?? [],
+        members: channel.members.map((member) => member.agentId),
+        limit: CHANNEL_FOLDER_LIMIT,
+        save: (folders: string[]) =>
+          service.setFolders(channelId, folders).pipe(
+            Effect.mapError(failed),
+            Effect.map((updated) => updated.folders ?? []),
+          ),
+      };
+    }
+    const { botId, exclusions } = target;
+    const readBot = () =>
+      Effect.fromNullishOr(channels.bots.get(botId)).pipe(
+        Effect.mapError(() => failure("not-found", `No bot ${botId}.`)),
+      );
+    const bot = yield* readBot();
+    if (exclusions && !(yield* channels.folders.ensureShared)) {
+      return yield* failure("failed", "The shared folder is unavailable.");
+    }
+    return {
+      current: (exclusions ? bot.excludedFolders : bot.additionalFolders) ?? [],
+      exclusions,
+      projectId: bot.projectId,
+      workspace: bot.workspacePath,
+      members: [botId],
+      limit: OPENBOT_BOT_FOLDER_LIMIT,
+      save: Effect.fn("OpenBotChannelsApi.saveBotFolders")(function* (folders: string[]) {
+        // Folder checks yield to the filesystem. Preserve profile edits made meanwhile.
+        const current = yield* readBot();
+        yield* attempt(() =>
+          channels.bots.upsert(
+            exclusions
+              ? { ...current, excludedFolders: folders }
+              : { ...current, additionalFolders: folders },
+          ),
+        );
+        yield* PubSub.publish(channels.events, { type: "memberFolders", agentIds: [botId] });
+        return folders;
+      }),
+    };
+  });
   const folderList = (folders: ReadonlyArray<string>): Effect.Effect<OpenBotChannelFolderList> =>
     Effect.forEach(folders, (folderPath) =>
-      isDirectory(folderPath).pipe(Effect.map((found) => ({ path: folderPath, found }))),
+      channels.folders
+        .available(folderPath)
+        .pipe(Effect.map((found) => ({ path: folderPath, found }))),
     ).pipe(Effect.map((items) => ({ folders: items })));
-  const isProtectedFolder = Effect.fn("OpenBotChannelsApi.isProtectedFolder")(function* (
-    target: string,
-    memberIds: ReadonlyArray<string>,
-  ) {
-    if (path.parse(target).root == target) return true;
-    const memberSet = new Set(memberIds);
-    const workspaces = channels.bots
-      .all()
-      .filter((bot) => memberSet.has(bot.id) && bot.workspacePath.length > 0)
-      .map((bot) => bot.workspacePath);
-    const [stateRoot, ...memberRoots] = yield* Effect.forEach(
-      [config.stateDir, ...workspaces],
-      realFolder,
-    );
-    if (stateRoot === undefined) return true;
-    return (
-      folderInside(stateRoot, target) ||
-      folderInside(target, stateRoot) ||
-      memberRoots.some((root) => folderInside(target, root) || folderInside(root, target))
-    );
-  });
-
   const requireAdmin = ChannelViewer.pipe(
     Effect.filterOrFail(
       (viewer) => viewer.admin,
@@ -341,6 +393,10 @@ const make = Effect.gen(function* () {
   db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_unread (
     member_id TEXT NOT NULL,bot_id TEXT NOT NULL,thread_id TEXT NOT NULL,message_id TEXT NOT NULL,token TEXT NOT NULL,
     PRIMARY KEY(member_id, thread_id)
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_channel_unread (
+    member_id TEXT NOT NULL,channel_id TEXT NOT NULL,token TEXT NOT NULL,
+    PRIMARY KEY(member_id, channel_id)
   )`);
   const unreadLock = yield* Semaphore.make(1);
   // T3 grants host management to the owner's paired devices. Other members keep separate lists.
@@ -414,6 +470,59 @@ const make = Effect.gen(function* () {
       }
       yield* PubSub.publish(channels.events, { type: "botUnread", key });
     }, unreadLock.withPermits(1)),
+    routineCalendar: (input) => {
+      const from = DateTime.make(input.from);
+      const to = DateTime.make(input.to);
+      if (Option.isNone(from) || Option.isNone(to))
+        return Stream.fail(failure("failed", "Invalid routine calendar date."));
+      const length = DateTime.toEpochMillis(to.value) - DateTime.toEpochMillis(from.value);
+      if (length <= 0 || length > INPUT_LIMITS.routineCalendarDays * 86_400_000)
+        return Stream.fail(failure("failed", "Invalid routine calendar range."));
+      return changes(
+        (event) =>
+          event.type == "routines" ||
+          event.type == "botRoutines" ||
+          event.type == "bots" ||
+          (event.type == "changed" && !event.messagesOnly),
+        channels.routineFeed.calendar(DateTime.toDateUtc(from.value), DateTime.toDateUtc(to.value)),
+      );
+    },
+    routineAutomation: Effect.fn("OpenBotChannelsApi.routineAutomation")(function* (input) {
+      const result = yield* channels.routineAutomation.change(input);
+      if (input._tag == "configure")
+        yield* PubSub.publish(channels.events, { type: "botRoutines", botId: input.botId });
+      return result;
+    }),
+    routineFeed: changes((event) => event.type == "routineFeed", channels.routineFeed.status),
+    changeRoutineFeed: Effect.fn("OpenBotChannelsApi.changeRoutineFeed")(function* (action) {
+      yield* channels.routineFeed
+        .change(action)
+        .pipe(
+          Effect.mapError(() =>
+            failure("failed", "Could not change the local calendar subscription."),
+          ),
+        );
+      yield* PubSub.publish(channels.events, { type: "routineFeed" });
+    }),
+    tables: changes(
+      (event) => event.type == "sharedTables",
+      channels.tables
+        .listShared()
+        .pipe(Effect.mapError((error) => failure("failed", error.message))),
+    ),
+    deleteTable: Effect.fn("OpenBotChannelsApi.deleteSharedTable")(function* (name) {
+      yield* channels.tables
+        .removeAsUser(name)
+        .pipe(Effect.mapError((error) => failure("failed", error.message)));
+      yield* PubSub.publish(channels.events, { type: "sharedTables" });
+    }),
+    dashboard: changes(
+      (event) => event.type == "dashboard",
+      Effect.sync(() => channels.dashboard.service.snapshot()),
+    ),
+    changeDashboard: Effect.fn("OpenBotChannelsApi.changeDashboard")((action) =>
+      channels.dashboard.service.change(action).pipe(Effect.mapError(failed)),
+    ),
     layout: changes(
       (event) => event.type == "sidebarLayout",
       Effect.sync(() => channels.sidebar.getSnapshot()),
@@ -470,20 +579,38 @@ const make = Effect.gen(function* () {
       return pinsFor(key);
     }, pinLock.withPermits(1)),
     ...makeBotMessageActions(channels, threads, ChannelViewer, random, changes),
-    list: changes(
-      (event) => event.type == "changed" || event.type == "bots",
-      Effect.flatMap(ChannelViewer, (viewer) =>
-        attempt((): OpenBotChannelList => ({
-          // Clients open a member's work in the channel as its T3 thread, not OpenBot's.
-          channels: service.store.list(viewer.id).map((summary) => ({
-            ...summary,
-            threads: (summary.threads ?? []).flatMap((thread) => {
-              const link = channels.links.get(thread.threadId);
-              return link ? [{ agentId: thread.agentId, threadId: link.t3ThreadId }] : [];
-            }),
-          })),
-        })),
-      ),
+    list: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        const key = yield* preferenceKey;
+        return changes(
+          (event) =>
+            event.type == "changed" ||
+            event.type == "bots" ||
+            (event.type == "channelUnread" && event.key == key),
+          attempt((): OpenBotChannelList => {
+            const reminders = new Map(
+              db
+                .prepare("SELECT channel_id,token FROM t3_channel_unread WHERE member_id=?")
+                .all(key)
+                .map((row) => [String(row.channel_id), String(row.token)]),
+            );
+            return {
+              // Clients open a member's work in the channel as its T3 thread, not OpenBot's.
+              channels: service.store.list(viewer.id).map((summary) => ({
+                ...summary,
+                ...(reminders.has(summary.id)
+                  ? { manualUnreadToken: reminders.get(summary.id) }
+                  : {}),
+                threads: (summary.threads ?? []).flatMap((thread) => {
+                  const link = channels.links.get(thread.threadId);
+                  return link ? [{ agentId: thread.agentId, threadId: link.t3ThreadId }] : [];
+                }),
+              })),
+            };
+          }),
+        );
+      }),
     ),
     page: (channelId) =>
       Stream.unwrap(
@@ -529,6 +656,9 @@ const make = Effect.gen(function* () {
       yield* requireAdmin;
       yield* known(channelId);
       yield* service.deleteChannel(channelId).pipe(Effect.mapError(failed));
+      yield* attempt(() =>
+        db.prepare("DELETE FROM t3_channel_unread WHERE channel_id=?").run(channelId),
+      );
       yield* channels.sidebar.removeAgent(channelId).pipe(Effect.mapError(failed));
     }),
     send: Effect.fn("OpenBotChannelsApi.send")(function* (input) {
@@ -602,17 +732,15 @@ const make = Effect.gen(function* () {
         else service.clearMemories(channelId);
       });
     }),
-    folders: Effect.fn("OpenBotChannelsApi.folders")(function* (channelId) {
-      yield* known(channelId);
-      const channel = yield* attempt(() => service.store.get(channelId));
-      return yield* folderList(channel.folders ?? []);
+    folders: Effect.fn("OpenBotChannelsApi.folders")(function* (target) {
+      return yield* folderList((yield* folderOwner(target)).current);
     }),
-    folder: Effect.fn("OpenBotChannelsApi.folder")(function* ({ channelId, change }) {
+    folder: Effect.fn("OpenBotChannelsApi.folder")(function* (input) {
+      const { change } = input;
       return yield* folderLock.withPermits(1)(
         Effect.gen(function* () {
-          yield* known(channelId);
-          const channel = yield* attempt(() => service.store.get(channelId));
-          const current = channel.folders ?? [];
+          const owner = yield* folderOwner(input);
+          const { current, members, limit, save } = owner;
           if (change._tag == "remove") {
             if (!current.includes(change.path)) {
               return {
@@ -621,19 +749,15 @@ const make = Effect.gen(function* () {
                 list: yield* folderList(current),
               };
             }
-            const updated = yield* service
-              .setFolders(
-                channelId,
-                current.filter((folderPath) => folderPath != change.path),
-              )
-              .pipe(Effect.mapError(failed));
+            const updated = yield* save(current.filter((folderPath) => folderPath != change.path));
             return {
               _tag: "removed" as const,
               path: change.path,
-              list: yield* folderList(updated.folders ?? []),
+              list: yield* folderList(updated),
             };
           }
-          if (!(yield* isDirectory(change.path))) {
+          const resolved = yield* channels.folders.directory(change.path);
+          if (resolved === null) {
             return {
               _tag: "refused" as const,
               path: change.path,
@@ -641,8 +765,36 @@ const make = Effect.gen(function* () {
               list: yield* folderList(current),
             };
           }
-          const resolved = yield* realFolder(change.path);
-          const covering = channelFolderCoverage(resolved, current);
+          const replace = "replace" in change ? change.replace : undefined;
+          const others = current.filter((existing) => existing != replace);
+          const workspace =
+            "workspace" in owner && owner.workspace
+              ? yield* channels.folders.directory(owner.workspace)
+              : null;
+          const excluding = "exclusions" in owner && owner.exclusions;
+          const shared = channels.folders.sharedRoot;
+          if (excluding) {
+            const grants = yield* channels.folders.forProject(owner.projectId);
+            const roots = [
+              shared,
+              ...(workspace ? [workspace] : []),
+              ...(grants ?? []).map((folder) => folder.path),
+            ];
+            if (roots.includes(resolved) || !roots.some((root) => folderInside(root, resolved))) {
+              return {
+                _tag: "refused" as const,
+                path: resolved,
+                refusal: roots.includes(resolved) ? ("root" as const) : ("outside" as const),
+                list: yield* folderList(current),
+              };
+            }
+          }
+          const covering =
+            !excluding && workspace !== null && folderInside(workspace, resolved)
+              ? workspace
+              : !excluding && "botId" in input && folderInside(shared, resolved)
+                ? shared
+                : channelFolderCoverage(resolved, others);
           if (covering !== null) {
             return {
               _tag: "covered" as const,
@@ -651,12 +803,7 @@ const make = Effect.gen(function* () {
               list: yield* folderList(current),
             };
           }
-          if (
-            yield* isProtectedFolder(
-              resolved,
-              channel.members.map((member) => member.agentId),
-            )
-          ) {
+          if (!excluding && (yield* channels.folders.protected(resolved, members))) {
             return {
               _tag: "refused" as const,
               path: resolved,
@@ -664,8 +811,8 @@ const make = Effect.gen(function* () {
               list: yield* folderList(current),
             };
           }
-          const kept = current.filter((existing) => !folderInside(resolved, existing));
-          if (kept.length >= CHANNEL_FOLDER_LIMIT) {
+          const kept = others.filter((existing) => !folderInside(resolved, existing));
+          if (kept.length >= limit) {
             return {
               _tag: "refused" as const,
               path: resolved,
@@ -673,21 +820,47 @@ const make = Effect.gen(function* () {
               list: yield* folderList(current),
             };
           }
-          const replaced = current.filter((existing) => !kept.includes(existing));
-          const updated = yield* service
-            .setFolders(channelId, [...kept, resolved])
-            .pipe(Effect.mapError(failed));
+          if (replace !== undefined && current.includes(replace)) {
+            const next = current.flatMap((path) =>
+              path == replace ? [resolved] : kept.includes(path) ? [path] : [],
+            );
+            return {
+              _tag: "replaced" as const,
+              path: resolved,
+              list: yield* folderList(yield* save(next)),
+            };
+          }
+          const replaced = others.filter((existing) => !kept.includes(existing));
+          const updated = yield* save([...kept, resolved]);
           return {
             _tag: "added" as const,
             path: resolved,
             replaced,
-            list: yield* folderList(updated.folders ?? []),
+            list: yield* folderList(updated),
           };
         }),
       );
     }),
-    routines: (channelId) =>
-      changes(
+    routines: (target) => {
+      if ("botId" in target) {
+        const { botId } = target;
+        return changes(
+          (event) => event.type == "botRoutines" && event.botId == botId,
+          knownBot(botId).pipe(
+            Effect.andThen(
+              attempt(() => ({
+                allowAutomation: channels.routineAutomation.enabled(botId),
+                routines: channels.agentRoutines
+                  .list(botId)
+                  .map(({ agentId, ...fields }) => ({ ...fields, botId: agentId })),
+                timezone: channels.routines.timezone(),
+              })),
+            ),
+          ),
+        );
+      }
+      const { channelId } = target;
+      return changes(
         (event) => event.type == "routines" && event.channelId == channelId,
         known(channelId).pipe(
           Effect.andThen(
@@ -697,49 +870,80 @@ const make = Effect.gen(function* () {
             })),
           ),
         ),
-      ),
-    routine: Effect.fn("OpenBotChannelsApi.routine")(function* ({ channelId, change }) {
-      yield* known(channelId);
+      );
+    },
+    routine: Effect.fn("OpenBotChannelsApi.routine")(function* (input) {
+      const { change } = input;
+      const isBot = "botId" in input;
+      const id = isBot ? input.botId : input.channelId;
+      if (isBot) yield* knownBot(id);
+      else yield* known(id);
+      if (change._tag == "cancelWait") {
+        if (!isBot) return yield* failure("refused", "Waits belong to a bot chat.");
+        return yield* attempt(() => channels.agentRoutines.waits.cancel(id, change.waitId));
+      }
+      const store = isBot ? channels.agentRoutines : channels.routines;
       if (change._tag == "test") {
-        yield* channels.routines.test(channelId, change.routineId).pipe(Effect.mapError(failed));
+        if (isBot)
+          yield* channels.agentRoutines.test(id, change.routineId).pipe(Effect.mapError(failed));
+        else yield* channels.routines.test(id, change.routineId).pipe(Effect.mapError(failed));
         return;
       }
       yield* attempt(() => {
+        if (change._tag == "delete") return store.delete(id, change.routineId);
+        if (!isBot && (change.runIn != null || "checkScript" in change))
+          throw new Error("Run location and check scripts belong to bot routines.");
+        const policies = {
+          ...(change.runIn == null ? {} : { runIn: change.runIn }),
+          ...(change.limitPolicy === undefined ? {} : { limitPolicy: change.limitPolicy }),
+          ...(change.missedPolicy === undefined ? {} : { missedPolicy: change.missedPolicy }),
+        };
         if (change._tag == "create") {
-          channels.routines.create({
-            channelId,
+          const fields = {
             name: change.name,
             instruction: change.instruction,
             active: change.active,
             timezone: change.timezone ?? channels.routines.timezone(),
             schedule: change.schedule as RoutineSchedule,
-            ...(change.limitPolicy === undefined ? {} : { limitPolicy: change.limitPolicy }),
-            ...(change.missedPolicy === undefined ? {} : { missedPolicy: change.missedPolicy }),
-          });
-        } else if (change._tag == "update") {
-          channels.routines.update({
-            channelId,
+            ...policies,
+          };
+          if (isBot) channels.agentRoutines.create({ agentId: id, ...fields });
+          else channels.routines.create({ channelId: id, ...fields });
+        } else {
+          const fields = {
             routineId: change.routineId,
+            ...(change.checkScript === null ? { checkScript: null } : {}),
+            ...policies,
             ...(change.name === undefined ? {} : { name: change.name }),
             ...(change.instruction === undefined ? {} : { instruction: change.instruction }),
             ...(change.active === undefined ? {} : { active: change.active }),
             ...(change.schedule === undefined
               ? {}
               : { schedule: change.schedule as RoutineSchedule }),
-            ...(change.limitPolicy === undefined ? {} : { limitPolicy: change.limitPolicy }),
-            ...(change.missedPolicy === undefined ? {} : { missedPolicy: change.missedPolicy }),
-          });
-        } else {
-          channels.routines.delete(channelId, change.routineId);
+          };
+          if (isBot) channels.agentRoutines.update({ agentId: id, ...fields });
+          else channels.routines.update({ channelId: id, ...fields });
         }
       });
+      if (isBot) yield* PubSub.publish(channels.events, { type: "botRoutines", botId: id });
     }),
     routineRuns: Effect.fn("OpenBotChannelsApi.routineRuns")(function* (input) {
+      if ("botId" in input) {
+        yield* knownBot(input.botId);
+        return {
+          runs: yield* attempt(() =>
+            channels.agentRoutines
+              .listRuns(input.botId, input.routineId, input.limit)
+              .map(({ agentId, ...fields }) => ({ ...fields, botId: agentId })),
+          ),
+        };
+      }
       yield* known(input.channelId);
-      const runs = yield* attempt(() =>
-        channels.routines.listRuns(input.channelId, input.routineId, input.limit),
-      );
-      return { runs };
+      return {
+        runs: yield* attempt(() =>
+          channels.routines.listRuns(input.channelId, input.routineId, input.limit),
+        ),
+      };
     }),
     setImage: Effect.fn("OpenBotChannelsApi.setImage")(function* (input) {
       const channelId = yield* known(input.channelId);
@@ -798,9 +1002,36 @@ const make = Effect.gen(function* () {
         { discard: true },
       ).pipe(Effect.mapError((error) => failure("failed", error.reason)));
     }),
-    read: Effect.fn("OpenBotChannelsApi.read")(function* (channelId, throughSequence) {
+    read: Effect.fn("OpenBotChannelsApi.read")(function* (input) {
+      const { channelId } = input;
       yield* known(channelId);
-      yield* command((operationId) => ({ type: "read", operationId, channelId, throughSequence }));
+      const key = yield* preferenceKey;
+      if ("markUnread" in input) {
+        const token = yield* random.uuidV4();
+        yield* attempt(() =>
+          db
+            .prepare(
+              "INSERT OR REPLACE INTO t3_channel_unread(member_id, channel_id, token) VALUES(?,?,?)",
+            )
+            .run(key, channelId, token),
+        );
+      } else {
+        yield* command((operationId) => ({
+          type: "read",
+          operationId,
+          channelId,
+          throughSequence: input.throughSequence,
+        }));
+        const { manualUnreadToken } = input;
+        if (manualUnreadToken === undefined) return;
+        const cleared = yield* attempt(() =>
+          db
+            .prepare("DELETE FROM t3_channel_unread WHERE member_id=? AND channel_id=? AND token=?")
+            .run(key, channelId, manualUnreadToken),
+        );
+        if (!cleared.changes) return;
+      }
+      yield* PubSub.publish(channels.events, { type: "channelUnread", key });
     }),
     deleteMessage: Effect.fn("OpenBotChannelsApi.deleteMessage")(function* (channelId, messageId) {
       yield* known(channelId);

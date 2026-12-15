@@ -309,6 +309,60 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
+  it.effect("workspace-only bots restrict shell and file tools without losing existing hooks", () =>
+    Effect.gen(function* () {
+      const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-restricted",
+        resume: false,
+        cwd: "/workspace",
+        onStop: async () => ({}),
+      });
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped();
+      const restricted = yield* ClaudeAdapterV2.restrictClaudeWorkspace(
+        options,
+        {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          workspace: {
+            folders: [],
+            extraRoots: ["/repos/api"],
+            writeExclusions: ["/repos/api/private"],
+          },
+        },
+        stateDir,
+      );
+      assert.equal(
+        yield* fs.readLink(restricted.plugins![0]!.path + "/skills"),
+        "/workspace/.claude/skills",
+      );
+      assert.deepEqual(restricted.additionalDirectories, ["/workspace", "/repos/api"]);
+      assert.deepEqual(restricted.sandbox?.filesystem?.denyWrite, ["/repos/api/private"]);
+      assert.equal(restricted.sandbox?.allowUnsandboxedCommands, false);
+      assert.equal(restricted.sandbox?.failIfUnavailable, true);
+      assert.equal(restricted.hooks?.Stop, options.hooks?.Stop);
+      const check = restricted.hooks!.PreToolUse![0]!.hooks[0]!;
+      const result = yield* Effect.promise(() =>
+        check(
+          {
+            hook_event_name: "PreToolUse",
+            tool_name: "Write",
+            tool_input: { file_path: "/repos/api/private/new.txt" },
+            session_id: "test",
+            transcript_path: "/transcript",
+            cwd: "/workspace",
+            tool_use_id: "write",
+          },
+          "write",
+          { signal: new AbortController().signal },
+        ),
+      );
+      assert.match(JSON.stringify(result), /"permissionDecision":"deny"/);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it("passes the thread's other folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,

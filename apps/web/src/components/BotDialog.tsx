@@ -12,7 +12,7 @@ import {
   type OpenBotBackupModels,
   type OpenBotBot,
   OPENBOT_TASK_LIMITS,
-  type OpenBotQueueSettings,
+  type OpenBotRunSettings,
   type OpenBotProfileDraft,
   OpenBotBotError,
   type OpenBotInstructions,
@@ -43,6 +43,11 @@ import {
   BotProviderGrid,
   useBotRuntime,
 } from "./BotModelFields";
+import { ChannelFolders } from "./channels/ChannelFolders";
+import { ChannelRoutines } from "./channels/ChannelRoutines";
+import { BotRoutineFeed } from "./settings/BotRoutineFeed";
+import { BotSharedTables } from "./settings/BotSharedTables";
+import { BotMarketplace } from "./settings/BotMarketplace";
 import { BotSkills } from "./settings/BotSkills";
 import { BotPictureEditor } from "./channels/BotPictureEditor";
 import { useEnvironmentBots } from "./channels/ChannelDialog";
@@ -130,6 +135,9 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const dutiesId = useId();
   const providerLabelId = useId();
   const { environmentId } = request;
+  const canManageRoutines = useAtomValue(
+    serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(environmentId),
+  );
   const editing = request.kind === "edit" ? request.bot : null;
   const runtime = useBotRuntime(environmentId, editing);
   // The picture saves on its own, so show it as the server has it now.
@@ -156,10 +164,10 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState(editing?.name ?? "");
   const [title, setTitle] = useState(editing?.title ?? "");
-  const [queueChanges, setQueueChanges] = useState<OpenBotQueueSettings>({});
-  const queueSettings = { ...editing, ...queueChanges };
-  const busyMode = queueSettings.busyMessageMode ?? "default";
-  const taskLimit = queueSettings.taskLimit ?? "default";
+  const [runChanges, setRunChanges] = useState<OpenBotRunSettings>({});
+  const runSettings = { ...editing, ...runChanges };
+  const busyMode = runSettings.busyMessageMode ?? "default";
+  const taskLimit = runSettings.taskLimit ?? "default";
   const [duties, setDuties] = useState("");
   // An edit loads the rules file first; a new bot has none yet.
   const [loaded, setLoaded] = useState<OpenBotInstructions | null>(null);
@@ -228,7 +236,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     appearance != null ||
     (editing !== null && (trimmedName !== editing.name || trimmedTitle !== editing.title));
   const runtimeChanged =
-    runtime.modelChanged || runtime.modeChanged || Object.keys(queueChanges).length > 0;
+    runtime.modelChanged || runtime.modeChanged || Object.keys(runChanges).length > 0;
   const backups = pickedBackups ?? editing?.backupModels ?? { automatic: true, order: [] };
   const backupsChanged = pickedBackups !== null;
   const changed =
@@ -256,7 +264,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           ...folderChange,
           name: trimmedName,
           ...appearance,
-          ...queueChanges,
+          ...runChanges,
           title: trimmedTitle,
           duties,
           ...(runtime.selection ? { modelSelection: runtime.selection } : {}),
@@ -279,7 +287,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
             ? { reviewedRules: { expected: loaded.text, text: duties }, avatarImage: null }
             : {}),
           ...appearance,
-          ...queueChanges,
+          ...runChanges,
           ...(trimmedName !== editing.name ? { name: trimmedName } : {}),
           ...(trimmedTitle !== editing.title ? { title: trimmedTitle } : {}),
           ...(runtime.modelChanged && runtime.selection
@@ -432,6 +440,25 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       {editing !== null ? <BotModelControls runtime={runtime} /> : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Label>
+          <T>File access</T>
+        </Label>
+        <ToggleGroup
+          aria-label={gt`File access`}
+          value={[runSettings.access ?? "full"]}
+          onValueChange={([access]) => {
+            if (access == "workspace" || access == "full") setRunChanges({ ...runChanges, access });
+          }}
+        >
+          <ToggleGroupItem value="full">
+            <T>Full</T>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="workspace">
+            <T>Workspace only</T>
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label>
           <T>When busy</T>
         </Label>
         <ToggleGroup
@@ -439,8 +466,8 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           value={[busyMode]}
           onValueChange={([mode]) => {
             if (mode == "queue" || mode == "steer" || mode == "default")
-              setQueueChanges({
-                ...queueChanges,
+              setRunChanges({
+                ...runChanges,
                 busyMessageMode: mode == "default" ? null : mode,
               });
           }}
@@ -465,8 +492,8 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           value={[String(taskLimit)]}
           onValueChange={([value]) => {
             if (value)
-              setQueueChanges({
-                ...queueChanges,
+              setRunChanges({
+                ...runChanges,
                 taskLimit: OPENBOT_TASK_LIMITS.find((limit) => String(limit) == value) ?? null,
               });
           }}
@@ -487,6 +514,17 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           botName={trimmedName || editing.name}
           value={backups}
           onChange={setPickedBackups}
+        />
+      ) : null}
+      {editing ? <ChannelFolders environmentId={environmentId} bot={editing} /> : null}
+      {editing && runSettings.access == "workspace" ? (
+        <ChannelFolders environmentId={environmentId} bot={editing} exclusions />
+      ) : null}
+      {editing && canManageRoutines ? (
+        <ChannelRoutines
+          environmentId={environmentId}
+          target={{ botId: editing.id }}
+          name={editing.name}
         />
       ) : null}
       {editing?.workspacePath ? (
@@ -558,6 +596,12 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
                   />
                 </div>
                 <BotModelControls runtime={runtime} />
+                <BotMarketplace
+                  environmentId={environmentId}
+                  botId={null}
+                  modelSelection={runtime.selection}
+                  onInstall={close}
+                />
               </div>
             ) : (
               identityForm
@@ -608,7 +652,19 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
             </T>
           </DialogDescription>
         </DialogHeader>
-        <DialogPanel>{identityForm}</DialogPanel>
+        <DialogPanel>
+          <div className="grid gap-4">
+            {identityForm}
+            <BotMarketplace
+              environmentId={environmentId}
+              botId={editing.id}
+              modelSelection={null}
+              onInstall={close}
+            />
+            <BotRoutineFeed environmentId={environmentId} />
+            <BotSharedTables environmentId={environmentId} />
+          </div>
+        </DialogPanel>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={close}>
             <T>Cancel</T>

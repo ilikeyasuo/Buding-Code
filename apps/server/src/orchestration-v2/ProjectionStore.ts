@@ -768,6 +768,7 @@ export interface ProjectionStoreV2Shape {
   /** Every active thread, or one project's. */
   readonly listActiveThreads: (
     projectId?: ProjectId,
+    awaitingInput?: true,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
   readonly listOlderSettledThreads: (
@@ -2063,8 +2064,8 @@ export function threadShellFromProjection(
         (left, right) =>
           DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
       )[0] ?? null;
-  // T3 Code's own idle compactions stay out of the shell unless they fail, so thread lists,
-  // notifications and the relay keep presenting the user's last turn.
+  // Quiet routines and successful idle compactions leave notifications, the relay and
+  // thread lists on the last visible turn.
   const runs = projection.runs.filter((run) => !isSilentRunForShell(run, projection));
   const latestRun =
     usageLimitRunPresentedAsLatest(
@@ -2298,6 +2299,7 @@ function isSilentRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
 ): boolean {
+  if (run.status == "completed" && run.openbotNoUpdate) return true;
   return (
     run.status !== "failed" &&
     projection.messages.some(
@@ -2775,6 +2777,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readonly attemptId?: string | null;
       readonly attemptStatus?: string | null;
       readonly persistentOutput?: boolean;
+      readonly retainQuietOutput?: boolean;
       readonly deferredWork?: OrchestrationV2TurnItem["deferredWork"];
     };
     type TimelineIndexRow = {
@@ -8489,6 +8492,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const timelineIndexCacheKey = (threadId: ThreadId, includeAttempts: boolean) =>
       `${includeAttempts ? "work" : "plain"}:${threadId}`;
 
+    // Thin timeline rows skip assistant payloads outside quiet runs.
+    const retainQuietOutput = (quiet: ReadonlyArray<string>) =>
+      quiet.length == 0
+        ? sql`0`
+        : sql`CASE
+        WHEN item.type = 'assistant_message' AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(quiet)}))
+        THEN (json_extract(item.payload_json, '$.phase') IS 'commentary'
+           OR json_extract(item.payload_json, '$.delivery') IS 'async'
+           OR coalesce(json_array_length(item.payload_json, '$.attachments'), 0) > 0)
+        ELSE 0 END`;
+
     const readTimelineIndex: (
       threadId: ThreadId,
       seen: ReadonlySet<ThreadId>,
@@ -8498,6 +8512,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     )(
       function* (threadId: ThreadId, seen: ReadonlySet<ThreadId>, includeAttempts = false) {
         const records = yield* getThreadRecords(threadId, ["runs", "attempts"]);
+        const quiet = records.runs
+          .filter((run) => run.status == "completed" && run.openbotNoUpdate)
+          .map((run) => run.id);
         const rows = yield* sql<{
           turn_item_id: string;
           run_id: string | null;
@@ -8505,6 +8522,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           parent_item_id: string | null;
           type: OrchestrationV2TurnItem["type"];
           input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
+          retain_quiet_output: number;
           created_by: "user" | "agent" | "system" | null;
           message_id: string | null;
           status: OrchestrationV2TurnItem["status"];
@@ -8516,6 +8534,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${includeAttempts ? sql`item.inline_work_output` : sql`0`} AS persistent_output,
           ${includeAttempts ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
           ${includeAttempts ? sql`attempt.status` : sql`NULL`} AS attempt_status,
+          ${retainQuietOutput(quiet)} AS retain_quiet_output,
           CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent,
           CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.createdBy') END AS created_by,
           CASE WHEN item.type IN ('user_message', 'assistant_message') THEN json_extract(item.payload_json, '$.messageId') END AS message_id
@@ -8547,6 +8566,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           attemptStatus: row.attempt_status,
           persistentOutput: row.persistent_output === 1,
           ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
+          ...(row.retain_quiet_output == 1 ? { retainQuietOutput: true } : {}),
           ...(row.created_by === null ? {} : { createdBy: row.created_by }),
           ...(row.message_id === null ? {} : { messageId: MessageId.make(row.message_id) }),
         }));
@@ -8760,6 +8780,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const readTimelineWindow = Effect.fn("ProjectionStore.readTimelineWindow")(function* (
       threadId: ThreadId,
       includePersistentOutput: boolean,
+      quiet: ReadonlyArray<string>,
       where: Statement.Fragment,
       limit: Statement.Fragment = sql``,
       order: "ASC" | "DESC" = "ASC",
@@ -8771,6 +8792,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         parent_item_id: string | null;
         type: OrchestrationV2TurnItem["type"];
         input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
+        retain_quiet_output: number;
         created_by: "user" | "agent" | "system" | null;
         message_id: string | null;
         status: OrchestrationV2TurnItem["status"];
@@ -8784,6 +8806,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${includePersistentOutput ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
           ${includePersistentOutput ? sql`attempt.status` : sql`NULL`} AS attempt_status,
           ${includePersistentOutput ? sql`item.inline_work_output` : sql`0`} AS persistent_output,
+          ${retainQuietOutput(quiet)} AS retain_quiet_output,
           CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent,
           CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.createdBy') END AS created_by,
           CASE WHEN item.type IN ('user_message', 'assistant_message') THEN json_extract(item.payload_json, '$.messageId') END AS message_id
@@ -8816,6 +8839,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         attemptStatus: row.attempt_status,
         persistentOutput: row.persistent_output === 1,
         ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
+        ...(row.retain_quiet_output == 1 ? { retainQuietOutput: true } : {}),
         ...(row.created_by === null ? {} : { createdBy: row.created_by }),
         ...(row.message_id === null ? {} : { messageId: MessageId.make(row.message_id) }),
       }));
@@ -8859,6 +8883,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           SELECT run_id AS id, status FROM orchestration_v2_projection_runs
           WHERE thread_id = ${threadId}
             AND (status IN ('rolled_back', 'queued')
+              OR (status = 'completed' AND json_extract(payload_json, '$.openbotNoUpdate') IS 1)
               OR (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL))`,
         sql<{ runId: RunId; rootNodeId: NodeId; status: "superseded" }>`
           SELECT run_id AS runId, root_node_id AS rootNodeId, status
@@ -8872,7 +8897,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT DISTINCT run_id FROM orchestration_v2_projection_turn_items
               WHERE thread_id = ${threadId} AND type = 'run_interrupt_request' AND status <> 'cancelled'`;
       const isVisible = createOrchestrationV2TurnItemVisibility({
-        runs: hidingRuns,
+        runs: hidingRuns.map((run) =>
+          run.status == "completed" ? { ...run, openbotNoUpdate: true as const } : run,
+        ),
         attempts: superseded,
         items: stopRequests.map((row) => ({
           type: "run_interrupt_request" as const,
@@ -8880,14 +8907,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           nodeId: null,
         })),
       });
-      // Only these runs can hide rows: every row of a rolled-back run, the queued turn of a
-      // queued run or a cancelled one that never started, and the stop result of a replaced attempt.
-      // So the hidden rows are found without reading the thread.
+      // The completed runs selected above only hide the routine's text answer.
+      // Find all hidden rows without reading the rest of the thread.
       const stoppedRuns = new Set(stopRequests.map((row) => row.run_id));
       const runsWithStatus = (...statuses: ReadonlyArray<OrchestrationV2Run["status"]>) =>
         hidingRuns.flatMap((run) => (statuses.includes(run.status) ? [String(run.id)] : []));
       const rolledBack = runsWithStatus("rolled_back");
       const heldInput = runsWithStatus("queued", "cancelled");
+      const quiet = runsWithStatus("completed");
       const steered = [...new Set(superseded.map((attempt) => String(attempt.runId)))].filter(
         (runId) => !stoppedRuns.has(runId) && !rolledBack.includes(runId),
       );
@@ -8898,9 +8925,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         type: OrchestrationV2TurnItem["type"];
         ordinal: number;
         input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
+        retain_quiet_output: number;
       };
       const candidateColumns = sql`item.turn_item_id, item.run_id, item.node_id, item.type,
-        item.ordinal, CASE WHEN item.type = 'user_message'
+        item.ordinal, ${retainQuietOutput(quiet)} AS retain_quiet_output, CASE WHEN item.type = 'user_message'
           THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent`;
       const [rolledBackRows, conversationRows] = yield* Effect.all([
         rolledBack.length === 0
@@ -8913,7 +8941,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ON item.thread_id = ${threadId} AND item.run_id = wanted.value`,
         // The conversation index holds the type and run of these rows, so only the matches are
         // fetched. Through the run index, every row of each such run would be.
-        heldInput.length + steered.length === 0
+        heldInput.length + steered.length + quiet.length === 0
           ? Effect.succeed([])
           : sql<HiddenCandidate>`
               SELECT ${candidateColumns}
@@ -8923,6 +8951,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND item.type NOT IN ${CONVERSATION_INDEX_EXCLUDED_TYPES}
                 AND ((item.type = 'user_message'
                     AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(heldInput)})))
+                  OR (item.type = 'assistant_message'
+                    AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(quiet)})))
                   OR (item.type = 'run_interrupt_result'
                     AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(steered)}))))`,
       ]);
@@ -8933,6 +8963,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runId: RunId.make(row.run_id),
             nodeId: row.node_id === null ? null : NodeId.make(row.node_id),
             ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
+            ...(row.retain_quiet_output == 1 ? { retainQuietOutput: true } : {}),
           }),
       );
       /** Counts the visible rows that sort before the given ordinal and item id. */
@@ -8957,7 +8988,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         hidden,
         visibleBefore,
         read: (where: Statement.Fragment, limit?: Statement.Fragment, order?: "ASC" | "DESC") =>
-          readTimelineWindow(threadId, includePersistentOutput, where, limit, order),
+          readTimelineWindow(threadId, includePersistentOutput, quiet, where, limit, order),
       };
     });
     type LocalTimeline = NonNullable<Effect.Success<ReturnType<typeof openLocalTimeline>>>;
@@ -10400,7 +10431,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const isSilentShellRun = (alias: string) => {
       const run = sql.literal(alias);
       return sql`(
-        ${run}.status <> 'failed'
+        (${run}.status = 'completed' AND json_extract(${run}.payload_json, '$.openbotNoUpdate') IS 1)
+        OR ${run}.status <> 'failed'
         AND EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages prompt
           WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
@@ -11970,6 +12002,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
+      awaitingInput?: true,
     ) {
       const rows = yield* sql<{
         readonly thread_id: string;
@@ -12007,6 +12040,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL${projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`}
+          ${
+            awaitingInput
+              ? sql`AND (
+            EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+              WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+            ) OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs r
+              JOIN orchestration_v2_projection_turn_items card
+                ON card.thread_id = t.thread_id AND card.run_id = r.run_id
+              WHERE r.thread_id = t.thread_id AND r.status IN ('preparing','starting','running','waiting')
+                AND card.status IN ('pending','running','waiting') AND card.type = 'secret_request'
+            )
+          )`
+              : sql``
+          }
       `;
       return rows.map((row): ActiveThreadListEntry => ({
         id: ThreadId.make(row.thread_id),

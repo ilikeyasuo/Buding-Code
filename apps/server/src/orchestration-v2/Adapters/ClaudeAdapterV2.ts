@@ -1,3 +1,9 @@
+import {
+  claudeWorkspaceSandbox,
+  claudeWorkspaceSkillPlugin,
+  claudeWorkspaceHooks,
+  CLAUDE_WORKSPACE_MANAGED_SETTINGS,
+} from "@t3tools/openbot-vendor";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -2702,6 +2708,40 @@ const subagentInstructions =
         additionalContext,
       },
     });
+
+export const restrictClaudeWorkspace = Effect.fn("ClaudeAdapterV2.restrictWorkspace")(function* (
+  options: ClaudeAgentSdkQueryOptions,
+  policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  stateDir: string | undefined,
+) {
+  const workspace = policy.workspace;
+  if (workspace?.writeExclusions === undefined || policy.cwd === null) return options;
+  const roots = [policy.cwd, ...workspace.extraRoots];
+  const sandbox = yield* claudeWorkspaceSandbox(roots, workspace.writeExclusions);
+  // Project settings stay disabled. Only the workspace skill directory is exposed as a plugin.
+  const skillPlugin =
+    stateDir === undefined
+      ? undefined
+      : yield* claudeWorkspaceSkillPlugin(stateDir, policy.cwd).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not load the bot's Claude skills.", error.cause).pipe(
+              Effect.as(undefined),
+            ),
+          ),
+        );
+  return {
+    ...options,
+    additionalDirectories: roots,
+    ...(skillPlugin ? { plugins: [...(options.plugins ?? []), skillPlugin] } : {}),
+    settingSources: ["user"],
+    sandbox,
+    managedSettings: CLAUDE_WORKSPACE_MANAGED_SETTINGS,
+    hooks: {
+      ...options.hooks,
+      ...claudeWorkspaceHooks(policy.cwd, roots, workspace.writeExclusions),
+    },
+  } satisfies ClaudeAgentSdkQueryOptions;
+});
 
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
@@ -6523,6 +6563,7 @@ export interface ClaudeAdapterV2Options {
   readonly settings: ClaudeSettings;
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly environment: NodeJS.ProcessEnv;
+  readonly stateDir?: string;
   readonly attachmentsDir: string;
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
@@ -15139,7 +15180,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
-          const queryOptions = makeClaudeQueryOptions({
+          const baseOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
@@ -15188,6 +15229,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
           });
+          const queryOptions = yield* restrictClaudeWorkspace(
+            baseOptions,
+            turnInput.runtimePolicy,
+            adapterOptions.stateDir,
+          );
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({
               environment: adapterOptions.environment,
@@ -17233,6 +17279,7 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
       instanceId,
       settings: { ...config, enabled, binaryPath },
       environment: claudeEnvironment,
+      stateDir: serverConfig.stateDir,
       attachmentsDir: serverConfig.attachmentsDir,
       fileSystem,
       path,

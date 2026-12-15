@@ -214,7 +214,11 @@ function ChannelSettingsForm(props: {
       </div>
       <ChannelFolders environmentId={environmentId} channel={channel} />
       <ChannelMemories environmentId={environmentId} channel={channel} />
-      <ChannelRoutines environmentId={environmentId} channel={channel} />
+      <ChannelRoutines
+        environmentId={environmentId}
+        target={{ channelId: channel.id }}
+        name={channel.name}
+      />
       <div className="flex items-center justify-between gap-4">
         <span className="text-sm font-medium">
           <T>Browser</T>

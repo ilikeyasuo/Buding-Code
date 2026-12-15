@@ -1,3 +1,4 @@
+import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthFilesystemReadScope,
@@ -119,6 +120,52 @@ function BotSession({
     <BotActions value={state ? { state, thread, botId, apply, canOperate, markUnread } : null}>
       {children}
     </BotActions>
+  );
+}
+
+export function BotWaits() {
+  const chat = use(BotActions);
+  const m = useMessages();
+  const theme = useTheme();
+  const waits = chat?.state.waits;
+  if (!chat || !waits?.length) return null;
+  const title = m(waitMessages.title);
+  const cancel = async (waitId: string) => {
+    if (!chat.canOperate) return;
+    const input = { botId: chat.botId, change: { _tag: "cancelWait" as const, waitId } };
+    const outcome = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.changeOpenBotChannelRoutine,
+      { environmentId: chat.thread.environmentId, input },
+    );
+    reportOpenBotFailure(m(waitMessages.failed), outcome, m);
+  };
+  const select = async (id: string) => {
+    const wait = waits.find((wait) => wait.id == id);
+    if (!wait) return;
+    const index = await showAlert(wait.note, wait.request, [
+      { title: m(msg("Cancel")), style: "cancel" as const },
+      ...(chat.canOperate ? [{ title: m(waitMessages.cancel) }] : []),
+    ]);
+    if (index == 1) await cancel(id);
+  };
+  return (
+    <View layout={{ padding: 8 }}>
+      <Text color={theme.secondary} fontSize={13}>
+        {title} ({String(waits.length)})
+      </Text>
+      <MenuOverlay
+        accessibilityTitle={title}
+        items={waits.map((wait) => ({
+          id: wait.id,
+          title: wait.note,
+          subtitle: m(waitMessages[wait.state]),
+          on: false,
+          group: "waits",
+        }))}
+        onSelect={(id) => void select(id)}
+      />
+    </View>
   );
 }
 

@@ -2,6 +2,8 @@ import {
   isListedThreadLineage,
   isOpenBotWorkThreadId,
   type OpenBotUnreadMarker,
+  type OpenBotChannelReadInput,
+  type OpenBotChannelSummary,
   type OpenBotBot,
   type EnvironmentId,
 } from "@t3tools/contracts";
@@ -143,6 +145,26 @@ export function openBotDirectThreads(threads: readonly EnvironmentThreadShell[])
     group.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return (environmentId: EnvironmentId, bot: OpenBotBot) =>
     byProject.get(`${environmentId}:${bot.projectId}`) ?? [];
+}
+
+// A reminder created while this view is already open must survive incoming page updates.
+export function trackOpenBotChannelRead() {
+  let opened: string | undefined;
+  return (
+    summary: OpenBotChannelSummary | undefined,
+    throughSequence: number,
+  ): OpenBotChannelReadInput | undefined => {
+    if (!summary) return;
+    const manualUnreadToken = opened == summary.id ? undefined : summary.manualUnreadToken;
+    opened = summary.id;
+    if (manualUnreadToken === undefined && (summary.unreadCount == 0 || throughSequence == 0))
+      return;
+    return {
+      channelId: summary.id,
+      throughSequence,
+      ...(manualUnreadToken === undefined ? {} : { manualUnreadToken }),
+    };
+  };
 }
 
 export function openBotReadState(

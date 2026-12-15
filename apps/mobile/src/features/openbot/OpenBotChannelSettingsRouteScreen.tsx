@@ -284,7 +284,7 @@ function ChannelSettingsForm({
             {existing ? (
               <ChannelFoldersSection environmentId={environmentId} channel={existing} />
             ) : null}
-            <ChannelRoutinesSection environmentId={environmentId} channelId={channelId} />
+            <ChannelRoutinesSection environmentId={environmentId} target={{ channelId }} />
 
             <SettingsSection title={gt`Conversation`}>
               <View className="flex-row flex-wrap gap-2 px-4 py-3">

@@ -80,6 +80,8 @@ export const ReadAloudSettings = Schema.Struct({
   turnPauseMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 10_000 })).pipe(
     Schema.withDecodingDefault(Effect.succeed(1_500)),
   ),
+  /** Keep listening during transcribed replies so a spoken interruption can pause playback. */
+  interruptions: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Prefer GPT Live for bot calls on this device. */
   gptLive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** The speaker for GPT Live. Null uses the account's default voice. */
@@ -104,6 +106,7 @@ export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
   readReplies: false,
   turnPauseMs: 1_500,
   codexLiveVoice: null,
+  interruptions: true,
   gptLive: false,
 };
 export const ReadAloudPreference = ReadAloudSettings.pipe(

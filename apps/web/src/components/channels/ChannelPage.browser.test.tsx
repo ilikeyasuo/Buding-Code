@@ -170,6 +170,7 @@ vi.mock(import("../../state/server"), async (original) => {
       ],
     }),
   );
+  const canChangeFolders = Atom.make(true);
   const folders = Atom.make(() =>
     AsyncResult.success({
       folders: [{ path: "/work/design-system", found: true }],
@@ -216,6 +217,7 @@ vi.mock(import("../../state/server"), async (original) => {
       },
       changeOpenBotChannelFolder: {
         ...actual.serverEnvironment.changeOpenBotChannelFolder,
+        permissionAtom: () => canChangeFolders,
         run: state.folder,
       },
       changeOpenBotChannelRoutine: {
@@ -246,7 +248,7 @@ vi.mock(import("../../state/server"), async (original) => {
   };
 });
 
-const mockEnvironment = (unreadCount: number, members = [dana, otto]) =>
+const mockEnvironment = (unreadCount: number, members = [dana, otto], manualUnreadToken?: string) =>
   vi.mocked(useOpenBotEnvironments).mockReturnValue([
     {
       environmentId: laptop,
@@ -260,6 +262,7 @@ const mockEnvironment = (unreadCount: number, members = [dana, otto]) =>
           {
             ...channelPage.channel,
             unreadCount,
+            manualUnreadToken,
             activeTasks: 1,
             lastMessage: null,
             threads: [{ agentId: dana.id, threadId: "t3-dana" }],
@@ -270,6 +273,19 @@ const mockEnvironment = (unreadCount: number, members = [dana, otto]) =>
   ]);
 
 describe("ChannelPage", () => {
+  it("clears the reminder on entry without fabricating an unread message", async () => {
+    mockEnvironment(0, [dana, otto], "read-on-entry");
+    state.read.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+    await expect.element(screen.getByText("Plan the launch")).toBeVisible();
+    await expect.element(screen.getByText("New messages")).not.toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(state.read).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: { channelId: "launch", throughSequence: 3, manualUnreadToken: "read-on-entry" },
+      }),
+    );
+  });
   it("shows who a request went to and marks the channel read", async () => {
     mockEnvironment(1);
     state.read.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));

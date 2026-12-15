@@ -1,5 +1,10 @@
 // What T3's adapters use from the vendored OpenBot channel layer. Built to `dist/` by `vp pack`,
 // because Node cannot run OpenBot's bundler-style imports from source.
+export {
+  pickPoolAccount,
+  pickSpreadPoolAccount,
+  type PoolCandidate,
+} from "./src/backend/agent/provider-account-pool";
 export { ChannelService, type ChannelHooks } from "./src/backend/channel-service";
 export { CHANNEL_TOOL_DEFINITIONS } from "./src/backend/channel-tools";
 export {
@@ -30,9 +35,54 @@ export {
   type OwnedRoutine,
   type OwnedRoutineRun,
 } from "./src/backend/routine-store";
+export { RoutineFlowStore, RoutineFlowError } from "./src/backend/routine-flows/routine-flow-store";
+export { routineFlowRoutines } from "./src/backend/routine-flows/routine-flow-routines";
+export {
+  createRoutineFlows,
+  type RoutineFlowsHandle,
+} from "./src/backend/routine-flows/routine-flows";
+export { handleRoutineFlowTool } from "./src/backend/routine-flows/routine-flow-tools";
+export { routineToolSchema } from "./routine-tools";
+export {
+  routineToolSchedule,
+  routineListInstruction,
+  ROUTINE_LIST_TRUNCATION_NOTE,
+} from "./src/backend/agent/routine-tools";
+export { redactText as redactRoutineError } from "./packages/logging/src/index";
+export { runRoutineCheckScript } from "./src/backend/agent/routine-check-script";
+export { requestedRuntime } from "./src/backend/agent/model-tools";
+export { AgentSettingsRefused } from "./src/backend/agent/agent-settings-refused";
+export {
+  isReasoningEffort,
+  type AgentModelOption,
+  type AgentReasoningEffort,
+} from "./packages/contracts/src/ipc-agent-identity";
+export {
+  AutomationServer,
+  type AutomationSettings,
+  type LocalRuntime,
+  type LocalAttentionRequest,
+} from "./src/main/automation-server";
+export { automationRoot, automationRunCommand } from "./src/backend/automation-command";
+export { DEFAULT_AGENT_DEFAULTS } from "./packages/contracts/src/ipc-agents";
+export { RoutineFeedServer } from "./src/main/routine-feed-server";
+export {
+  localRoutineFeedDocument,
+  localRoutineCalendarSource,
+} from "./src/main/local-routine-calendar";
+export { buildRoutineCalendar } from "./packages/team-client/src/routine-calendar";
+export { routineFeedTranslation } from "./routine-feed";
+export { userSendKey, type AgentService as RoutineCalendarHost } from "./src/backend/agent-service";
+export { AgentWaits } from "./src/backend/agent-waits/agent-waits";
+export { AgentWaitStore } from "./src/backend/agent-waits/agent-wait-store";
+export { AgentRoutineStore } from "./src/backend/agent-routine-store";
 export { ROUTINE_TABLES } from "./src/backend/routine-tables";
+export { deliveryPromptInput } from "./src/backend/agent/delivery-content";
 export { quietRoutineRun } from "./src/backend/agent/routine-quiet-runs";
-export { collapseMissedOccurrences } from "./packages/team-client/src/routine-schedule";
+export {
+  collapseMissedOccurrences,
+  RoutineInputError,
+} from "./packages/team-client/src/routine-schedule";
 export { channelRunStatusForTasks } from "./packages/contracts/src/ipc-channel-routines";
 export { MemoryStore, type MemoryTables } from "./src/backend/memory-store";
 export { DEFAULT_AGENT_MEMORY_LIMIT } from "./packages/contracts/src/ipc-agent-memories";
@@ -45,6 +95,22 @@ export {
 export { ChannelOperationError, channelFailure } from "./src/backend/channel-effects";
 export { StoredStateFailure } from "./src/backend/stored-state-effects";
 export { AGENT_PROVIDERS, type AgentProviderId } from "./packages/contracts/src/agent-providers";
+export {
+  claudeWorkspaceSkillPlugin,
+  claudeWorkspaceHooks,
+  claudeWorkspaceSandbox,
+  CLAUDE_WORKSPACE_MANAGED_SETTINGS,
+} from "./src/backend/claude-workspace-sandbox";
+export {
+  confineSpawnTarget,
+  canConfineProcesses,
+  antigravityStatePaths,
+  cursorStatePaths,
+  customAgentStatePaths,
+  museStatePaths,
+  openCodeStatePaths,
+  piStatePaths,
+} from "./src/backend/process-confinement";
 export { folderInside } from "./packages/contracts/src/ipc-agent-folders";
 export {
   CHANNEL_FOLDER_LIMIT,
@@ -89,6 +155,21 @@ export { extractJsonObject } from "./src/backend/structured-output";
 export { memoryReviewPrompt, MemoryReviewResult } from "./src/backend/agent/memory-review-prompt";
 export { redactSecrets } from "./packages/logging/src/index";
 export { LocalSkillLibrary, isLocalSkillId } from "./src/main/local-skill-library";
+export { githubSkillSource } from "./src/main/github-skill-source";
+export { parseGithubSkillId } from "./packages/contracts/src/ipc-github-skills";
+export { AgentTemplateService } from "./src/main/agent-template-service";
+export { AgentMarketplaceService } from "./src/main/agent-marketplace-service";
+export {
+  CentralAuthOperationError,
+  CentralAuthTransport,
+  authCall,
+  authDecode,
+} from "./src/main/central-auth-effects";
+export { AccountAccessTokens } from "./packages/team-client/src/account-access-token";
+export {
+  parseAgentTemplateUrl,
+  isAgentTemplateId,
+} from "./packages/contracts/src/agent-template-links";
 export { SkillMarketplaceService } from "./src/main/skill-marketplace-service";
 export { localSkillLearner } from "./src/main/local-skill-learner";
 export {
@@ -115,3 +196,23 @@ export {
 export { SidebarLayoutStore } from "./src/backend/sidebar-layout-store";
 export { SidebarPinStore, OWNER_PIN_KEY } from "./src/main/sidebar-pin-store";
 export { sidebarPinKey, SIDEBAR_PIN_LIMIT } from "./packages/contracts/src/ipc-sidebar-pins";
+
+export { DashboardStore, DASHBOARD_FILE } from "./src/backend/dashboard-store";
+export { DashboardRefresher, dashboardCommandEnvironment } from "./src/backend/dashboard-refresher";
+export { DashboardService } from "./src/main/dashboard-service";
+export { dashboardToolSchema, runDashboardTool } from "./src/backend/agent/dashboard-tools";
+export { DASHBOARD_TOOL } from "./tool-schemas";
+
+export { AgentTables } from "./src/backend/agent-data/agent-tables";
+export { AgentDatabaseSupervisor } from "./src/backend/agent-data/agent-database-supervisor";
+export type {
+  AgentDatabaseHostProcess,
+  AgentDatabaseHostMessage,
+} from "./src/backend/agent-data/agent-database-protocol";
+export type { OpenBotToolResponse } from "./src/backend/agent/routine-tools";
+export { handleDataTool } from "./src/backend/agent/data-tools";
+export { botToolSchema } from "./tool-schemas";
+export {
+  createMarketplaceShareUrl,
+  parseMarketplaceUrl,
+} from "./packages/contracts/src/marketplace-links";

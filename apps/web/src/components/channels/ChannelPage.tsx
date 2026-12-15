@@ -1,3 +1,4 @@
+import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
 import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
@@ -190,16 +191,17 @@ function ChannelView(props: {
   const lead = bots.find((bot) => bot.id === channel.leadAgentId);
   const nameOf = (id: string | null) =>
     id === null ? gt`A member` : (bots.find((bot) => bot.id === id)?.name ?? id);
-  const unread = summary?.unreadCount ?? 0;
+  const [readOnView] = useState(trackOpenBotChannelRead);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message
   useEffect(() => {
-    if (unread === 0 || page.throughSequence === 0) return;
+    const input = readOnView(summary, page.throughSequence);
+    if (!input) return;
     void markRead({
       environmentId,
-      input: { channelId: channel.id, throughSequence: page.throughSequence },
+      input,
     });
-  }, [unread, page.throughSequence, environmentId, channel.id, markRead]);
+  }, [readOnView, summary, page.throughSequence, environmentId, markRead]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- archived channels close the shared settings sheet, including when another client archives them
   useEffect(() => {

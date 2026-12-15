@@ -11,6 +11,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Queue from "effect/Queue";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -34,6 +35,211 @@ const until = (predicate: (list: OpenBotBotList) => boolean) =>
 const sonnet = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" };
 
 describe("OpenBotBots", () => {
+  it.effect("pins template previews and rolls back a failed import including its T3 project", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const base = yield* fs.makeTempDirectoryScoped();
+      const projects = fakeProjects();
+      const id = "A".repeat(22);
+      const email = "test@example.com";
+      const updatedAt = "2026-01-01T00:00:00Z";
+      const template = {
+        id,
+        updatedAt,
+        creatorName: "Alice",
+        name: "Reporter",
+        title: "Reports",
+        description: "Summarize changes.",
+        avatarSeed: "reporter",
+        avatarHue: null,
+        avatarUrl: null,
+        routines: [
+          {
+            name: "Morning",
+            instruction: "Prepare the report.",
+            active: true,
+            schedule: { kind: "daily", time: "09:00" },
+          },
+        ],
+      };
+      let broken = true;
+      let version = 1;
+      let published = false;
+      const posts: FormData[] = [];
+      const upstream: typeof globalThis.fetch = async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path == "/v1/auth/email/start")
+          return Response.json({ challengeId: "challenge", expiresAt: 600000 });
+        if (path == "/v1/auth/email/verify")
+          return Response.json({ sessionToken: "session", user: { email } });
+        if (new Headers(init?.headers).get("Authorization") != "Bearer session")
+          return new Response(null, { status: 401 });
+        if (path == "/v1/auth/logout") return Response.json({});
+        if (path == "/v1/marketplace/agents/listing/listing")
+          return Response.json({
+            ...template,
+            id: "listing",
+            name: "Catalog",
+            description: "Version " + version,
+            versionId: "v" + version,
+            version,
+            featured: false,
+            installs: 12,
+            skillCount: 0,
+            routineCount: 1,
+            activeRoutineCount: 1,
+            skills: [],
+          });
+        if (path == "/v1/marketplace/agents/listing/install")
+          return Response.json({ installed: true });
+        const owned = { id, sourceAgentId: "bot-reporter", updatedAt };
+        if (path == "/v1/agent-templates/mine") return Response.json(published ? [owned] : []);
+        if (
+          path == "/v1/agent-templates/" &&
+          init?.method == "POST" &&
+          init.body instanceof FormData
+        ) {
+          published = true;
+          posts.push(init.body);
+          return Response.json(owned);
+        }
+        if (path == "/v1/agent-templates/" + id && init?.method == "DELETE") {
+          published = false;
+          return Response.json({ deleted: true });
+        }
+        if (path == "/v1/agent-templates/" + id)
+          return Response.json({
+            ...template,
+            skills: broken
+              ? [
+                  {
+                    kind: "marketplace",
+                    name: "Missing",
+                    skillId: "missing",
+                    slug: "missing",
+                    versionId: "v1",
+                    version: 1,
+                  },
+                ]
+              : [],
+          });
+        return new Response(null, { status: 404 });
+      };
+      const layer = botsAt(base, projects);
+      yield* Effect.gen(function* () {
+        const { marketplace } = yield* OpenBotBots;
+        expect(yield* marketplace({ _tag: "account" })).toEqual({ _tag: "account", email: null });
+        expect(yield* marketplace({ _tag: "start", email })).toMatchObject({
+          _tag: "challenge",
+          challengeId: "challenge",
+        });
+        expect(
+          yield* marketplace({ _tag: "verify", challengeId: "challenge", code: "123456" }),
+        ).toEqual({ _tag: "account", email });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+      );
+      yield* Effect.gen(function* () {
+        const bots = yield* OpenBotBots;
+        const { marketplace } = bots;
+        const channels = yield* OpenBotChannels;
+        expect(yield* marketplace({ _tag: "account" })).toEqual({ _tag: "account", email });
+        yield* marketplace({ _tag: "template", link: "https://other.example/agents/" + id }).pipe(
+          Effect.flip,
+        );
+        const preview = yield* marketplace({
+          _tag: "template",
+          link: "https://openbot.run/agents/" + id,
+        });
+        expect(preview).toMatchObject({ _tag: "template", id, updatedAt, name: "Reporter" });
+        const install = {
+          _tag: "installTemplate",
+          templateId: id,
+          expectedUpdatedAt: updatedAt,
+          timezone: "Asia/Shanghai",
+        } as const;
+        yield* marketplace({ ...install, expectedUpdatedAt: "old" }).pipe(Effect.flip);
+        expect(projects.created).toHaveLength(0);
+        yield* marketplace(install).pipe(Effect.flip);
+        expect(projects.deleted).toEqual(["project-1"]);
+        expect(bots.list()).toEqual({ bots: [], removed: [] });
+        expect(yield* fs.exists(projects.created[0]!.workspaceRoot)).toBe(false);
+        broken = false;
+        const result = yield* marketplace(install);
+        expect(result).toEqual({ _tag: "installed", botId: "bot-reporter" });
+        expect((yield* bots.readInstructions("bot-reporter")).text).toContain(template.description);
+        expect(channels.agentRoutines.list("bot-reporter")).toMatchObject([
+          { name: "Morning", active: true },
+        ]);
+        const botId = "bot-reporter";
+        const share = yield* marketplace({ _tag: "prepareTemplate", botId });
+        if (share._tag != "preparedTemplate")
+          return yield* Effect.die("Expected a publication preview");
+        expect(share.description).toBe(template.description);
+        const publish = { _tag: "publishTemplate", botId, expectedPreview: share.preview } as const;
+        yield* marketplace({ ...publish, expectedPreview: "changed" }).pipe(Effect.flip);
+        expect(posts).toHaveLength(0);
+        expect(yield* marketplace(publish)).toEqual({
+          _tag: "published",
+          shareUrl: "https://openbot.run/agents/" + id,
+        });
+        expect(posts[0]?.get("snapshot")).toContain(template.description);
+        yield* marketplace({ _tag: "unpublishTemplate", botId });
+        expect(published).toBe(false);
+        const listing = { _tag: "agent", listingId: "listing" } as const;
+        const canonical = "https://openbot.run/marketplace/agents/listing";
+        for (const link of ["openbot://marketplace/agents/listing", canonical]) {
+          expect(yield* marketplace({ _tag: "listingLink", kind: "agent", link })).toMatchObject({
+            id: "listing",
+            shareUrl: canonical,
+            versionId: "v1",
+          });
+        }
+        yield* marketplace({ _tag: "listingLink", kind: "skill", link: canonical }).pipe(
+          Effect.flip,
+        );
+        yield* marketplace({
+          _tag: "listingLink",
+          kind: "agent",
+          link: "https://invalid.example/marketplace/agents/listing",
+        }).pipe(Effect.flip);
+        expect(yield* marketplace(listing)).toMatchObject({
+          versionId: "v1",
+          installedBotId: null,
+        });
+        const fromList = {
+          _tag: "installAgent",
+          listingId: "listing",
+          versionId: "v1",
+          timezone: "Asia/Shanghai",
+        } as const;
+        version = 2;
+        yield* marketplace(fromList).pipe(Effect.flip);
+        expect(bots.list().bots).toHaveLength(1);
+        expect(yield* marketplace({ ...fromList, versionId: "v2" })).toEqual({
+          _tag: "installed",
+          botId: "bot-catalog",
+        });
+        expect(yield* marketplace(listing)).toMatchObject({
+          installedVersionId: "v2",
+          installedBotId: "bot-catalog",
+        });
+        version = 3;
+        yield* marketplace({ ...fromList, botId: "bot-catalog", versionId: "v3" });
+        expect((yield* bots.readInstructions("bot-catalog")).text).toContain("Version 3");
+        expect(channels.agentRoutines.list("bot-catalog")).toHaveLength(1);
+        expect(bots.list().bots).toHaveLength(2);
+        expect(yield* marketplace({ _tag: "logout" })).toEqual({ _tag: "account", email: null });
+        yield* marketplace({ _tag: "template", link: id }).pipe(Effect.flip);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
   it.effect("creating a bot makes its project and rules file", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -234,6 +440,34 @@ describe("OpenBotBots", () => {
         const bots = yield* OpenBotBots;
         const config = yield* ServerConfig.ServerConfig;
         const bot = yield* bots.create({ name: "Dana" });
+        const { bots: registry, folders, botMemories, agentRoutines } = yield* OpenBotChannels;
+        const grant = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const memory = botMemories.createWithInclusion(
+          bot.id,
+          "Always show the release notes.",
+          "essential",
+        );
+        const task = agentRoutines.create({
+          agentId: bot.id,
+          name: "Reports",
+          instruction: "Review today's reports",
+          active: true,
+          timezone: "Asia/Shanghai",
+          schedule: { kind: "daily", time: "09:00" },
+        });
+        registry.upsert({
+          ...registry.get(bot.id)!,
+          marketplaceSource: {
+            listingId: "source",
+            versionId: "v1",
+            version: 1,
+            skillIds: [],
+            routineIds: [task.id],
+          },
+          access: "workspace",
+          additionalFolders: [grant],
+          excludedFolders: [path.join(bot.workspacePath, "notes"), path.join(grant, "private")],
+        });
         yield* fs.makeDirectory(path.join(bot.workspacePath, "notes"));
         yield* fs.writeFileString(path.join(bot.workspacePath, "notes", "plan.md"), "ship it");
         const pictured = yield* bots.update({
@@ -242,6 +476,26 @@ describe("OpenBotBots", () => {
           avatarImage: { mimeType: "image/png", base64: png },
         });
         const copy = yield* bots.create({ name: "Dana copy", copyFromBotId: bot.id });
+        registry.upsert({ ...registry.get(bot.id)!, additionalFolders: [] });
+        const [copiedTask] = agentRoutines.list(copy.id);
+        expect(copiedTask).toMatchObject({
+          active: true,
+          name: task.name,
+          timezone: task.timezone,
+        });
+        expect(copiedTask?.id).not.toBe(task.id);
+        expect(registry.get(copy.id)?.marketplaceSource?.routineIds).toEqual([copiedTask!.id]);
+        const [copiedMemory] = botMemories.listWithSelection(copy.id);
+        expect(copiedMemory).toMatchObject({ inclusion: "essential", text: memory.text });
+        expect(copiedMemory?.id).not.toBe(memory.id);
+        expect(copy.access).toBe("workspace");
+        expect(registry.get(copy.id)?.excludedFolders).toEqual([
+          path.join(copy.workspacePath, "notes"),
+          path.join(grant, "private"),
+        ]);
+        expect(yield* folders.forProject(copy.projectId)).toEqual([
+          expect.objectContaining({ path: grant }),
+        ]);
         const copiedNote = yield* fs.readFileString(
           path.join(copy.workspacePath, "notes", "plan.md"),
         );
@@ -590,7 +844,7 @@ describe("OpenBotBots", () => {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bots-" });
       const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-shared-" });
-      const repoA = `${workDir}/repo-a`;
+      const repoA = `${yield* fs.realPath(workDir)}/repo-a`;
       yield* fs.makeDirectory(repoA, { recursive: true });
       const projects = fakeProjects();
 

@@ -8,6 +8,7 @@ import {
   channelFailure,
 } from "@t3tools/openbot-vendor";
 import {
+  type ThreadId,
   type OpenBotGenerateProfileInput,
   OpenBotProfileDraft,
   OpenBotBotError,
@@ -31,11 +32,17 @@ export type ChannelEvent =
     }
   | { readonly type: "memories"; readonly channelId: string }
   | { readonly type: "botNotifications"; readonly key: string }
+  | { readonly type: "channelUnread"; readonly key: string }
   | { readonly type: "botUnread"; readonly key: string }
+  | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
+  | { readonly type: "routineFeed" }
+  | { readonly type: "sharedTables" }
+  | { readonly type: "dashboard" }
   | { readonly type: "sidebarLayout" }
   | { readonly type: "sidebarPins"; readonly key: string }
   | { readonly type: "botMessages"; readonly botId: string }
   | { readonly type: "botMemories"; readonly botId: string }
+  | { readonly type: "botRoutines"; readonly botId: string }
   | { readonly type: "routines"; readonly channelId: string }
   | { readonly type: "memberFolders"; readonly agentIds: ReadonlyArray<string> }
   | { readonly type: "queue" }
@@ -44,6 +51,11 @@ export type ChannelEvent =
 
 /** What runs deliveries as thread turns. `DeliveryRunner` replaces the idle one at startup. */
 export interface DeliveryPort {
+  chatBoundary: ChannelThreads["Service"]["chatBoundary"];
+  chatCleared: (botId: string, threadId: ThreadId) => Effect.Effect<void>;
+  localAttention: ChannelThreads["Service"]["localAttention"];
+  readReplies: ChannelThreads["Service"]["read"];
+  routineChats: ChannelThreads["Service"]["routineChats"];
   reviewChat: ChannelThreads["Service"]["reviewChat"];
   awaitDrain(agentId: string): Effect.Effect<void>;
   settleUnconfirmedStart(deliveryId: string): Effect.Effect<void>;
@@ -53,6 +65,7 @@ export interface DeliveryPort {
   schedule(agentId: string): void;
   busy(agentId: string, channelId: string): boolean;
   runningTasks(agentId: string): number;
+  interruptTask(threadId: string, turnId: string): Effect.Effect<void, ChannelOperationError>;
   interrupt(
     agentId: string,
     turnId: string,
@@ -70,6 +83,12 @@ export interface DeliveryPort {
 }
 
 export const idleDeliveryPort: DeliveryPort = {
+  chatBoundary: () => Effect.succeed("busy" as const),
+  chatCleared: () => Effect.void,
+  localAttention: () => Effect.succeed([]),
+  readReplies: () => Effect.succeed([]),
+  routineChats: () =>
+    Effect.succeed({ threadId: undefined, prefix: "chat-", available: new Set<string>() }),
   reviewChat: () => Effect.succeed(null),
   awaitDrain: () => Effect.void,
   settleUnconfirmedStart: () => Effect.void,
@@ -79,6 +98,7 @@ export const idleDeliveryPort: DeliveryPort = {
   schedule: () => {},
   busy: () => false,
   runningTasks: () => 0,
+  interruptTask: () => Effect.void,
   interrupt: () => Effect.void,
   steer: () => Effect.succeed("rejected"),
   contextCharacters: () => CHANNEL_CONTEXT_CHARACTERS,

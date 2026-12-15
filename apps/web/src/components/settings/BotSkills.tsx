@@ -1,3 +1,4 @@
+import type { OpenBotGithubSkills } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthFilesystemReadScope, type EnvironmentId } from "@t3tools/contracts";
 import {
@@ -50,6 +51,25 @@ function SkillLibrary({ environmentId, botId }: Props) {
   const load = useAtomCommand(serverEnvironment.readOpenBotSkill);
   const changeSkill = useAtomCommand(serverEnvironment.changeOpenBotSkill);
   const [draft, setDraft] = useState<SkillDraft | null>(null);
+  const [link, setLink] = useState("");
+  const [source, setSource] = useState<OpenBotGithubSkills | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const editLink = (url: string) => {
+    setLink(url);
+    setSource(null);
+    setSelected(null);
+  };
+  const readGithub = useAtomCommand(serverEnvironment.previewOpenBotGithubSkills);
+  const preview = async () => {
+    setBusy(true);
+    const result = await readGithub({ environmentId, input: { link: link.trim() } });
+    if (result._tag == "Success") {
+      setSource(result.value);
+      setSelected(result.value.skills.length == 1 ? result.value.skills[0]!.id : null);
+    }
+    setBusy(false);
+  };
+
   const [busy, setBusy] = useState(false);
   const labels = {
     accept: gt`Accept`,
@@ -89,6 +109,67 @@ function SkillLibrary({ environmentId, botId }: Props) {
     );
   return (
     <div className="grid gap-3 pt-2">
+      {!draft ? (
+        <div className="grid gap-2">
+          <div className="flex gap-2">
+            <Input
+              aria-label={gt`GitHub skill URL`}
+              placeholder={gt`GitHub skill URL`}
+              value={link}
+              maxLength={2048}
+              disabled={busy}
+              onChange={(event) => editLink(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key == "Enter") {
+                  event.preventDefault();
+                  if (link.trim() && !busy) void preview();
+                }
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || !link.trim()}
+              onClick={() => void preview()}
+            >{gt`Preview`}</Button>
+          </div>
+          {source ? (
+            <div className="grid max-h-80 gap-2 overflow-auto">
+              <p className="text-xs text-muted-foreground">
+                {source.owner}/{source.repo} · {source.commit.slice(0, 8)}
+              </p>
+              {source.skills.map((skill) => (
+                <details
+                  key={skill.id}
+                  open={selected == skill.id}
+                  onToggle={(event) => {
+                    if (event.currentTarget.open) setSelected(skill.id);
+                  }}
+                >
+                  <summary className="cursor-pointer text-sm font-medium">{skill.name}</summary>
+                  <p className="text-xs text-muted-foreground">{skill.description}</p>
+                  <pre className="my-2 max-h-40 overflow-auto text-xs whitespace-pre-wrap">
+                    {skill.instructions}
+                  </pre>
+                  <p className="mb-2 text-xs wrap-anywhere text-muted-foreground">
+                    {skill.files.join(", ")}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || query.data?.skills.some((item) => item.id == skill.id)}
+                    onClick={() => void apply({ _tag: "github", skillId: skill.id })}
+                  >
+                    {labels.install}
+                  </Button>
+                </details>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {skillRows(query.data).map((row) => (
         <div key={row.id} className="grid gap-1.5 border-b pb-3">
           <div className="text-sm font-medium wrap-anywhere">

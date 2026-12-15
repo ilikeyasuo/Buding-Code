@@ -5,6 +5,8 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { hasUnseenCompletion, openBotReadState } from "@t3tools/client-runtime/state/thread-status";
 import {
   OPENBOT_FOLDER_LEVELS,
+  openBotChannelIsUnread,
+  openBotChannelReadAll,
   type ContextMenuItem,
   type EnvironmentId,
   type OpenBotBot,
@@ -16,6 +18,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import {
   BellOffIcon,
   BotIcon,
+  CalendarDaysIcon,
   CheckCheckIcon,
   ChevronDownIcon,
   Code2Icon,
@@ -24,13 +27,14 @@ import {
   FolderIcon,
   FolderPlusIcon,
   HashIcon,
+  LayoutDashboardIcon,
   MoreHorizontalIcon,
   PinIcon,
   PlusIcon,
   ServerIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { type MouseEvent, useContext, useEffect, useState } from "react";
+import { lazy, Suspense, type MouseEvent, useContext, useEffect, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
@@ -202,12 +206,17 @@ interface ListedBot {
 }
 
 /** Bots and channels: everything OpenBot adds, apart from the code projects. */
+const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
+const BotDashboard = lazy(() => import("./BotDashboard.tsx"));
+
 export function BotsSidebar() {
   const gt = useGT();
   const messages = useMessages();
   const environments = useOpenBotEnvironments();
   const [envFilter, setEnvFilter] = useState<EnvironmentId | null>(null);
   const [listFilter, setListFilter] = useState<SidebarFilter>(EMPTY_FILTER);
+  const [schedule, setSchedule] = useState(false);
+  const [dashboard, setDashboard] = useState(false);
   const [botsExpanded, setBotsExpanded] = useState(true);
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const [folderDialog, setFolderDialog] = useState<SidebarFolderDialogRequest | null>(null);
@@ -378,7 +387,7 @@ export function BotsSidebar() {
   const visibleChannels = allLiveChannels.filter((entry) => {
     if (listFilter.show === "bots") return false;
     const key = entry.itemKey;
-    const unread = entry.channel.unreadCount > 0 || unreadKeys.includes(key);
+    const unread = openBotChannelIsUnread(entry.channel) || unreadKeys.includes(key);
     if (listFilter.unread && !unread) return false;
     if (listFilter.working && entry.channel.activeTasks === 0) return false;
     return matchesFolder(folderOf(key));
@@ -553,7 +562,7 @@ export function BotsSidebar() {
   };
 
   const unreadChannels = allLiveChannels.filter(
-    (entry) => entry.channel.unreadCount > 0 || unreadKeys.includes(entry.itemKey),
+    (entry) => openBotChannelIsUnread(entry.channel) || unreadKeys.includes(entry.itemKey),
   );
   const unreadBots = allBots.filter((entry) => entry.unread);
   const markBotRead = (entry: ListedBot) => {
@@ -579,10 +588,10 @@ export function BotsSidebar() {
     clearUnreadItems(new Set([...unreadBots, ...unreadChannels].map((entry) => entry.itemKey)));
     for (const entry of unreadBots) markBotRead(entry);
     for (const entry of unreadChannels) {
-      if (entry.channel.unreadCount > 0) {
+      if (openBotChannelIsUnread(entry.channel)) {
         void markChannelRead({
           environmentId: entry.environment.environmentId,
-          input: { channelId: entry.channel.id, throughSequence: Number.MAX_SAFE_INTEGER },
+          input: openBotChannelReadAll(entry.channel),
         });
       }
     }
@@ -688,6 +697,16 @@ export function BotsSidebar() {
 
   return (
     <>
+      {schedule ? (
+        <Suspense fallback={null}>
+          <BotSchedule environments={shown} close={() => setSchedule(false)} />
+        </Suspense>
+      ) : null}
+      {dashboard ? (
+        <Suspense fallback={null}>
+          <BotDashboard environments={shown} close={() => setDashboard(false)} />
+        </Suspense>
+      ) : null}
       {environments.map(({ environmentId }) => (
         <SidebarPinSync key={environmentId} environmentId={environmentId} />
       ))}
@@ -859,6 +878,23 @@ export function BotsSidebar() {
             <CheckCheckIcon aria-hidden />
           </Button>
         </div>
+        {shown.length ? (
+          <div className="flex flex-wrap gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="justify-start"
+              onClick={() => setDashboard(true)}
+            >
+              <LayoutDashboardIcon aria-hidden />
+              <T>Dashboard</T>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setSchedule(true)}>
+              <CalendarDaysIcon aria-hidden />
+              <T>Schedule</T>
+            </Button>
+          </div>
+        ) : null}
         {environments.length > 1 ? (
           <div className="flex flex-wrap gap-1.5">
             <Button

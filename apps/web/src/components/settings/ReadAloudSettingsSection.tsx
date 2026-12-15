@@ -1010,6 +1010,16 @@ export function ReadAloudSettingsSection() {
         </>
       )}
       <SettingsRow
+        title={gt`Interrupt replies by speaking`}
+        control={
+          <Switch
+            aria-label={gt`Interrupt replies by speaking`}
+            checked={settings.interruptions}
+            onCheckedChange={(interruptions) => change({ interruptions })}
+          />
+        }
+      />
+      <SettingsRow
         title={gt`Prefer GPT Live`}
         description={gt`Use a Codex account for live bot calls. Audio goes directly to OpenAI.`}
         control={

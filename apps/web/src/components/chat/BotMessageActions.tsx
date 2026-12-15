@@ -14,8 +14,9 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT } from "gt-react";
-import { MailIcon, PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
+import { T, useGT, useMessages } from "gt-react";
+import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
+import { ClockIcon, MailIcon, PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
 import { createContext, type ReactNode, use, useState, useEffect, useRef } from "react";
 
 import { useProjectBot } from "../../state/botProjects";
@@ -179,6 +180,9 @@ function BotSession({
           </Popover>
         </div>
       ) : null}
+      {state?.waits?.length ? (
+        <BotWaits thread={thread} botId={botId} waits={state.waits} canOperate={canOperate} />
+      ) : null}
       {state?.skillSuggestion && canOperate ? (
         <SkillQuestion
           key={state.skillSuggestion.id}
@@ -189,6 +193,62 @@ function BotSession({
       ) : null}
       {children}
     </BotActions>
+  );
+}
+
+function BotWaits({
+  thread,
+  botId,
+  waits,
+  canOperate,
+}: {
+  thread: ScopedThreadRef;
+  botId: string;
+  waits: NonNullable<OpenBotMessageState["waits"]>;
+  canOperate: boolean;
+}) {
+  const m = useMessages();
+  const change = useAtomCommand(serverEnvironment.changeOpenBotChannelRoutine, {
+    reportFailure: false,
+  });
+  const cancel = async (waitId: string) => {
+    const result = await change({
+      environmentId: thread.environmentId,
+      input: { botId, change: { _tag: "cancelWait", waitId } },
+    });
+    reportChannelFailure(m(waitMessages.failed), result);
+  };
+  return (
+    <div className="flex min-w-0 justify-start border-b px-4 py-1">
+      <Popover>
+        <PopoverTrigger render={<Button size="xs" variant="ghost" />}>
+          <ClockIcon aria-hidden />
+          {m(waitMessages.title)} {waits.length}
+        </PopoverTrigger>
+        <PopoverPopup align="start" className="w-80">
+          <PopoverTitle>{m(waitMessages.title)}</PopoverTitle>
+          <div className="mt-2 max-h-80 divide-y overflow-y-auto">
+            {waits.map((wait) => (
+              <div key={wait.id} className="grid gap-1 py-2 text-sm wrap-anywhere">
+                <span className="text-xs text-muted-foreground">
+                  {m(waitMessages[wait.state])} ·{" "}
+                  <time dateTime={wait.openedAt}>{new Date(wait.openedAt).toLocaleString()}</time>
+                </span>
+                <p>{wait.note}</p>
+                <p className="border-l-2 pl-2 text-xs text-muted-foreground">{wait.request}</p>
+                {canOperate ? (
+                  <div>
+                    <Button size="xs" variant="outline" onClick={() => void cancel(wait.id)}>
+                      {m(waitMessages.cancel)}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </PopoverPopup>
+      </Popover>
+    </div>
   );
 }
 

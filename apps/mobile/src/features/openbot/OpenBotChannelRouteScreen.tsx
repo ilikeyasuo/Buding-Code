@@ -1,3 +1,4 @@
+import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
 import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
@@ -125,15 +126,16 @@ function ChannelView(props: {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const atBottom = useRef(true);
 
-  const unread = summary?.unreadCount ?? 0;
+  const [readOnView] = useState(trackOpenBotChannelRead);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message
   useEffect(() => {
-    if (unread === 0 || page.throughSequence === 0) return;
+    const input = readOnView(summary, page.throughSequence);
+    if (!input) return;
     void markRead({
       environmentId,
-      input: { channelId: channel.id, throughSequence: page.throughSequence },
+      input,
     });
-  }, [unread, page.throughSequence, environmentId, channel.id, markRead]);
+  }, [readOnView, summary, page.throughSequence, environmentId, markRead]);
 
   const history = page.olderCursor == null ? null : older;
   const allMessages = history

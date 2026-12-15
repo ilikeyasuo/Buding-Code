@@ -5034,7 +5034,7 @@ it.effect(
 );
 
 it.effect(
-  "ProviderSessionManagerV2 rejects a second thread when the provider runtime is exclusive, and reopens it when Linked environments changes",
+  "ProviderSessionManagerV2 rejects a second thread when the provider runtime is exclusive, and reopens it when linked environments or write permissions change",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
@@ -5096,6 +5096,30 @@ it.effect(
         });
         assert.equal((yield* Ref.get(state)).openCount, 2);
         assert.equal((yield* Ref.get(state)).closeCount, 1);
+
+        const openWith = (extraRoots: string[], writeExclusions: string[]) =>
+          manager.open({
+            threadId: firstThreadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy: {
+              ...runtimePolicy,
+              workspace: { folders: [], extraRoots, writeExclusions },
+            },
+          });
+        yield* openWith(["/docs"], []);
+        yield* openWith(["/docs"], []);
+        assert.equal((yield* Ref.get(state)).openCount, 3);
+        yield* openWith(["/docs"], ["/docs/private"]);
+        yield* openWith([], []);
+        yield* manager.open({
+          threadId: firstThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.equal((yield* Ref.get(state)).openCount, 6);
+        assert.equal((yield* Ref.get(state)).closeCount, 5);
       });
 
       yield* effect.pipe(

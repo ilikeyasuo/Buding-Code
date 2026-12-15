@@ -1,14 +1,34 @@
-import { type OpenBotBot, OrchestratorMcpFailure, ProviderInstanceId } from "@t3tools/contracts";
-import { type Channel, parseChannelToolArguments } from "@t3tools/openbot-vendor";
+import {
+  type OpenBotBot,
+  OrchestratorMcpFailure,
+  ProviderInstanceId,
+  RunId,
+} from "@t3tools/contracts";
+import {
+  type Channel,
+  parseChannelToolArguments,
+  dashboardToolSchema,
+  runDashboardTool,
+  handleDataTool,
+  handleRoutineFlowTool,
+  quietRoutineRun,
+  routineToolSchedule,
+  routineToolSchema,
+  type OpenBotToolResponse,
+} from "@t3tools/openbot-vendor";
+import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as PubSub from "effect/PubSub";
 
 import { OpenBotChannelsApi } from "../../../openbot/OpenBotChannelsApi.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { currentBotChannel, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { assertNotLinked } from "../../linkOrigin.ts";
+import { assertFullAccess, loadCaller } from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { createChannel, sendToChannel, showChannel } from "../../../openbot/OpenBotAdmin.ts";
 import {
@@ -28,6 +48,61 @@ const invalid = (message: string) =>
 const stated = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 const decodeNoUpdate = Schema.decodeUnknownEffect(NoUpdateInput);
 const decodeFailure = Schema.decodeUnknownEffect(ReportFailureInput, { onExcessProperty: "error" });
+
+const routineOutcomeReason = (name: string, args: unknown) =>
+  name == "routine_report_failure"
+    ? decodeFailure(args).pipe(
+        Effect.map((input) => input.reason),
+        Effect.mapError(() => invalid("Give a reason of 1 to 500 characters.")),
+      )
+    : decodeNoUpdate(args).pipe(
+        Effect.as(undefined),
+        Effect.mapError(() => invalid("routine_no_update takes no arguments.")),
+      );
+
+export const callBotRoutineOutcome = Effect.fn("OpenBotTools.routineOutcome")(function* (
+  channels: OpenBotChannels["Service"],
+  botId: string,
+  threadId: string,
+  turnId: string,
+  name: string,
+  args: unknown,
+) {
+  const reason = yield* routineOutcomeReason(name, args);
+  const delivery = channels.mailbox
+    .findDeliveriesByTurn(botId, turnId)
+    .find((entry) => entry.taskId == threadId && entry.delivery.status == "running")?.delivery;
+  if (!delivery || delivery.sender.kind != "routine" || !channels.bots.get(botId))
+    return yield* invalid("Use this tool only in a routine run.");
+  const run = channels.agentRoutines.run(delivery.sender.runId);
+  if (!run || run.status == "cancelled") return yield* invalid("This routine no longer runs.");
+  const quiet = quietRoutineRun(run);
+  if (run.agentId == botId && (quiet || reason != null)) {
+    const resumed = yield* Effect.result(
+      Effect.try({
+        try: () => channels.agentRoutines.resumeAfterPause(botId, run.routineId, run.scheduledFor),
+        catch: (cause) => invalid(stated(cause)),
+      }),
+    );
+    if (resumed._tag == "Failure" || resumed.success) {
+      if (reason == null)
+        return yield* invalid(
+          resumed._tag == "Failure"
+            ? "You paused this routine, and it stays paused. Give a short report that says that the routine is paused, and that the user can turn it on again."
+            : "Nothing to report is not a stop condition, so this routine is on again. If the requested stop condition was met, pause it again and report why. Otherwise call this tool again.",
+        );
+      const outcome = channels.turns.recordOutcome(turnId, quiet, reason);
+      return {
+        ...outcome,
+        note:
+          resumed._tag == "Failure"
+            ? "This run failed. The routine could not be turned on again. Tell the user it stays paused."
+            : "This run failed. The routine is on again because failure is not a stop condition. Give your answer as usual.",
+      };
+    }
+  }
+  return channels.turns.recordOutcome(turnId, quiet, reason);
+});
 
 /**
  * Runs a channel tool as the bot whose channel thread calls it. As in OpenBot, the runtime says
@@ -54,16 +129,7 @@ export const callChannelTool = Effect.fn("OpenBotTools.call")(function* (
   const turnId = running?.delivery.turnId;
   if (!turnId) return yield* invalid(`${name} works only while a channel task is running here.`);
   if (name == "routine_no_update" || name == "routine_report_failure") {
-    const reason =
-      name == "routine_report_failure"
-        ? yield* decodeFailure(args).pipe(
-            Effect.map((input) => input.reason),
-            Effect.mapError(() => invalid("Give a reason of 1 to 500 characters.")),
-          )
-        : yield* decodeNoUpdate(args).pipe(
-            Effect.as(undefined),
-            Effect.mapError(() => invalid("routine_no_update takes no arguments.")),
-          );
+    const reason = yield* routineOutcomeReason(name, args);
     return yield* channels.turns
       .routineOutcome(channels.service, channelId, link.agentId, turnId, reason)
       .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
@@ -88,6 +154,21 @@ export const layer = McpToolAccess.toLayer(
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const channels = yield* Effect.serviceOption(OpenBotChannels);
           if (Option.isNone(channels) || scope.thread === undefined) return yield* unavailable;
+          if (
+            !scope.openbotChannel &&
+            (name == "routine_no_update" || name == "routine_report_failure")
+          ) {
+            if (!scope.openbotBotId || !scope.openbotRunId)
+              return yield* invalid("Use this tool only in a routine run.");
+            return yield* callBotRoutineOutcome(
+              channels.value,
+              scope.openbotBotId,
+              scope.thread.threadId,
+              scope.openbotRunId,
+              name,
+              args,
+            );
+          }
           return yield* callChannelTool(channels.value, scope.thread.threadId, name, args).pipe(
             Effect.provide(SecureRandom.layerWebCrypto),
           );
@@ -315,19 +396,268 @@ const markMessage = Effect.fn("OpenBotTools.markMessage")(function* (
     .pipe(Effect.mapError((error) => invalid(error.message)));
 });
 
-const skillTool = Effect.fn("OpenBotTools.skill")(function* (name: string, input: unknown) {
+const currentBot = Effect.fn("OpenBotTools.currentBot")(function* () {
   const { channels, botId, threadId, inChannel } = yield* requireBotScope(false);
   if (inChannel) {
     const link = channels.links.byT3Thread(threadId);
     if (!link || link.agentId != botId || !currentBotChannel(channels, link))
       return yield* invalid("This channel is no longer available.");
   }
+  if (!channels.bots.get(botId)) return yield* invalid("This bot was removed.");
+  return { channels, botId };
+});
+
+const decodeToolResult = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+const readToolResult = Effect.fn("OpenBotTools.result")(function* (result: OpenBotToolResponse) {
+  const text = result.contentItems[0]?.text;
+  if (!text) return yield* invalid("The OpenBot tool did not return a result.");
+  if (!result.success) {
+    const failure = yield* decodeError(text).pipe(
+      Effect.mapError((error) => invalid(stated(error))),
+    );
+    return yield* invalid(failure.error);
+  }
+  return yield* decodeToolResult(text).pipe(Effect.mapError((error) => invalid(stated(error))));
+});
+
+const routineTool = Effect.fn("OpenBotTools.routine")(function* (name: string, input: unknown) {
+  const { channels, botId } = yield* currentBot();
+  const parsed = routineToolSchema.safeParse({ name, input });
+  if (!parsed.success) return yield* invalid(parsed.error.message);
+  const command = parsed.data;
+  const agentId = command.input.agentId ?? botId;
+  if (!channels.bots.get(agentId)) return yield* invalid("Unknown routine agent.");
+  const store = channels.agentRoutines;
+  const { openbotRunId } = yield* McpInvocationContext.McpInvocationContext;
+  if (command.name == "test_routine")
+    return yield* store
+      .test(agentId, command.input.routineId)
+      .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+  if ("checkScript" in command.input && command.input.checkScript !== undefined) {
+    if (agentId != botId)
+      return yield* invalid("Only a bot's own routines may use its check scripts.");
+    if (command.input.checkScript) {
+      const caller = yield* loadCaller();
+      yield* assertNotLinked(caller, "configure a routine check script");
+      yield* assertFullAccess(caller, "Routine check scripts require full access.");
+      if (!store.canCheck(botId))
+        return yield* invalid("This bot cannot run routine check scripts.");
+    }
+  }
+  const result = yield* Effect.try({
+    try: () => {
+      if (command.name == "list_routines") return store.describe(agentId, command.input.routineId);
+      if (command.name == "delete_routine") {
+        const { routineId } = command.input;
+        if (!store.get(agentId, routineId)) throw new Error("No such routine for this bot.");
+        store.delete(agentId, routineId);
+        return { deleted: true, agentId, routineId };
+      }
+      const { name, instruction, schedule, active, limitPolicy, missedPolicy, runIn, checkScript } =
+        command.input;
+      const options = {
+        ...(limitPolicy ? { limitPolicy } : {}),
+        ...(missedPolicy ? { missedPolicy } : {}),
+        ...(runIn ? { runIn } : {}),
+      };
+      if (command.name == "create_routine") {
+        const create = command.input;
+        const key = create.name.trim().toLowerCase();
+        const existing = store.list(agentId).find((row) => row.name.trim().toLowerCase() == key);
+        if (existing)
+          throw new Error(
+            `Routine "${existing.name}" already exists with routineId ${existing.id}. Call update_routine to change it instead of creating another.`,
+          );
+        return store.create({
+          agentId,
+          name: create.name,
+          instruction: create.instruction,
+          schedule: routineToolSchedule(create.schedule),
+          active: create.active ?? true,
+          timezone: create.timezone ?? channels.routines.timezone(),
+          ...options,
+          ...(create.checkScript ? { checkScript: create.checkScript } : {}),
+        });
+      }
+      const fields = {
+        ...options,
+        ...(name == null ? {} : { name }),
+        ...(instruction == null ? {} : { instruction }),
+        ...(active == null ? {} : { active }),
+        ...(schedule ? { schedule: routineToolSchedule(schedule) } : {}),
+        ...(checkScript === undefined
+          ? {}
+          : { checkScript: checkScript == "" ? null : checkScript }),
+      };
+      if (!Object.keys(fields).length) throw new Error("At least one routine update is required.");
+      return store.updateFromTool(
+        { agentId, routineId: command.input.routineId, ...fields },
+        botId,
+        openbotRunId,
+        openbotRunId != null && channels.turns.hasRoutineOutcome(openbotRunId),
+      );
+    },
+    catch: (cause) => invalid(stated(cause)),
+  });
+  if (command.name != "list_routines")
+    yield* PubSub.publish(channels.events, { type: "botRoutines", botId: agentId });
+  return result;
+});
+
+const waitTool = Effect.fn("OpenBotTools.wait")(function* (
+  tool: "await_event" | "list_waits" | "close_wait",
+  input: unknown,
+) {
+  const { channels, botId } = yield* currentBot();
+  const { caller, scope, threads } = yield* loadCaller();
+  const turnId = scope.openbotRunId;
+  if (
+    !caller ||
+    !turnId ||
+    caller.activeRunId != turnId ||
+    caller.projectId != channels.bots.get(botId)?.projectId
+  )
+    return yield* invalid("Wait tools require the bot's active turn.");
+  const threadId = caller.id;
+  const inExecutionThread = scope.openbotChannel == true || threadId.startsWith("inbox-");
+  const handle = () =>
+    channels.agentRoutines.waits.handleTool(
+      {
+        tool,
+        threadId,
+        turnId,
+        callId: scope.requestNamespace,
+        namespace: "openbot",
+        arguments: input,
+      },
+      { agentId: botId, inExecutionThread },
+    );
+  const active = channels.mailbox.findDeliveriesByTurn(botId, turnId);
+  if (active.some((context) => context.taskId != threadId))
+    return yield* invalid("The active delivery belongs to another conversation.");
+  const request =
+    tool == "await_event" && !inExecutionThread && active.length == 0
+      ? (yield* threads
+          .getThreadRecords(threadId, ["messages"], { messageRunIds: [RunId.make(turnId)] })
+          .pipe(Effect.mapError((error) => invalid(stated(error))))).messages.findLast(
+          (message) =>
+            message.role == "user" &&
+            message.createdBy == "user" &&
+            message.runId == turnId &&
+            !message.streaming,
+        )
+      : undefined;
+  const result = yield* Effect.try({
+    try: () =>
+      request
+        ? channels.mailbox.withChatRequest(
+            {
+              taskId: threadId,
+              managedAttachments: [],
+              delivery: {
+                id: `t3-wait-request:${request.id}`,
+                messageId: request.id,
+                turnId,
+                recipientAgentId: botId,
+                sender: { kind: "user" },
+                text: request.text,
+                attachments: [],
+                replyToMessageId: null,
+                createdAt: DateTime.formatIso(request.createdAt),
+                status: "completed",
+                position: null,
+                error: null,
+              },
+            },
+            handle,
+          )
+        : handle(),
+    catch: (cause) => invalid(stated(cause)),
+  });
+  if (!result) return yield* invalid("Unknown OpenBot wait tool.");
+  return yield* readToolResult(result);
+});
+
+const routineFlowTool = Effect.fn("OpenBotTools.routineFlows")(function* (
+  name: string,
+  input: unknown,
+) {
+  const { channels, botId } = yield* currentBot();
+  const result = yield* handleRoutineFlowTool(
+    name,
+    input,
+    botId,
+    channels.flows.runtime,
+    new Set(channels.bots.all().map((bot) => bot.id)),
+  ).pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+  if (!result) return yield* invalid("Unknown OpenBot routine flow tool.");
+  return yield* readToolResult(result);
+});
+
+const dataTool = Effect.fn("OpenBotTools.data")(function* (name: string, input: unknown) {
+  const { channels, botId } = yield* currentBot();
+  const result = yield* handleDataTool(name, input, botId, channels.tables).pipe(
+    Effect.mapError((error) => invalid(stated(error.cause))),
+  );
+  if (!result) return yield* invalid("Unknown OpenBot data tool.");
+  if (result.success && (name == "execute_data" || name == "delete_table"))
+    yield* PubSub.publish(channels.events, { type: "sharedTables" });
+  return yield* readToolResult(result);
+});
+
+const dashboardTool = Effect.fn("OpenBotTools.dashboard")(function* (input: unknown) {
+  const { channels, botId } = yield* currentBot();
+  const parsed = dashboardToolSchema.safeParse(input);
+  if (!parsed.success) return yield* invalid(parsed.error.message);
+  if (parsed.data.refresh) {
+    const caller = yield* loadCaller();
+    yield* assertNotLinked(caller, "schedule a dashboard refresh");
+    yield* assertFullAccess(caller, "Dashboard refresh commands require full access.");
+    if (!channels.dashboard.canRefresh(botId))
+      return yield* invalid(
+        "Dashboard refresh commands require a full-access bot with a workspace and no folder restrictions.",
+      );
+  }
+  const id = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const result = yield* runDashboardTool(
+    channels.dashboard.service.forAgents(),
+    botId,
+    parsed.data,
+    () => id,
+  ).pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+  return yield* readToolResult(result);
+}, Effect.provide(SecureRandom.layerWebCrypto));
+
+const skillTool = Effect.fn("OpenBotTools.skill")(function* (name: string, input: unknown) {
+  const { channels, botId } = yield* currentBot();
   return yield* channels.skills
     .tool(botId, name, input)
     .pipe(Effect.mapError((error) => invalid(error.message)));
 });
 
 export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
+  list_routines: McpToolAccess.readsAsCaller((input) => routineTool("list_routines", input)),
+  create_routine: McpToolAccess.actsAsCaller((input) => routineTool("create_routine", input)),
+  update_routine: McpToolAccess.actsAsCaller((input) => routineTool("update_routine", input)),
+  test_routine: McpToolAccess.actsAsCaller((input) => routineTool("test_routine", input)),
+  delete_routine: McpToolAccess.actsAsCaller((input) => routineTool("delete_routine", input)),
+  await_event: McpToolAccess.actsAsCaller((input) => waitTool("await_event", input)),
+  list_waits: McpToolAccess.readsAsCaller((input) => waitTool("list_waits", input)),
+  close_wait: McpToolAccess.actsAsCaller((input) => waitTool("close_wait", input)),
+  list_routine_flows: McpToolAccess.readsAsCaller((input) =>
+    routineFlowTool("list_routine_flows", input),
+  ),
+  connect_routine_agents: McpToolAccess.actsAsCaller((input) =>
+    routineFlowTool("connect_routine_agents", input),
+  ),
+  disconnect_routine_agents: McpToolAccess.actsAsCaller((input) =>
+    routineFlowTool("disconnect_routine_agents", input),
+  ),
+  list_tables: McpToolAccess.readsAsCaller((input) => dataTool("list_tables", input)),
+  query_data: McpToolAccess.readsAsCaller((input) => dataTool("query_data", input)),
+  execute_data: McpToolAccess.actsAsCaller((input) => dataTool("execute_data", input)),
+  delete_table: McpToolAccess.actsAsCaller((input) => dataTool("delete_table", input)),
+  dashboard: McpToolAccess.actsAsCaller(dashboardTool),
   create_skill: McpToolAccess.actsAsCaller((input) => skillTool("create_skill", input)),
   revise_skill: McpToolAccess.actsAsCaller((input) => skillTool("revise_skill", input)),
   list_local_skills: McpToolAccess.readsAsCaller((input) => skillTool("list_local_skills", input)),
@@ -342,6 +672,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   openbot_list_agents: McpToolAccess.readsAsCaller(({ query }) =>
     Effect.gen(function* () {
       const { channels, botId } = yield* requireBotScope(true);
+      const waits = channels.agentRoutines.waits.countByAgent();
       return {
         agents: channels.bots
           .all()
@@ -349,7 +680,12 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             (bot) =>
               bot.id != botId && (!query || bot.name.toLowerCase().includes(query.toLowerCase())),
           )
-          .map(({ id, name, title }) => ({ id, name, title })),
+          .map(({ id, name, title }) => ({
+            id,
+            name,
+            title,
+            ...(waits.has(id) ? { openWaits: waits.get(id) } : {}),
+          })),
       };
     }),
   ),

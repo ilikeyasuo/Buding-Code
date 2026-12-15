@@ -5,6 +5,7 @@ import {
   type ModelSelection,
   type OrchestrationV2AppThread,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   type RuntimeMode,
   type ServerProvider,
@@ -12,10 +13,16 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { AgentScope } from "@t3tools/shared/AgentScope";
+import { botProcessScope } from "../openbot/BotProcessScope.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
+import { channelsAt, designBot, openChannel } from "../openbot/OpenBotChannels.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -75,6 +82,7 @@ const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArra
 ]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
+    driverKind: ProviderDriverKind.make(instanceId),
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
@@ -99,6 +107,7 @@ const layerWorkspaceFoldersTest = Layer.mock(WorkspaceFolders.WorkspaceFolders)(
 const layerWithPolicy = (
   policy?: ManagedPolicySummary,
   layerWorkspaceFolders: Layer.Layer<WorkspaceFolders.WorkspaceFolders> = layerWorkspaceFoldersTest,
+  workspaceRoot = "/project-root",
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest({}, policy)),
@@ -118,7 +127,7 @@ const layerWithPolicy = (
           Effect.succeedSome({
             projectId,
             title: "Project",
-            workspaceRoot: "/project-root",
+            workspaceRoot,
             defaultModelSelection: null,
             defaultThreadEnvMode: null,
             hasCustomTitle: false,
@@ -144,27 +153,29 @@ const layerTaskFolderStore = TaskFolderStore.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(NodeServices.layer),
 );
-const layerTaskFolderPolicy = layerWithPolicy(
-  undefined,
-  WorkspaceFolders.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        layerTaskFolderStore,
-        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
-        Layer.mock(ProjectStore.ProjectStoreV2)({
-          get: () =>
-            Effect.succeedSome({
-              projectId,
-              workspaceRoot: "/project-root",
-              trackedFolders: [{ name: "api", path: "/tracked/api" }],
-            } as never),
-        }),
+const folderPolicy = (trackedPath: string, workspaceRoot = "/project-root") =>
+  layerWithPolicy(
+    undefined,
+    WorkspaceFolders.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerTaskFolderStore,
+          Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            get: () =>
+              Effect.succeedSome({
+                projectId,
+                workspaceRoot,
+                trackedFolders: [{ name: "api", path: trackedPath }],
+              } as never),
+          }),
+        ),
       ),
+      Layer.provide(NodeServices.layer),
+      Layer.orDie,
     ),
-    Layer.provide(NodeServices.layer),
-    Layer.orDie,
-  ),
-).pipe(Layer.provideMerge(layerTaskFolderStore));
+    workspaceRoot,
+  ).pipe(Layer.provideMerge(layerTaskFolderStore));
 
 it.layer(layerTest)("RuntimePolicyV2", (it) => {
   it.effect("runs a mode the provider does not offer in Supervised", () =>
@@ -187,7 +198,83 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
   );
 });
 
-it.layer(layerTaskFolderPolicy)("RuntimePolicyV2 in a task folder", (it) => {
+it.effect("bot turns use current channel grants even when project tracking is stale", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const state = yield* fs.makeTempDirectoryScoped();
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const workspacePath = `${state}/userdata/bots/${designBot.id}`;
+    const stale = `${root}/old`;
+    const shared = `${root}/shared`;
+    yield* fs.makeDirectory(stale);
+    yield* fs.makeDirectory(shared);
+    yield* Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const { bots, service, folders } = yield* OpenBotChannels;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+      const roots = policy
+        .resolve({ thread, modelSelection })
+        .pipe(Effect.map((resolved) => resolved.workspace?.extraRoots));
+      assert.deepEqual(yield* roots, [stale]);
+      yield* openChannel("one", { quiet: true });
+      yield* openChannel("two", { quiet: true });
+      bots.upsert({ ...designBot, projectId });
+      yield* service.setFolders("one", [shared]);
+      yield* service.setFolders("two", [shared]);
+      assert.deepEqual(yield* roots, [shared]);
+      yield* service.setFolders("one", []);
+      assert.deepEqual(yield* roots, [shared]);
+      yield* service.setFolders("two", []);
+      assert.isUndefined(yield* roots);
+      yield* service.setFolders("two", [shared]);
+      bots.remove(designBot.id, "2026-01-01T00:00:00Z");
+      assert.isUndefined(yield* roots);
+      bots.restore(designBot.id);
+      assert.deepEqual(yield* roots, [shared]);
+      yield* fs.makeDirectory(workspacePath, { recursive: true });
+      const restricted = { ...designBot, projectId, access: "workspace" as const, workspacePath };
+      bots.upsert(restricted);
+      const resolved = yield* policy.resolve({ thread, modelSelection });
+      assert.deepEqual(resolved.sandboxPolicy, { type: "workspaceWrite", networkAccess: true });
+      assert.deepEqual(resolved.workspace?.writeExclusions, []);
+      assert.deepEqual(resolved.workspace?.extraRoots, [shared, folders.sharedRoot]);
+      bots.upsert({ ...restricted, excludedFolders: [`${shared}/private`] });
+      const claude = yield* policy.resolve({
+        thread,
+        modelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("claudeAgent") },
+      });
+      assert.deepEqual(claude.workspace?.writeExclusions, [`${shared}/private`]);
+      const pi = policy.resolve({
+        thread,
+        modelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("pi") },
+      });
+      if ((yield* HostProcess.Platform) == "darwin") {
+        const scoped = botProcessScope(yield* AgentScope, "pi", yield* pi);
+        assert.isDefined(scoped);
+        const target = yield* scoped.wrap({ command: "/bin/echo", args: ["ok"], name: "pi" });
+        assert.equal(target.command, "/usr/bin/sandbox-exec");
+        assert.isTrue(target.args[1]?.includes(shared + "/private"));
+        assert.deepEqual(target.args.slice(-2), ["/bin/echo", "ok"]);
+      } else {
+        assert.equal((yield* Effect.flip(pi))._tag, "RuntimePolicyResolveError");
+      }
+      const mismatch = yield* policy
+        .resolve({ thread: { ...thread, worktreePath: stale }, modelSelection })
+        .pipe(Effect.flip);
+      assert.equal(mismatch._tag, "RuntimePolicyResolveError");
+      bots.upsert({ ...designBot, projectId });
+      yield* fs.rename(shared, `${root}/moved`);
+      yield* fs.symlink(stale, shared);
+      assert.isUndefined(yield* roots);
+    }).pipe(
+      Effect.provide(
+        folderPolicy(stale, workspacePath).pipe(Layer.provideMerge(channelsAt(state))),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.layer(folderPolicy("/tracked/api"))("RuntimePolicyV2 in a task folder", (it) => {
   it.effect("reaches the task folder's worktrees, never the checkouts they were made from", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;

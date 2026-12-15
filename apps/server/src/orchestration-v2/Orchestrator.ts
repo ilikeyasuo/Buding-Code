@@ -177,6 +177,7 @@ import {
   isBufferedProviderNotification,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import { withoutLiveVoiceContext } from "../openbot/liveVoicePrompt.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import {
@@ -606,6 +607,7 @@ export interface OrchestratorV2Shape {
   >;
   readonly listActiveThreads: (
     projectId?: ProjectId,
+    awaitingInput?: true,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, OrchestratorV2Error>;
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
@@ -1835,6 +1837,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+  const openbot = yield* Effect.serviceOption(OpenBotChannels);
   const projectionStore = yield* ProjectionStoreV2;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const nextTurnItemOrdinal = (
@@ -8322,7 +8325,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "start_immediately" };
     }
-    const freshContext = command.freshContext === true;
+    const latestRun = latestExecutedRun(projection.runs);
+    const freshContext =
+      command.freshContext === true ||
+      (latestRun != null &&
+        openbot._tag == "Some" &&
+        openbot.value.routineAutomation.startsFresh(command.threadId, latestRun.id));
     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
     // A run that continues one cut short still owes that run's result.
     const continuedRunId =
@@ -8686,7 +8694,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const activeRun = projection.runs.find(isActiveRun);
     // Messages after failed or stopped worktree setup must wait for a worktree,
     // rather than start in the project checkout.
-    const latestRun = latestExecutedRun(projection.runs);
     const worktreeMissingRun =
       activeRun === undefined &&
       (dispatchMode.type === "queue_after_active" || dispatchMode.type === "start_immediately") &&
@@ -19307,11 +19314,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     listActiveShellIndex: Effect.fn("OrchestratorV2.listActiveShellIndex")(function () {
       return projectionStore.listActiveShellIndex().pipe(Effect.mapError(shellProjectionError));
     }),
-    listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(function (projectId) {
-      return projectionStore
-        .listActiveThreads(projectId)
-        .pipe(Effect.mapError(shellProjectionError));
-    }),
+    listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(
+      function (projectId, awaitingInput) {
+        return projectionStore
+          .listActiveThreads(projectId, awaitingInput)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     listOlderSettledThreads: Effect.fn("OrchestratorV2.listOlderSettledThreads")(function (query) {
       return projectionStore
         .listOlderSettledThreads(query)

@@ -27,11 +27,15 @@ final class SpeechReader {
   private var observation: NSKeyValueObservation?
   private var observers: [NSObjectProtocol] = []
 
-  private func activate() -> Bool {
+  var isPlaying: Bool { player != nil || delegate != nil }
+
+  private func activate(recording: Bool) -> Bool {
     stop()
     let session = AVAudioSession.sharedInstance()
     do {
-      try session.setCategory(.playback, mode: .spokenAudio)
+      if !recording {
+        try session.setCategory(.playback, mode: .spokenAudio)
+      }
       try session.setActive(true)
       return true
     } catch {
@@ -39,8 +43,8 @@ final class SpeechReader {
     }
   }
 
-  func speak(_ text: String, speed: Double, completion: any Callback<(Bool), Void>) {
-    guard activate() else {
+  func speak(_ text: String, speed: Double, recording: Bool, completion: any Callback<(Bool), Void>) {
+    guard activate(recording: recording) else {
       completion.callAndForget(false)
       return
     }
@@ -51,8 +55,8 @@ final class SpeechReader {
     synthesizer.speak(item)
   }
 
-  func play(_ url: String, speed: Double, completion: any Callback<(Bool), Void>) {
-    guard let source = URL(string: url), activate() else {
+  func play(_ url: String, speed: Double, recording: Bool, completion: any Callback<(Bool), Void>) {
+    guard let source = URL(string: url), activate(recording: recording) else {
       completion.callAndForget(false)
       return
     }

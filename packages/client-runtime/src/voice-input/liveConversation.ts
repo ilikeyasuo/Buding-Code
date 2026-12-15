@@ -27,6 +27,21 @@ function stablePrefix(text: string, spoken: number) {
   return prefix.length >= (spoken === 0 ? 25 : 60) ? prefix : "";
 }
 
+// Match OpenBot's interruption filter, including scripts without word boundaries.
+function interruptsReply(heard: string, reply: string) {
+  const letters = (value: string) =>
+    value
+      .toLocaleLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const said = letters(heard);
+  if (said.replace(/ /g, "").length < 3) return false;
+  const spoken = letters(reply);
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(said)
+    ? !spoken.includes(said)
+    : !(" " + spoken + " ").includes(" " + said + " ");
+}
+
 export function createVoiceConversation(input: {
   readonly listen: (duringReply?: boolean) => void;
   /** Only recorders that can capture while the player is active can listen for interruptions. */
@@ -137,8 +152,7 @@ export function createVoiceConversation(input: {
   async function hear(text: string) {
     if ((state.phase !== "listening" && state.phase !== "sending") || state.muted) return;
     if (heldReply) {
-      // Noise may pause an answer. Only a transcript containing words can discard it.
-      if (!/[\p{L}\p{N}]/u.test(text)) return releaseReply();
+      if (!interruptsReply(text, spoken)) return releaseReply();
       drop();
     }
     if (!text.trim()) return listen();

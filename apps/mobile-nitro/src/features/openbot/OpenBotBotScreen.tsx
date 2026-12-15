@@ -1,3 +1,8 @@
+import { BotRoutineFeed } from "./BotRoutineFeed.tsx";
+import { BotSharedTables } from "./BotSharedTables.tsx";
+import { BotMarketplace } from "./BotMarketplace.tsx";
+import { ChannelRoutinesSection } from "./OpenBotChannelRoutines.tsx";
+import type { OpenBotGithubSkills } from "@t3tools/contracts";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import {
   emptySkill,
@@ -14,6 +19,7 @@ import {
   type ProfileAppearance,
 } from "@t3tools/shared/openbotProfile";
 import { MemberAvatar } from "./OpenBotAvatars.tsx";
+import { ChannelFoldersSection } from "./OpenBotChannelFolders.tsx";
 import { OpenBotMemoryText } from "./OpenBotMemoryText.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -27,9 +33,12 @@ import {
   OPENBOT_TASK_LIMITS,
   AuthFilesystemReadScope,
   OPENBOT_SKILL_LEARNING_MODES,
+  OPENBOT_POOL_STRATEGIES,
+  openBotAccountGroups,
+  type ServerSettingsPatch,
   AuthSettingsWriteScope,
   OPENBOT_MEMORY_REVIEW_INTERVALS,
-  type OpenBotQueueSettings,
+  type OpenBotRunSettings,
   type OpenBotBotMemoryInclusion,
   type RuntimeMode,
 } from "@t3tools/contracts";
@@ -90,14 +99,29 @@ function BotEditorForm({
   const theme = useTheme();
   const navigation = useNavigation<Navigation>();
 
+  const poolSettings = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotAccountPools,
+  );
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const pools = poolSettings && providers ? openBotAccountGroups(providers, poolSettings) : [];
+  const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const savePool = (patch: ServerSettingsPatch) =>
+    void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
+      environmentId,
+      input: { patch },
+    });
+  const canManageRoutines = useAtomValue(
+    serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(environmentId),
+  );
   const canMute = useAtomValue(serverEnvironment.setOpenBotBotMuted.permissionAtom(environmentId));
   const canHide = useAtomValue(serverEnvironment.setOpenBotBotHidden.permissionAtom(environmentId));
   const [name, setName] = useState(bot?.name ?? "");
   const [title, setTitle] = useState(bot?.title ?? "");
-  const [queueChanges, setQueueChanges] = useState<OpenBotQueueSettings>({});
-  const queueSettings = { ...bot, ...queueChanges };
-  const busyMode = queueSettings.busyMessageMode ?? "default";
-  const taskLimit = queueSettings.taskLimit ?? "default";
+  const [runChanges, setRunChanges] = useState<OpenBotRunSettings>({});
+  const runSettings = { ...bot, ...runChanges };
+  const busyMode = runSettings.busyMessageMode ?? "default";
+  const taskLimit = runSettings.taskLimit ?? "default";
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(bot?.runtimeMode ?? "full-access");
   const [selection, setSelection] = useState<ModelSelection | null>(bot?.modelSelection ?? null);
   const [backups, setBackups] = useState<OpenBotBackupModels>(
@@ -228,7 +252,7 @@ function BotEditorForm({
           name: trimmed,
           ...folderChange,
           ...appearance,
-          ...queueChanges,
+          ...runChanges,
           title: title.trim(),
           runtimeMode,
           ...(selection ? { modelSelection: selection } : {}),
@@ -250,7 +274,7 @@ function BotEditorForm({
           : {}),
         ...folderChange,
         ...appearance,
-        ...queueChanges,
+        ...runChanges,
         name: trimmed,
         title: title.trim(),
         ...(runtimeMode !== bot.runtimeMode ? { runtimeMode } : {}),
@@ -321,6 +345,14 @@ function BotEditorForm({
 
   return (
     <SettingsPage>
+      <BotMarketplace
+        environmentId={environmentId}
+        botId={bot?.id ?? null}
+        modelSelection={selection}
+        onInstall={() => navigation.goBack()}
+      />
+      {bot ? <BotRoutineFeed environmentId={environmentId} bots={bots} /> : null}
+      {bot ? <BotSharedTables environmentId={environmentId} bots={bots} /> : null}
       {bot ? <BotPictureSection environmentId={environmentId} bot={bot} /> : null}
       <GroupedSection title={m(msg("Profile"))}>
         <View
@@ -451,12 +483,24 @@ function BotEditorForm({
         </View>
       </GroupedSection>
 
+      <GroupedSection title={m(msg("File access"))}>
+        <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
+          <SegmentedControl
+            selected={runSettings.access ?? "full"}
+            onSelect={(access) => setRunChanges({ ...runChanges, access })}
+            options={[
+              { value: "full" as const, label: m(msg("Full")) },
+              { value: "workspace" as const, label: m(msg("Workspace only")) },
+            ]}
+          />
+        </View>
+      </GroupedSection>
       <GroupedSection title={m(msg("When busy"))}>
         <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}>
           <SegmentedControl
             selected={busyMode}
             onSelect={(mode) =>
-              setQueueChanges({ ...queueChanges, busyMessageMode: mode == "default" ? null : mode })
+              setRunChanges({ ...runChanges, busyMessageMode: mode == "default" ? null : mode })
             }
             options={[
               { value: "default" as const, label: m(msg("Default")) },
@@ -471,7 +515,7 @@ function BotEditorForm({
           <SegmentedControl
             selected={taskLimit}
             onSelect={(limit) =>
-              setQueueChanges({ ...queueChanges, taskLimit: limit == "default" ? null : limit })
+              setRunChanges({ ...runChanges, taskLimit: limit == "default" ? null : limit })
             }
             options={[
               { value: "default" as const, label: m(msg("Default")) },
@@ -480,6 +524,38 @@ function BotEditorForm({
           />
         </View>
       </GroupedSection>
+      {canConfigure &&
+        pools.map((pool) => (
+          <GroupedSection key={pool.driver} title={m(msg("Account pool"))}>
+            <View layout={{ padding: 16, gap: 8 }}>
+              <Text fontSize={14} color={theme.primaryText}>
+                {pool.driver}
+              </Text>
+              <SegmentedControl
+                selected={pool.strategy}
+                onSelect={(value) => savePool(pool.patch(value))}
+                options={OPENBOT_POOL_STRATEGIES.map((value) => ({
+                  value,
+                  label:
+                    value == "off"
+                      ? m(msg("Off"))
+                      : value == "fillFirst"
+                        ? m(msg("Fill first"))
+                        : m(msg("Spread")),
+                }))}
+              />
+            </View>
+            {pool.strategy != "off" &&
+              pool.accounts.map((account) => (
+                <ToggleRow
+                  key={account.id}
+                  title={account.label}
+                  value={account.included}
+                  onChange={() => savePool(account.toggle())}
+                />
+              ))}
+          </GroupedSection>
+        ))}
       {bot ? (
         <GroupedSection title={m(msg("Backup models"))}>
           <View
@@ -568,6 +644,13 @@ function BotEditorForm({
         <>
           {bot.workspacePath ? (
             <BotSkillSection environmentId={environmentId} botId={bot.id} />
+          ) : null}
+          {canManageRoutines ? (
+            <ChannelRoutinesSection environmentId={environmentId} target={{ botId: bot.id }} />
+          ) : null}
+          <ChannelFoldersSection environmentId={environmentId} bot={bot} />
+          {runSettings.access == "workspace" ? (
+            <ChannelFoldersSection environmentId={environmentId} bot={bot} exclusions />
           ) : null}
           <BotMemoriesSection environmentId={environmentId} bot={bot} />
           <GroupedSection title={m(msg("Bot"))}>
@@ -937,6 +1020,28 @@ function BotSkillList({ environmentId, botId }: SkillProps) {
     serverEnvironment.openbotSkillsLive({ environmentId, input: { botId } }),
   );
   const [draft, setDraft] = useState<SkillDraft | null>(null);
+  const [link, setLink] = useState("");
+  const [source, setSource] = useState<OpenBotGithubSkills | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const editLink = (url: string) => {
+    setLink(url);
+    setSource(null);
+    setSelected(null);
+  };
+  const preview = async () => {
+    setBusy(true);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.previewOpenBotGithubSkills,
+      { environmentId, input: { link: link.trim() } },
+    );
+    if (result._tag == "Success") {
+      setSource(result.value);
+      setSelected(result.value.skills.length == 1 ? result.value.skills[0]!.id : null);
+    } else reportOpenBotFailure(m(msg("Could not load skills")), result, m);
+    setBusy(false);
+  };
+
   const [busy, setBusy] = useState(false);
   const labels = {
     accept: m(msg("Accept")),
@@ -979,6 +1084,60 @@ function BotSkillList({ environmentId, botId }: SkillProps) {
     );
   return (
     <>
+      {!draft ? (
+        <View layout={{ gap: 6 }}>
+          <TextInput
+            defaultValue={link}
+            onTextChanged={(event) => editLink(event.text)}
+            layout={{ minHeight: 34 }}
+            placeholder={m(msg("GitHub skill URL"))}
+          />
+          <Button
+            compact
+            tone="secondary"
+            disabled={busy || !link.trim()}
+            label={m(msg("Preview"))}
+            onPress={() => void preview()}
+          />
+          {source ? (
+            <>
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {source.owner}/{source.repo} · {source.commit.slice(0, 8)}
+              </Text>
+              {source.skills.map((skill) => (
+                <View key={skill.id} layout={{ gap: 6 }}>
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={skill.name}
+                    onPress={() => setSelected(selected == skill.id ? null : skill.id)}
+                  />
+                  {selected == skill.id ? (
+                    <>
+                      <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                        {skill.description}
+                      </Text>
+                      <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                        {skill.instructions}
+                      </Text>
+                      <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                        {skill.files.join(", ")}
+                      </Text>
+                      <Button
+                        compact
+                        tone="secondary"
+                        label={labels.install}
+                        disabled={busy || data.skills.some((item) => item.id == skill.id)}
+                        onPress={() => void apply({ _tag: "github", skillId: skill.id })}
+                      />
+                    </>
+                  ) : null}
+                </View>
+              ))}
+            </>
+          ) : null}
+        </View>
+      ) : null}
       {skillRows(data).map((row) => (
         <View key={row.id} layout={{ gap: 6 }}>
           <Text fontSize={14} color={theme.primaryText} numberOfLines={0}>

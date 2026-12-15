@@ -6,12 +6,23 @@ import type {
 } from "@t3tools/contracts";
 
 type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
-  Partial<Pick<OrchestrationV2Run, "startedAt">>;
+  Partial<Pick<OrchestrationV2Run, "startedAt" | "openbotNoUpdate">>;
 type TimelineRunAttempt = Pick<OrchestrationV2RunAttempt, "runId" | "rootNodeId" | "status">;
 type TimelineTurnItem = Pick<OrchestrationV2TurnItem, "type" | "runId" | "nodeId"> & {
   readonly status?: OrchestrationV2TurnItem["status"];
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
+  readonly retainQuietOutput?: boolean;
 };
+
+function isRoutineTextAnswer(item: TimelineTurnItem): boolean {
+  return (
+    item.type == "assistant_message" &&
+    !item.retainQuietOutput &&
+    !("phase" in item && item.phase == "commentary") &&
+    !("delivery" in item && item.delivery == "async") &&
+    !("attachments" in item && Array.isArray(item.attachments) && item.attachments.length)
+  );
+}
 
 function isOrchestrationV2SupersededInterrupt(input: {
   readonly item: TimelineTurnItem;
@@ -57,7 +68,12 @@ export function isOrchestrationV2TurnItemVisible(input: {
   const { item } = input;
   if (
     item.runId !== null &&
-    input.runs.some((run) => run.id === item.runId && run.status === "rolled_back")
+    input.runs.some(
+      (run) =>
+        run.id === item.runId &&
+        (run.status === "rolled_back" ||
+          (run.status == "completed" && run.openbotNoUpdate && isRoutineTextAnswer(item))),
+    )
   ) {
     return false;
   }
@@ -87,7 +103,12 @@ export function createOrchestrationV2TurnItemVisibility(input: {
 }): (item: TimelineTurnItem) => boolean {
   const statuses = new Map<TimelineRun["id"], TimelineRun["status"]>();
   for (const run of input.runs) {
-    if (run.status === "rolled_back" || isHeldRun(run)) statuses.set(run.id, run.status);
+    if (
+      run.status === "rolled_back" ||
+      isHeldRun(run) ||
+      (run.status == "completed" && run.openbotNoUpdate)
+    )
+      statuses.set(run.id, run.status);
     else statuses.delete(run.id);
   }
   const supersededRoots = new Map<
@@ -111,7 +132,8 @@ export function createOrchestrationV2TurnItemVisibility(input: {
   }
   return (item) => {
     const status = item.runId === null ? undefined : statuses.get(item.runId);
-    if (status === "rolled_back") return false;
+    if (status === "rolled_back" || (status == "completed" && isRoutineTextAnswer(item)))
+      return false;
     if (
       (status === "queued" || status === "cancelled") &&
       item.type === "user_message" &&

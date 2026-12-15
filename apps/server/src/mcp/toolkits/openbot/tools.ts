@@ -7,6 +7,8 @@ import {
 } from "@t3tools/contracts";
 import {
   CHANNEL_TOOL_SCHEMAS,
+  DASHBOARD_TOOL,
+  botToolSchema,
   INPUT_LIMITS,
   LOCAL_SKILL_TOOL_DEFINITIONS,
 } from "@t3tools/openbot-vendor";
@@ -16,28 +18,34 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const channelTool = (tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
+const botTool = <Name extends string>(name: Name, tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
   (
-    Tool.dynamic(tool.name, {
+    Tool.dynamic(name, {
       description: tool.description,
       parameters: tool.inputSchema,
       success: Schema.Unknown,
       failure: OrchestratorMcpFailure,
       failureMode: "return",
     }) as Tool.Dynamic<
-      string,
+      Name,
       {
         readonly parameters: Record<string, unknown>;
         readonly success: typeof Schema.Unknown;
         readonly failure: typeof OrchestratorMcpFailure;
         readonly failureMode: "return";
       },
-      McpInvocationContext.McpInvocationContext
+      | McpInvocationContext.McpInvocationContext
+      | (string extends Name ? never : ThreadManagementService.ThreadManagementService)
     >
-  )
-    .annotate(Tool.Title, tool.name.replace(/^channel_/u, "Channel ").replaceAll("_", " "))
-    // Only a bot's thread in a channel has a channel; every other caller is offered none.
-    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotChannel);
+  ).annotate(Tool.Title, tool.name.replace(/^channel_/u, "Channel ").replaceAll("_", " "));
+
+const channelTool = (tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
+  botTool(tool.name, tool).annotate(
+    McpSchema.EnabledWhen,
+    tool.name == "routine_no_update" || tool.name == "routine_report_failure"
+      ? McpInvocationContext.hiddenUnlessOpenBotBot
+      : McpInvocationContext.hiddenUnlessOpenBotChannel,
+  );
 
 export const NoUpdateInput = Schema.Record(Schema.String, Schema.Never);
 export const ReportFailureInput = Schema.Struct({
@@ -466,7 +474,32 @@ function skillTool<const Name extends string, Parameters extends Schema.Constrai
     : tool;
 }
 
+const openBotTool = <Name extends string>(name: Name) =>
+  botTool(name, botToolSchema(name)).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenUnlessOpenBotBot,
+  );
+
 export const OpenBotBotToolkit = Toolkit.make(
+  openBotTool("list_routines").annotate(Tool.Readonly, true),
+  openBotTool("create_routine"),
+  openBotTool("update_routine"),
+  openBotTool("test_routine"),
+  openBotTool("delete_routine"),
+  openBotTool("await_event"),
+  openBotTool("list_waits").annotate(Tool.Readonly, true),
+  openBotTool("close_wait"),
+  openBotTool("list_routine_flows").annotate(Tool.Readonly, true),
+  openBotTool("connect_routine_agents"),
+  openBotTool("disconnect_routine_agents"),
+  openBotTool("list_tables").annotate(Tool.Readonly, true),
+  openBotTool("query_data").annotate(Tool.Readonly, true),
+  openBotTool("execute_data"),
+  openBotTool("delete_table"),
+  botTool("dashboard", DASHBOARD_TOOL).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenUnlessOpenBotBot,
+  ),
   skillTool("create_skill", Schema.Struct({ sourcePath })),
   skillTool("revise_skill", Schema.Struct({ sourcePath, skillId, expectedRevision: revision })),
   skillTool("list_local_skills", NoUpdateInput),

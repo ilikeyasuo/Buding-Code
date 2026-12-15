@@ -1,8 +1,11 @@
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import type { CalendarSelection, CalendarSlot } from "@t3tools/shared/openbotRoutineCalendar";
 import { useAtomValue } from "@effect/atom-react";
 import {
   OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH,
   OPENBOT_ROUTINE_NAME_MAX_LENGTH,
   type EnvironmentId,
+  type OpenBotRoutineTarget,
   type OpenBotChannelRoutine,
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineLimitPolicy,
@@ -13,6 +16,7 @@ import {
   ROUTINE_DRAFT_KINDS,
   ROUTINE_TIMEZONE_PLACEHOLDER,
   routineScheduleFields,
+  botRoutineMessages as botLabels,
   routineSave,
   type RoutineSave,
   routineScheduleHint,
@@ -70,6 +74,9 @@ function Chip(props: {
 }
 
 function RoutineEditor(props: {
+  readonly slot?: CalendarSlot | undefined;
+  readonly forBot: boolean;
+  readonly onRemoveScript: (routineId: string) => Promise<boolean>;
   readonly initial: OpenBotChannelRoutine | null;
   readonly saving: boolean;
   readonly onSave: (change: RoutineSave) => Promise<boolean>;
@@ -79,17 +86,23 @@ function RoutineEditor(props: {
   const m = useMessages();
   const [name, setName] = useState(props.initial?.name ?? "");
   const [instruction, setInstruction] = useState(props.initial?.instruction ?? "");
+  const savedBot = props.initial && "botId" in props.initial ? props.initial : null;
+  const [separate, setSeparate] = useState(savedBot?.runIn == "thread");
+  const [removed, setRemoved] = useState(false);
+  const removeScript = async () => {
+    if (savedBot && (await props.onRemoveScript(savedBot.id))) setRemoved(true);
+  };
   const [active, setActive] = useState(props.initial?.active ?? true);
   const [limitPolicy, setLimitPolicy] = useState<OpenBotRoutineLimitPolicy>(
     props.initial?.limitPolicy ?? "wait",
   );
   const [missedPolicy, setMissedPolicy] = useState<OpenBotRoutineMissedPolicy>(
-    props.initial?.missedPolicy ?? "skip",
+    props.initial?.missedPolicy ?? (props.slot ? "run-once" : "skip"),
   );
   const [timezone, setTimezone] = useState(
     () => props.initial?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
-  const [edited, setSchedule] = useState<RoutineScheduleDraft | null>(null);
+  const [edited, setSchedule] = useState<RoutineScheduleDraft | null>(props.slot ?? null);
   const schedule = edited ?? routineScheduleToDraft(props.initial?.trigger.schedule);
   const fields = routineScheduleFields(schedule, m);
   const hint = routineScheduleHint(schedule, m);
@@ -109,6 +122,7 @@ function RoutineEditor(props: {
         { name: trimmedName, instruction: trimmedInstruction, active, limitPolicy, missedPolicy },
         edited,
         timezone,
+        props.forBot ? separate : undefined,
       ),
     );
 
@@ -127,7 +141,11 @@ function RoutineEditor(props: {
         value={instruction}
         onChangeText={setInstruction}
         maxLength={OPENBOT_ROUTINE_INSTRUCTION_MAX_LENGTH}
-        placeholder={gt`What should the channel work on when this runs?`}
+        placeholder={
+          props.forBot
+            ? gt`What should the bot work on when this runs?`
+            : gt`What should the channel work on when this runs?`
+        }
         multiline
         className={cn(INPUT, "min-h-20")}
       />
@@ -226,6 +244,27 @@ function RoutineEditor(props: {
           { value: "run-once" as const, label: gt`Run once when the server starts` },
         ]}
       />
+      {props.forBot ? (
+        <View className="flex-row items-center justify-between gap-2">
+          <Text className="flex-1 text-sm text-foreground">{m(botLabels.separate)}</Text>
+          <ThemedSwitch value={separate} onValueChange={setSeparate} />
+        </View>
+      ) : null}
+      {!removed && savedBot?.checkScript ? (
+        <View className="gap-2">
+          <Text className="text-sm text-foreground">
+            {m(botLabels.script) + " · scripts/" + savedBot.checkScript}
+          </Text>
+          <Text className="text-xs text-foreground-muted">{m(botLabels.help)}</Text>
+          <Button
+            size="compact"
+            tone="secondary"
+            label={m(botLabels.remove)}
+            disabled={props.saving}
+            onPress={() => void removeScript()}
+          />
+        </View>
+      ) : null}
       <View className="flex-row items-center justify-between">
         <Text className="text-sm text-foreground">
           <T>Active</T>
@@ -249,7 +288,7 @@ function RoutineEditor(props: {
 
 function RoutineRuns(props: {
   readonly environmentId: EnvironmentId;
-  readonly channelId: string;
+  readonly target: OpenBotRoutineTarget;
   readonly routineId: string;
 }) {
   const statusLabel = useRunStatusLabel();
@@ -257,7 +296,7 @@ function RoutineRuns(props: {
   const query = useEnvironmentQuery(
     serverEnvironment.openbotChannelRoutineRuns({
       environmentId: props.environmentId,
-      input: { channelId: props.channelId, routineId: props.routineId, limit: 10 },
+      input: { ...props.target, routineId: props.routineId, limit: 10 },
     }),
   );
   if (query.isPending && query.data === null) {
@@ -292,34 +331,67 @@ function RoutineRuns(props: {
   );
 }
 
-/** Scheduled routines that run automatically in this channel. */
 export function ChannelRoutinesSection(props: {
   readonly environmentId: EnvironmentId;
-  readonly channelId: string;
+  readonly selection?: CalendarSelection;
+  readonly target: OpenBotRoutineTarget;
 }) {
   const gt = useGT();
-  const { environmentId, channelId } = props;
+  const { environmentId, target } = props;
+  const forBot = "botId" in target;
   const m = useMessages();
   const result = useAtomValue(
-    serverEnvironment.openbotChannelRoutinesLive({ environmentId, input: { channelId } }),
+    serverEnvironment.openbotChannelRoutinesLive({ environmentId, input: target }),
   );
-  const routines = AsyncResult.getOrElse(result, () => null)?.routines ?? [];
+  const data = AsyncResult.getOrElse(result, () => null);
+  const routines = data?.routines ?? [];
   const changeRoutine = useAtomCommand(serverEnvironment.changeOpenBotChannelRoutine, {
     reportFailure: false,
   });
-  const [editing, setEditing] = useState<"new" | OpenBotChannelRoutine | null>(null);
+  const [editingId, setEditing] = useState<string | null>(
+    props.selection?.slot ? "slot" : (props.selection?.routineId ?? null),
+  );
+  const editing =
+    editingId == "new" || editingId == "slot"
+      ? "new"
+      : (routines?.find((row) => row.id == editingId) ?? null);
   const [runsOpenId, setRunsOpenId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const canManageScripts = useAtomValue(
+    serverEnvironment.openbotRoutineAutomation.permissionAtom(environmentId),
+  );
+  const showAutomation = forBot && canManageScripts && data?.allowAutomation != null;
+  const automation = useAtomCommand(serverEnvironment.openbotRoutineAutomation, {
+    reportFailure: false,
+  });
+  const scriptAction = async (
+    action: { _tag: "configure"; enabled: boolean } | { _tag: "command"; routineId: string },
+  ) => {
+    if (!("botId" in target) || !canManageScripts) return;
+    const input = { ...action, botId: target.botId };
+    setSaving(true);
+    const response = await automation({ environmentId, input }).finally(() => setSaving(false));
+    reportOpenBotFailure(
+      m(action._tag == "command" ? botLabels.commandError : botLabels.automationError),
+      response,
+    );
+    if (response._tag == "Success" && response.value != null)
+      await copyTextWithHaptic(response.value);
+  };
 
   const run = async (change: RoutineChange, failure: string) => {
     setSaving(true);
     const outcome = await changeRoutine({
       environmentId,
-      input: { channelId, change },
+      input: { ...target, change },
     }).finally(() => setSaving(false));
     reportOpenBotFailure(failure, outcome);
     return outcome._tag === "Success";
   };
+
+  const removeScript = (routineId: string) =>
+    run({ _tag: "update", routineId, checkScript: null }, m(botLabels.failed));
 
   const save = async (change: RoutineSave) => {
     const ok = await run(
@@ -340,7 +412,9 @@ export function ChannelRoutinesSection(props: {
   const remove = (routine: OpenBotChannelRoutine) =>
     Dialog.confirm({
       title: gt`Delete ${{ routine: routine.name }}?`,
-      message: gt`Its schedule stops running. Existing messages stay in the channel.`,
+      message: forBot
+        ? gt`Its schedule stops running. Existing chats stay with the bot.`
+        : gt`Its schedule stops running. Existing messages stay in the channel.`,
       confirmText: gt`Delete`,
       destructive: true,
       onConfirm: () =>
@@ -351,12 +425,34 @@ export function ChannelRoutinesSection(props: {
     <SettingsSection title={gt`Routines`}>
       <View className="border-b border-border-subtle px-4 py-3">
         <Text className="text-xs text-foreground-muted">
-          <T>Scheduled work this channel runs automatically.</T>
+          {forBot ? (
+            <T>Scheduled work this bot runs automatically.</T>
+          ) : (
+            <T>Scheduled work this channel runs automatically.</T>
+          )}
         </Text>
       </View>
+      {showAutomation ? (
+        <View className="flex-row items-center gap-3 border-b border-border-subtle px-4 py-3">
+          <View className="min-w-0 flex-1">
+            <Text className="font-t3-medium text-sm text-foreground">
+              {m(botLabels.allowAutomation)}
+            </Text>
+            <Text className="text-xs text-foreground-muted">{m(botLabels.automationHelp)}</Text>
+          </View>
+          <ThemedSwitch
+            accessibilityLabel={m(botLabels.allowAutomation)}
+            disabled={saving}
+            value={data.allowAutomation}
+            onValueChange={(enabled) => void scriptAction({ _tag: "configure", enabled })}
+          />
+        </View>
+      ) : null}
       {routines.map((routine) =>
         editing !== "new" && editing?.id === routine.id ? (
           <RoutineEditor
+            forBot={forBot}
+            onRemoveScript={removeScript}
             key={routine.id}
             initial={routine}
             saving={saving}
@@ -393,11 +489,20 @@ export function ChannelRoutinesSection(props: {
                 disabled={saving}
                 onPress={() => void testNow(routine)}
               />
+              {showAutomation && data.allowAutomation ? (
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={m(botLabels.copyCommand)}
+                  disabled={saving}
+                  onPress={() => void scriptAction({ _tag: "command", routineId: routine.id })}
+                />
+              ) : null}
               <Button
                 size="compact"
                 tone="text"
                 label={gt`Edit`}
-                onPress={() => setEditing(routine)}
+                onPress={() => setEditing(routine.id)}
               />
               <Button
                 size="compact"
@@ -413,18 +518,17 @@ export function ChannelRoutinesSection(props: {
               />
             </View>
             {runsOpenId === routine.id ? (
-              <RoutineRuns
-                environmentId={environmentId}
-                channelId={channelId}
-                routineId={routine.id}
-              />
+              <RoutineRuns environmentId={environmentId} target={target} routineId={routine.id} />
             ) : null}
           </View>
         ),
       )}
       {editing === "new" ? (
         <RoutineEditor
+          forBot={forBot}
+          onRemoveScript={removeScript}
           initial={null}
+          slot={editingId == "slot" ? props.selection?.slot : undefined}
           saving={saving}
           onSave={save}
           onCancel={() => setEditing(null)}

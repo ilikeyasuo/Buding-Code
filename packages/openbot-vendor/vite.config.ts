@@ -1,7 +1,14 @@
 import * as NodeURL from "node:url";
 import { defineConfig } from "vite-plus";
 
-const EXTERNAL = ["effect", "zod", "marked", "emoji-regex", "ts-log"];
+const EXTERNAL = [
+  "@anthropic-ai/claude-agent-sdk",
+  "effect",
+  "zod",
+  "marked",
+  "emoji-regex",
+  "ts-log",
+];
 const here = (path: string) => NodeURL.fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
@@ -18,7 +25,7 @@ export default defineConfig({
   },
   test: { include: ["test/**/*.test.ts"] },
   pack: {
-    entry: ["index.ts"],
+    entry: ["index.ts", "dashboard.ts", "database-host.ts"],
     outDir: "dist",
     format: "esm",
     platform: "node",

@@ -1,7 +1,8 @@
 // Channel turns as threads, the way `WorkflowAgentThreads` runs workflow steps: ids derive from a
 // key, so a start asked for again after a crash finds the turn it already started.
-import type { ConversationMessage } from "@t3tools/openbot-vendor";
+import type { ConversationMessage, LocalAttentionRequest } from "@t3tools/openbot-vendor";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   type ChatAttachment,
@@ -14,6 +15,7 @@ import {
   isOpenBotWorkThreadId,
   type OrchestrationV2TurnItem,
   ProjectId,
+  type PreviewTakeover,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -28,8 +30,9 @@ import * as Stream from "effect/Stream";
 
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import type { BotUsageLimits } from "./BotUsageLimits.ts";
 import type { BotProfile } from "./BotRegistry.ts";
-import { releaseChannelQuestions } from "./channelQuestions.ts";
+import { readLocalAttention, releaseChannelQuestions } from "./channelQuestions.ts";
 
 export class ChannelThreadError extends Schema.TaggedError<ChannelThreadError>()(
   "ChannelThreadError",
@@ -86,6 +89,26 @@ export interface BotChatMessage {
 export class ChannelThreads extends Context.Service<
   ChannelThreads,
   {
+    readonly chatBoundary: (
+      projectId: string,
+    ) => Effect.Effect<"busy" | null | { threadId: ThreadId; runId: RunId }, ChannelThreadError>;
+    readonly localAttention: (
+      projectId: string,
+      takeovers: ReadonlyArray<Pick<PreviewTakeover, "threadId" | "requestId">>,
+    ) => Effect.Effect<ReadonlyArray<LocalAttentionRequest>, ChannelThreadError>;
+    /** Select the bot's own chat or its separate scheduled conversation. */
+    readonly routineChats: (
+      projectId: string,
+      routineId: string | null,
+      runIn: "chat" | "thread",
+    ) => Effect.Effect<
+      {
+        readonly threadId: string | undefined;
+        readonly prefix: string;
+        readonly available: ReadonlySet<string>;
+      },
+      ChannelThreadError
+    >;
     /** Newest eligible targets in the active DM, excluding this run's instructions for a quote. */
     readonly chatTargets: (
       projectId: string,
@@ -112,6 +135,13 @@ export class ChannelThreads extends Context.Service<
       /** Names the thread a first turn creates, so a retried first start finds it. */
       readonly threadKey: string;
       readonly teammateMessage?: boolean;
+      /** Scheduled work belongs in the bot chat unless the owner chose a separate routine thread. */
+      readonly routine?: {
+        readonly deliveryId: string;
+        readonly id: string;
+        readonly runIn: "chat" | "thread";
+      };
+      readonly localScript?: true;
       readonly reactionTo?: BotChatMessage;
       readonly bot: BotProfile;
       /**
@@ -132,6 +162,10 @@ export class ChannelThreads extends Context.Service<
       threadId: ThreadId,
       projectId: string,
     ) => Effect.Effect<readonly ConversationMessage[] | null, ChannelThreadError>;
+    readonly resumeLimitedChat: (
+      run: { readonly threadId: ThreadId; readonly id: string },
+      limits: Pick<BotUsageLimits, "continueChat">,
+    ) => Effect.Effect<void, ChannelThreadError>;
     readonly finishedRuns: Stream.Stream<
       { readonly id: string; readonly status: string; readonly threadId: ThreadId },
       ChannelThreadError
@@ -147,6 +181,7 @@ export class ChannelThreads extends Context.Service<
     /** Every assistant message on the thread, for snapshots after a restart. */
     readonly read: (
       threadId: string,
+      turnId?: string,
     ) => Effect.Effect<ReadonlyArray<TurnMessage>, ChannelThreadError>;
     readonly interrupt: (turn: ChannelTurn) => Effect.Effect<void, ChannelThreadError>;
     /** Whether the thread runs a turn now, channel turn or not. */
@@ -238,7 +273,66 @@ const make = Effect.gen(function* () {
       );
 
   const environmentId = yield* (yield* ServerEnvironment).getEnvironmentId;
+  const routineChats = Effect.fn("ChannelThreads.routineChats")(function* (
+    projectId: string,
+    routineId: string | null,
+    runIn: "chat" | "thread",
+  ) {
+    const separate = runIn == "thread" && routineId != null;
+    const prefix = separate ? "routine-" + (yield* idOf(routineId)).slice(-24) + "-" : "chat-";
+    const choices = yield* threads
+      .listProjectThreads({ projectId: ProjectId.make(projectId), includeSubagents: false })
+      .pipe(Effect.mapError(failed("Could not find the bot's routine chat.")));
+    const available = choices.filter(
+      (row) =>
+        !isOpenBotWorkThreadId(row.id) && !row.id.startsWith("inbox-") && !row.lineage.workflowStep,
+    );
+    const threadId = available.find((row) =>
+      separate
+        ? row.id.startsWith(prefix)
+        : !row.id.startsWith("routine-") && row.settledOverride != "settled",
+    )?.id;
+    return { prefix, threadId, available: new Set<string>(available.map((row) => row.id)) };
+  });
+
   return ChannelThreads.of({
+    chatBoundary: Effect.fn("ChannelThreads.chatBoundary")(function* (projectId) {
+      const { threadId } = yield* routineChats(projectId, null, "chat");
+      if (!threadId) return null;
+      const thread = ThreadId.make(threadId);
+      const records = yield* threads
+        .getThreadRecords(thread, ["runs", "runtimeRequests"], {
+          recentCommandRuns: { keepRunIds: [] },
+          runtimeRequestStatuses: ["pending"],
+        })
+        .pipe(Effect.mapError(failed("Could not check the current bot chat.")));
+      if (
+        records.thread.projectId != projectId ||
+        records.thread.archivedAt != null ||
+        records.thread.deletedAt != null
+      )
+        return "busy" as const;
+      if (
+        records.runtimeRequests.length ||
+        records.runs.some(
+          (run) =>
+            run.status == "queued" ||
+            run.status == "starting" ||
+            run.status == "preparing" ||
+            run.status == "running" ||
+            run.status == "waiting",
+        )
+      )
+        return "busy" as const;
+      const latest = latestExecutedRun(records.runs);
+      return latest ? { threadId: thread, runId: latest.id } : null;
+    }),
+    localAttention: Effect.fn("ChannelThreads.localAttention")((projectId, takeovers) =>
+      readLocalAttention(threads, ProjectId.make(projectId), takeovers).pipe(
+        Effect.mapError(failed("Could not read the bot’s pending requests.")),
+      ),
+    ),
+    routineChats,
     chatTargets: Effect.fn("ChannelThreads.chatTargets")(
       function* (projectId, threadId, runId, quote) {
         if (isOpenBotWorkThreadId(threadId)) return [];
@@ -293,14 +387,26 @@ const make = Effect.gen(function* () {
           item.role == "assistant" && item.runId ? [item.runId] : [],
         );
         const completed = new Set<RunId>();
+        const quiet = new Set<RunId>();
         if (runs.length) {
           const result = yield* threads
             .getThreadRecords(threadId, ["runs"], { runIds: runs })
             .pipe(Effect.mapError(failed("Could not load message status.")));
-          for (const run of result.runs) if (run.status == "completed") completed.add(run.id);
+          for (const run of result.runs) {
+            if (run.status != "completed") continue;
+            if (run.openbotNoUpdate) quiet.add(run.id);
+            completed.add(run.id);
+          }
         }
         for (const item of records.messages) {
           if (item.streaming || item.role == "system") continue;
+          if (
+            item.role == "assistant" &&
+            item.runId &&
+            quiet.has(item.runId) &&
+            !item.attachments.length
+          )
+            continue;
           const text = item.text.trim();
           messages.push({
             id: item.id,
@@ -375,9 +481,58 @@ const make = Effect.gen(function* () {
       }
       return messages;
     }),
+    resumeLimitedChat: Effect.fn("ChannelThreads.resumeLimitedChat")(function* (run, limits) {
+      if (isOpenBotWorkThreadId(run.threadId)) return;
+      const shell = yield* threads
+        .getThreadShell(run.threadId)
+        .pipe(Effect.mapError(failed("Could not read the bot conversation.")));
+      if (
+        !shell ||
+        shell.status != "failed" ||
+        shell.lastErrorClass != "usage_limit" ||
+        shell.latestRunId != run.id ||
+        shell.archivedAt != null ||
+        shell.deletedAt != null ||
+        shell.settledOverride == "settled" ||
+        shell.pendingRuntimeRequest ||
+        shell.latestRunStopRequested ||
+        shell.workflowRun ||
+        shell.delegatedFrom ||
+        shell.snoozedUntil ||
+        (shell.limitRecovery?.runId == run.id && !shell.limitRecovery.autoResume)
+      )
+        return;
+      const modelSelection = limits.continueChat(
+        shell.projectId,
+        shell.modelSelection,
+        shell.usageLimitResetAt ?? null,
+      );
+      if (!modelSelection) return;
+      // The orchestrator rechecks that this failed run is still the latest before switching accounts.
+      const id = `openbot:limit-switch:${shell.id}:${run.id}`;
+      yield* threads
+        .dispatch({
+          type: "message.dispatch",
+          threadId: shell.id,
+          commandId: CommandId.make(id),
+          messageId: MessageId.make(id),
+          manualContinuationOfRunId: shell.latestRunId,
+          modelSelection,
+          text: "",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "server",
+        })
+        .pipe(
+          Effect.mapError(failed("Could not continue the bot conversation on another account.")),
+        );
+    }),
     finishedRuns: Stream.suspend(() => threads.streamDomainEvents).pipe(
       Stream.filter((event) => event.type == "run.updated"),
       Stream.map((event) => event.payload),
+      // Mailbox delivery already owns retries, even when a routine runs in a direct chat.
+      Stream.filter((run) => !run.userMessageId.startsWith(OPENBOT_ID_PREFIX)),
       Stream.filter(
         (run) =>
           run.status == "completed" ||
@@ -402,8 +557,28 @@ const make = Effect.gen(function* () {
       const id = yield* idOf(input.key);
       const commandId = CommandId.make(id);
       const messageId = MessageId.make(id);
-      if (input.thread !== undefined) {
-        const shell = yield* shellOf(input.thread);
+      const routineContext = input.routine
+        ? {
+            context: {
+              version: 1 as const,
+              records: [],
+              openbotRoutineDeliveryId: input.routine.deliveryId,
+            },
+          }
+        : {};
+      let threadId = input.thread;
+      let prefix = input.teammateMessage ? "inbox-" : "";
+      if ((input.routine || input.localScript) && !threadId) {
+        const destination = yield* routineChats(
+          input.bot.projectId,
+          input.routine?.id ?? null,
+          input.routine?.runIn ?? "chat",
+        );
+        prefix = destination.prefix;
+        threadId = destination.threadId;
+      }
+      if (threadId !== undefined) {
+        const shell = yield* shellOf(threadId);
         if (shell.projectId != input.bot.projectId)
           return yield* new ChannelThreadError({
             reason: "This conversation belongs to a different bot.",
@@ -433,6 +608,7 @@ const make = Effect.gen(function* () {
             threadId: shell.id,
             messageId,
             text,
+            ...routineContext,
             attachments: input.attachments,
             ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
             mode: "queue",
@@ -451,9 +627,7 @@ const make = Effect.gen(function* () {
       const launched = yield* launches
         .launch({
           commandId,
-          threadId: ThreadId.make(
-            (input.teammateMessage ? "inbox-" : "") + (yield* idOf(input.threadKey)),
-          ),
+          threadId: ThreadId.make(prefix + (yield* idOf(input.threadKey))),
           projectId: ProjectId.make(input.bot.projectId),
           title: input.title,
           titleRenamed: true,
@@ -461,7 +635,12 @@ const make = Effect.gen(function* () {
           runtimeMode: input.bot.runtimeMode,
           interactionMode: "default",
           workspaceStrategy: { type: "root" },
-          initialMessage: { messageId, text: input.prompt, attachments: input.attachments },
+          initialMessage: {
+            messageId,
+            text: input.prompt,
+            attachments: input.attachments,
+            ...routineContext,
+          },
           createdBy: "system",
           creationSource: "server",
         })
@@ -534,8 +713,20 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(failed("Could not keep T3 from resuming the limited turn")));
     }),
-    read: Effect.fn("ChannelThreads.read")(function* (threadId) {
-      return yield* assistantMessages(threadId, undefined);
+    read: Effect.fn("ChannelThreads.read")(function* (threadId, turnId) {
+      if (!turnId) return yield* assistantMessages(threadId, undefined);
+      const records = yield* threads
+        .getThreadRecords(ThreadId.make(threadId), ["runs"], {
+          runIds: [RunId.make(turnId)],
+          includeRestartContinuations: true,
+        })
+        .pipe(Effect.mapError(failed("Could not load message status.")));
+      if (!records.runs.length || records.runs.some((run) => run.openbotNoUpdate)) return [];
+      const replies = yield* assistantMessages(
+        threadId,
+        records.runs.map((run) => run.id),
+      );
+      return replies.map((message) => ({ ...message, turnId }));
     }),
     interrupt: Effect.fn("ChannelThreads.interrupt")(function* (turn) {
       const shell = yield* shellOf(turn.threadId);

@@ -1,3 +1,4 @@
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
@@ -92,6 +93,8 @@ const dm = (id: string, projectId: ProjectId, title: string, updatedAt: string) 
 const visibility = vi.hoisted(() => ({
   read: vi.fn(),
   layout: vi.fn(),
+  dashboard: vi.fn(),
+  routine: vi.fn(),
   run: vi.fn(),
   mute: vi.fn(),
   admin: true,
@@ -100,6 +103,64 @@ vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const allowed = Atom.make(true);
   const denied = Atom.make(false);
+  const base = { agentId: "dana", cols: 1, rows: 1, updatedAt: "2026-12-01T00:00:00.000Z" };
+  const at = minuteTick.getSnapshot() + ":00.000Z";
+  const routine = {
+    id: "brief",
+    name: "Daily brief",
+    active: true,
+    timezone: "UTC",
+    schedule: { kind: "daily" as const, time: "09:00" },
+  };
+  const calendar = Atom.make(
+    AsyncResult.success({
+      routines: [{ ...routine, owner: { kind: "channel" as const, channelId: "design" } }],
+      runs: [{ id: "run", routineId: "brief", at, status: "failed" as const }],
+    }),
+  );
+  const routines = Atom.make(
+    AsyncResult.success({
+      timezone: "UTC",
+      routines: [
+        {
+          ...routine,
+          channelId: "design",
+          instruction: "Read the queue.",
+          createdAt: at,
+          updatedAt: at,
+          trigger: {
+            id: "tr",
+            routineId: "brief",
+            nextRunAt: at,
+            schedule: routine.schedule,
+            createdAt: at,
+            updatedAt: at,
+          },
+        },
+      ],
+    }),
+  );
+  const dashboard = Atom.make(
+    AsyncResult.success({
+      revision: 1,
+      cards: [
+        {
+          ...base,
+          id: "a",
+          title: "Orders",
+          body: { kind: "stat" as const, value: "42", caption: "Completed" },
+        },
+        {
+          ...base,
+          id: "b",
+          title: "Activity",
+          cols: 2,
+          rows: 2,
+          body: { kind: "chart" as const, source: "type: bar\nDay,Orders\nMon,4\nTue,8" },
+        },
+      ],
+    }),
+  );
   return {
     ...actual,
     serverEnvironment: {
@@ -107,6 +168,19 @@ vi.mock(import("../../state/server"), async (original) => {
       changeOpenBotUnread: {
         ...actual.serverEnvironment.changeOpenBotUnread,
         run: visibility.read,
+        permissionAtom: () => allowed,
+      },
+      openbotRoutineCalendar: () => calendar,
+      openbotChannelRoutinesLive: () => routines,
+      changeOpenBotChannelRoutine: {
+        ...actual.serverEnvironment.changeOpenBotChannelRoutine,
+        run: visibility.routine,
+        permissionAtom: () => allowed,
+      },
+      openbotDashboard: () => dashboard,
+      changeOpenBotDashboard: {
+        ...actual.serverEnvironment.changeOpenBotDashboard,
+        run: visibility.dashboard,
         permissionAtom: () => allowed,
       },
       changeOpenBotSidebar: {
@@ -142,6 +216,63 @@ const sidebar = () => (
 const renderSidebar = () => render(sidebar());
 
 describe("BotsSidebar", () => {
+  it("opens the channel that owns a calendar run and edits it on the correct server", async () => {
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([
+      environment(laptop, "Laptop", [dana], [channel("design", "design", "2026-12-01T00:00:00Z")]),
+    ]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    visibility.routine.mockReturnValue(Effect.void);
+    await using screen = await renderSidebar();
+    await userEvent.click(screen.getByRole("button", { name: "Schedule", exact: true }));
+    await userEvent.click(browserPage.getByRole("button", { name: "Month", exact: true }));
+    const mobileWidth = window.innerWidth;
+    const mobileHeight = window.innerHeight;
+    await browserPage.viewport(1280, 850);
+    onTestFinished(() => browserPage.viewport(mobileWidth, mobileHeight));
+    const work = browserPage.getByRole("button", { name: /#design · Daily brief · Failed/ });
+    await expect.element(work).toBeVisible();
+    await userEvent.click(work);
+    const input = browserPage.getByRole("textbox", { name: "Routine name" });
+    await expect.element(input).toHaveValue("Daily brief");
+    await userEvent.fill(input, "Daily report");
+    await userEvent.click(browserPage.getByRole("button", { name: "Save routine" }));
+    await vi.waitFor(() =>
+      expect(visibility.routine.mock.calls[0]?.[1]).toMatchObject({
+        environmentId: laptop,
+        input: {
+          channelId: "design",
+          change: { _tag: "update", routineId: "brief", name: "Daily report" },
+        },
+      }),
+    );
+  });
+  it("edits the correct host dashboard and drafts an update for the card owner", async () => {
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([environment(laptop, "Laptop", [dana])]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    const start = vi.fn().mockResolvedValue(null);
+    vi.mocked(useNewThreadHandler).mockReturnValue(start);
+    visibility.dashboard.mockReturnValue(Effect.succeed({ revision: 2, cards: [] }));
+    await using screen = await renderSidebar();
+    await userEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    await expect.element(browserPage.getByText("Completed", { exact: true })).toBeVisible();
+    await expect
+      .element(browserPage.getByTitle("Activity", { exact: true }))
+      .toHaveAttribute("sandbox", "allow-scripts");
+    const menu = browserPage.getByRole("button", { name: "Orders", exact: true });
+    await userEvent.click(menu);
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "Move down" }));
+    expect(visibility.dashboard.mock.calls[0]?.[1]).toEqual({
+      environmentId: laptop,
+      input: { type: "move", cardId: "a", beforeCardId: null },
+    });
+    await userEvent.click(menu);
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "Ask bot to update" }));
+    expect(start).toHaveBeenCalledWith(scopeProjectRef(laptop, dana.projectId), {
+      prompt: expect.stringContaining("Orders"),
+    });
+  });
   it("opens a bot's latest DM, or starts one when it has none", async () => {
     vi.mocked(useOpenBotEnvironments).mockReturnValue([
       environment(laptop, "Laptop", [dana, otto]),

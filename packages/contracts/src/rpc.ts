@@ -1,3 +1,4 @@
+import { OpenBotMarketplaceInput, OpenBotMarketplaceResult } from "./openbotMarketplace.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -497,6 +498,7 @@ import {
   OpenBotBotList,
   OpenBotBotMemories,
   OpenBotSkills,
+  OpenBotGithubSkills,
   OpenBotSkillChange,
   OpenBotSkillRef,
   OpenBotSkillText,
@@ -518,6 +520,15 @@ import {
   OpenBotChannelError,
   OpenBotChannelList,
   OpenBotSidebarAction,
+  OpenBotRoutineCalendar,
+  OpenBotRoutineCalendarInput,
+  OpenBotRoutineFeed,
+  OpenBotRoutineFeedAction,
+  OpenBotRoutineAutomationInput,
+  OpenBotSharedTable,
+  OpenBotDeleteSharedTable,
+  OpenBotDashboard,
+  OpenBotDashboardAction,
   OpenBotSidebarLayout,
   OpenBotSidebarPins,
   OpenBotSidebarPinChange,
@@ -535,7 +546,9 @@ import {
   OpenBotChannelMemoryInput,
   OpenBotChannelFolderList,
   OpenBotChannelFolderInput,
+  OpenBotFolderTarget,
   OpenBotChannelFolderChange,
+  OpenBotRoutineTarget,
   OpenBotChannelRoutineList,
   OpenBotChannelRoutineInput,
   OpenBotChannelRoutineRunsInput,
@@ -766,6 +779,8 @@ export const WS_METHODS = {
   openbotBotsSetHidden: "openbot.bots.setHidden",
   openbotBotsReadInstructions: "openbot.bots.readInstructions",
   openbotBotsSaveInstructions: "openbot.bots.saveInstructions",
+  openbotMarketplace: "openbot.marketplace",
+  openbotGithubSkills: "openbot.bots.githubSkills",
   openbotReadSkill: "openbot.bots.readSkill",
   openbotSkills: "openbot.bots.skills",
   openbotSkillChange: "openbot.bots.skillChange",
@@ -775,6 +790,14 @@ export const WS_METHODS = {
   openbotMessageChange: "openbot.bots.messageChange",
   openbotUnread: "openbot.conversation.unread",
   openbotUnreadChange: "openbot.conversation.unread.change",
+  openbotRoutineCalendar: "openbot.routineCalendar",
+  openbotRoutineFeed: "openbot.routineFeed",
+  openbotRoutineFeedChange: "openbot.routineFeed.change",
+  openbotRoutineAutomation: "openbot.routines.automation",
+  openbotSharedTables: "openbot.sharedTables",
+  openbotDeleteSharedTable: "openbot.sharedTables.delete",
+  openbotDashboard: "openbot.dashboard",
+  openbotDashboardChange: "openbot.dashboard.change",
   openbotSidebarLayout: "openbot.sidebar.layout",
   openbotSidebarChange: "openbot.sidebar.change",
   openbotSidebarPins: "openbot.sidebar.pins",
@@ -2849,6 +2872,16 @@ const WsOpenBotBotsSaveInstructionsRpc = Rpc.make(WS_METHODS.openbotBotsSaveInst
   error: OpenBotBotRpcError,
 });
 
+const WsOpenBotMarketplaceRpc = Rpc.make(WS_METHODS.openbotMarketplace, {
+  payload: OpenBotMarketplaceInput,
+  success: OpenBotMarketplaceResult,
+  error: OpenBotBotRpcError,
+});
+const WsOpenBotGithubSkillsRpc = Rpc.make(WS_METHODS.openbotGithubSkills, {
+  payload: Schema.Struct({ link: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)) }),
+  success: OpenBotGithubSkills,
+  error: OpenBotBotRpcError,
+});
 const WsOpenBotReadSkillRpc = Rpc.make(WS_METHODS.openbotReadSkill, {
   payload: OpenBotSkillRef,
   success: OpenBotSkillText,
@@ -2901,6 +2934,50 @@ const WsOpenBotUnreadRpc = Rpc.make(WS_METHODS.openbotUnread, {
 const WsOpenBotUnreadChangeRpc = Rpc.make(WS_METHODS.openbotUnreadChange, {
   payload: OpenBotUnreadChange,
   success: OpenBotChatRef,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotRoutineCalendarRpc = Rpc.make(WS_METHODS.openbotRoutineCalendar, {
+  payload: OpenBotRoutineCalendarInput,
+  success: OpenBotRoutineCalendar,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotRoutineFeedRpc = Rpc.make(WS_METHODS.openbotRoutineFeed, {
+  payload: Schema.Struct({}),
+  success: OpenBotRoutineFeed,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotRoutineAutomationRpc = Rpc.make(WS_METHODS.openbotRoutineAutomation, {
+  payload: OpenBotRoutineAutomationInput,
+  success: Schema.NullOr(Schema.String),
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotRoutineFeedChangeRpc = Rpc.make(WS_METHODS.openbotRoutineFeedChange, {
+  payload: Schema.Struct({ action: OpenBotRoutineFeedAction }),
+  success: Schema.Void,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotSharedTablesRpc = Rpc.make(WS_METHODS.openbotSharedTables, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(OpenBotSharedTable),
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotDeleteSharedTableRpc = Rpc.make(WS_METHODS.openbotDeleteSharedTable, {
+  payload: OpenBotDeleteSharedTable,
+  success: Schema.Void,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotDashboardRpc = Rpc.make(WS_METHODS.openbotDashboard, {
+  payload: Schema.Struct({}),
+  success: OpenBotDashboard,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotDashboardChangeRpc = Rpc.make(WS_METHODS.openbotDashboardChange, {
+  payload: OpenBotDashboardAction,
+  success: OpenBotDashboard,
   error: OpenBotChannelRpcError,
 });
 const WsOpenBotSidebarLayoutRpc = Rpc.make(WS_METHODS.openbotSidebarLayout, {
@@ -3007,7 +3084,7 @@ const WsOpenBotChannelMemoryRpc = Rpc.make(WS_METHODS.openbotChannelMemory, {
 });
 
 const WsOpenBotChannelFoldersRpc = Rpc.make(WS_METHODS.openbotChannelFolders, {
-  payload: OpenBotChannelRef,
+  payload: OpenBotFolderTarget,
   success: OpenBotChannelFolderList,
   error: OpenBotChannelRpcError,
 });
@@ -3019,7 +3096,7 @@ const WsOpenBotChannelFolderRpc = Rpc.make(WS_METHODS.openbotChannelFolder, {
 });
 
 const WsOpenBotChannelRoutinesRpc = Rpc.make(WS_METHODS.openbotChannelRoutines, {
-  payload: OpenBotChannelRef,
+  payload: OpenBotRoutineTarget,
   success: OpenBotChannelRoutineList,
   error: OpenBotChannelRpcError,
   stream: true,
@@ -3027,7 +3104,7 @@ const WsOpenBotChannelRoutinesRpc = Rpc.make(WS_METHODS.openbotChannelRoutines, 
 
 const WsOpenBotChannelRoutineRpc = Rpc.make(WS_METHODS.openbotChannelRoutine, {
   payload: OpenBotChannelRoutineInput,
-  success: OpenBotChannelRef,
+  success: OpenBotRoutineTarget,
   error: OpenBotChannelRpcError,
 });
 
@@ -3202,6 +3279,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotBotsSetHiddenRpc,
   WsOpenBotBotsReadInstructionsRpc,
   WsOpenBotBotsSaveInstructionsRpc,
+  WsOpenBotMarketplaceRpc,
+  WsOpenBotGithubSkillsRpc,
   WsOpenBotReadSkillRpc,
   WsOpenBotSkillsRpc,
   WsOpenBotSkillChangeRpc,
@@ -3211,6 +3290,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotMessageChangeRpc,
   WsOpenBotUnreadRpc,
   WsOpenBotUnreadChangeRpc,
+  WsOpenBotRoutineCalendarRpc,
+  WsOpenBotRoutineFeedRpc,
+  WsOpenBotRoutineFeedChangeRpc,
+  WsOpenBotRoutineAutomationRpc,
+  WsOpenBotSharedTablesRpc,
+  WsOpenBotDeleteSharedTableRpc,
+  WsOpenBotDashboardRpc,
+  WsOpenBotDashboardChangeRpc,
   WsOpenBotSidebarLayoutRpc,
   WsOpenBotSidebarChangeRpc,
   WsOpenBotSidebarPinsRpc,

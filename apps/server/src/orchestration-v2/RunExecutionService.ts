@@ -1,3 +1,4 @@
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -725,6 +726,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const openbot = yield* Effect.serviceOption(OpenBotChannels);
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -861,6 +863,11 @@ export const layer: Layer.Layer<
           input.run;
         const finalizedRun: OrchestrationV2Run = {
           ...runWithoutDelegatedCompletion,
+          ...(persistedStatus == "completed" &&
+          openbot._tag == "Some" &&
+          openbot.value.turns.quietTurn(input.run.id)
+            ? { openbotNoUpdate: true as const }
+            : {}),
           status: persistedStatus,
           completedAt,
         };

@@ -38,7 +38,7 @@ import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshot
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import { collectStreamAsString } from "@t3tools/provider-core/server/snapshotProbe";
 import * as NetService from "@t3tools/shared/Net";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -334,6 +334,7 @@ export class OpenCodeRuntime extends Context.Service<
   {
     /** Closing the caller's scope kills the child. */
     readonly startOpenCodeServerProcess: (input: {
+      readonly processScope?: AgentScopeShape | undefined;
       readonly binaryPath: string;
       readonly directory: string;
       readonly serverPassword?: string;
@@ -344,6 +345,7 @@ export class OpenCodeRuntime extends Context.Service<
       readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntimeError>;
     }) => Effect.Effect<OpenCodeServerProcess, OpenCodeRuntimeError, Scope.Scope>;
     readonly connectToOpenCodeServer: (input: {
+      readonly processScope?: AgentScopeShape | undefined;
       readonly binaryPath: string;
       readonly directory: string;
       readonly serverUrl?: string | null;
@@ -631,7 +633,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         input.environment,
       );
     const args = ["serve", `--hostname=${hostname}`, `--port=${port}`];
-    const launch = yield* agentScope.wrap({
+    const launch = yield* (input.processScope ?? agentScope).wrap({
       command: input.binaryPath,
       args,
       name: "opencode",
@@ -846,6 +848,13 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
   ) => {
     const serverUrl = input.serverUrl?.trim();
     if (serverUrl) {
+      if (input.processScope)
+        return Effect.fail(
+          new OpenCodeRuntimeError({
+            operation: "connectToOpenCodeServer",
+            detail: "Workspace-only access requires a local OpenCode process.",
+          }),
+        );
       const serverPassword = resolveOpenCodeServerPassword({
         external: true,
         ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),
@@ -869,6 +878,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     }
 
     return startOpenCodeServerProcess({
+      processScope: input.processScope,
       binaryPath: input.binaryPath,
       directory: input.directory,
       ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),

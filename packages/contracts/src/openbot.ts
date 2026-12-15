@@ -6,6 +6,57 @@ import { CODEX_LIVE_VOICES } from "./readAloud.ts";
 import { ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import type { ServerProvider } from "./server.ts";
+import type { ServerSettings } from "./settings.ts";
+
+export function isOpenBotPlanAccount({ auth }: ServerProvider) {
+  return (
+    auth.status == "authenticated" &&
+    auth.type != "apiKey" &&
+    auth.type != "api_key" &&
+    auth.type != "api-key"
+  );
+}
+
+export function openBotAccountGroups(
+  providers: readonly ServerProvider[],
+  pools: ServerSettings["openbotAccountPools"],
+) {
+  const groups = new Map<ServerProvider["driver"], ServerProvider[]>();
+  for (const provider of providers) {
+    if (!isOpenBotPlanAccount(provider)) continue;
+    const group = groups.get(provider.driver);
+    if (group) group.push(provider);
+    else groups.set(provider.driver, [provider]);
+  }
+  return [...groups].flatMap(([driver, accounts]) => {
+    const pool = pools[driver];
+    if (accounts.length < 2 && !pool) return [];
+    const strategy = pool?.strategy ?? "off";
+    const leftOut = pool?.leftOut ?? [];
+    const patch = (next: typeof strategy, excluded = leftOut) => ({
+      openbotAccountPools: { [driver]: { strategy: next, leftOut: excluded } },
+    });
+    return [
+      {
+        driver,
+        strategy,
+        patch,
+        accounts: accounts.map((account) => {
+          const id = account.instanceId;
+          const included = !leftOut.includes(id);
+          return {
+            id,
+            label: account.displayName ? `${account.displayName} (${id})` : id,
+            included,
+            toggle: () =>
+              patch(strategy, included ? [...leftOut, id] : leftOut.filter((item) => item != id)),
+          };
+        }),
+      },
+    ];
+  });
+}
 
 export const OpenBotVoiceInput = Schema.Struct({
   /** The bot DM receiving requests and delivering the full answers. */
@@ -108,13 +159,15 @@ export type OpenBotGenerateProfileInput = typeof OpenBotGenerateProfileInput.Typ
 
 export const OPENBOT_TASK_LIMITS = [1, 2, 3, 4] as const;
 export const OPENBOT_DEFAULT_TASK_LIMIT = 4;
-const botQueueSettings = {
+const botRunSettings = {
+  /** Restrict writes independently of the provider's approval mode. Defaults to full. */
+  access: Schema.optional(Schema.Literals(["full", "workspace"])),
   /** Maximum simultaneous tasks. Null inherits the host setting. */
   taskLimit: Schema.optional(Schema.NullOr(Schema.Literals(OPENBOT_TASK_LIMITS))),
   /** Follow-ups either steer the running turn or wait for its completion. */
   busyMessageMode: Schema.optional(Schema.NullOr(Schema.Literals(["queue", "steer"]))),
 };
-export type OpenBotQueueSettings = Pick<OpenBotBot, keyof typeof botQueueSettings>;
+export type OpenBotRunSettings = Pick<OpenBotBot, keyof typeof botRunSettings>;
 
 /** A persistent bot. Its model and permissions are its project's settings. */
 const OpenBotNotificationLevel = Schema.Literals(["all", "needs-me", "nothing"]);
@@ -126,7 +179,7 @@ export const OpenBotBot = Schema.Struct({
   /** The current member's notification override, supplied by the live bot list only. */
   notificationLevel: Schema.optional(Schema.NullOr(OpenBotNotificationLevel)),
   ...face,
-  ...botQueueSettings,
+  ...botRunSettings,
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   title: Schema.String,
@@ -169,7 +222,7 @@ export const OpenBotBotCreateInput = Schema.Struct({
   sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(128)))),
   ...face,
   avatarHue: Schema.optional(Schema.NullOr(OpenBotAvatarHue)),
-  ...botQueueSettings,
+  ...botRunSettings,
   /** Copy this bot's workspace, picture, title, runtime and models into the new bot. */
   copyFromBotId: Schema.optional(TrimmedNonEmptyString),
   name: BotName,
@@ -192,7 +245,7 @@ export const OpenBotBotUpdateInput = Schema.Struct({
     }),
   ),
   ...face,
-  ...botQueueSettings,
+  ...botRunSettings,
   botId: TrimmedNonEmptyString,
   name: Schema.optional(BotName),
   title: Schema.optional(BotTitle),
@@ -274,6 +327,23 @@ const OpenBotSkillSuggestion = Schema.Struct({
   message: Schema.String,
 });
 export const OpenBotMessageState = Schema.Struct({
+  /** Open requests resumed on a routine event, shared across this bot's chats. */
+  waits: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        /** Opaque cancellation target within this bot. */
+        id: TrimmedNonEmptyString,
+        /** What the agent is waiting for. */
+        note: Schema.String,
+        /** A bounded preview of the original request. */
+        request: Schema.String,
+        /** Creation time of this wait. */
+        openedAt: Schema.String,
+        /** Whether an event has reached the wait and whether it is still running. */
+        state: Schema.Literals(["waiting", "resuming", "woken"]),
+      }),
+    ),
+  ),
   /** Latest unresolved skill proposal from this direct conversation. */
   skillSuggestion: Schema.optional(OpenBotSkillSuggestion),
   /** Pins from this bot's conversations, newest first. */
@@ -296,11 +366,31 @@ export const OpenBotMessageState = Schema.Struct({
 });
 export type OpenBotMessageState = typeof OpenBotMessageState.Type;
 
+export const OpenBotGithubSkills = Schema.Struct({
+  /** The repository and immutable revision reviewed before installation. */
+  owner: Schema.String,
+  repo: Schema.String,
+  commit: Schema.String,
+  skills: Schema.Array(
+    Schema.Struct({
+      /** The GitHub skill id binds the path to the exact commit. */
+      id: TrimmedNonEmptyString,
+      name: Schema.String,
+      description: Schema.String,
+      instructions: Schema.String,
+      files: Schema.Array(Schema.String),
+    }),
+  ),
+});
+export type OpenBotGithubSkills = typeof OpenBotGithubSkills.Type;
 export const OpenBotSkills = Schema.Struct({
-  /** Local library entries and the revision installed for this bot. */
+  /** Local library entries and installed GitHub skills for this bot. */
   skills: Schema.Array(
     Schema.Struct({
       id: TrimmedNonEmptyString,
+      /** Remote packages can only be updated from their original source. */
+      github: Schema.optional(Schema.Literal(true)),
+      marketplace: Schema.optional(Schema.Literal(true)),
       name: Schema.String,
       description: Schema.String,
       version: Schema.Number,
@@ -331,6 +421,7 @@ export const OpenBotSkillChange = Schema.Struct({
   /** Install exactly the version reviewed on the client. */
   change: Schema.Union([
     Schema.TaggedStruct("install", OpenBotSkillRef.fields),
+    Schema.TaggedStruct("github", skillRef),
     Schema.TaggedStruct("enable", { ...skillRef, enabled: Schema.Boolean }),
     Schema.TaggedStruct("uninstall", skillRef),
     Schema.TaggedStruct("decide", { suggestionId: TrimmedNonEmptyString, accept: Schema.Boolean }),

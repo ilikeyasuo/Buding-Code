@@ -303,13 +303,7 @@ function TranscribedCall({
     conversation: true,
     label: gt`Voice conversation`,
     readDraft: () => ({ text: "", selection: { start: 0, end: 0 } }),
-    commitDraft: (text) => void finishTurn(text),
-  });
-  // The transcription callback runs before the microphone has been released.
-  const finishTurn = useStableCallback(async (text: string) => {
-    const receive = commit.current;
-    await speech.recordingReleased();
-    if (receive == commit.current) receive?.(text);
+    commitDraft: (text) => commit.current?.(text),
   });
   const start = useStableCallback(
     async (input: { readonly commitDraft: (text: string) => void }) => {
@@ -330,7 +324,13 @@ function TranscribedCall({
       registry: appAtomRegistry,
       player: readAloudController,
       canListenDuringPlayback: true,
-      session: { start, stop, cancel, setOwnerFocused: () => {} },
+      session: {
+        start,
+        stop,
+        cancel,
+        recordingReleased: speech.recordingReleased,
+        setOwnerFocused: () => {},
+      },
     }),
   );
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot);
@@ -349,10 +349,10 @@ function TranscribedCall({
   const { phase, error, errorCode } = speech.state;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Transfer recorder errors and a push-to-talk release during permission setup to the call controller.
   useEffect(() => {
-    if (phase == "error" && errorCode == "no-speech") void finishTurn("");
+    if (phase == "error" && errorCode == "no-speech") commit.current?.("");
     else if (phase == "error" && error) call.fail(error);
     if (phase == "recording" && state.phase == "sending") stop();
-  }, [call, error, errorCode, finishTurn, phase, state.phase, stop]);
+  }, [call, error, errorCode, phase, state.phase, stop]);
   const level = speech.level;
   const started = speech.recordingStartedAt;
   const sample = useStableCallback(() => {

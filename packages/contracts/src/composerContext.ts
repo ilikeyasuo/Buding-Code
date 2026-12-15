@@ -331,6 +331,8 @@ export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
+  /** Server-issued reference for rendering a routine prompt only at provider start. */
+  openbotRoutineDeliveryId: Schema.optional(TrimmedNonEmptyString),
   /** The user's own words remain in message.text. The relay's request and preceding speech guide the bot. */
   liveVoice: Schema.optional(
     Schema.Struct({

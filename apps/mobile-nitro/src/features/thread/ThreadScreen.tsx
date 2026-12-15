@@ -1,4 +1,9 @@
-import { BotMessageProvider, BotPins, BotSkillQuestion } from "../openbot/BotMessageActions.tsx";
+import {
+  BotMessageProvider,
+  BotPins,
+  BotWaits,
+  BotSkillQuestion,
+} from "../openbot/BotMessageActions.tsx";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   resolveThreadWorkingStartedAt,
@@ -1556,6 +1561,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   })}
             />
             <BotSkillQuestion />
+            <BotWaits />
             <BotPins
               open={(id) => {
                 if (id != threadId)

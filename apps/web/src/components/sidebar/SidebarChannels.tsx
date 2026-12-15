@@ -1,4 +1,4 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import { AuthAccessWriteScope, openBotChannelReadAll } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type {
@@ -168,8 +168,8 @@ export function ChannelRow({
   const environmentId: EnvironmentId = environment.environmentId;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const layoutMenu = useBotLayoutMenu(environment, itemKey, false, siblings);
-  const manuallyUnread = useBotsSidebarStore((state) => state.unreadKeys.includes(itemKey));
-  const markUnread = useBotsSidebarStore((state) => state.markUnread);
+  const legacyUnread = useBotsSidebarStore((state) => state.unreadKeys.includes(itemKey));
+  const manuallyUnread = channel.manualUnreadToken !== undefined || legacyUnread;
   const clearUnread = useBotsSidebarStore((state) => state.clearUnread);
 
   const params = useParams({ strict: false });
@@ -179,6 +179,8 @@ export function ChannelRow({
 
   const open = () => {
     clearUnread(itemKey);
+    if (active && channel.manualUnreadToken !== undefined)
+      void markRead({ environmentId, input: openBotChannelReadAll(channel) });
     if (isMobile) setOpenMobile(false);
     void navigate({
       to: "/channels/$environmentId/$channelId",
@@ -238,15 +240,15 @@ export function ChannelRow({
         return openChannelSettings(environmentId, channel.id);
       case "mark-read":
         clearUnread(itemKey);
-        if (unread > 0) {
+        if (unread > 0 || channel.manualUnreadToken !== undefined) {
           void markRead({
             environmentId,
-            input: { channelId: channel.id, throughSequence: Number.MAX_SAFE_INTEGER },
+            input: openBotChannelReadAll(channel),
           });
         }
         return;
       case "mark-unread":
-        return markUnread(itemKey);
+        return void markRead({ environmentId, input: { channelId: channel.id, markUnread: true } });
       case "archive":
         return void lifecycle.archive(environmentId, channel);
       case "restore":

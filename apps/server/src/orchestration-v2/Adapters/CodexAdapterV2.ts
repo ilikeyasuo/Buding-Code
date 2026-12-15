@@ -1,3 +1,4 @@
+import { confineSpawnTarget } from "@t3tools/openbot-vendor";
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
@@ -2124,9 +2125,39 @@ export const layerAppServerClientFactory: Layer.Layer<
           cwd: yield* HostProcess.WorkingDirectory,
           environment,
         }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        const { cwd, workspace } = input.runtimePolicy;
+        const target = { command: binaryPath, args: [...args], windowsVerbatimArguments: false };
+        let launch = target;
+        // Codex workspaceWrite has no deny list. Hold excluded paths in the host sandbox too.
+        const exclusions = workspace?.writeExclusions;
+        if (workspace && exclusions?.length && cwd !== null) {
+          const home = environment.CODEX_HOME ?? `${yield* HostProcess.HomeDirectory}/.codex`;
+          launch = yield* Effect.try({
+            try: () =>
+              confineSpawnTarget(
+                target,
+                {
+                  writableRoots: [cwd, ...workspace.extraRoots],
+                  excludedFolders: exclusions,
+                },
+                {
+                  writable: [home],
+                  protected: ["config.toml", "auth.json", "rules", "skills", "hooks.json"].map(
+                    (name) => `${home}/${name}`,
+                  ),
+                },
+              ),
+            catch: (cause) =>
+              new ProviderAdapter.ProviderAdapterOpenSessionError({
+                driver: CODEX_PROVIDER,
+                providerSessionId: input.providerSessionId,
+                cause,
+              }),
+          });
+        }
         const { command, unit } = yield* makeCodexAppServerSpawnCommand({
-          command: binaryPath,
-          args,
+          command: launch.command,
+          args: launch.args,
           env: environment,
           threadId: input.threadId,
         }).pipe(Effect.provideService(AgentScope, agentScope));

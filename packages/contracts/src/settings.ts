@@ -1449,11 +1449,23 @@ export const CloudSpeechCredentials = Schema.Struct({
 });
 
 export const OPENBOT_MEMORY_REVIEW_INTERVALS = [0, 10, 20, 40] as const;
+export const OPENBOT_POOL_STRATEGIES = ["off", "fillFirst", "spread"] as const;
+const OpenBotAccountPools = Schema.Record(
+  ProviderDriverKind,
+  Schema.Struct({
+    /** Pooling is opt-in for each provider. */
+    strategy: Schema.Literals(OPENBOT_POOL_STRATEGIES),
+    /** Accounts excluded from automatic switches. */
+    leftOut: Schema.Array(ProviderInstanceId),
+  }),
+);
 export const OPENBOT_SKILL_LEARNING_MODES = ["automatic", "ask", "off"] as const;
 const OpenBotSkillLearning = Schema.Literals(OPENBOT_SKILL_LEARNING_MODES);
 const BotMemoryReviewInterval = Schema.Literals(OPENBOT_MEMORY_REVIEW_INTERVALS);
 
 export const ServerSettings = Schema.Struct({
+  /** Shared account pools for bot work on this host. */
+  openbotAccountPools: OpenBotAccountPools.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Learn reusable skills during bot memory reviews, with optional approval. */
   openbotSkillLearning: OpenBotSkillLearning.pipe(
     Schema.withDecodingDefault(Effect.succeed("automatic" as const)),
@@ -2178,6 +2190,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  openbotAccountPools: Schema.optionalKey(OpenBotAccountPools),
   openbotSkillLearning: Schema.optionalKey(OpenBotSkillLearning),
   openbotMemoryReviewInterval: Schema.optionalKey(BotMemoryReviewInterval),
   setModelFavorites: Schema.optionalKey(

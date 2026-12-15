@@ -518,7 +518,7 @@ it("holds a spoken reply only for sustained speech, resumes on noise and interru
   call.start();
   await call.hear("What changed?");
   expect(listen).toHaveBeenLastCalledWith(true);
-  call.reply({ id: "answer", text: "Here is what changed." });
+  call.reply({ id: "answer", text: "Here is what changed. 现在是北京时间。" });
   const interrupt = () => {
     call.sample(80, -65);
     for (const time of [160, 240, 320, 400]) call.sample(time, -25);
@@ -535,9 +535,15 @@ it("holds a spoken reply only for sustained speech, resumes on noise and interru
   expect(stopSpeaking).not.toHaveBeenCalled();
   expect(call.getSnapshot().phase).toBe("speaking");
   interrupt();
+  for (const echo of ["what CHANGED!", "北京时间", "OK"]) {
+    await call.hear(echo);
+    expect(stopSpeaking).not.toHaveBeenCalled();
+    expect(call.getSnapshot().phase).toBe("speaking");
+    interrupt();
+  }
   await call.hear("Tell me more.");
   expect(stopSpeaking).toHaveBeenCalledOnce();
-  expect(finish).toHaveBeenCalledTimes(2);
+  expect(finish).toHaveBeenCalledTimes(5);
   expect(send.mock.calls).toEqual([["What changed?"], ["Tell me more."]]);
   expect(call.getSnapshot().phase).toBe("thinking");
   call.end();

@@ -108,6 +108,7 @@ function sdkErrorReason(cause: unknown): string | undefined {
 export const isCursorAgentSdkRunnerError = Schema.is(CursorAgentSdkRunnerError);
 
 export interface CursorAgentSdkOpenInput {
+  readonly processScope?: import("@t3tools/shared/AgentScope").AgentScopeShape | undefined;
   readonly operation: "create" | "resume";
   readonly agentId?: string;
   readonly storeCwd?: string;

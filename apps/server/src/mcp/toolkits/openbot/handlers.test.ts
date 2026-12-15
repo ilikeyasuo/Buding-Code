@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Crypto from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -24,7 +25,7 @@ import {
 } from "../../../openbot/OpenBotChannels.testkit.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { botLayer, callChannelTool } from "./handlers.ts";
+import { botLayer, callBotRoutineOutcome, callChannelTool } from "./handlers.ts";
 import { OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
 
 const frontendBot = {
@@ -60,6 +61,7 @@ const withChannels = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
             getThreadShell: (id) =>
               Effect.succeed({
                 id,
+                projectId: designBot.projectId,
                 deletedAt: null,
                 archivedAt: null,
                 runtimeMode: "full-access",
@@ -68,47 +70,393 @@ const withChannels = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
                 providerInstanceId: ProviderInstanceId.make("claudeAgent"),
                 pendingBackgroundTasks: [],
               } as never),
+            getThreadRecords: (threadId) =>
+              Effect.gen(function* () {
+                const createdAt = yield* DateTime.now;
+                return {
+                  messages: [
+                    {
+                      id: "request-message",
+                      threadId,
+                      role: "user",
+                      createdBy: "user",
+                      runId: "run-1",
+                      text: "Tell me when the build is ready",
+                      streaming: false,
+                      createdAt,
+                    },
+                  ],
+                } as never;
+              }),
           }),
         ),
       ),
     );
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, Crypto.layerWebCrypto)));
 
-const botToolRunner = Effect.gen(function* () {
-  const scope: McpInvocationContext.McpInvocationScope = {
-    environmentId: EnvironmentId.make("env-local"),
-    capabilities: new Set(),
-    issuedAt: 0,
-    requestNamespace: "test",
-    thread: {
-      threadId: ThreadId.make("dm-thread-design"),
-      providerSessionId: "sess-1",
-      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-    },
-    client: undefined,
-    openbotBotId: designBot.id,
-    openbotRunId: "run-design",
-  };
+const botToolRunner = (threadId = "dm-thread-design", runId = "run-design") =>
+  Effect.gen(function* () {
+    const scope: McpInvocationContext.McpInvocationScope = {
+      environmentId: EnvironmentId.make("env-local"),
+      capabilities: new Set(),
+      issuedAt: 0,
+      requestNamespace: "test",
+      thread: {
+        threadId: ThreadId.make(threadId),
+        providerSessionId: "sess-1",
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      },
+      client: undefined,
+      openbotBotId: designBot.id,
+      openbotRunId: runId,
+    };
 
-  const built = yield* OpenBotBotToolkit.pipe(
-    Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
-  );
-  const runTool = <N extends keyof typeof OpenBotBotToolkit.tools>(
-    name: N,
-    params: Record<string, unknown>,
-  ) =>
-    built
-      .handle(name, params as never)
-      .pipe(
-        Stream.unwrap,
-        Stream.run(Sink.last()),
-        Effect.flatMap(Effect.fromOption),
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-      );
-  return runTool;
-});
+    const built = yield* OpenBotBotToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
+    );
+    const runTool = <N extends keyof typeof OpenBotBotToolkit.tools>(
+      name: N,
+      params: Record<string, unknown>,
+    ) =>
+      built
+        .handle(name, params as never)
+        .pipe(
+          Stream.unwrap,
+          Stream.run(Sink.last()),
+          Effect.flatMap(Effect.fromOption),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+    return runTool;
+  });
 
 describe("OpenBot channel tools", () => {
+  it.effect("creates, connects, edits and tests bot routines using OpenBot tool calls", () =>
+    withChannels(
+      Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        channels.bots.upsert(designBot);
+        channels.bots.upsert(frontendBot);
+        const run = yield* botToolRunner();
+        const draft = {
+          name: "Morning",
+          instruction: "Send a summary.",
+          schedule: { kind: "daily", time: "09:00" },
+          runIn: "thread",
+        };
+        expect(yield* run("create_routine", draft)).toMatchObject({
+          isFailure: false,
+          result: { active: true, agentId: designBot.id, runIn: "thread" },
+        });
+        const routineId = channels.agentRoutines.list(designBot.id)[0]!.id;
+        expect((yield* run("create_routine", { ...draft, name: "morning" })).isFailure).toBe(true);
+        expect((yield* run("update_routine", { routineId })).isFailure).toBe(true);
+        expect(
+          (yield* run("update_routine", {
+            routineId,
+            agentId: frontendBot.id,
+            checkScript: "check",
+          })).isFailure,
+        ).toBe(true);
+        expect(yield* run("update_routine", { routineId, active: false })).toMatchObject({
+          isFailure: false,
+          result: { active: false, runIn: "thread" },
+        });
+        expect(yield* run("list_routines", { routineId })).toMatchObject({
+          result: { routines: [{ id: routineId, active: false, lastRun: null }] },
+        });
+        const connection = {
+          routineId,
+          fromAgentId: designBot.id,
+          toAgentId: frontendBot.id,
+          instruction: "Summarize.",
+        };
+        expect(
+          (yield* run("connect_routine_agents", { ...connection, toAgentId: "missing" })).isFailure,
+        ).toBe(true);
+        expect((yield* run("connect_routine_agents", connection)).isFailure).toBe(false);
+        expect(yield* run("list_routine_flows", {})).toMatchObject({
+          result: { links: [connection] },
+        });
+        const [link] = (yield* channels.flows.runtime.canvas(designBot.id)).links;
+        expect((yield* run("disconnect_routine_agents", { linkId: link!.id })).isFailure).toBe(
+          false,
+        );
+        expect(yield* run("test_routine", { routineId })).toMatchObject({
+          result: { status: "queued", routineId, source: "test" },
+        });
+        expect((yield* run("delete_routine", { routineId })).isFailure).toBe(false);
+        expect(channels.mailbox.queued()).toHaveLength(0);
+      }),
+    ),
+  );
+
+  it.effect("wakes a request once in its original chat and keeps the routine in its own chat", () =>
+    withChannels(
+      Effect.gen(function* () {
+        const fake = fakeThreads();
+        const { channels } = yield* startRunner({
+          ...fake,
+          service: {
+            ...fake.service,
+            routineChats: () =>
+              Effect.succeed({
+                prefix: "routine-",
+                threadId: "routine-target",
+                available: new Set(["routine-target", "dm-request"]),
+              }),
+          },
+        });
+        const { until } = yield* listen();
+        const bot = designBot;
+        channels.bots.upsert(bot);
+        const call = yield* botToolRunner("dm-request", "run-1");
+        const stale = yield* botToolRunner("dm-request", "old-turn");
+        const note = "Watch the next build";
+        expect((yield* call("await_event", { note })).isFailure).toBe(true);
+        const routines = channels.agentRoutines;
+        const create = (name: string) =>
+          routines.create({
+            name,
+            agentId: bot.id,
+            active: true,
+            timezone: "UTC",
+            instruction: "Check the build",
+            schedule: { kind: "daily", time: "08:00" },
+            runIn: "thread",
+          });
+        const routine = create("Build");
+        const other = create("Other");
+        const routineId = routine.id;
+        expect((yield* stale("await_event", { note, routineId })).isFailure).toBe(true);
+        expect((yield* call("await_event", { note, routineId: "unknown" })).isFailure).toBe(true);
+        expect((yield* call("await_event", { note, routineId })).isFailure).toBe(false);
+        const waits = () => routines.waits.list(bot.id).waits;
+        const waitId = waits()[0]!.id;
+        expect(yield* call("list_waits", {})).toMatchObject({
+          result: { waits: [{ note, routineId, waitId, wokenAt: null }] },
+        });
+        yield* routines.test(bot.id, other.id);
+        expect(waits()[0]?.wakeDeliveryId).toBeNull();
+        const ignored = yield* Queue.take(fake.startedTurns);
+        fake.finish(ignored.turnId, "Done");
+        yield* until(() => routines.listRuns(bot.id, other.id)[0]?.status == "succeeded");
+        yield* routines.test(bot.id, routineId);
+        const primary = yield* Queue.take(fake.startedTurns);
+        expect(primary.threadId).toBe("routine-target");
+        const wakeId = waits()[0]!.wakeDeliveryId!;
+        expect(wakeId).toBeTruthy();
+        expect(channels.mailbox.getDelivery(wakeId)?.taskId).toBe("dm-request");
+        fake.finish(primary.turnId, "Build checked");
+        const resumed = yield* Queue.take(fake.startedTurns);
+        expect(resumed.threadId).toBe("dm-request");
+        yield* until(() => channels.mailbox.getDelivery(wakeId)?.delivery.status == "running");
+        const prompt = routines.prompt(bot, resumed.threadId, resumed.turnId, wakeId);
+        expect(prompt).toContain(note);
+        expect(prompt).toContain("Tell me when the build is ready");
+        expect(prompt).toContain("Do not do the routine task here");
+        expect(
+          routines.waits.wakeForRun({ agentId: bot.id, routineId }, "second-delivery", null, null)
+            .size,
+        ).toBe(0);
+        expect(waits()[0]?.wakeDeliveryId).toBe(wakeId);
+        expect((yield* call("close_wait", { waitId })).isFailure).toBe(false);
+        expect(waits()).toHaveLength(0);
+        expect(routines.prompt(bot, resumed.threadId, resumed.turnId, wakeId)).toContain(
+          "The wait closed",
+        );
+        fake.finish(resumed.turnId, "Ready");
+        yield* until(() => channels.mailbox.getDelivery(wakeId)?.delivery.status == "completed");
+      }),
+    ),
+  );
+
+  it.effect(
+    "a bot routine only accepts outcomes from its active turn and keeps test answers visible",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const threads = fakeThreads();
+          const { channels } = yield* startRunner(threads);
+          const { until } = yield* listen();
+          channels.bots.upsert(designBot);
+          const agentId = designBot.id;
+          const routines = channels.agentRoutines;
+          const routine = routines.create({
+            agentId,
+            name: "News",
+            instruction: "Report changes.",
+            active: true,
+            timezone: "UTC",
+            schedule: { kind: "daily", time: "09:00" },
+          });
+          const runs = () => routines.listRuns(agentId, routine.id);
+          yield* routines.processDue(
+            DateTime.toDateUtc(DateTime.makeUnsafe(routine.trigger.nextRunAt)),
+          );
+          const task = yield* Queue.take(threads.startedTurns);
+          yield* until(() => runs().some((run) => run.status == "running"));
+          const quiet = (threadId: string, turnId: string) =>
+            callBotRoutineOutcome(channels, agentId, threadId, turnId, "routine_no_update", {});
+          const invalid = yield* Effect.flip(quiet(task.threadId, "other-turn"));
+          expect(invalid.message).toContain("only in a routine run");
+          const tool = yield* botToolRunner(task.threadId, task.turnId);
+          const pause = { routineId: routine.id, active: false };
+          expect((yield* tool("update_routine", pause)).isFailure).toBe(false);
+          expect(routines.get(agentId, routine.id)?.active).toBe(false);
+          expect((yield* Effect.flip(quiet(task.threadId, task.turnId))).message).toContain(
+            "on again",
+          );
+          expect(routines.get(agentId, routine.id)?.active).toBe(true);
+          expect(yield* quiet(task.threadId, task.turnId)).toMatchObject({ status: "quiet" });
+          expect((yield* tool("update_routine", pause)).isFailure).toBe(true);
+          threads.finish(task.turnId, "No updates.");
+          yield* until(() => runs()[0]?.status == "succeeded");
+          expect(channels.turns.quietTurn(task.turnId)).toBe(true);
+
+          yield* routines.test(agentId, routine.id);
+          const manual = yield* Queue.take(threads.startedTurns);
+          yield* until(() => runs().some((run) => run.status == "running"));
+          expect(yield* quiet(manual.threadId, manual.turnId)).toMatchObject({ status: "shown" });
+          yield* callBotRoutineOutcome(
+            channels,
+            agentId,
+            manual.threadId,
+            manual.turnId,
+            "routine_report_failure",
+            { reason: "Data unavailable." },
+          );
+          threads.finish(manual.turnId, "I could not fetch the data.");
+          yield* until(() => runs().some((run) => run.status == "failed"));
+          expect(runs().find((run) => run.status == "failed")?.error).toBe("Data unavailable.");
+          expect(channels.turns.quietTurn(manual.turnId)).toBe(false);
+        }),
+      ),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() == "win32")(
+    "a scheduled check can skip the model without suppressing a manual test",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const fs = yield* FileSystem.FileSystem;
+          const workspacePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-check-" });
+          yield* fs.makeDirectory(workspacePath + "/scripts");
+          const file = workspacePath + "/scripts/daily";
+          yield* fs.writeFileString(
+            file,
+            `#!/bin/sh
+echo 'checking'
+echo '{"wakeAgent": false}'
+`,
+          );
+          yield* fs.chmod(file, 0o700);
+          channels.bots.upsert({ ...designBot, workspacePath });
+          const run = yield* botToolRunner();
+          const { until } = yield* listen();
+          const draft = {
+            name: "Dashboard",
+            instruction: "Report changes.",
+            schedule: { kind: "daily", time: "09:00" },
+            checkScript: "daily",
+          };
+          expect((yield* run("create_routine", draft)).isFailure).toBe(false);
+          const routines = channels.agentRoutines;
+          const [routine] = routines.list(designBot.id);
+          const now = DateTime.toDateUtc(DateTime.makeUnsafe(routine!.trigger.nextRunAt));
+          yield* routines.processDue(now);
+          yield* routines.processDue(now);
+          const runs = () => routines.listRuns(designBot.id, routine!.id);
+          yield* until(
+            () => runs()[0]?.status == "succeeded" || channels.mailbox.queued().length > 0,
+          );
+          expect(runs()[0]?.status).toBe("succeeded");
+          expect(runs()).toHaveLength(1);
+          expect(channels.mailbox.queued()).toHaveLength(0);
+          yield* routines.test(designBot.id, routine!.id);
+          expect(channels.mailbox.queued()).toHaveLength(1);
+        }),
+      ),
+  );
+
+  it.effect("shares table rows between bots while reserving schema changes for the owner", () =>
+    withChannels(
+      Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        channels.bots.upsert(designBot);
+        channels.bots.upsert(frontendBot);
+        const run = yield* botToolRunner();
+        expect(
+          yield* run("execute_data", {
+            sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)",
+          }),
+        ).toMatchObject({ isFailure: false });
+        expect(
+          yield* run("execute_data", {
+            sql: "INSERT INTO notes (body) VALUES (?)",
+            params: ["Release"],
+          }),
+        ).toMatchObject({ isFailure: false, result: { changes: 1 } });
+        expect(
+          yield* channels.tables.execute(frontendBot.id, "UPDATE notes SET body = ? WHERE id = ?", [
+            "Ready",
+            1,
+          ]),
+        ).toMatchObject({ ok: true });
+        expect(yield* run("query_data", { sql: "SELECT body FROM notes LIMIT 1" })).toMatchObject({
+          result: { columns: ["body"], rows: [["Ready"]] },
+        });
+        expect(yield* run("list_tables", {})).toMatchObject({
+          result: { tables: [{ name: "notes", rowCount: 1, ownerAgentId: designBot.id }] },
+        });
+        expect(yield* channels.tables.remove(frontendBot.id, "notes")).toMatchObject({
+          ok: false,
+        });
+        expect((yield* run("delete_table", { name: "notes" })).isFailure).toBe(false);
+        expect(yield* channels.tables.listShared()).toEqual([]);
+      }),
+    ),
+  );
+  it.effect(
+    "runs dashboard refreshes as the owning bot and never exposes the command to a client",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const workspacePath = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+            prefix: "t3-dashboard-",
+          });
+          const run = yield* botToolRunner();
+          const refresh = { command: "echo 42", everySeconds: 86400 };
+          const card = { action: "add", title: "Orders", number: "0", refresh };
+          channels.bots.upsert({ ...designBot, workspacePath, access: "workspace" });
+          expect((yield* run("dashboard", card)).isFailure).toBe(true);
+          expect(
+            (yield* run("dashboard", { ...card, refresh: undefined, agentId: "other" })).isFailure,
+          ).toBe(true);
+          expect(channels.dashboard.service.snapshot().cards).toHaveLength(0);
+          channels.bots.upsert({ ...designBot, workspacePath, access: "full" });
+          expect(yield* run("dashboard", card)).toMatchObject({
+            isFailure: false,
+            result: { firstUpdate: "done" },
+          });
+          const [saved] = channels.dashboard.service.snapshot().cards;
+          expect(saved?.refresh).toEqual({ everySeconds: 86400 });
+          expect(saved?.body).toEqual({ kind: "stat", value: "42" });
+          const cardId = saved!.id;
+          expect(yield* run("dashboard", { action: "list" })).toMatchObject({
+            result: { cards: [{ cardId, refresh }] },
+          });
+          channels.bots.upsert({ ...designBot, workspacePath, access: "workspace" });
+          channels.dashboard.permissionsChanged();
+          expect(yield* channels.dashboard.service.forAgents().runRefresh(cardId)).toBe("gone");
+          expect(
+            yield* run("dashboard", { action: "update", cardId, refresh: null, text: "checked" }),
+          ).toMatchObject({ isFailure: false });
+          expect(channels.dashboard.service.snapshot().cards[0]?.refresh).toBeUndefined();
+        }),
+      ),
+  );
   it.effect("channel_result from a channel thread completes the task", () =>
     withChannels(
       Effect.gen(function* () {
@@ -441,7 +789,7 @@ describe("OpenBot channel tools", () => {
           );
           yield* fs.writeFileString(workspacePath + "/source/example.txt", "8px");
 
-          const runTool = yield* botToolRunner;
+          const runTool = yield* botToolRunner();
 
           expect(yield* runTool("create_skill", { sourcePath: "../source" })).toMatchObject({
             isFailure: true,
@@ -477,7 +825,7 @@ describe("OpenBot channel tools", () => {
         const channels = yield* OpenBotChannels;
         channels.bots.upsert(designBot);
 
-        const runTool = yield* botToolRunner;
+        const runTool = yield* botToolRunner();
 
         const store = channels.botMemories;
         const remember = () =>

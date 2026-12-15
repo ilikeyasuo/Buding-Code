@@ -311,6 +311,11 @@ export function ReadAloudSection() {
           }
         />
         <ToggleRow
+          title={m(msg("Interrupt replies by speaking"))}
+          value={settings.interruptions}
+          onChange={(interruptions) => change({ interruptions })}
+        />
+        <ToggleRow
           title={m(msg("Prefer GPT Live"))}
           value={settings.gptLive}
           onChange={(gptLive) => change({ gptLive })}

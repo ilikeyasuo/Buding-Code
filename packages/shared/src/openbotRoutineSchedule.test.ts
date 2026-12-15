@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { calendarWindow, calendarSlot } from "./openbotRoutineCalendar.ts";
 import {
   routineSave,
   routineScheduleFields,
@@ -9,6 +10,21 @@ import {
 } from "./openbotRoutineSchedule.ts";
 
 describe("channel routine schedules", () => {
+  it("fits a six-week month and both local offsets into the 44-day host window", () => {
+    const range = calendarWindow("2026-03-15", "month", "en");
+    expect(range.days).toHaveLength(42);
+    expect(range.input).toEqual({
+      from: "2026-02-22T00:00:00.000Z",
+      to: "2026-04-07T00:00:00.000Z",
+    });
+    expect(range.move(1)).toBe("2026-04-01");
+    expect(calendarSlot("2026-03-17", "2026-03-15T10:00")).toEqual({
+      kind: "once",
+      date: "2026-03-17",
+      time: "09:00",
+    });
+    expect(calendarSlot("2026-03-13", "2026-03-15T10:00")).toBeNull();
+  });
   it("reopens overnight hourly windows without shifting the step at midnight", () => {
     const draft = {
       kind: "hourly",

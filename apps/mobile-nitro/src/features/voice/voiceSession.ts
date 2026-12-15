@@ -180,6 +180,10 @@ class GlobalVoiceSession {
 
   readonly getSnapshot = (): VoiceInputSnapshot => this.snapshot;
 
+  recordingReleased() {
+    return this.controller?.recordingReleased;
+  }
+
   setOwnerFocused(ownerKey: string, focused: boolean): void {
     if (this.snapshot.focusedOwners.has(ownerKey) === focused) return;
     const focusedOwners = new Set(this.snapshot.focusedOwners);

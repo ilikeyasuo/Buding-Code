@@ -7,8 +7,10 @@ import {
   type OpenBotAvatarHue,
   type OpenBotAvatarImage,
   type OpenBotBackupModels,
-  type OpenBotQueueSettings,
+  type OpenBotRunSettings,
   type OpenBotBot,
+  type OpenBotMarketplaceInput,
+  type OpenBotMarketplaceResult,
   OpenBotBotError,
   type OpenBotBotList,
   type OpenBotNotificationLevel,
@@ -21,6 +23,7 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 import {
+  folderInside,
   type AgentInstructionsFileFailed,
   type AgentInstructionsFileRefused,
   AgentNotificationLevelStore,
@@ -42,6 +45,7 @@ import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
+import { makeBotMarketplace } from "./BotMarketplace.ts";
 import * as ServerConfig from "../config.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ProjectService } from "../project/ProjectService.ts";
@@ -153,6 +157,9 @@ export const botProjectsLayer = Layer.effect(
 export class OpenBotBots extends Context.Service<
   OpenBotBots,
   {
+    readonly marketplace: (
+      input: OpenBotMarketplaceInput,
+    ) => Effect.Effect<OpenBotMarketplaceResult, OpenBotBotError>;
     readonly skills: OpenBotChannels["Service"]["skills"];
     readonly generateProfile: OpenBotChannels["Service"]["generateProfile"];
     readonly list: () => OpenBotBotList;
@@ -165,7 +172,7 @@ export class OpenBotBots extends Context.Service<
     ) => Effect.Effect<OpenBotNotificationLevel, OpenBotBotError>;
     readonly setMuted: (botId: string, muted: boolean) => Effect.Effect<void, OpenBotBotError>;
     readonly create: (
-      input: OpenBotQueueSettings & {
+      input: OpenBotRunSettings & {
         readonly name: string;
         readonly title?: string | undefined;
         readonly modelSelection?: ModelSelection | undefined;
@@ -178,7 +185,7 @@ export class OpenBotBots extends Context.Service<
       },
     ) => Effect.Effect<OpenBotBot, OpenBotBotError>;
     readonly update: (
-      input: OpenBotQueueSettings & {
+      input: OpenBotRunSettings & {
         readonly botId: string;
         readonly name?: string | undefined;
         readonly title?: string | undefined;
@@ -276,6 +283,7 @@ const make = Effect.gen(function* () {
     title: bot.title,
     projectId: ProjectId.make(bot.projectId),
     workspacePath: workspaceOf(bot),
+    access: bot.access ?? "full",
     modelSelection: bot.modelSelection,
     runtimeMode: bot.runtimeMode,
     backupModels: bot.backupModels ?? null,
@@ -352,32 +360,6 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /** Sets what the bot runs on: its project's model and permission overrides. */
-  const placeProject = Effect.fn("OpenBotBots.placeProject")(function* (
-    projectId: ProjectId,
-    defaults: {
-      readonly modelSelection?: ModelSelection | undefined;
-      readonly runtimeMode?: RuntimeMode | undefined;
-    },
-  ) {
-    if (defaults.modelSelection === undefined && defaults.runtimeMode === undefined) return;
-    const settings = yield* settingsService.getSettings;
-    yield* settingsService.updateSettings({
-      // A patch replaces the project's whole override set, so keep what is there.
-      projectSettingsOverrides: {
-        [projectId]: {
-          ...settings.projectSettingsOverrides[projectId],
-          ...(defaults.modelSelection === undefined
-            ? {}
-            : { defaultModelSelection: defaults.modelSelection }),
-          ...(defaults.runtimeMode === undefined
-            ? {}
-            : { defaultRuntimeMode: defaults.runtimeMode }),
-        },
-      },
-    });
-  });
-
   // Earlier builds kept bot projects in a "Bots" space; bots now have the sidebar's Channels tab.
   const retireBotsSpace = Effect.gen(function* () {
     const { spaces } = (yield* settingsService.getSettings).projectSpaces;
@@ -401,16 +383,8 @@ const make = Effect.gen(function* () {
     yield* Effect.yieldNow;
     const bot = bots.get(agentId);
     if (bot === undefined) return;
-    const rawFolders = channels.service.store.memberFolders(agentId);
-    const existing = yield* Effect.forEach(rawFolders, (folderPath) =>
-      fs.stat(folderPath).pipe(
-        Effect.map((info) => (info.type == "Directory" ? folderPath : null)),
-        Effect.orElseSucceed(() => null),
-      ),
-    );
-    const tracked: Array<ProjectTrackedFolder> = existing
-      .filter((folderPath): folderPath is string => folderPath !== null)
-      .map((folderPath) => ({ path: folderPath, name: path.basename(folderPath) || folderPath }));
+    const tracked = yield* channels.folders.forProject(bot.projectId);
+    if (tracked === undefined) return;
     yield* projects.setTrackedFolders(ProjectId.make(bot.projectId), tracked).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("could not sync channel folders to bot project", {
@@ -466,7 +440,7 @@ const make = Effect.gen(function* () {
             ),
           );
 
-  return OpenBotBots.of({
+  const actions: Omit<OpenBotBots["Service"], "marketplace"> = {
     skills: channels.skills,
     generateProfile: channels.generateProfile,
     list,
@@ -553,19 +527,69 @@ const make = Effect.gen(function* () {
                 ),
               )
             : null;
-          yield* Effect.gen(function* () {
-            yield* placeProject(
-              projectId,
-              source
-                ? {
-                    modelSelection: source.modelSelection ?? undefined,
-                    runtimeMode: source.runtimeMode,
-                  }
-                : input,
-            ).pipe(Effect.mapError(failed("Could not save the bot's settings")));
-            yield* channels.refreshSettings.pipe(
-              Effect.mapError(failed("Could not read the bot's settings")),
+          const additionalFolders = yield* Effect.gen(function* () {
+            yield* channels
+              .placeProject(
+                projectId,
+                source
+                  ? {
+                      modelSelection: source.modelSelection ?? undefined,
+                      runtimeMode: source.runtimeMode,
+                    }
+                  : input,
+              )
+              .pipe(Effect.mapError(failed("Could not save the bot's settings")));
+            const original = source ? yield* known(source.id) : undefined;
+            const additionalFolders = original?.additionalFolders;
+            const excludedFolders = original?.excludedFolders?.map((folder) =>
+              folderInside(original.workspacePath, folder)
+                ? path.join(workspacePath, path.relative(original.workspacePath, folder))
+                : folder,
             );
+            const profile = {
+              id,
+              name,
+              title,
+              avatarUrl,
+              additionalFolders,
+              excludedFolders,
+              access: (source ?? input).access,
+              avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
+              avatarSeed: (source ?? input).avatarSeed,
+              projectId,
+              workspacePath,
+              ...(source ? { backupModels: source.backupModels } : {}),
+              taskLimit: (source ?? input).taskLimit,
+              busyMessageMode: (source ?? input).busyMessageMode,
+            };
+            yield* Effect.try({
+              try: () => {
+                if (!original) return bots.upsert(profile);
+                // New routine IDs must be committed with the listing, or an upgrade could edit the source bot.
+                channels.database.dispatch("bot-copy:" + projectId, [], () => {
+                  channels.botMemories.duplicate(original.id, id);
+                  const copies = channels.agentRoutines.duplicate(original.id, id);
+                  const listing = original.marketplaceSource;
+                  bots.upsert({
+                    ...profile,
+                    ...(listing
+                      ? {
+                          marketplaceSource: {
+                            ...listing,
+                            routineIds: listing.routineIds.flatMap((key) => {
+                              const copy = copies.get(key);
+                              return copy ? [copy.id] : [];
+                            }),
+                          },
+                        }
+                      : {}),
+                  });
+                  return null;
+                });
+              },
+              catch: failed("Could not save the new bot"),
+            });
+            return additionalFolders;
           }).pipe(
             Effect.onError(() =>
               Effect.andThen(undo("project", projects.remove(projectId)), removeWorkspace).pipe(
@@ -573,19 +597,7 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-          bots.upsert({
-            id,
-            name,
-            title,
-            avatarUrl,
-            avatarHue: source ? source.avatarHue : (input.avatarHue ?? null),
-            avatarSeed: (source ?? input).avatarSeed,
-            projectId,
-            workspacePath,
-            ...(source ? { backupModels: source.backupModels } : {}),
-            taskLimit: (source ?? input).taskLimit,
-            busyMessageMode: (source ?? input).busyMessageMode,
-          });
+          if (additionalFolders?.length) yield* syncMemberFolders(id);
           if (source && input.sectionId === undefined) {
             yield* channels.sidebar
               .placeDuplicateAfter(source.id, id, [...channels.sidebarChatIds()])
@@ -619,12 +631,9 @@ const make = Effect.gen(function* () {
           }
           if (name != bot.name) yield* projects.rename(ProjectId.make(bot.projectId), name);
           if (input.modelSelection !== undefined || input.runtimeMode !== undefined) {
-            yield* placeProject(ProjectId.make(bot.projectId), input).pipe(
-              Effect.mapError(failed("Could not save the bot's settings")),
-            );
-            yield* channels.refreshSettings.pipe(
-              Effect.mapError(failed("Could not read the bot's settings")),
-            );
+            yield* channels
+              .placeProject(ProjectId.make(bot.projectId), input)
+              .pipe(Effect.mapError(failed("Could not save the bot's settings")));
           }
           const previous =
             input.avatarImage === undefined
@@ -648,6 +657,7 @@ const make = Effect.gen(function* () {
             ...(input.avatarImage === undefined ? {} : { avatarUrl }),
             ...(input.avatarSeed === undefined ? {} : { avatarSeed: input.avatarSeed }),
             ...(input.avatarHue === undefined ? {} : { avatarHue: input.avatarHue }),
+            ...(input.access === undefined ? {} : { access: input.access }),
             ...(input.taskLimit === undefined ? {} : { taskLimit: input.taskLimit }),
             ...(input.busyMessageMode === undefined
               ? {}
@@ -696,6 +706,9 @@ const make = Effect.gen(function* () {
     }),
     remove: Effect.fn("OpenBotBots.remove")(function* (botId) {
       yield* known(botId);
+      yield* channels.dashboard.service
+        .removeAgent(botId)
+        .pipe(Effect.mapError(failed("Could not remove this bot's dashboard cards")));
       bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
       yield* changed;
     }),
@@ -774,6 +787,20 @@ const make = Effect.gen(function* () {
       if (change._tag != "clear")
         yield* PubSub.publish(channels.events, { type: "botMemories", botId });
     }),
+  };
+  const discard = Effect.fn("OpenBotBots.discardImport")(function* (id: string) {
+    const bot = yield* known(id);
+    yield* projects.remove(ProjectId.make(bot.projectId));
+    bots.forget(id);
+    yield* removePictures(config.attachmentsDir, pictureKey(id));
+    yield* fs
+      .remove(path.join(config.stateDir, "bots", id), { recursive: true, force: true })
+      .pipe(Effect.mapError(failed("Could not remove the imported workspace")));
+    yield* changed;
+  });
+  return OpenBotBots.of({
+    ...actions,
+    marketplace: makeBotMarketplace(channels, actions, config.attachmentsDir, discard, fs),
   });
 });
 

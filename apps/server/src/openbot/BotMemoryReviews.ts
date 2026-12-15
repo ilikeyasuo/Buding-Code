@@ -156,5 +156,29 @@ export const makeBotMemoryReviews = Effect.fn("BotMemoryReviews.make")(function*
     );
     timers.set(threadId, fiber);
   });
-  return { turnEnded };
+  const chatCleared = Effect.fn("BotMemoryReviews.chatCleared")(function* (
+    botId: string,
+    threadId: ThreadId,
+  ) {
+    const previous = timers.get(threadId);
+    if (previous) yield* Fiber.interrupt(previous);
+    const row = db
+      .prepare(
+        "SELECT last_run, reviewed_run FROM t3_bot_review_cursors WHERE bot_id=? AND thread_id=? AND turns>0",
+      )
+      .get(botId, threadId);
+    if (!row) return;
+    yield* review(
+      botId,
+      threadId,
+      String(row.last_run),
+      row.reviewed_run == null ? null : String(row.reviewed_run),
+    ).pipe(
+      Effect.catchCause(() =>
+        Effect.logWarning("Bot memory review did not complete.", { threadId }),
+      ),
+      Effect.forkIn(scope),
+    );
+  });
+  return { turnEnded, chatCleared };
 });

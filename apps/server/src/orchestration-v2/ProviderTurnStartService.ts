@@ -1,6 +1,7 @@
 import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import {
   isOpenBotWorkThreadId,
+  OPENBOT_ID_PREFIX,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
 } from "@t3tools/contracts";
@@ -914,9 +915,27 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const original = unsentResumeMessage ?? message;
-      const providerMessage = original.context?.liveVoice
-        ? { ...original, text: liveVoicePrompt(original.context.liveVoice) }
-        : original;
+      let providerMessage = original;
+      const deliveryId = original.context?.openbotRoutineDeliveryId;
+      if (
+        deliveryId &&
+        original.createdBy == "system" &&
+        original.id.startsWith(OPENBOT_ID_PREFIX) &&
+        openbot._tag == "Some"
+      ) {
+        const bot = openbot.value.bots.forProject(projection.thread.projectId);
+        if (bot) {
+          const prompt = openbot.value.agentRoutines.prompt(
+            bot,
+            projection.thread.id,
+            run.id,
+            deliveryId,
+          );
+          if (prompt) providerMessage = { ...original, text: prompt };
+        }
+      } else if (original.context?.liveVoice) {
+        providerMessage = { ...original, text: liveVoicePrompt(original.context.liveVoice) };
+      }
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;

@@ -4,7 +4,12 @@ import { expect, it, vi } from "vite-plus/test";
 import * as Speech from "expo-speech";
 import { AppState, Platform } from "react-native";
 import { createAudioPlayer, setAudioModeAsync, type AudioStatus } from "expo-audio";
-import { acquireAudioSession, releaseAudioSession } from "../../lib/audioSession";
+import {
+  acquireAudioSession,
+  releaseAudioSession,
+  activateAudioSession,
+  isAudioSessionOwner,
+} from "../../lib/audioSession";
 import { readAloudController } from "./playback";
 
 vi.mock("react-native", () => ({
@@ -180,6 +185,31 @@ it.each(["ios", "android"] as const)("syncs system controls on %s", async (os) =
     await releaseAudioSession(recorder);
     unsubscribe();
   }
+});
+
+it("shares audio only with a monitored voice reply and keeps the other owner alive on release", async () => {
+  const mic = acquireAudioSession("recording", undefined, undefined, true);
+  await activateAudioSession(mic);
+  const other = acquireAudioSession("playback");
+  expect(await activateAudioSession(other)).toBe(false);
+  const speech = acquireAudioSession("playback", undefined, undefined, true);
+  expect(await activateAudioSession(speech)).toBe(true);
+  expect(isAudioSessionOwner(mic)).toBe(true);
+  expect(setAudioModeAsync).toHaveBeenLastCalledWith(
+    expect.objectContaining({ allowsRecording: true }),
+  );
+  await releaseAudioSession(speech);
+  expect(isAudioSessionOwner(mic)).toBe(true);
+  const next = acquireAudioSession("playback", undefined, undefined, true);
+  const resumed = acquireAudioSession("recording", undefined, undefined, true);
+  await releaseAudioSession(mic);
+  expect(isAudioSessionOwner(next)).toBe(true);
+  await releaseAudioSession(resumed);
+  expect(isAudioSessionOwner(next)).toBe(true);
+  const ordinary = acquireAudioSession("recording");
+  expect(isAudioSessionOwner(next)).toBe(false);
+  await releaseAudioSession(next);
+  await releaseAudioSession(ordinary);
 });
 
 it("keeps a reply resumable when recording takes focus while playback activates", async () => {

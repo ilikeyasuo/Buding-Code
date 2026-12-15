@@ -1,3 +1,4 @@
+import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
 import { useIsFocused } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -21,7 +22,7 @@ import { serverEnvironment } from "../../state/server";
 import { reportOpenBotFailure } from "./openbotHelpers";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { msg, useMessages } from "gt-react-native";
-import { View } from "react-native";
+import { Alert, View } from "react-native";
 import { Menu } from "../../components/ui/Menu";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -111,6 +112,53 @@ function BotSession({
     <BotActions value={state ? { state, thread, botId, apply, canOperate, markUnread } : null}>
       {children}
     </BotActions>
+  );
+}
+
+export function BotWaits() {
+  const chat = use(BotActions);
+  const m = useMessages();
+  const change = useAtomCommand(serverEnvironment.changeOpenBotChannelRoutine, {
+    reportFailure: false,
+  });
+  const waits = chat?.state.waits;
+  if (!chat || !waits?.length) return null;
+  const title = m(waitMessages.title);
+  const cancel = async (waitId: string) => {
+    if (!chat.canOperate) return;
+    const input = { botId: chat.botId, change: { _tag: "cancelWait" as const, waitId } };
+    const outcome = await change({ environmentId: chat.thread.environmentId, input });
+    reportOpenBotFailure(m(waitMessages.failed), outcome);
+  };
+  const select = (id: string) => {
+    const wait = waits.find((wait) => wait.id == id);
+    if (!wait) return;
+    Alert.alert(wait.note, wait.request, [
+      { text: m(msg("Cancel")), style: "cancel" },
+      ...(chat.canOperate
+        ? [{ text: m(waitMessages.cancel), onPress: () => void cancel(id) }]
+        : []),
+    ]);
+  };
+  return (
+    <Menu
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      actions={waits.map((wait) => ({
+        id: wait.id,
+        title: wait.note,
+        subtitle: m(waitMessages[wait.state]),
+      }))}
+      onPressAction={({ nativeEvent }) => select(nativeEvent.event)}
+    >
+      <View className="flex-row items-center gap-2 px-4 py-2">
+        <SymbolView name="clock" size={14} tintColorClassName="accent-foreground-muted" />
+        <Text className="text-sm text-foreground-muted">
+          {title} ({waits.length})
+        </Text>
+      </View>
+    </Menu>
   );
 }
 

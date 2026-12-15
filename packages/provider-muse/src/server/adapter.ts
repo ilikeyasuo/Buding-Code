@@ -1804,7 +1804,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           },
           mcpSession,
         );
-        const launch = yield* agentScope.wrap({
+        const launch = yield* (input.processScope ?? agentScope).wrap({
           command: options.settings.binaryPath || "muse",
           args: [],
           name: "muse",

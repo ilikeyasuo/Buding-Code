@@ -26,6 +26,7 @@ export type ConversationInput = {
 };
 
 export type VoiceTurn = {
+  readonly duringReply?: boolean;
   readonly sample: (durationMillis: number, decibels: number) => void;
   readonly fail: (error: string, empty: boolean, released: Promise<void> | undefined) => void;
 };
@@ -95,6 +96,7 @@ export function createTranscribedConversation(options: {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly player: ReturnType<typeof createReadAloudController>;
   readonly session: {
+    readonly recordingReleased: () => Promise<void> | undefined;
     readonly setOwnerFocused: (key: string, value: boolean) => void;
     readonly start: (target: {
       readonly ownerKey: string;
@@ -112,6 +114,7 @@ export function createTranscribedConversation(options: {
   let ownerKey = "";
   let focusedScope: string | null = null;
   let revision = 0;
+  let recording = 0;
 
   function clear() {
     revision++;
@@ -146,21 +149,25 @@ export function createTranscribedConversation(options: {
 
   function cancelRecording() {
     if (!ownerKey) return;
+    recording++;
     session.cancel(ownerKey);
     session.setOwnerFocused(ownerKey, false);
     ownerKey = "";
   }
 
+  const duplex = { pause: player.pause, resume: () => void player.resume(), cancelRecording };
   const call = createVoiceConversation({
-    duplex: options.canListenDuringPlayback
-      ? { pause: player.pause, resume: () => void player.resume(), cancelRecording }
-      : undefined,
+    get duplex() {
+      return options.canListenDuringPlayback && current().settings.interruptions
+        ? duplex
+        : undefined;
+    },
     resolve: options.resolve,
     get pauseMs() {
       return current().settings.turnPauseMs;
     },
     async listen(duringReply) {
-      const own = revision;
+      const own = ++recording;
       if (!duringReply) player.stop();
       ownerKey = current().scope + "voice-call";
       session.setOwnerFocused(ownerKey, true);
@@ -168,19 +175,24 @@ export function createTranscribedConversation(options: {
         ownerKey,
         label: options.resolve(msg("Voice conversation")),
         readDraft: () => ({ ownerKey, text: "", selection: { start: 0, end: 0 } }),
-        commitDraft: (text) => void call.hear(text),
+        async commitDraft(text) {
+          // Transcription completes before the native recorder releases the shared session.
+          await session.recordingReleased();
+          if (own == recording) await call.hear(text);
+        },
         turn: {
+          duringReply: duringReply == true,
           sample: call.sample,
           async fail(error, empty, released) {
             await released;
-            if (own != revision) return;
+            if (own != recording) return;
             if (empty) await call.hear("");
             else call.fail(error);
           },
         },
       });
       // The user can release push-to-talk before native permission or recorder setup finishes.
-      if (own == revision && call.getSnapshot().phase == "sending") session.stop();
+      if (own == recording && call.getSnapshot().phase == "sending") session.stop();
     },
     cancel() {
       clear();

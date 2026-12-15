@@ -4,6 +4,7 @@ import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import { idleDeliveryPort } from "./channelHooks.ts";
@@ -30,6 +31,204 @@ import {
 } from "./OpenBotChannels.testkit.ts";
 
 describe("DeliveryRunner", () => {
+  it.effect(
+    "routes a routine answer through a fork and join once and stops undispatched steps",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+        const threads = fakeThreads();
+        yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { until } = yield* listen();
+          const { bots, agentRoutines, flows } = channels;
+          const flow = flows.runtime;
+          const owner = designBot.id;
+          bots.upsert(designBot);
+          for (const id of ["left", "right", "review"])
+            bots.upsert({ ...designBot, id, projectId: "project-" + id, name: id });
+          const routine = agentRoutines.create({
+            agentId: owner,
+            name: "Check",
+            instruction: "Start.",
+            active: true,
+            timezone: "UTC",
+            schedule: { kind: "daily", time: "10:30" },
+          });
+          const routineId = routine.id;
+          const connect = (fromAgentId: string, toAgentId: string) =>
+            flow.connect({
+              fromAgentId,
+              toAgentId,
+              routineId,
+              instruction: "Step for " + toAgentId,
+            });
+          const left = yield* connect(owner, "left");
+          yield* connect(owner, "right");
+          yield* connect("left", "review");
+          yield* connect("right", "review");
+          yield* connect("review", "left").pipe(Effect.flip);
+          yield* connect(owner, "right").pipe(Effect.flip);
+          yield* agentRoutines.test(owner, routineId);
+          const origin = yield* Queue.take(threads.startedTurns);
+          threads.finish(origin.turnId, "First answer");
+          const a = yield* Queue.take(threads.startedTurns);
+          const b = yield* Queue.take(threads.startedTurns);
+          expect(a.prompt).toContain("First answer");
+          expect(b.prompt).toContain("First answer");
+          threads.finish(a.turnId, "A");
+          threads.finish(b.turnId, "B");
+          const last = yield* Queue.take(threads.startedTurns);
+          expect(last.prompt).toContain("Step for review");
+          expect(last.prompt).toContain("answered:\n\nA");
+          expect(last.prompt).toContain("answered:\n\nB");
+          threads.finish(last.turnId, "Approved");
+          yield* until(
+            () =>
+              channels.database.connection
+                .prepare("SELECT 1 FROM routine_flow_steps WHERE output = 'Approved'")
+                .get() != null,
+          );
+          yield* flows.sweep();
+          const canvas = yield* flow.canvas("review");
+          expect(canvas.routines[0]?.steps).toHaveLength(4);
+          expect(canvas.routines[0]?.steps.every((step) => step.status == "succeeded")).toBe(true);
+          expect(
+            channels.database.connection.prepare("SELECT * FROM t3_routine_answers").all(),
+          ).toHaveLength(0);
+          expect(yield* Queue.size(threads.startedTurns)).toBe(0);
+          yield* flow.disconnect({ linkId: left.id });
+          expect((yield* flow.canvas(owner)).links).toHaveLength(2);
+          yield* agentRoutines.test(owner, routineId);
+          const next = yield* Queue.take(threads.startedTurns);
+          const runId = agentRoutines.listRuns(owner, routineId)[0]!.id;
+          yield* flow.stopRun({ runId, routineId });
+          threads.finish(next.turnId, "Too late");
+          yield* until(() => channels.mailbox.unfinished().length == 0);
+          yield* flows.sweep();
+          expect(agentRoutines.run(runId)?.status).toBe("cancelled");
+          expect(
+            (yield* flow.canvas(owner)).routines[0]?.steps.every(
+              (step) => step.status == "skipped" || step.status == "cancelled",
+            ),
+          ).toBe(true);
+          expect(yield* Queue.size(threads.startedTurns)).toBe(0);
+        }).pipe(Effect.provide(channelsAt(root)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "runs scheduled bot instructions once, reconciles the result and respects a pause",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const threads = fakeThreads();
+        yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { agentRoutines: routines, bots } = channels;
+          const { until } = yield* listen();
+          bots.upsert(designBot);
+          const agentId = designBot.id;
+          const at = (iso: string) => DateTime.toDateUtc(DateTime.makeUnsafe(iso));
+          const routine = routines.create(
+            {
+              agentId,
+              name: "News",
+              instruction: "Report on recent changes.",
+              active: true,
+              timezone: "Asia/Shanghai",
+              schedule: { kind: "daily", time: "09:00" },
+            },
+            at("2026-01-01T00:00:00Z"),
+          );
+          const now = at("2026-01-01T01:00:00Z");
+          yield* routines.processDue(now);
+          yield* routines.processDue(now);
+          const work = yield* Queue.take(threads.startedTurns);
+          expect(work.prompt).toEqual(routine.instruction);
+          const runs = () => routines.listRuns(agentId, routine.id);
+          yield* until(() => runs()[0]?.status == "running");
+          const id = channels.mailbox.unfinished()[0]!.delivery.id;
+          const scheduled = routines.prompt(designBot, work.threadId, work.turnId, id);
+          expect(scheduled).toContain("Run type: scheduled run");
+          expect(scheduled).toContain("routine_no_update");
+          expect(scheduled).toContain("Asia/Shanghai");
+          expect(scheduled).toContain(routine.instruction);
+          expect(routines.prompt(designBot, "unrelated", work.turnId, id)).toBeNull();
+          expect(
+            routines.prompt({ id: "another-bot", name: "Another" }, work.threadId, work.turnId, id),
+          ).toBeNull();
+          threads.finish(work.turnId, "Reported");
+          yield* until(() => runs()[0]?.status == "succeeded");
+          expect(runs()).toHaveLength(1);
+          routines.update({ agentId, routineId: routine.id, active: false }, now);
+          yield* routines.processDue(at("2026-01-02T01:00:00Z"));
+          expect(runs()).toHaveLength(1);
+          yield* routines.test(agentId, routine.id);
+          const manual = yield* Queue.take(threads.startedTurns);
+          yield* until(() => runs().some((run) => run.status == "running"));
+          const manualId = channels.mailbox.unfinished()[0]!.delivery.id;
+          expect(routines.prompt(designBot, manual.threadId, manual.turnId, manualId)).toContain(
+            "Run type: manual Test run",
+          );
+          expect(routines.prompt(designBot, work.threadId, work.turnId, id)).toBeNull();
+          threads.finish(manual.turnId, "Reported again");
+          yield* until(() => runs().every((run) => run.status == "succeeded"));
+          expect(runs()).toHaveLength(2);
+          routines.delete(agentId, routine.id);
+          expect(routines.list(agentId)).toEqual([]);
+        }).pipe(Effect.provide(channelsAt(root)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "installs a reviewed GitHub commit and keeps it separate from editable local skills",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const workspacePath = yield* fs.makeTempDirectoryScoped();
+        const sha = "a".repeat(40);
+        const skill =
+          "---\nname: review-notes\ndescription: Review notes.\n---\nRead the notes carefully.";
+        const repo = "https://api.github.com/repos/example/team";
+        const upstream: typeof globalThis.fetch = async (url) => {
+          switch (String(url)) {
+            case repo + "/commits/HEAD":
+              return Response.json({ sha });
+            case repo + "/git/trees/" + sha + "?recursive=1":
+              return Response.json({
+                tree: [{ type: "blob", path: "SKILL.md", size: skill.length }],
+              });
+            case "https://raw.githubusercontent.com/example/team/" + sha + "/SKILL.md":
+              return new Response(skill);
+            default:
+              return new Response(null, { status: 404 });
+          }
+        };
+        yield* Effect.gen(function* () {
+          const { bots, skills } = yield* OpenBotChannels;
+          bots.upsert({ ...designBot, workspacePath });
+          const botId = designBot.id;
+          const snapshot = Stream.runHead(skills.live(botId)).pipe(Effect.map(Option.getOrThrow));
+          const source = yield* skills.github("https://github.com/example/team");
+          const skillId = source.skills[0]!.id;
+          expect(skillId).toContain(sha);
+          expect((yield* snapshot).skills).toEqual([]);
+          yield* skills.change({ botId, change: { _tag: "github", skillId } });
+          expect((yield* snapshot).skills[0]).toMatchObject({
+            id: skillId,
+            github: true,
+            installed: { enabled: true },
+          });
+          yield* skills.change({ botId, change: { _tag: "enable", skillId, enabled: false } });
+          expect((yield* snapshot).skills[0]?.installed?.enabled).toBe(false);
+          yield* skills.change({ botId, change: { _tag: "uninstall", skillId } });
+          expect((yield* snapshot).skills).toEqual([]);
+        }).pipe(
+          Effect.provide(channelsAt(root)),
+          Effect.provideService(FetchHttpClient.Fetch, upstream),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
   it.effect.each(["ask", "automatic", "off"] as const)(
     "learns local skills in %s mode and preserves revision history",
     (mode) =>
@@ -422,6 +621,40 @@ describe("DeliveryRunner", () => {
         expect(note("turn", "first:narration:0")).toBeNull();
       }).pipe(Effect.provide(channelsAt(baseDir)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "simultaneous local messages wait for one bot chat even before it has a thread id",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+        yield* Effect.gen(function* () {
+          const threads = fakeThreads();
+          const release = threads.holdStarts();
+          const { channels, runner } = yield* startRunner(threads);
+          channels.bots.upsert(designBot);
+          const post = (text: string) =>
+            channels.mailbox.enqueue({
+              sender: { kind: "user" },
+              recipientAgentIds: [designBot.id],
+              text,
+              localScript: true,
+            });
+          yield* post("one");
+          yield* runner.scan;
+          yield* Deferred.await(threads.entered);
+          const second = (yield* post("two")).deliveries[0]!;
+          yield* runner.scan;
+          expect(channels.mailbox.getDelivery(second.id)?.delivery.status).toBe("queued");
+          yield* release;
+          const firstTurn = yield* Queue.take(threads.startedTurns);
+          expect(firstTurn.prompt).toBe("one");
+          threads.finish(firstTurn.turnId, "first answer");
+          const secondTurn = yield* Queue.take(threads.startedTurns);
+          expect(secondTurn.prompt).toBe("two");
+          threads.finish(secondTurn.turnId, "second answer");
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("the same delivery never starts two turns", () =>

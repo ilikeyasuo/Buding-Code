@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   HOST_FOLDER_LIMIT,
   type HostFolderLocation,
@@ -7,11 +8,12 @@ import {
 import { ensureBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
 import {
   AuthFilesystemReadScope,
-  OPENBOT_CHANNEL_FOLDER_LIMIT,
+  openBotFolderOwner,
   type EnvironmentId,
-  type OpenBotChannel,
+  type OpenBotFolderOwner,
   type OpenBotChannelFolderChange,
   type OpenBotChannelFolderList,
+  type OpenBotChannelFolderInput,
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
@@ -35,38 +37,43 @@ function folderName(folderPath: string): string {
   return trimmed.split(/[\\/]/u).at(-1) || folderPath;
 }
 
-type FolderEdit =
-  | { readonly _tag: "add"; readonly path: string }
-  | { readonly _tag: "remove"; readonly path: string };
+type FolderEdit = OpenBotChannelFolderInput["change"];
+type FolderPicker = { readonly replace?: string };
 
-/** OpenBot's channel folders: host folders every member can change files and run commands in. */
-export function ChannelFoldersSection(props: {
-  readonly environmentId: EnvironmentId;
-  readonly channel: OpenBotChannel;
-}) {
+export function ChannelFoldersSection(
+  props: OpenBotFolderOwner & { readonly environmentId: EnvironmentId },
+) {
+  const { environmentId } = props;
+  const {
+    target,
+    name,
+    personal,
+    exclusions,
+    limit,
+    folders: initialFolders,
+  } = openBotFolderOwner(props);
+  const canEdit = useAtomValue(
+    serverEnvironment.changeOpenBotChannelFolder.permissionAtom(environmentId),
+  );
   const gt = useGT();
-  const { environmentId, channel } = props;
   const query = useEnvironmentQuery(
-    serverEnvironment.openbotChannelFolders({ environmentId, input: { channelId: channel.id } }),
+    serverEnvironment.openbotChannelFolders({ environmentId, input: target }),
   );
   const changeFolder = useAtomCommand(serverEnvironment.changeOpenBotChannelFolder, {
     reportFailure: false,
   });
   const canBrowse = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
-  const [browsing, setBrowsing] = useState(false);
+  const [picker, setPicker] = useState<FolderPicker | null>(null);
   const [saving, setSaving] = useState(false);
   const [latest, setLatest] = useState<OpenBotChannelFolderList | null>(null);
   const folders =
-    latest?.folders ??
-    query.data?.folders ??
-    (channel.folders ?? []).map((path) => ({ path, found: true }));
-  const name = channel.name;
+    latest?.folders ?? query.data?.folders ?? initialFolders.map((path) => ({ path, found: true }));
 
   const mutate = async (change: FolderEdit): Promise<OpenBotChannelFolderChange | null> => {
     setSaving(true);
     const result = await changeFolder({
       environmentId,
-      input: { channelId: channel.id, change },
+      input: { ...target, change },
     }).finally(() => setSaving(false));
     if (reportOpenBotFailure(gt`Could not change the folders.`, result)) return null;
     if (result._tag !== "Success") return null;
@@ -78,9 +85,18 @@ export function ChannelFoldersSection(props: {
   const report = (change: OpenBotChannelFolderChange) => {
     const folder = folderName(change.path);
     switch (change._tag) {
+      case "replaced":
+        Dialog.alert(
+          exclusions ? gt`Excluded ${{ folder }}` : gt`Added ${{ folder }} to ${{ bot: name }}`,
+        );
+        return;
       case "added":
         Dialog.confirm({
-          title: gt`Members of ${{ channel: name }} can now change files in ${{ folder }}`,
+          title: personal
+            ? exclusions
+              ? gt`Excluded ${{ folder }}`
+              : gt`Added ${{ folder }} to ${{ bot: name }}`
+            : gt`Members of ${{ channel: name }} can now change files in ${{ folder }}`,
           confirmText: gt`Undo`,
           cancelText: gt`OK`,
           onConfirm: async () => {
@@ -91,7 +107,11 @@ export function ChannelFoldersSection(props: {
         return;
       case "removed":
         Dialog.confirm({
-          title: gt`Members of ${{ channel: name }} can no longer change files in ${{ folder }}`,
+          title: personal
+            ? exclusions
+              ? gt`Included ${{ folder }}`
+              : gt`Removed ${{ folder }} from ${{ bot: name }}`
+            : gt`Members of ${{ channel: name }} can no longer change files in ${{ folder }}`,
           confirmText: gt`Undo`,
           cancelText: gt`OK`,
           onConfirm: () => void mutate({ _tag: "add", path: change.path }),
@@ -106,11 +126,13 @@ export function ChannelFoldersSection(props: {
         return;
       case "refused":
         Dialog.alert(
-          change.refusal === "limit"
-            ? gt`You can add at most ${{ count: OPENBOT_CHANNEL_FOLDER_LIMIT }} folders`
-            : change.refusal === "protected"
-              ? gt`You cannot add ${{ folder }}: it holds app data or member workspaces`
-              : gt`${{ folder }} is not a folder on this computer`,
+          change.refusal == "outside" || change.refusal == "root"
+            ? gt`Choose a subfolder of the workspace, the shared folder or an added folder.`
+            : change.refusal === "limit"
+              ? gt`You can add at most ${{ count: limit }} folders`
+              : change.refusal === "protected"
+                ? gt`You cannot add ${{ folder }}: it holds app data or member workspaces`
+                : gt`${{ folder }} is not a folder on this computer`,
         );
         return;
     }
@@ -118,7 +140,7 @@ export function ChannelFoldersSection(props: {
 
   const edit = async (change: FolderEdit) => {
     const outcome = await mutate(change);
-    if (outcome?._tag == "added") setBrowsing(false);
+    if (outcome?._tag == "added" || outcome?._tag == "replaced") setPicker(null);
     if (outcome != null) report(outcome);
   };
 
@@ -126,33 +148,60 @@ export function ChannelFoldersSection(props: {
     const folder = folderName(path);
     Dialog.confirm({
       title: gt`Remove ${{ folder }}?`,
-      message: gt`Members of ${{ channel: name }} can no longer change files in ${{ folder }}`,
+      message: personal
+        ? path
+        : gt`Members of ${{ channel: name }} can no longer change files in ${{ folder }}`,
       confirmText: gt`Remove`,
       destructive: true,
       onConfirm: () => void edit({ _tag: "remove", path }),
     });
   };
 
-  const enterPath = () =>
+  const enterPath = (selection: FolderPicker) =>
     Dialog.prompt({
-      title: gt`Add folder`,
-      message: gt`Choose a folder on this machine to share with every member of the channel.`,
+      title: exclusions
+        ? gt`Exclude folder`
+        : selection.replace
+          ? gt`Locate folder`
+          : gt`Add folder`,
+      message: exclusions
+        ? gt`Choose a subfolder of the workspace, the shared folder or an added folder.`
+        : personal
+          ? gt`Choose a folder on this machine for this bot.`
+          : gt`Choose a folder on this machine to share with every member of the channel.`,
       placeholder: gt`Folder path`,
-      initialValue: "",
-      confirmText: gt`Add folder`,
+      initialValue: selection.replace ?? "",
+      confirmText: exclusions
+        ? gt`Exclude folder`
+        : selection.replace
+          ? gt`Locate folder`
+          : gt`Add folder`,
       onConfirm: (value) => {
         const folderPath = value.trim();
-        if (folderPath) void edit({ _tag: "add", path: folderPath });
+        if (folderPath) void edit({ _tag: "add", path: folderPath, ...selection });
       },
     });
 
+  const choose = (selection: FolderPicker) => {
+    if (canBrowse) setPicker(selection);
+    else void enterPath(selection);
+  };
+
   return (
-    <SettingsSection title={gt`Folders`}>
+    <SettingsSection title={exclusions ? gt`Excluded folders` : gt`Folders`}>
       <View className="border-b border-border-subtle px-4 py-3">
         <Text className="text-xs text-foreground-muted">
-          <T>
-            All members of <Var>{name}</Var> can change files and run commands in these folders.
-          </T>
+          {exclusions ? (
+            gt`This bot can read these folders but cannot write to them.`
+          ) : personal ? (
+            <T>
+              <Var>{name}</Var> can change files and run commands in these folders.
+            </T>
+          ) : (
+            <T>
+              All members of <Var>{name}</Var> can change files and run commands in these folders.
+            </T>
+          )}
         </Text>
       </View>
       {folders.length === 0 ? (
@@ -185,24 +234,36 @@ export function ChannelFoldersSection(props: {
                   {folder.path}
                 </Text>
               </View>
+              {personal && !exclusions && !folder.found ? (
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={gt`Locate folder`}
+                  disabled={!canEdit || saving}
+                  onPress={() => choose({ replace: folder.path })}
+                />
+              ) : null}
               <Button
                 size="compact"
                 tone="text"
                 label={gt`Remove`}
                 accessibilityLabel={gt`Remove ${{ folder: label }}`}
-                disabled={saving}
+                disabled={!canEdit || saving}
                 onPress={() => remove(folder.path)}
               />
             </View>
           );
         })
       )}
-      {browsing && canBrowse ? (
+      {picker && canBrowse ? (
         <HostFolderBrowser
+          key={picker.replace}
+          selection={picker}
+          exclusions={exclusions}
           environmentId={environmentId}
           saving={saving}
-          onAdd={(path) => void edit({ _tag: "add", path })}
-          onCancel={() => setBrowsing(false)}
+          onAdd={(path) => void edit({ _tag: "add", path, ...picker })}
+          onCancel={() => setPicker(null)}
         />
       ) : (
         <View className="px-4 py-3">
@@ -210,12 +271,9 @@ export function ChannelFoldersSection(props: {
             size="compact"
             tone="secondary"
             icon="plus"
-            label={gt`Add folder…`}
-            disabled={saving || folders.length >= OPENBOT_CHANNEL_FOLDER_LIMIT}
-            onPress={() => {
-              if (canBrowse) setBrowsing(true);
-              else enterPath();
-            }}
+            label={exclusions ? gt`Exclude folder` : gt`Add folder…`}
+            disabled={!canEdit || saving || folders.length >= limit}
+            onPress={() => choose({})}
           />
         </View>
       )}
@@ -226,13 +284,15 @@ export function ChannelFoldersSection(props: {
 function HostFolderBrowser(props: {
   readonly environmentId: EnvironmentId;
   readonly saving: boolean;
+  readonly selection: FolderPicker;
+  readonly exclusions: boolean;
   readonly onAdd: (path: string) => void;
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
   const { environmentId, saving } = props;
   const [location, setLocation] = useState<HostFolderLocation | null>(null);
-  const [typed, setTyped] = useState<string | null>(null);
+  const [typed, setTyped] = useState<string | null>(props.selection.replace ?? null);
   const query = useEnvironmentQuery(
     filesystemEnvironment.browse({
       environmentId,
@@ -266,7 +326,13 @@ function HostFolderBrowser(props: {
           <Button
             size="compact"
             tone="primary"
-            label={gt`Add folder`}
+            label={
+              props.exclusions
+                ? gt`Exclude folder`
+                : props.selection.replace
+                  ? gt`Locate folder`
+                  : gt`Add folder`
+            }
             disabled={busy || !target}
             onPress={() => {
               if (target) props.onAdd(target);

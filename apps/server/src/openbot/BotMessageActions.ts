@@ -93,7 +93,25 @@ export function makeBotMessageActions(
         "SELECT message_id,emoji,agent_emoji FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND (emoji IS NOT NULL OR agent_emoji IS NOT NULL)",
       )
       .all(botId, threadId);
+    const waits = channels.agentRoutines.waits.list(botId).waits.map((wait) => {
+      const status = wait.wakeDeliveryId
+        ? channels.mailbox.getDelivery(wait.wakeDeliveryId)?.delivery.status
+        : null;
+      return {
+        id: wait.id,
+        note: wait.note,
+        request: wait.requestText.slice(0, MESSAGE_PIN_TEXT_LIMIT),
+        openedAt: wait.createdAt,
+        state:
+          status == "queued" || status == "starting" || status == "running"
+            ? ("resuming" as const)
+            : wait.wokenAt
+              ? ("woken" as const)
+              : ("waiting" as const),
+      };
+    });
     return {
+      ...(waits.length ? { waits } : {}),
       skillSuggestion: channels.skills.suggestion(botId, threadId),
       pins: pins.flatMap((pin) => resolved.get(pin.thread_id + "\u0000" + pin.message_id) ?? []),
       reactions: Object.fromEntries(

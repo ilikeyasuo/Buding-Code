@@ -14,6 +14,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { canConfineProcesses } from "@t3tools/openbot-vendor";
+import { supportsBotProcessScope } from "../openbot/BotProcessScope.ts";
+import { OpenBotChannels } from "../openbot/OpenBotChannels.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -29,6 +32,7 @@ export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyR
   },
 ) {
   override get message(): string {
+    if (typeof this.cause === "string") return this.cause;
     return `Failed to resolve runtime policy for provider instance ${this.providerInstanceId} in project ${this.projectId}.`;
   }
 }
@@ -139,6 +143,7 @@ export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const channels = yield* Effect.serviceOption(OpenBotChannels);
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
@@ -177,11 +182,54 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        // Bot project metadata is mirrored asynchronously and may still contain revoked paths.
+        const grants = Option.isSome(channels)
+          ? yield* channels.value.folders.forProject(input.thread.projectId)
+          : undefined;
+        const bot =
+          Option.isSome(channels) && grants !== undefined
+            ? channels.value.bots.forProject(input.thread.projectId)
+            : undefined;
+        const restricted = bot?.access == "workspace";
+        const driver = instance?.driverKind;
+        const refuse = (cause: string) =>
+          new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause,
+          });
+        if (
+          restricted &&
+          Option.isSome(channels) &&
+          !(yield* channels.value.folders.validWorkspace(bot.id, cwd))
+        ) {
+          return yield* refuse("Use this bot's own workspace to run a workspace-only task.");
+        }
+        if (
+          restricted &&
+          driver != "codex" &&
+          driver != "claudeAgent" &&
+          !supportsBotProcessScope(driver)
+        ) {
+          return yield* refuse("This provider cannot enforce workspace-only writes for this bot.");
+        }
+        const excluded = bot?.excludedFolders ?? [];
+        if (restricted && driver == "codex" && excluded.length && !canConfineProcesses()) {
+          return yield* refuse("This host cannot enforce excluded folders for Codex.");
+        }
+        let authorizedFolders = grants;
+        if (restricted && Option.isSome(channels) && grants !== undefined) {
+          const folders = channels.value.folders;
+          if (!(yield* folders.ensureShared))
+            return yield* refuse("The shared folder is unavailable.");
+          authorizedFolders = [...grants, { name: "Shared", path: folders.sharedRoot }];
+        }
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({
             projectId: input.thread.projectId,
             worktreePath: input.thread.worktreePath,
+            ...(authorizedFolders === undefined ? {} : { authorizedFolders }),
           })
           .pipe(
             Effect.catch((cause) =>
@@ -190,12 +238,21 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        if (restricted && workspace === undefined) {
+          return yield* refuse("The bot's workspace could not be resolved.");
+        }
+        const runtimeMode = providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode,
+          ...(restricted && driver == "codex" && runtimeMode != "approval-required"
+            ? { sandboxPolicy: { type: "workspaceWrite", networkAccess: true } }
+            : {}),
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(workspace === undefined || (!restricted && workspace.folders.length === 0)
+            ? {}
+            : { workspace: restricted ? { ...workspace, writeExclusions: excluded } : workspace }),
         });
       }),
     });

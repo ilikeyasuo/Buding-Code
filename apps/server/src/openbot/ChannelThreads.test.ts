@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, ProviderInstanceId, RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { designBot } from "./OpenBotChannels.testkit.ts";
 import { ChannelThreads, layer } from "./ChannelThreads.ts";
 
 const reply = (runId: string, text: string) => ({
@@ -28,6 +29,8 @@ describe("ChannelThreads", () => {
         messages: [expect.objectContaining({ turnId: "run-cut", text: "Done after restart." })],
         usageLimit: null,
       });
+      expect(yield* threads.read("thread-1", "run-cut")).toEqual(ended.messages);
+      expect(yield* threads.read("thread-1", "quiet")).toEqual([]);
     }).pipe(
       Effect.provide(
         layer.pipe(
@@ -48,6 +51,11 @@ describe("ChannelThreads", () => {
                   } as never),
                 getThreadRecords: (_threadId, _fields, filter) =>
                   Effect.succeed({
+                    runs: filter?.runIds?.includes(RunId.make("quiet"))
+                      ? [{ id: "run-continued", openbotNoUpdate: true }]
+                      : filter?.includeRestartContinuations
+                        ? [{ id: "run-cut" }, { id: "run-continued" }]
+                        : [],
                     turnItems: [],
                     messages: [reply("run-continued", "Done after restart.")].filter(
                       (message) => filter?.messageRunIds?.includes(message.runId as never) ?? true,
@@ -116,12 +124,15 @@ describe("ChannelThreads", () => {
     ),
   );
 
-  const threadsWith = (management: Partial<ThreadManagement.ThreadManagementService["Service"]>) =>
+  const threadsWith = (
+    management: Partial<ThreadManagement.ThreadManagementService["Service"]>,
+    launch: Partial<ThreadLaunch.ThreadLaunchService["Service"]> = {},
+  ) =>
     layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(ThreadManagement.ThreadManagementService)(management),
-          Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+          Layer.mock(ThreadLaunch.ThreadLaunchService)(launch),
           NodeCrypto.layerDigest,
           Layer.mock(ServerEnvironment)({
             getEnvironmentId: Effect.succeed(EnvironmentId.make("env-local")),
@@ -129,6 +140,118 @@ describe("ChannelThreads", () => {
         ),
       ),
     );
+
+  it.effect(
+    "runs routines in the last direct chat or the same separate routine thread, never a channel",
+    () => {
+      const projectId = ProjectId.make(designBot.projectId);
+      const model = { instanceId: ProviderInstanceId.make("local"), model: "m" };
+      const ids = ["openbot:channel", "inbox-openbot:incoming", "dm"];
+      return Effect.gen(function* () {
+        const threads = yield* ChannelThreads;
+        const start = (key: string, runIn: "chat" | "thread") =>
+          threads.start({
+            key,
+            thread: undefined,
+            threadKey: key,
+            bot: { ...designBot, runtimeMode: "full-access", modelSelection: model },
+            modelSelection: model,
+            title: "Morning",
+            prompt: "Summary",
+            attachments: [],
+            routine: { deliveryId: "delivery", id: "daily", runIn },
+          });
+        expect((yield* start("first", "chat")).threadId).toBe("dm");
+        const own = yield* start("second", "thread");
+        expect(own.threadId).toMatch(/^routine-/u);
+        expect((yield* start("third", "thread")).threadId).toBe(own.threadId);
+        expect((yield* start("fourth", "chat")).threadId).toBe("dm");
+        ids.splice(ids.indexOf("dm"), 1);
+        expect((yield* start("fifth", "chat")).threadId).toMatch(/^chat-/u);
+      }).pipe(
+        Effect.provide(
+          threadsWith(
+            {
+              listProjectThreads: () =>
+                Effect.succeed(ids.map((id) => ({ id, projectId, lineage: {} })) as never),
+              getThreadShell: (id) => Effect.succeed({ id, projectId, deletedAt: null } as never),
+              sendToThread: (input) => {
+                expect(input.context?.openbotRoutineDeliveryId).toBe("delivery");
+                expect(input.text).toBe("Summary");
+                return Effect.succeed({ run: { id: input.messageId } } as never);
+              },
+            },
+            {
+              launch: (input) => {
+                expect(input.initialMessage?.context?.openbotRoutineDeliveryId).toBe("delivery");
+                expect(input.initialMessage?.text).toBe("Summary");
+                ids.unshift(input.threadId!);
+                return Effect.succeed({
+                  threadId: input.threadId,
+                  projection: {
+                    runs: [{ id: "launched", userMessageId: input.initialMessage?.messageId }],
+                  },
+                } as never);
+              },
+            },
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect("switches only a current limited bot chat and never resumes channel work twice", () => {
+    const commands: unknown[] = [];
+    const own = { instanceId: ProviderInstanceId.make("first"), model: "m" };
+    const spare = { instanceId: ProviderInstanceId.make("second"), model: "m" };
+    const threadId = ThreadId.make("dm");
+    return Effect.gen(function* () {
+      const threads = yield* ChannelThreads;
+      const limits = {
+        continueChat: (project: string) => (project == "bot-project" ? spare : undefined),
+      };
+      yield* threads.resumeLimitedChat({ threadId, id: "older" }, limits);
+      yield* threads.resumeLimitedChat(
+        { threadId: ThreadId.make("openbot:channel"), id: "latest" },
+        limits,
+      );
+      yield* threads.resumeLimitedChat(
+        { threadId: ThreadId.make("regular"), id: "latest" },
+        limits,
+      );
+      expect(commands).toHaveLength(0);
+      yield* threads.resumeLimitedChat({ threadId, id: "latest" }, limits);
+      expect(commands).toEqual([
+        expect.objectContaining({
+          type: "message.dispatch",
+          threadId,
+          manualContinuationOfRunId: "latest",
+          modelSelection: spare,
+          text: "",
+        }),
+      ]);
+    }).pipe(
+      Effect.provide(
+        threadsWith({
+          getThreadShell: (id) =>
+            Effect.succeed({
+              id,
+              projectId: id == "regular" ? "other" : "bot-project",
+              status: "failed",
+              lastErrorClass: "usage_limit",
+              latestRunId: "latest",
+              modelSelection: own,
+              deletedAt: null,
+              archivedAt: null,
+            } as never),
+          dispatch: (command) => {
+            commands.push(command);
+            return Effect.succeed({} as never);
+          },
+        }),
+      ),
+    );
+  });
 
   it.effect("a new channel request releases only live questions on the delivery's run", () => {
     const commands: unknown[] = [];

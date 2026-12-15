@@ -1,4 +1,9 @@
-import { BotMessageProvider, BotPins, BotSkillQuestion } from "../openbot/BotMessageActions";
+import {
+  BotMessageProvider,
+  BotPins,
+  BotWaits,
+  BotSkillQuestion,
+} from "../openbot/BotMessageActions";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -1693,6 +1698,7 @@ function ThreadDetailBody(
                     projectId={props.selectedThread.projectId}
                   >
                     <BotSkillQuestion />
+                    <BotWaits />
                     <BotPins />
                     <ThreadFeed
                       toolCallVisibility={toolCallVisibility}

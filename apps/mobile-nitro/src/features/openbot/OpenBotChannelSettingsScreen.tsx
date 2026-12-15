@@ -265,7 +265,7 @@ function ChannelSettingsForm({
           {existing ? (
             <ChannelFoldersSection environmentId={environmentId} channel={existing} />
           ) : null}
-          <ChannelRoutinesSection environmentId={environmentId} channelId={channelId} />
+          <ChannelRoutinesSection environmentId={environmentId} target={{ channelId }} />
 
           <GroupedSection title={m(msg("Conversation"))}>
             <View

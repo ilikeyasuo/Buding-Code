@@ -1,9 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentScope } from "../../state/session";
+import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import {
   AuthSettingsWriteScope,
   OPENBOT_SKILL_LEARNING_MODES,
+  OPENBOT_POOL_STRATEGIES,
+  openBotAccountGroups,
+  type ServerSettingsPatch,
   OPENBOT_MEMORY_REVIEW_INTERVALS,
   type EnvironmentId,
   type OpenBotBot,
@@ -74,6 +78,13 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
     (s) => s?.openbotSkillLearning,
   );
   const update = useAtomCommand(serverEnvironment.updateSettings);
+  const poolSettings = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (s) => s?.openbotAccountPools,
+  );
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const pools = poolSettings && providers ? openBotAccountGroups(providers, poolSettings) : [];
+  const savePool = (patch: ServerSettingsPatch) => void update({ environmentId, input: { patch } });
   const restoreBot = useAtomCommand(serverEnvironment.restoreOpenBotBot);
   const { open } = useBotDirectMessages();
   const bots = query.data?.bots ?? [];
@@ -94,6 +105,49 @@ function EnvironmentBots({ environment }: { readonly environment: EnvironmentPre
         ) : null
       }
     >
+      {canConfigure &&
+        pools.map((pool) => (
+          <div key={pool.driver}>
+            <SettingsRow
+              title={gt`Account pool`}
+              description={pool.driver}
+              control={
+                <ToggleGroup
+                  aria-label={gt`Account pool`}
+                  value={[pool.strategy]}
+                  onValueChange={([id]) => {
+                    const strategy = OPENBOT_POOL_STRATEGIES.find((item) => item == id);
+                    if (strategy && strategy != pool.strategy) savePool(pool.patch(strategy));
+                  }}
+                >
+                  {OPENBOT_POOL_STRATEGIES.map((value) => (
+                    <ToggleGroupItem key={value} value={value}>
+                      {value == "off"
+                        ? gt`Off`
+                        : value == "fillFirst"
+                          ? gt`Fill first`
+                          : gt`Spread`}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              }
+            />
+            {pool.strategy != "off" &&
+              pool.accounts.map((account) => (
+                <SettingsRow
+                  key={account.id}
+                  title={account.label}
+                  control={
+                    <Switch
+                      aria-label={account.label}
+                      checked={account.included}
+                      onCheckedChange={() => savePool(account.toggle())}
+                    />
+                  }
+                />
+              ))}
+          </div>
+        ))}
       {canConfigure && interval != null ? (
         <SettingsRow
           title={gt`Memory review interval (turns)`}

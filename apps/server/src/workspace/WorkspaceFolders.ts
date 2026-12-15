@@ -58,6 +58,8 @@ export class WorkspaceFolders extends Context.Service<
     readonly forThread: (input: {
       readonly projectId: ProjectId;
       readonly worktreePath: string | null;
+      /** Canonical grants replace project discovery and tracking, even when empty. */
+      readonly authorizedFolders?: ReadonlyArray<ProjectTrackedFolder>;
     }) => Effect.Effect<ThreadWorkspace, WorkspaceFoldersError>;
     /**
      * Submodules checked out inside the thread's cwd or its folders. Their repository owns how
@@ -593,13 +595,17 @@ const make = Effect.gen(function* () {
         : yield* forTaskFolder(input.worktreePath, taskFolder);
     }
     const project = yield* readProject(input.projectId);
-    const tracked = yield* foldersOf(project);
+    const tracked =
+      input.authorizedFolders === undefined ? yield* foldersOf(project) : input.authorizedFolders;
     if (tracked.length === 0) return EMPTY_WORKSPACE;
     const folders = (yield* classifyAll(tracked)).flatMap((folder) =>
       folder.state === "missing"
         ? []
         : [{ name: folder.name, path: folder.path, isGitRepository: folder.state === "git" }],
     );
+    if (input.authorizedFolders !== undefined) {
+      return { folders, extraRoots: folders.map((folder) => folder.path) };
+    }
     const projectRoot = yield* realPath(project.workspaceRoot);
     // Both spellings are granted: agents are told the stored path, sandboxes check the real one.
     const outside = yield* Effect.forEach(

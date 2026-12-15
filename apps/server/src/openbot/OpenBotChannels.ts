@@ -2,9 +2,11 @@ import {
   channelAllowsBrowser,
   ChannelRequestReturns,
   ChannelService,
+  DASHBOARD_FILE,
   MailboxStore,
   OpenBotDatabase,
   SidebarLayoutStore,
+  runRoutineCheckScript,
 } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
@@ -16,19 +18,33 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
+import * as Scope from "effect/Scope";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import type { ServerSettingsError } from "@t3tools/contracts";
+import type {
+  ServerSettingsError,
+  ProjectId,
+  ModelSelection,
+  RuntimeMode,
+} from "@t3tools/contracts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { makeBotTables } from "./BotTables.ts";
+import { makeBotDashboard } from "./BotDashboard.ts";
+import { makeBotFolders } from "./BotFolders.ts";
 import { makeBotSkills } from "./BotSkills.ts";
 import { makeBotMessages } from "./BotMessages.ts";
 import { BotMemoryStore } from "./BotMemories.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { BotUsageLimits } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
+import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
+import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
+import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
+import { BotRoutines } from "./BotRoutines.ts";
 import { ChannelRoutines } from "./ChannelRoutines.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
 import { ThreadLinks, type ThreadLink } from "./ThreadLinks.ts";
@@ -44,14 +60,21 @@ export class OpenBotChannels extends Context.Service<
   OpenBotChannels,
   {
     readonly generateProfile: ReturnType<typeof makeChannelHooks>["generateProfile"];
+    readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
+    readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
+    readonly routineFeed: Effect.Success<ReturnType<typeof makeBotRoutineFeed>>;
+    readonly tables: Effect.Success<ReturnType<typeof makeBotTables>>;
+    readonly dashboard: Effect.Success<ReturnType<typeof makeBotDashboard>>;
     readonly sidebar: SidebarLayoutStore;
     readonly sidebarChatIds: () => Set<string>;
     readonly service: ChannelService;
     readonly routines: ChannelRoutines;
+    readonly agentRoutines: BotRoutines;
     readonly returns: ChannelRequestReturns;
     readonly skills: Effect.Success<ReturnType<typeof makeBotSkills>>;
     readonly botMemories: BotMemoryStore;
     readonly reviewInterval: () => number;
+    readonly folders: Effect.Success<ReturnType<typeof makeBotFolders>>;
     readonly memoriesForProject: (projectId: string) => string | null;
     readonly mailbox: MailboxStore;
     readonly sendMessage: Effect.Success<ReturnType<typeof makeBotMessages>>;
@@ -62,7 +85,13 @@ export class OpenBotChannels extends Context.Service<
     readonly limits: BotUsageLimits;
     readonly turns: ChannelTurnState;
     /** Reads settings now, for a caller that just changed them and reads its bots next. */
-    readonly refreshSettings: Effect.Effect<void, ServerSettingsError>;
+    readonly placeProject: (
+      projectId: ProjectId,
+      defaults: {
+        readonly modelSelection?: ModelSelection | undefined;
+        readonly runtimeMode?: RuntimeMode | undefined;
+      },
+    ) => Effect.Effect<void, ServerSettingsError>;
     readonly events: PubSub.PubSub<ChannelEvent>;
     /** Installs what runs deliveries; channels hold them in the mailbox until one is set. */
     readonly wakeBot: (agentId: string) => ReturnType<ChannelService["wake"]>;
@@ -115,7 +144,11 @@ const make = Effect.gen(function* () {
   );
 
   const links = new ThreadLinks(database.connection);
-  const limits = new BotUsageLimits(() => runSync(Clock.currentTimeMillis), database.connection);
+  const limits = new BotUsageLimits(
+    () => runSync(Clock.currentTimeMillis),
+    database.connection,
+    bots,
+  );
   const turns = new ChannelTurnState();
   let delivery = idleDeliveryPort;
   let channelService!: ChannelService;
@@ -170,6 +203,16 @@ const make = Effect.gen(function* () {
     }),
     (channels) => channels.stop().pipe(Effect.ignore),
   );
+  const fullAccessAllowed = () => {
+    const ceiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+    return ceiling == null || ceiling == "full-access";
+  };
+  const dashboard = yield* makeBotDashboard(
+    path.join(config.stateDir, DASHBOARD_FILE),
+    bots,
+    fullAccessAllowed,
+    () => runSync(PubSub.publish(events, { type: "dashboard" })),
+  );
   const sidebar = new SidebarLayoutStore(path.join(config.stateDir, "openbot-sidebar-layout.json"));
   yield* sidebar.initialize();
   const sidebarChatIds = () =>
@@ -183,6 +226,102 @@ const make = Effect.gen(function* () {
   });
   returns.restore();
 
+  const folders = yield* makeBotFolders(config.stateDir, bots, (id) =>
+    service.store.memberFolders(id),
+  );
+  const scope = yield* Scope.Scope;
+  const canCheck = (id: string) => {
+    const bot = bots.profile(id);
+    return fullAccessAllowed() && bot?.runtimeMode == "full-access" && !!bot.workspacePath;
+  };
+  const agentRoutines = new BotRoutines(database, {
+    waitsChanged: (botId) => runSync(PubSub.publish(events, { type: "botMessages", botId })),
+    waitChats: (agentId, routineId, runIn) => {
+      const bot = bots.get(agentId);
+      return bot
+        ? delivery
+            .routineChats(bot.projectId, routineId, runIn)
+            .pipe(Effect.mapError((error) => error.reason))
+        : Effect.fail("Unknown bot.");
+    },
+    canCheck,
+    startCheck: (check) =>
+      Effect.forkIn(check.pipe(Effect.andThen(Effect.suspend(() => flows.sweep()))), scope).pipe(
+        Effect.asVoid,
+      ),
+    check: Effect.fn("OpenBot.runRoutineCheck")(function* (run, checkScript) {
+      const bot = bots.get(run.agentId);
+      if (!bot || !canCheck(bot.id)) return false;
+      const workspace = yield* folders.directory(bot.workspacePath);
+      if (!workspace || !(yield* folders.available(path.join(workspace, "scripts")))) return false;
+      const grants = yield* folders.forProject(bot.projectId);
+      const current = bots.get(bot.id);
+      if (
+        !canCheck(bot.id) ||
+        current?.workspacePath != bot.workspacePath ||
+        current.access != bot.access
+      )
+        return false;
+      const result = yield* runRoutineCheckScript({
+        agent: {
+          id: bot.id,
+          workspacePath: workspace,
+          ...(current.access == "workspace" || current.excludedFolders?.length
+            ? { access: "workspace" as const }
+            : {}),
+          ...(grants ? { additionalFolders: grants.map((folder) => folder.path) } : {}),
+          ...(current.excludedFolders ? { excludedFolders: [...current.excludedFolders] } : {}),
+        },
+        sharedRoot: folders.sharedRoot,
+        checkScript,
+        routineId: run.routineId,
+        scheduledFor: run.scheduledFor,
+      });
+      return result == "skip";
+    }),
+    mailbox,
+    known: (id) => bots.get(id) != null,
+    schedule: (id) => delivery.schedule(id),
+    limited: (id) => {
+      const bot = bots.profile(id);
+      return bot != null && limits.limited(bot);
+    },
+    changed: (botId) => runSync(PubSub.publish(events, { type: "botRoutines", botId })),
+  });
+  /** Sets what the bot runs on: its project's model and permission overrides. */
+  const placeProject = Effect.fn("OpenBotChannels.placeProject")(function* (
+    projectId: ProjectId,
+    defaults: {
+      readonly modelSelection?: ModelSelection | undefined;
+      readonly runtimeMode?: RuntimeMode | undefined;
+    },
+  ) {
+    if (defaults.modelSelection === undefined && defaults.runtimeMode === undefined) return;
+    const current = yield* serverSettings.getSettings;
+    settings = yield* serverSettings.updateSettings({
+      // A patch replaces the project's whole override set, so keep what is there.
+      projectSettingsOverrides: {
+        [projectId]: {
+          ...current.projectSettingsOverrides[projectId],
+          ...(defaults.modelSelection === undefined
+            ? {}
+            : { defaultModelSelection: defaults.modelSelection }),
+          ...(defaults.runtimeMode === undefined
+            ? {}
+            : { defaultRuntimeMode: defaults.runtimeMode }),
+        },
+      },
+    });
+  });
+
+  const routineAutomation = yield* makeBotRoutineAutomation(
+    database,
+    bots,
+    agentRoutines,
+    mailbox,
+    () => delivery,
+    placeProject,
+  );
   // Reconcile open routine runs and pending handoff returns whenever a channel changes.
   const channelChanges = yield* PubSub.subscribe(events);
   yield* Stream.fromSubscription(channelChanges).pipe(
@@ -191,13 +330,37 @@ const make = Effect.gen(function* () {
         ? Effect.sync(() => routines.reconcile(event.channelId)).pipe(
             Effect.andThen(returns.reconcile(event.channelId)),
           )
-        : Effect.void,
+        : event.type == "bots"
+          ? Effect.sync(dashboard.permissionsChanged).pipe(Effect.andThen(routineAutomation.sync()))
+          : Effect.void,
     ),
     Effect.forkScoped,
   );
 
+  const flows = yield* makeBotRoutineFlows(
+    database,
+    agentRoutines,
+    mailbox,
+    bots,
+    () => delivery,
+    (botIds) => runSync(PubSub.publish(events, { type: "routineFlows", botIds })),
+  );
   const scheduler = yield* Effect.serviceOption(Scheduler.Scheduler);
   if (Option.isSome(scheduler)) {
+    let botRoutinesRecovered = false;
+    yield* scheduler.value.register(
+      "openbot-bot-routines",
+      Effect.gen(function* () {
+        const now = DateTime.toDateUtc(yield* DateTime.now);
+        if (!botRoutinesRecovered) {
+          agentRoutines.skipMissed(now);
+          for (const bot of bots.all()) agentRoutines.reconcile(bot.id);
+          yield* flows.sweep();
+          botRoutinesRecovered = true;
+        }
+        yield* agentRoutines.processDue(now);
+      }),
+    );
     let recovered = false;
     yield* scheduler.value.register(
       "openbot-channel-routines",
@@ -217,15 +380,34 @@ const make = Effect.gen(function* () {
     delivery.schedule(id),
   );
   return OpenBotChannels.of({
+    routineAutomation,
+    flows,
+    routineFeed: yield* makeBotRoutineFeed(
+      path.join(config.stateDir, "openbot-routine-feed-v1.json"),
+      {
+        channels: service,
+        listAgents: () => bots.all(),
+        listRoutines: (id) => agentRoutines.list(id),
+        listChannelRoutines: (id) => routines.list(id),
+        listRoutineRuns: ({ agentId, routineId, limit }) =>
+          agentRoutines.listRuns(agentId, routineId, limit),
+        listChannelRoutineRuns: ({ channelId, routineId, limit }) =>
+          routines.listRuns(channelId, routineId, limit),
+      },
+    ),
+    tables: yield* makeBotTables(path.join(config.stateDir, "openbot-shared")),
+    dashboard,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,
     service,
+    agentRoutines,
     routines,
     returns,
     botMemories,
     skills,
     reviewInterval: () => settings.openbotMemoryReviewInterval,
+    folders,
     memoriesForProject: (projectId) => {
       const bot = bots.forProject(projectId);
       return bot ? botMemories.essentialBlock(bot.id) : null;
@@ -240,11 +422,7 @@ const make = Effect.gen(function* () {
     ),
     limits,
     turns,
-    refreshSettings: serverSettings.getSettings.pipe(
-      Effect.map((next) => {
-        settings = next;
-      }),
-    ),
+    placeProject,
     events,
     wakeBot: Effect.fn("OpenBotChannels.wakeBot")(function* (agentId: string) {
       delivery.schedule(agentId);
@@ -257,6 +435,7 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(OpenBotChannels, make).pipe(
+  Layer.provide(ServerSecretStore.layer),
   Layer.provide(SecureRandom.layerWebCrypto),
 );
 

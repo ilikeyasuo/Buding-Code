@@ -28,6 +28,32 @@ export type RoutineSave = Extract<
   { _tag: "create" | "update" }
 >;
 
+export const waitMessages = {
+  title: msg("Open waits"),
+  waiting: msg("Waiting for an event"),
+  resuming: msg("Resuming the request"),
+  woken: msg("Event received"),
+  cancel: msg("Cancel wait"),
+  failed: msg("Could not cancel the wait."),
+};
+
+export const botRoutineMessages = {
+  allowAutomation: msg("Allow local scripts"),
+  automationHelp: msg(
+    "Host scripts can message this bot, run routines, read results, answer questions, approve actions, switch models and accounts, and reset chat context.",
+  ),
+  copyCommand: msg("Copy run command"),
+  automationError: msg("Could not update local script access."),
+  commandError: msg("Could not get the run command."),
+  separate: msg("Run in a separate thread"),
+  script: msg("Check script"),
+  help: msg(
+    "Before each scheduled run, OpenBot runs this script from the agent's scripts folder. When the script finds nothing new, the run ends without the model.",
+  ),
+  remove: msg("Remove script"),
+  failed: msg("The check script was not removed. Try again."),
+};
+
 export function routineSave(
   initial: OpenBotChannelRoutine | null,
   fields: Pick<
@@ -36,10 +62,17 @@ export function routineSave(
   >,
   edited: RoutineScheduleDraft | null,
   timezone: string,
+  separate?: boolean,
 ): RoutineSave {
+  const previous = initial && "botId" in initial && initial.runIn == "thread";
+  const runIn =
+    separate != null && separate != !!previous
+      ? { runIn: separate ? ("thread" as const) : ("chat" as const) }
+      : {};
   if (!initial) {
     return {
       _tag: "create",
+      ...runIn,
       ...fields,
       timezone: timezone.trim(),
       schedule: edited ? routineScheduleFromDraft(edited) : DEFAULT_SCHEDULE,
@@ -50,6 +83,7 @@ export function routineSave(
   return {
     _tag: "update",
     routineId: initial.id,
+    ...runIn,
     ...fields,
     ...(schedule && JSON.stringify(schedule) != JSON.stringify(initial.trigger.schedule)
       ? { schedule }

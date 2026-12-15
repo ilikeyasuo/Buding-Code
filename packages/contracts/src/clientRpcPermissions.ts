@@ -101,6 +101,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotBotsSetHidden]: AuthAccessWriteScope,
   [WS_METHODS.openbotBotsRestore]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsSaveInstructions]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotMarketplace]: AuthAccessWriteScope,
+  [WS_METHODS.openbotGithubSkills]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotSkillChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotBotsMemory]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotMessageChange]: AuthOrchestrationOperateScope,
@@ -116,6 +118,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotChannelFolder]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelRoutine]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotUnreadChange]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotRoutineFeedChange]: AuthAccessWriteScope,
+  [WS_METHODS.openbotRoutineAutomation]: AuthAccessWriteScope,
+  [WS_METHODS.openbotDeleteSharedTable]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotDashboardChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotSidebarChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotSidebarPinChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelRead]: AuthOrchestrationOperateScope,
@@ -157,6 +163,15 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
+    method == WS_METHODS.openbotRoutineAutomation ||
+    method == WS_METHODS.openbotRoutineFeedChange ||
+    method == WS_METHODS.openbotRoutineFeed
+  )
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  if (method == WS_METHODS.openbotMarketplace)
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope];
+  if (
+    method == WS_METHODS.openbotGithubSkills ||
     method == WS_METHODS.openbotSkillChange ||
     (method == WS_METHODS.openbotBotsCreate &&
       input != null &&

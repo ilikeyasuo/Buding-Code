@@ -1,3 +1,4 @@
+import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
 import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { useAtomValue } from "@effect/atom-react";
@@ -129,14 +130,15 @@ function ChannelView(props: {
   // Attachments and links resolve against the environment; this ref only names the channel.
   const threadRef = { environmentId, threadId: ThreadId.make(`openbot-channel:${channel.id}`) };
 
-  const unread = summary?.unreadCount ?? 0;
+  const [readOnView] = useState(trackOpenBotChannelRead);
   useEffect(() => {
-    if (unread === 0 || page.throughSequence === 0) return;
+    const input = readOnView(summary, page.throughSequence);
+    if (!input) return;
     void runAtomCommand(appAtomRegistry, serverEnvironment.markOpenBotChannelRead, {
       environmentId,
-      input: { channelId: channel.id, throughSequence: page.throughSequence },
+      input,
     });
-  }, [unread, page.throughSequence, environmentId, channel.id]);
+  }, [readOnView, summary, page.throughSequence, environmentId]);
 
   const history = page.olderCursor == null ? null : older;
   const allMessages = history

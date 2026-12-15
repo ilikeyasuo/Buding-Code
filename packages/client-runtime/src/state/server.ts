@@ -2202,6 +2202,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-bots:live",
       tag: WS_METHODS.openbotBotsSubscribe,
     }),
+    openBotMarketplace: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-marketplace",
+      tag: WS_METHODS.openbotMarketplace,
+    }),
+    previewOpenBotGithubSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-bots:github-skills",
+      tag: WS_METHODS.openbotGithubSkills,
+    }),
     readOpenBotSkill: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-bot:read-skill",
       tag: WS_METHODS.openbotReadSkill,
@@ -2229,6 +2237,46 @@ export function createServerEnvironmentAtoms<R, E>(
     changeOpenBotUnread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-unread:change",
       tag: WS_METHODS.openbotUnreadChange,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotRoutineCalendar: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-routine-calendar",
+      tag: WS_METHODS.openbotRoutineCalendar,
+    }),
+    openbotRoutineFeed: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-routine-feed",
+      tag: WS_METHODS.openbotRoutineFeed,
+    }),
+    openbotRoutineAutomation: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-routine-automation",
+      tag: WS_METHODS.openbotRoutineAutomation,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    changeOpenBotRoutineFeed: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-routine-feed:change",
+      tag: WS_METHODS.openbotRoutineFeedChange,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotSharedTables: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-shared-tables",
+      tag: WS_METHODS.openbotSharedTables,
+    }),
+    deleteOpenBotSharedTable: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-shared-tables:delete",
+      tag: WS_METHODS.openbotDeleteSharedTable,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotDashboard: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-dashboard",
+      tag: WS_METHODS.openbotDashboard,
+    }),
+    changeOpenBotDashboard: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-dashboard:change",
+      tag: WS_METHODS.openbotDashboardChange,
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),

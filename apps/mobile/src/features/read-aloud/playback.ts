@@ -90,6 +90,8 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
       if (!requested) readAloudController.pause();
     },
     settings.backgroundPlayback,
+    false,
+    true,
   );
   return {
     play: async () => {
@@ -179,6 +181,7 @@ export const readAloudController = createReadAloudController(
       settings.backgroundPlayback,
       // Native lock-screen Play bypasses JS, so a paused player must keep revocable ownership.
       settings.backgroundPlayback,
+      true,
     );
     let timed: ReturnType<typeof speech.timedWords> | null = null;
     // The environment measures the loudness: iOS cannot tap a stream of unknown length, and

@@ -349,6 +349,11 @@ export function ReadAloudSection() {
           onPress={() => setSheet("pause")}
         />
         <ListToggleRow
+          label={gt`Interrupt replies by speaking`}
+          value={settings.interruptions}
+          onValueChange={(interruptions) => change({ interruptions })}
+        />
+        <ListToggleRow
           label={gt`Prefer GPT Live`}
           value={settings.gptLive}
           onValueChange={(gptLive) => change({ gptLive })}

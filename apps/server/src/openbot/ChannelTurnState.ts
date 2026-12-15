@@ -103,20 +103,29 @@ export class ChannelTurnState {
           : "In a channel routine run, only the owner of the request can end the run as failed. Say in your result that the task could not be done, and why.",
       );
     }
+    return this.recordOutcome(turnId, run.quiet, reason);
+  });
+
+  hasRoutineOutcome(turnId: string) {
+    const state = this.#running.get(turnId);
+    return state?.quiet || state?.failure != null;
+  }
+
+  recordOutcome(turnId: string, quiet: boolean, reason?: string) {
     const state = this.#start(turnId);
     if (reason !== undefined) {
       state.failure = reason;
       state.quiet = false;
       return { status: "failed", note: "This run ends as failed. Give your answer as usual." };
     }
-    state.quiet = run.quiet && state.failure === undefined;
+    state.quiet = quiet && state.failure === undefined;
     return state.quiet
       ? {
           status: "quiet",
           note: "This turn ends without a message or a notification. End your turn now.",
         }
       : { status: "shown", note: "Someone waits for this answer. Report the result as usual." };
-  });
+  }
 
   steer(turnId: string): void {
     const state = this.#running.get(turnId);

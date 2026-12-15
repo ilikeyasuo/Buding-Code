@@ -101,6 +101,10 @@ export class VoiceInputSession {
     });
   }
 
+  get duringReply() {
+    return this.target?.turn?.duringReply == true;
+  }
+
   get ownerKey(): string | null {
     return this.target?.ownerKey ?? null;
   }
@@ -115,6 +119,10 @@ export class VoiceInputSession {
   };
 
   readonly getSnapshot = (): VoiceInputSnapshot => this.snapshot;
+
+  recordingReleased() {
+    return this.controller.recordingReleased;
+  }
 
   setOwnerFocused(ownerKey: string, focused: boolean): void {
     if (this.snapshot.focusedOwners.has(ownerKey) === focused) return;

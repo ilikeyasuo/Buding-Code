@@ -41,6 +41,25 @@ import {
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
+  it("protects local calendar and routine automation controls", () => {
+    for (const method of [
+      WS_METHODS.openbotRoutineFeed,
+      WS_METHODS.openbotRoutineFeedChange,
+      WS_METHODS.openbotRoutineAutomation,
+    ]) {
+      expect(clientRpcRequiredScopes(method, {})).toEqual([
+        AuthAccessWriteScope,
+        AuthOrchestrationOperateScope,
+      ]);
+    }
+  });
+  it("requires an administrator with file and thread access for OpenBot marketplace sessions and imports", () => {
+    expect(clientRpcRequiredScopes(WS_METHODS.openbotMarketplace, { _tag: "account" })).toEqual([
+      AuthAccessWriteScope,
+      AuthOrchestrationOperateScope,
+      AuthFilesystemReadScope,
+    ]);
+  });
   it("restricts host-wide bot visibility changes to administrators", () => {
     expect(
       clientRpcRequiredScopes(WS_METHODS.openbotBotsSetHidden, { botId: "dana", hidden: true }),

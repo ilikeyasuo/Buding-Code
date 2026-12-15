@@ -17,7 +17,9 @@ export async function runCliCommand() {
     await import("./outboundHttp.ts");
   ignoreMacosTypeOfServiceEinval();
   extendConnectionAttemptTimeout();
-  if (command === "__remove-worktree-contents") {
+  if (command == "__openbot-database") {
+    await import("@t3tools/openbot-vendor/database-host");
+  } else if (command === "__remove-worktree-contents") {
     const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
     await removeWorktreeContents(process.argv[3]!);
   } else if (command === "__document-text") {

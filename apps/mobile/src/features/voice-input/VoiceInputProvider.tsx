@@ -128,7 +128,7 @@ export const voiceInputAtom = Atom.make((get) => {
     },
     requestPermission: permission.requestPermission,
     configureRecording: async () => {
-      const token = acquireAudioSession("recording");
+      const token = acquireAudioSession("recording", undefined, undefined, session.duringReply);
       audioToken = token;
       try {
         const current = registry.get(mobilePreferencesAtom);

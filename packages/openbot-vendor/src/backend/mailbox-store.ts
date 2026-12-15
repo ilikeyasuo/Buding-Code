@@ -7,7 +7,17 @@ import { Effect } from "effect";
 import type { OpenBotDatabase } from "./openbot-database";
 import { StoredStateFailure } from "./stored-state-effects";
 
+export interface UsageLimitContinuation {
+  turnId: string;
+  workSteps: string;
+  previousTurnIds: string[];
+  recapSent?: true;
+}
+
 export interface DeliveryContext {
+  localScript?: true;
+  continuesWait?: true;
+  resumeAfterUsageLimit?: UsageLimitContinuation;
   delivery: QueueDelivery;
   managedAttachments: Array<AttachmentSummary & { path: string }>;
   channelId?: string;
@@ -26,6 +36,8 @@ export interface CommittedChannelAttachments {
 }
 
 interface EnqueueInput {
+  localScript?: true;
+  continuesWait?: true;
   channelId?: string;
   taskId?: string;
   senderTaskId?: string;
@@ -174,6 +186,8 @@ export class MailboxStore {
               managedAttachments: input.managedAttachments ?? [],
               ...(input.channelId ? { channelId: input.channelId } : {}),
               ...(input.taskId ? { taskId: input.taskId } : {}),
+              ...(input.localScript ? { localScript: true as const } : {}),
+              ...(input.continuesWait ? { continuesWait: true as const } : {}),
               ...(input.senderTaskId ? { senderTaskId: input.senderTaskId } : {}),
               ...(input.senderChannelId ? { senderChannelId: input.senderChannelId } : {}),
             },
@@ -226,6 +240,35 @@ export class MailboxStore {
   unfinished(): DeliveryContext[] {
     return this.#rows("WHERE json_extract(delivery_json, '$.context.delivery.status') IN ('starting', 'running')")
       .map(({ context }) => context);
+  }
+
+  #chatRequest: DeliveryContext | undefined;
+
+  // T3 owns direct chat messages. Expose the live request to AgentWaits, keeping only
+  // its routing information in the mailbox after an open wait has copied the text.
+  withChatRequest<T extends { success: boolean } | null>(request: DeliveryContext, handle: () => T): T {
+    this.#chatRequest = request;
+    try {
+      const result = handle();
+      if (result?.success && !this.#stored(request.delivery.id)) {
+        const context = { ...request, delivery: { ...request.delivery, text: "" } };
+        this.#write({ context, idempotencyKey: null, sourcePaths: [] });
+      }
+      return result;
+    } finally {
+      this.#chatRequest = undefined;
+    }
+  }
+
+  findDeliveriesByTurn(agentId: string, turnId: string): DeliveryContext[] {
+    const matches = ({ delivery }: DeliveryContext) => delivery.recipientAgentId == agentId && delivery.turnId == turnId;
+    const running = this.unfinished().filter(matches);
+    if (this.#chatRequest && matches(this.#chatRequest)) running.push(this.#chatRequest);
+    return running;
+  }
+
+  taskIdForDelivery(deliveryId: string): string | null {
+    return this.getDelivery(deliveryId)?.taskId ?? null;
   }
 
   sourcePaths(deliveryId: string): string[] {

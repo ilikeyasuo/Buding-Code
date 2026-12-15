@@ -7,6 +7,8 @@ import type { OpenBotUnreadChange } from "@t3tools/contracts";
 import { Menu } from "../../components/ui/Menu";
 import {
   OPENBOT_FOLDER_LEVELS,
+  openBotChannelIsUnread,
+  openBotChannelReadAll,
   type OpenBotSidebarAction,
   type OpenBotBot,
   AuthAccessWriteScope,
@@ -48,6 +50,8 @@ import {
   type SettingsTarget,
 } from "../settings/settings-environment-filter";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import { BotSchedule } from "./BotSchedule.tsx";
+import { BotDashboard } from "./BotDashboard.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars";
 
 export function OpenBotHubRouteScreen() {
@@ -195,6 +199,10 @@ function EnvironmentOpenBotSection({
 
   const changeUnread = useAtomCommand(serverEnvironment.changeOpenBotUnread);
   const visit = useAtomCommand(threadEnvironment.visit);
+  const markChannelRead = useAtomCommand(serverEnvironment.markOpenBotChannelRead);
+  const canMarkChannel = useAtomValue(
+    serverEnvironment.markOpenBotChannelRead.permissionAtom(environmentId),
+  );
   const canMark = useAtomValue(serverEnvironment.changeOpenBotUnread.permissionAtom(environmentId));
   const markers = AsyncResult.getOrElse(
     useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} })),
@@ -252,6 +260,19 @@ function EnvironmentOpenBotSection({
           title: gt`Mark unread`,
           run: () => void mark({ _tag: "unread", botId: id, threadId }),
         });
+    }
+    const channel = kind == "channel" ? activeChannels.find((item) => item.id == id) : undefined;
+    if (canMarkChannel && channel) {
+      const unread = openBotChannelIsUnread(channel);
+      actions.push({
+        title: unread ? gt`Mark read` : gt`Mark unread`,
+        run: async () => {
+          const input = unread
+            ? openBotChannelReadAll(channel)
+            : { channelId: id, markUnread: true as const };
+          await markChannelRead({ environmentId, input });
+        },
+      });
     }
     const addPin = (folder: boolean) => {
       const pinned = (folder ? folderPins : globalPins).has(kind, id);
@@ -405,6 +426,8 @@ function EnvironmentOpenBotSection({
               {channel.unreadCount}
             </Text>
           </View>
+        ) : channel.manualUnreadToken !== undefined ? (
+          <View className="size-2 rounded-full bg-primary" />
         ) : null}
       </Pressable>
       {chatMenu("channel", channel.id, channel.name, siblings)}
@@ -453,6 +476,13 @@ function EnvironmentOpenBotSection({
         <Text className="px-1 font-t3-semibold text-sm text-foreground-muted">{target.label}</Text>
       ) : null}
 
+      <BotDashboard environmentId={environmentId} bots={bots} menu={menu} />
+      <BotSchedule
+        environmentId={environmentId}
+        bots={bots}
+        channels={channelList?.channels ?? []}
+        menu={menu}
+      />
       {groups.folders.length > 0 || (layout && canEdit) ? (
         <SettingsSection title={gt`Folders`}>
           {groups.groups.map(({ folder, rows }) => {

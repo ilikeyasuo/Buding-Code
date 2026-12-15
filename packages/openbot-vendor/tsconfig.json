@@ -18,11 +18,21 @@
     "types": ["node"],
     "paths": {
       "@openbot/contracts/*": ["./packages/contracts/src/*"],
+      "@openbot/i18n": ["./routine-feed.ts"],
       "@openbot/i18n/source": ["./packages/i18n/src/source-text.ts"],
       "@openbot/logging": ["./packages/logging/src/index.ts"],
       "@openbot/telemetry": ["./packages/telemetry/src/index.ts"],
       "@openbot/team-client/*": ["./packages/team-client/src/*"]
     }
   },
-  "include": ["src", "packages", "test", "types", "index.ts", "tool-schemas.ts"]
+  "include": [
+    "src",
+    "packages",
+    "test",
+    "types",
+    "index.ts",
+    "dashboard.ts",
+    "database-host.ts",
+    "tool-schemas.ts"
+  ]
 }

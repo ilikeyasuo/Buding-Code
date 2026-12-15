@@ -556,7 +556,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
           });
-          const scopedLaunch = yield* agentScope.wrap({
+          const scopedLaunch = yield* (input.processScope ?? agentScope).wrap({
             command: options.settings.binaryPath || "pi",
             args: launch.args,
             name: "pi",

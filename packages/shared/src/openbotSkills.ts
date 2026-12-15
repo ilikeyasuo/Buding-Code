@@ -43,17 +43,20 @@ export function skillRows({ skills, suggestions }: OpenBotSkills): Row[] {
       { label: "reject", change: { _tag: "decide", suggestionId: id, accept: false } },
     ],
   }));
-  for (const { id, name, version, description, installed } of skills) {
+  for (const { id, name, version, description, installed, github, marketplace } of skills) {
     const source = { skillId: id, version };
     const actions: Action[] = [];
-    if (!installed || installed.version < version || installed.state == "needs-repair") {
+    if (
+      !marketplace &&
+      (!installed || installed.version < version || installed.state == "needs-repair")
+    ) {
       actions.push({
         label: installed ? "update" : "install",
-        change: { _tag: "install", ...source },
+        change: github ? { _tag: "github", skillId: id } : { _tag: "install", ...source },
       });
     }
     if (installed) {
-      if (installed.version == version)
+      if (!github && !marketplace && installed.version == version)
         actions.push({ label: "edit", change: { _tag: "edit", name, source } });
       actions.push({
         label: installed.enabled ? "disable" : "enable",

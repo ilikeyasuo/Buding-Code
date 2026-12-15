@@ -399,7 +399,7 @@ const layerOpenBotChannelsProvided = Layer.mergeAll(
   DeliveryRunner.layer.pipe(Layer.provide(layerChannelThreadsProvided)),
   OpenBotBots.layer.pipe(Layer.provide(OpenBotBots.botProjectsLayer)),
   OpenBotChannelsApi.layer.pipe(Layer.provide(layerChannelThreadsProvided)),
-).pipe(Layer.provideMerge(layerBotState));
+);
 const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -473,7 +473,7 @@ export const layerProduction = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),
-  layer.pipe(Layer.provide(layerBotState)),
+  layer,
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
   layerThreadImportProvided,
@@ -503,6 +503,7 @@ export const layerProduction = Layer.mergeAll(
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
+  Layer.provideMerge(layerBotState),
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),
   Layer.provideMerge(layerEventInfrastructure),

@@ -8,11 +8,11 @@ final class HybridT3Voice: HybridT3VoiceSpec {
   private lazy var reader = SpeechReader()
 
   func speak(text: String, speed: Double, completion: any Callback<(Bool), Void>) throws {
-    DispatchQueue.main.async { self.reader.speak(text, speed: speed, completion: completion) }
+    DispatchQueue.main.async { self.reader.speak(text, speed: speed, recording: self.sessionConfigured, completion: completion) }
   }
 
   func playSpeech(url: String, speed: Double, completion: any Callback<(Bool), Void>) throws {
-    DispatchQueue.main.async { self.reader.play(url, speed: speed, completion: completion) }
+    DispatchQueue.main.async { self.reader.play(url, speed: speed, recording: self.sessionConfigured, completion: completion) }
   }
 
   func stopSpeech() throws {
@@ -121,7 +121,13 @@ final class HybridT3Voice: HybridT3VoiceSpec {
     return .async {
       let session = AVAudioSession.sharedInstance()
       try? session.setPreferredInput(nil)
-      try session.setActive(false, options: .notifyOthersOnDeactivation)
+      try await MainActor.run {
+        if self.reader.isPlaying {
+          try session.setCategory(.playback, mode: .spokenAudio)
+        } else {
+          try session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
+      }
     }
   }
 

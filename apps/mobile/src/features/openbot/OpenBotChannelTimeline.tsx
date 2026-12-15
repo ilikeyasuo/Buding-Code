@@ -57,6 +57,8 @@ export function useRunStatusLabel() {
         return gt`Succeeded`;
       case "failed":
         return gt`Failed`;
+      case "interrupted":
+        return gt`Interrupted`;
       case "cancelled":
         return gt`Cancelled`;
     }

@@ -61,6 +61,7 @@ export function useVoiceConversation(
       registry: appAtomRegistry,
       session: globalVoiceSession,
       player: readAloudController,
+      canListenDuringPlayback: true,
       resolve: m,
       now: Date.now,
     }),

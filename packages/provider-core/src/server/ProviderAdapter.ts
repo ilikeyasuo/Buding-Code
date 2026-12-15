@@ -59,6 +59,8 @@ export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
   ),
   /** Folder paths outside `cwd`. Adapters grant them as writable roots where the provider can. */
   extraRoots: Schema.Array(Schema.String),
+  /** Present only for write-restricted sessions. Empty still requires a workspace sandbox. */
+  writeExclusions: Schema.optional(Schema.Array(Schema.String)),
 });
 export type ProviderAdapterV2RuntimeWorkspace = typeof ProviderAdapterV2RuntimeWorkspace.Type;
 
@@ -567,6 +569,8 @@ export const ProviderAdapterV2Error = Schema.Union([
 export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
 
 export interface ProviderAdapterV2OpenSessionInput {
+  /** Host-enforced confinement for locally spawned provider processes. */
+  readonly processScope?: import("@t3tools/shared/AgentScope").AgentScopeShape | undefined;
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;

@@ -145,10 +145,10 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
     );
 
     const spawnWorker = Effect.fn("CursorAgentSdkProcessRunner.spawnWorker")(
-      function* (): Effect.fn.Return<
-        SpawnedCursorWorker,
-        CursorAgentSdk.CursorAgentSdkRunnerError
-      > {
+      // A worker inherits its launch sandbox for its entire lifetime.
+      function* (
+        scope = agentScope,
+      ): Effect.fn.Return<SpawnedCursorWorker, CursorAgentSdk.CursorAgentSdkRunnerError> {
         const workerScope = yield* Scope.make();
         let activeCleanup: Effect.Effect<void> = Scope.close(workerScope, Exit.void).pipe(
           Effect.ignore,
@@ -174,7 +174,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           ...launch.env,
           ELECTRON_RUN_AS_NODE: "1",
         };
-        const wrapped = yield* agentScope.wrap({
+        const wrapped = yield* scope.wrap({
           command: launch.command,
           args: launch.args,
           name: "cursor-sdk",
@@ -777,7 +777,9 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           },
         });
 
-        const lease = yield* acquireWorker;
+        const lease = yield* input.processScope === undefined
+          ? acquireWorker
+          : spawnWorker(input.processScope).pipe(Effect.map((worker) => ({ worker, users: 1 })));
         const { worker } = lease;
         const sessionId = worker.nextId();
         if (protocolLogger !== undefined) {

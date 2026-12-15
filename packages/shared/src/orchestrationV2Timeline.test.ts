@@ -63,6 +63,24 @@ describe.each([
     },
   );
 
+  it("hides a quiet routine answer while keeping work, narration and explicit attachments", () => {
+    const item = { type: "assistant_message" as const, runId, nodeId };
+    const check = (value: VisibilityInput["items"][number]) =>
+      isVisible({
+        item: value,
+        runs: [{ id: runId, status: "completed", openbotNoUpdate: true }],
+        attempts: [],
+        items: [value],
+      });
+    expect(check(item)).toBe(false);
+    const narration = { ...item, phase: "commentary" };
+    const file = { ...item, attachments: [{ name: "report.txt" }] };
+    expect(check(narration)).toBe(true);
+    expect(check(file)).toBe(true);
+    const separate = { ...item, delivery: "async" };
+    expect(check(separate)).toBe(true);
+    expect(check({ ...item, type: "command_execution" })).toBe(true);
+  });
   it("keeps interruption results from terminal attempts without a request", () => {
     expect(
       isVisible({

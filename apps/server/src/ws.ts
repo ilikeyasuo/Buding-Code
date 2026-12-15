@@ -3257,6 +3257,9 @@ export const layerWsRpc = (
           withBots((bots) => bots.readInstructions(input.botId)),
         [WS_METHODS.openbotBotsSaveInstructions]: (input) =>
           withBots((bots) => bots.saveInstructions(input)),
+        [WS_METHODS.openbotMarketplace]: (input) => withBots((bots) => bots.marketplace(input)),
+        [WS_METHODS.openbotGithubSkills]: ({ link }) =>
+          withBots((bots) => bots.skills.github(link)),
         [WS_METHODS.openbotReadSkill]: (input) => withBots((bots) => bots.skills.text(input)),
         [WS_METHODS.openbotSkills]: (input) =>
           Option.isSome(openbotBots)
@@ -3286,6 +3289,30 @@ export const layerWsRpc = (
           withChannels((api) => api.changeUnread(input)).pipe(
             Effect.as({ botId: input.botId, threadId: input.threadId }),
           ),
+        [WS_METHODS.openbotRoutineCalendar]: (input) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.routineCalendar(input)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotRoutineFeed]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.routineFeed
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotRoutineAutomation]: (input) =>
+          withChannels((api) => api.routineAutomation(input)),
+        [WS_METHODS.openbotRoutineFeedChange]: ({ action }) =>
+          withChannels((api) => api.changeRoutineFeed(action)),
+        [WS_METHODS.openbotSharedTables]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.tables
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotDeleteSharedTable]: ({ name }) =>
+          withChannels((api) => api.deleteTable(name)),
+        [WS_METHODS.openbotDashboard]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.dashboard
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotDashboardChange]: (input) =>
+          withChannels((api) => api.changeDashboard(input)),
         [WS_METHODS.openbotSidebarLayout]: () =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.layout
@@ -3315,16 +3342,16 @@ export const layerWsRpc = (
             Effect.as({ channelId: input.channelId }),
           ),
         [WS_METHODS.openbotChannelFolders]: (input) =>
-          withChannels((channels) => channels.folders(input.channelId)),
+          withChannels((channels) => channels.folders(input)),
         [WS_METHODS.openbotChannelFolder]: (input) =>
           withChannels((channels) => channels.folder(input)),
         [WS_METHODS.openbotChannelRoutines]: (input) =>
           Option.isSome(openbotChannels)
-            ? openbotChannels.value.routines(input.channelId)
+            ? openbotChannels.value.routines(input)
             : Stream.fail(channelsUnavailable()),
         [WS_METHODS.openbotChannelRoutine]: (input) =>
           withChannels((channels) => channels.routine(input)).pipe(
-            Effect.as({ channelId: input.channelId }),
+            Effect.as("botId" in input ? { botId: input.botId } : { channelId: input.channelId }),
           ),
         [WS_METHODS.openbotChannelRoutineRuns]: (input) =>
           withChannels((channels) => channels.routineRuns(input)),
@@ -3355,7 +3382,7 @@ export const layerWsRpc = (
             Effect.as({ channelId: input.channelId }),
           ),
         [WS_METHODS.openbotChannelRead]: (input) =>
-          withChannels((channels) => channels.read(input.channelId, input.throughSequence)).pipe(
+          withChannels((channels) => channels.read(input)).pipe(
             Effect.as({ channelId: input.channelId }),
           ),
         [WS_METHODS.openbotChannelDeleteMessage]: (input) =>

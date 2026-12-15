@@ -6,7 +6,10 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { isOrchestrationV2TurnItemVisible } from "@t3tools/shared/orchestrationV2Timeline";
+import {
+  createOrchestrationV2TurnItemVisibility,
+  isOrchestrationV2TurnItemVisible,
+} from "@t3tools/shared/orchestrationV2Timeline";
 import * as DateTime from "effect/DateTime";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
@@ -148,6 +151,17 @@ export function deferredWorkRequiresDeferredTurnPage(
   }
 }
 
+// A run can settle or roll back before a page from outside the loaded window arrives.
+function historyItemVisibility(runs: OrchestrationV2ThreadProjection["runs"]) {
+  return createOrchestrationV2TurnItemVisibility({
+    runs: runs.filter(
+      (run) => run.status == "rolled_back" || (run.status == "completed" && run.openbotNoUpdate),
+    ),
+    attempts: [],
+    items: [],
+  });
+}
+
 export function mergeOlderHistoryIntoProjection(
   projection: OrchestrationV2ThreadProjection,
   olderItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
@@ -181,9 +195,7 @@ export function mergeOlderHistoryIntoProjection(
   const currentByKey = new Map(
     projection.visibleTurnItems.map((row) => [projectedItemKey(row), row]),
   );
-  const rolledBackRuns = new Set(
-    projection.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
-  );
+  const isVisible = historyItemVisibility(projection.runs);
   const turnItemById = new Map(projection.turnItems.map((item) => [String(item.id), item]));
   const pageKeys = new Set<string>();
   const page: OrchestrationV2ProjectedTurnItem[] = [];
@@ -222,8 +234,7 @@ export function mergeOlderHistoryIntoProjection(
           continue;
         row = { ...row, item: currentItem };
       }
-      // A rollback can arrive before a history page for rows outside the loaded window.
-      if (row.item.runId !== null && rolledBackRuns.has(row.item.runId)) continue;
+      if (!isVisible(row.item)) continue;
     }
     pageKeys.add(key);
     page.push(row);
@@ -346,9 +357,7 @@ export function mergeRestoredHistoryMessagesIntoProjection(
   olderItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): OrchestrationV2ThreadProjection {
   if (olderItems.length === 0) return projection;
-  const rolledBackRuns = new Set(
-    projection.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
-  );
+  const isVisible = historyItemVisibility(projection.runs);
   const existingIds = new Set<string>(projection.messages.map((message) => message.id));
   const restored: Array<{
     readonly message: OrchestrationV2ConversationMessage;
@@ -356,7 +365,7 @@ export function mergeRestoredHistoryMessagesIntoProjection(
   }> = [];
   for (const row of olderItems) {
     if (row.visibility !== "local" && row.sourceThreadId !== projection.thread.id) continue;
-    if (row.item.runId !== null && rolledBackRuns.has(row.item.runId)) continue;
+    if (!isVisible(row.item)) continue;
     const message = messageFromHistoryTurnItem(row.item);
     if (message === null || existingIds.has(message.id)) continue;
     existingIds.add(message.id);
@@ -376,7 +385,7 @@ export function mergeRestoredHistoryMessagesIntoProjection(
   const ordinalByMessageId = new Map<string, number>();
   const recordOrdinal = (item: OrchestrationV2TurnItem) => {
     if (item.type !== "user_message" && item.type !== "assistant_message") return;
-    if (item.runId !== null && rolledBackRuns.has(item.runId)) return;
+    if (!isVisible(item)) return;
     const previous = ordinalByMessageId.get(item.messageId);
     if (previous === undefined || item.ordinal < previous) {
       ordinalByMessageId.set(item.messageId, item.ordinal);

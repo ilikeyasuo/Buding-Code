@@ -2916,6 +2916,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           const sdkSession = yield* runner
             .open({
               operation: openInput.operation,
+              processScope: input.processScope,
               ...(openInput.agentId === undefined ? {} : { agentId: openInput.agentId }),
               storeCwd,
               options,
