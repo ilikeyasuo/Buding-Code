@@ -21,6 +21,7 @@ import {
   replacedVersionedAppImagePath,
 } from "./DesktopLinuxUrlHandler.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
+import { BOT_PANEL_XWAYLAND_FILE, isWaylandSession } from "./BotPanelPlatform.ts";
 
 export interface DesktopPreReadyCommandLineReader {
   readonly hasSwitch: (switchName: string) => boolean;
@@ -58,6 +59,7 @@ export class DesktopPreReadyElectronOptions extends Context.Service<
 >()("@t3tools/desktop/app/DesktopPreReadyPlatform/DesktopPreReadyElectronOptions") {}
 
 const LinuxDesktopEntryConfig = Config.all({
+  display: trimmedString("DISPLAY"),
   xdgDataHome: trimmedString("XDG_DATA_HOME"),
   launcherPath: trimmedString("T3CODE_DESKTOP_LAUNCHER_PATH"),
   appImagePath: trimmedString("APPIMAGE"),
@@ -79,6 +81,16 @@ export const make = Effect.gen(function* () {
       platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null;
 
     if (linux !== null) {
+      if (Option.isSome(linuxDesktopEntryConfig.display) && isWaylandSession(process.env)) {
+        const stateDir = DesktopEarlyElectronStartup.resolveEarlyDesktopStateDir({
+          env: process.env,
+          homeDirectory,
+          joinPath: NodePath.posix.join,
+        });
+        if (NodeFS.existsSync(NodePath.posix.join(stateDir, BOT_PANEL_XWAYLAND_FILE))) {
+          Electron.app.commandLine.appendSwitch("ozone-platform", "x11");
+        }
+      }
       DesktopEarlyElectronStartup.restoreEarlyLinuxDeviceScaleFactor({
         env: process.env,
         homeDirectory,

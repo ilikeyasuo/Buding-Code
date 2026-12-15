@@ -9,10 +9,14 @@ import {
   HOST_AGENT_LIMIT_DEFAULT,
   parseApplyAgentImportInput,
   type AgentImportAgents,
+  type HermesImportAgents,
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import type * as Semaphore from "effect/Semaphore";
+import * as ServerConfig from "../config.ts";
+import { makeHermesImport } from "./BotHermesImport.ts";
 import type { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const failure = (cause: unknown) =>
@@ -24,35 +28,49 @@ const failure = (cause: unknown) =>
         : "Could not import this OpenBot archive.",
   });
 
-export function makeBotImport(
+export const makeBotImport = Effect.fn("OpenBot.makeBotImport")(function* (
   channels: OpenBotChannels["Service"],
   profiles: Pick<
     AgentImportAgents,
     "listAgents" | "createAgentProfile" | "setAvatar" | "createRoutine" | "deleteAgent"
-  >,
-  directory: string,
+  > &
+    Pick<HermesImportAgents, "updateAgent" | "listRoutines">,
   gate: Semaphore.Semaphore,
 ) {
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const path = yield* Path.Path;
   const { botMemories, service, routines, skills } = channels;
+  const agents = {
+    ...profiles,
+    agentLimit: () => HOST_AGENT_LIMIT_DEFAULT,
+    memoryLimit: () => botMemories.actions.limit(),
+    createMemory: (input) => botMemories.actions.create(input),
+    initializeMemorySelection: (id) => botMemories.actions.initializeSelection(id),
+    listMemories: (id) => botMemories.list(id),
+  } satisfies Omit<HermesImportAgents, "listMcpServers" | "saveMcpServer"> &
+    Pick<AgentImportAgents, "setAvatar">;
+  const library: ConstructorParameters<typeof AgentImportService>[1] = {
+    library: () => skills.library,
+    installLocal: (input) => skills.market.installLocal(input),
+  };
   const importer = new AgentImportService(
     {
-      ...profiles,
-      agentLimit: () => HOST_AGENT_LIMIT_DEFAULT,
-      memoryLimit: () => botMemories.actions.limit(),
-      createMemory: (input) => botMemories.actions.create(input),
-      initializeMemorySelection: (id) => botMemories.actions.initializeSelection(id),
+      ...agents,
       channels: service,
       createChannelMemory: (input) => service.createMemory(input),
       createChannelRoutine: (input) => routines.create(input),
       deleteChannel: (id) => service.deleteChannel(id),
     },
-    {
-      library: () => skills.library,
-      installLocal: (input) => skills.market.installLocal(input),
-    },
+    library,
     () => ({ id: OPENBOT_LOCAL_MEMBER_ID, name: "You" }),
     undefined,
-    directory,
+    path.join(stateDir, "openbot-import-uploads"),
+  );
+  const hermes = yield* makeHermesImport(
+    agents,
+    library,
+    channels,
+    path.join(stateDir, "openbot-hermes-imports-v1.json"),
   );
   return Effect.fn("OpenBot.importArchive")(function* (
     input: OpenBotImportInput,
@@ -62,6 +80,10 @@ export function makeBotImport(
     const fromArchive = <T>(task: Effect.Effect<T, { cause: unknown }>) =>
       task.pipe(Effect.mapError((error) => failure(error.cause)));
     switch (input._tag) {
+      case "readHermes":
+      case "discardHermes":
+      case "applyHermes":
+        return yield* hermes(input, owner, viewer).pipe(gate.withPermits(1));
       case "open":
         return {
           _tag: "opened",
@@ -113,4 +135,4 @@ export function makeBotImport(
       }
     }
   });
-}
+});

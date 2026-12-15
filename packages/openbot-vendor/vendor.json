@@ -52,7 +52,22 @@
     "src/backend/agent-api-keys.ts",
     "src/backend/agent/webhook-routine-tool.ts",
     "packages/contracts/src/event-filter-value.ts",
-    "src/main/agent-import-service.ts"
+    "src/main/agent-import-service.ts",
+    "src/main/hermes-import-reader.ts",
+    "src/main/hermes-import-service.ts",
+    "src/backend/workflows/workflows.ts",
+    "src/backend/workflows/workflow-tools.ts",
+    "src/main/ipc/workflow-inputs.ts",
+    "src/backend/workflow-folders-store.ts",
+    "apps/mobile/src/features/workflows/model/workflow-graph-edit.ts",
+    "apps/mobile/src/features/workflows/model/workflow-flow-tree.ts",
+    "src/main/workflow-file-export.ts",
+    "src/backend/workflows/higgsfield-media.ts",
+    "src/backend/workflows/sunra-media.ts",
+    "src/backend/workflows/media-catalog.ts",
+    "src/backend/workflows/flat-background.ts",
+    "src/backend/agent/image-generation.ts",
+    "src/backend/grok-media.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
@@ -68,11 +83,16 @@
     "src/backend/agent-client.ts",
     "src/backend/agent/thread-items.ts",
     "src/main/signal-ingress.ts",
-    "src/backend/workflows/workflows.ts",
     "src/backend/agent/routine-scheduler.ts",
     "src/backend/channel-routine-scheduler.ts",
     "src/backend/password-vault.ts",
-    "src/backend/storage-usage.ts"
+    "src/backend/storage-usage.ts",
+    "src/main/instance-transfer-service.ts",
+    "packages/contracts/src/ipc-workflow-file.ts",
+    "src/backend/messaging/messaging-threads.ts",
+    "src/backend/messaging/messaging-types.ts",
+    "packages/i18n/src/mobile.ts",
+    "src/backend/mcp-oauth-provider.ts"
   ],
   "packages": {
     "@openbot/contracts": "packages/contracts",
@@ -84,6 +104,18 @@
   },
   "files": {
     "apps/mobile/src/features/dashboard/model/chart-view-document.generated.ts": {
+      "status": "verbatim"
+    },
+    "apps/mobile/src/features/workflows/model/workflow-add.ts": {
+      "status": "verbatim"
+    },
+    "apps/mobile/src/features/workflows/model/workflow-flow-tree.ts": {
+      "status": "verbatim"
+    },
+    "apps/mobile/src/features/workflows/model/workflow-graph-edit.ts": {
+      "status": "verbatim"
+    },
+    "apps/mobile/src/features/workflows/model/workflow-ports.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/account-bookmark.ts": {
@@ -540,7 +572,7 @@
       "status": "verbatim"
     },
     "packages/contracts/src/ipc-workflow-file.ts": {
-      "status": "verbatim"
+      "status": "shim"
     },
     "packages/contracts/src/ipc-workflow-folders.ts": {
       "status": "verbatim"
@@ -848,6 +880,9 @@
     "packages/i18n/src/messages/en/status/update.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/mobile.ts": {
+      "status": "shim"
+    },
     "packages/i18n/src/plural.ts": {
       "status": "verbatim"
     },
@@ -967,6 +1002,9 @@
     },
     "src/backend/agent/handoff-tool-steps.ts": {
       "status": "shim"
+    },
+    "src/backend/agent/image-generation.ts": {
+      "status": "verbatim"
     },
     "src/backend/agent/live-voice.ts": {
       "status": "shim"
@@ -1115,13 +1153,25 @@
     "src/backend/file-errors.ts": {
       "status": "verbatim"
     },
+    "src/backend/grok-media.ts": {
+      "status": "verbatim"
+    },
     "src/backend/home-skills.ts": {
       "status": "verbatim"
     },
     "src/backend/kimi-region.ts": {
       "status": "verbatim"
     },
+    "src/backend/limited-body.ts": {
+      "status": "verbatim"
+    },
     "src/backend/mailbox-store.ts": {
+      "status": "shim"
+    },
+    "src/backend/mcp-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/mcp-oauth-provider.ts": {
       "status": "shim"
     },
     "src/backend/memory-store.ts": {
@@ -1132,6 +1182,12 @@
     },
     "src/backend/messaging/messaging-prompt.ts": {
       "status": "verbatim"
+    },
+    "src/backend/messaging/messaging-threads.ts": {
+      "status": "shim"
+    },
+    "src/backend/messaging/messaging-types.ts": {
+      "status": "shim"
     },
     "src/backend/migrations/0008-baseline.ts": {
       "status": "verbatim"
@@ -1349,6 +1405,9 @@
     "src/backend/migrations/runtime-values.ts": {
       "status": "verbatim"
     },
+    "src/backend/network-address.ts": {
+      "status": "verbatim"
+    },
     "src/backend/openbot-database-schema.ts": {
       "status": "verbatim"
     },
@@ -1397,10 +1456,19 @@
     "src/backend/routine-records.ts": {
       "status": "verbatim"
     },
+    "src/backend/routine-results/routine-result-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/routine-results/routine-results.ts": {
+      "status": "verbatim"
+    },
     "src/backend/routine-store.ts": {
       "status": "verbatim"
     },
     "src/backend/routine-tables.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/routine-timer.ts": {
       "status": "verbatim"
     },
     "src/backend/routine-tool-schema.ts": {
@@ -1442,8 +1510,80 @@
     "src/backend/windows-process-tree.ts": {
       "status": "verbatim"
     },
+    "src/backend/workflow-folders-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/discord-matching.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/flat-background.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/github-matching.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/github-output.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/higgsfield-catalog.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/higgsfield-media.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/mcp-media.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/media-catalog.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/slack-matching.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/sunra-catalog.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/sunra-media.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/telegram-matching.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-access.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-answers.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-github-api.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-github-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-graph.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-run-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-transaction.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-triggers.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/workflows/workflow-walk.ts": {
+      "status": "verbatim"
+    },
     "src/backend/workflows/workflows.ts": {
-      "status": "shim"
+      "status": "verbatim"
     },
     "src/main/agent-archive.ts": {
       "status": "verbatim"
@@ -1487,6 +1627,12 @@
     "src/main/github-skill-source.ts": {
       "status": "verbatim"
     },
+    "src/main/hermes-import-reader.ts": {
+      "status": "verbatim"
+    },
+    "src/main/hermes-import-service.ts": {
+      "status": "verbatim"
+    },
     "src/main/host-events-api.ts": {
       "status": "verbatim"
     },
@@ -1494,6 +1640,15 @@
       "status": "verbatim"
     },
     "src/main/http-body.ts": {
+      "status": "verbatim"
+    },
+    "src/main/instance-transfer-service.ts": {
+      "status": "shim"
+    },
+    "src/main/ipc/validation.ts": {
+      "status": "verbatim"
+    },
+    "src/main/ipc/workflow-inputs.ts": {
       "status": "verbatim"
     },
     "src/main/listen-loopback.ts": {
@@ -1551,6 +1706,9 @@
       "status": "verbatim"
     },
     "src/main/webhook-security.ts": {
+      "status": "verbatim"
+    },
+    "src/main/workflow-file-export.ts": {
       "status": "verbatim"
     }
   }

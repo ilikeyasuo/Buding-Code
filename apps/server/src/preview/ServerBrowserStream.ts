@@ -210,6 +210,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
               );
             }
             case "viewport":
+            case "teach":
             case "control":
             case "clipboard":
             case "download":

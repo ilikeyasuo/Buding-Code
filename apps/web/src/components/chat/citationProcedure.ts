@@ -1,4 +1,4 @@
-import { useAtom, useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
@@ -6,6 +6,7 @@ import type * as Effect from "effect/Effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
+import { randomUUID } from "../../lib/utils";
 import type { TimelineEntry } from "../../session-logic";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { toastManager } from "../ui/toast";
@@ -282,7 +283,17 @@ export function useCitedHistory(request: AssistantCitationRequest | null): Cited
   );
 }
 
-export const botPinJump = Atom.make<CitedHistoryKey | null>(null).pipe(Atom.keepAlive);
+const botPinJump = Atom.make<CitedHistoryKey | null>(null).pipe(Atom.keepAlive);
+
+export function useOpenBotMessage() {
+  const jump = useAtomSet(botPinJump);
+  return (target: Omit<CitedHistoryKey, "key" | "pin">) => {
+    const key = randomUUID();
+    jump({ ...target, key, pin: true });
+    // A target thread that never opened should not jump on a later visit.
+    window.setTimeout(() => jump((current) => (current?.key == key ? null : current)), 30000);
+  };
+}
 
 export function useBotPinJump(threadKey: string) {
   const [jump, setJump] = useAtom(botPinJump);

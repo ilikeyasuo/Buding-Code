@@ -148,6 +148,16 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   revealWindow: () => ipcRenderer.invoke(IpcChannels.REVEAL_WINDOW_CHANNEL),
   allowThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL, name),
   revealThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.REVEAL_THREAD_POPOUT_CHANNEL, name),
+  botPanels: {
+    displays: () => ipcRenderer.invoke(IpcChannels.BOT_PANEL_DISPLAYS_CHANNEL),
+    setXWayland: (enabled) => ipcRenderer.invoke(IpcChannels.BOT_PANEL_XWAYLAND_CHANNEL, enabled),
+    onDisplaysChanged: (listener) => {
+      const handler = () => listener();
+      ipcRenderer.on(IpcChannels.BOT_PANEL_DISPLAYS_CHANNEL, handler);
+      return () => ipcRenderer.removeListener(IpcChannels.BOT_PANEL_DISPLAYS_CHANNEL, handler);
+    },
+    command: (command) => ipcRenderer.invoke(IpcChannels.BOT_PANEL_COMMAND_CHANNEL, command),
+  },
   getPrimaryPasteEnabled: () => primaryPasteEnabled,
   getSystemLocale: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_SYSTEM_LOCALE_CHANNEL);

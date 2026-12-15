@@ -76,7 +76,7 @@ export function revealThreadPopout(threadRef: ScopedThreadRef): boolean {
 }
 
 /** Copies this page's styles and root attributes into `child`, and keeps them current. */
-function mirrorDocumentStyles(child: Document): () => void {
+function mirrorDocumentStyles(child: Document, transparent: boolean): () => void {
   const copies = new Map<Node, Node>();
   const syncHead = () => {
     const sources = document.head.querySelectorAll('style, link[rel="stylesheet"]');
@@ -102,6 +102,11 @@ function mirrorDocumentStyles(child: Document): () => void {
     }
     for (const name of source.getAttributeNames()) {
       child.documentElement.setAttribute(name, source.getAttribute(name) ?? "");
+    }
+    if (transparent) {
+      child.documentElement.style.backgroundColor = "transparent";
+      child.body.style.backgroundColor = "transparent";
+      child.body.style.overflow = "hidden";
     }
   };
   syncHead();
@@ -169,6 +174,22 @@ const opening = new Set<string>();
 // One entry for each open that is still waiting. `closeAllThreadPopouts` calls them.
 const cancelPendingOpens = new Set<() => void>();
 
+/** Portal windows share the opener's DOM constructors, styles and theme. */
+export function preparePopoutDocument(child: Window, transparent = false) {
+  makeNodesWithThisDocument(child.document);
+  const stopMirroringStyles = mirrorDocumentStyles(child.document, transparent);
+  // A window closed while its styles load never reports them as loaded.
+  const closed = new Promise<"closed">((resolve) => {
+    child.addEventListener("pagehide", () => resolve("closed"), { once: true });
+  });
+  return {
+    stopMirroringStyles,
+    ready: Promise.race([stylesLoaded(child.document), closed]),
+    chat: createPopoutContainer(child.document),
+    popups: createPopoutContainer(child.document),
+  };
+}
+
 /** Opens the thread in its own window, or raises the one it already has. */
 export async function openThreadPopout(threadRef: ScopedThreadRef): Promise<void> {
   if (revealThreadPopout(threadRef)) return;
@@ -191,13 +212,8 @@ export async function openThreadPopout(threadRef: ScopedThreadRef): Promise<void
     const child = window.open("about:blank", name, "popup");
     if (child === null) return;
     pendingWindow = child;
-    makeNodesWithThisDocument(child.document);
-    const stopMirroringStyles = mirrorDocumentStyles(child.document);
-    // A window closed while its styles load never reports them as loaded.
-    const closed = new Promise<"closed">((resolve) => {
-      child.addEventListener("pagehide", () => resolve("closed"), { once: true });
-    });
-    const loaded = await Promise.race([stylesLoaded(child.document), closed]);
+    const { chat, popups, stopMirroringStyles, ready } = preparePopoutDocument(child);
+    const loaded = await ready;
     if (loaded === "closed" || cancelled || child.closed) {
       stopMirroringStyles();
       return;
@@ -207,8 +223,8 @@ export async function openThreadPopout(threadRef: ScopedThreadRef): Promise<void
       name,
       threadRef,
       window: child,
-      chat: createPopoutContainer(child.document),
-      popups: createPopoutContainer(child.document),
+      chat,
+      popups,
       stopMirroringStyles,
     };
     // The user closing the window returns the thread to the main window.

@@ -77,6 +77,8 @@ export type ElectronDialogError = typeof ElectronDialogError.Type;
 export interface ElectronDialogPickFolderInput {
   readonly owner: Option.Option<Electron.BrowserWindow>;
   readonly defaultPath: Option.Option<string>;
+  /** Include hidden directories in the native picker when requested. */
+  readonly showHiddenFiles?: boolean | undefined;
 }
 
 export interface ElectronDialogPickFilesInput {
@@ -127,15 +129,12 @@ export const make = ElectronDialog.of({
       onSome: (owner) => owner.id,
     });
     const defaultPath = Option.getOrNull(input.defaultPath);
-    const openDialogOptions: Electron.OpenDialogOptions = Option.match(input.defaultPath, {
-      onNone: () => ({
-        properties: ["openDirectory", "createDirectory"],
-      }),
-      onSome: (defaultPath) => ({
-        properties: ["openDirectory", "createDirectory"],
-        defaultPath,
-      }),
-    });
+    const openDialogOptions: Electron.OpenDialogOptions = {
+      properties: input.showHiddenFiles
+        ? ["openDirectory", "showHiddenFiles"]
+        : ["openDirectory", "createDirectory"],
+      ...(defaultPath != null ? { defaultPath } : {}),
+    };
     const result = yield* Effect.tryPromise({
       try: () =>
         Option.match(input.owner, {

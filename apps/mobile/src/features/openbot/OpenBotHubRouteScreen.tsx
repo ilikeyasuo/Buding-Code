@@ -55,6 +55,7 @@ import {
 import { reportOpenBotFailure } from "./openbotHelpers";
 import { BotSchedule } from "./BotSchedule.tsx";
 import { BotDashboard } from "./BotDashboard.tsx";
+import { BotWorkflows } from "./BotWorkflows.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars";
 
 export function OpenBotHubRouteScreen({
@@ -495,6 +496,12 @@ function EnvironmentOpenBotSection({
         />
       ) : null}
       <BotDashboard environmentId={environmentId} bots={bots} menu={menu} />
+      <BotWorkflows
+        environmentId={environmentId}
+        bots={bots}
+        channels={activeChannels}
+        menu={menu}
+      />
       <BotSchedule
         environmentId={environmentId}
         bots={bots}
@@ -721,7 +728,11 @@ function EnvironmentOpenBotSection({
           </View>
         ) : null}
       </SettingsSection>
-      <BotImport key={environmentId} environmentId={environmentId} />
+      <BotImport
+        key={environmentId}
+        environmentId={environmentId}
+        openBot={(botId) => push("SettingsOpenBotBot", { environmentId, botId })}
+      />
     </View>
   );
 }

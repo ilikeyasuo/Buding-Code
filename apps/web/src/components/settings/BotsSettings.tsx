@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
+import BotPanelSettings from "../desktop/bots/BotPanelSettings";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -64,6 +65,9 @@ export function BotsSettingsPanel({
             <T>Connect an environment to manage its bots.</T>
           </p>
         </SettingsSection>
+      )}
+      {window.desktopBridge?.botPanels && (
+        <BotPanelSettings environmentId={environment?.environmentId} />
       )}
     </SettingsPageContainer>
   );
@@ -131,7 +135,14 @@ function EnvironmentBots({
           incoming={{ preview, bots, autoOpen: true }}
         />
       ) : null}
-      <BotImport key={environmentId} environmentId={environmentId} />
+      <BotImport
+        key={environmentId}
+        environment={environment}
+        openBot={(id) => {
+          const bot = bots.find((row) => row.id == id);
+          if (bot) void open(environmentId, bot);
+        }}
+      />
       {canConfigure &&
         pools.map((pool) => (
           <div key={pool.driver}>

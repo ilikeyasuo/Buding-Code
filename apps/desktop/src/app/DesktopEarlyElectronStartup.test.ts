@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - tests use POSIX path joining to match the Linux startup boundary.
 import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
+import { botPanelSupport } from "./BotPanelPlatform.ts";
 
 import {
   restoreEarlyLinuxDeviceScaleFactor,
@@ -10,6 +11,19 @@ import {
 
 describe("DesktopEarlyElectronStartup", () => {
   const joinPath = NodePath.posix.join;
+
+  it("offers an XWayland restart only when a packaged app can use it", () => {
+    const env = { XDG_SESSION_TYPE: "wayland", DISPLAY: ":0" };
+    assert.equal(botPanelSupport(env, "wayland", true), "restart");
+    assert.equal(botPanelSupport(env, "x11", true), "xwayland");
+    assert.equal(botPanelSupport(env, "wayland", false), "unsupported");
+    assert.equal(botPanelSupport({ XDG_SESSION_TYPE: "wayland" }, "wayland", true), "unsupported");
+    assert.equal(
+      botPanelSupport({ ...env, XDG_CURRENT_DESKTOP: "niri" }, "x11", true),
+      "unsupported",
+    );
+    assert.equal(botPanelSupport({ DISPLAY: ":0" }, "x11", true), "native");
+  });
 
   it("reads the persisted linux password-store preference before Electron is ready", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({

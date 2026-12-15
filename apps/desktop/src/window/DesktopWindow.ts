@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
+import { activateX11Panel } from "../app/BotPanelPlatform.ts";
 import * as DesktopClerk from "../app/DesktopClerk.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopPrimaryPaste from "../app/DesktopPrimaryPaste.ts";
@@ -54,6 +55,8 @@ import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
+import { installBotPanels, isBotPanel } from "./BotPanels.ts";
+import { keepBotPanelLevel } from "./BotPanelLevel.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -373,6 +376,7 @@ function syncWindowAppearance(
       return;
     }
 
+    if (isBotPanel(window)) return;
     window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
     const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
     if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
@@ -531,6 +535,7 @@ export const make = Effect.gen(function* () {
       return Option.none();
     }
 
+    holdBackgroundThrottlingOff(window.webContents, "startup", true);
     pendingMainReveals.set(window, Effect.void);
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
@@ -811,7 +816,14 @@ export const make = Effect.gen(function* () {
       }
       return { action: "deny" } as const;
     };
+    const botPanels = installBotPanels(window, environment.platform, (panel) => {
+      void runPromise(activateX11Panel(panel, environment.processArch));
+    });
     window.webContents.setWindowOpenHandler((details) => {
+      if (details.url == "about:blank") {
+        const panel = botPanels.consume(details.frameName);
+        if (panel) return { action: "allow", overrideBrowserWindowOptions: panel };
+      }
       if (details.url !== "about:blank" || !allowedThreadPopoutNames.delete(details.frameName)) {
         return openWebLink(details);
       }
@@ -883,11 +895,6 @@ export const make = Effect.gen(function* () {
       },
     });
     window.webContents.on("did-create-window", (popout, { frameName }) => {
-      threadPopouts.set(frameName, popout);
-      // The app runs in this window's page. A covered or minimized page stops its frames,
-      // timers and resize observers, which would freeze every pop-out it draws.
-      holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
-      popout.webContents.setZoomLevel(window.webContents.getZoomLevel());
       popout.webContents.setWindowOpenHandler(openWebLink);
       // A focused pop-out must not let the quit shortcut skip its confirmation.
       popout.webContents.on("before-input-event", quitShortcutHandler);
@@ -898,6 +905,14 @@ export const make = Effect.gen(function* () {
           void runPromise(electronShell.openExternal(url));
         }
       });
+      if (botPanels.attach(frameName, popout)) {
+        void runPromise(keepBotPanelLevel(popout, environment.platform));
+        return;
+      }
+      threadPopouts.set(frameName, popout);
+      // A covered or minimized main page would freeze every pop-out it draws.
+      holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
+      popout.webContents.setZoomLevel(window.webContents.getZoomLevel());
       popout.once("closed", () => {
         threadPopouts.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
@@ -907,6 +922,7 @@ export const make = Effect.gen(function* () {
     });
     // A pop-out is empty once the page that draws it reloads, crashes or closes.
     const closeThreadPopouts = () => {
+      botPanels.clear();
       for (const popout of threadPopouts.values()) popout.destroy();
     };
     // A committed load replaces the page. A link that `will-navigate` cancels does not.
@@ -1152,7 +1168,7 @@ export const make = Effect.gen(function* () {
         return;
       firstRevealComplete = true;
       pendingMainReveals.delete(window);
-      window.webContents.setBackgroundThrottling(true);
+      holdBackgroundThrottlingOff(window.webContents, "startup", false);
       if (persistedSettings.mainWindowMaximized) window.maximize();
       yield* electronWindow.reveal(window);
       yield* dismissConnectingSplash;

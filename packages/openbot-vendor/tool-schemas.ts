@@ -11,6 +11,10 @@ import {
 } from "./src/backend/agent-waits/agent-waits";
 import { routineToolDefinitions } from "./routine-tools";
 import { ROUTINE_FLOW_TOOL_DEFINITIONS } from "./src/backend/routine-flows/routine-flow-tools";
+import {
+  WORKFLOW_TOOL_DEFINITIONS,
+  WORKFLOW_ANSWER_TOOL_DEFINITION,
+} from "./src/backend/workflows/workflow-tools";
 import { DATA_TOOL_DEFINITIONS } from "./src/backend/agent/data-tools";
 import { dashboardToolSchema } from "./src/backend/agent/dashboard-tools";
 import { CHANNEL_TOOL_DEFINITIONS } from "./src/backend/channel-tools";
@@ -60,6 +64,8 @@ export const DASHBOARD_TOOL: ChannelToolSchema = {
 
 const botTools = [
   ...DATA_TOOL_DEFINITIONS,
+  ...WORKFLOW_TOOL_DEFINITIONS,
+  WORKFLOW_ANSWER_TOOL_DEFINITION,
   ...ROUTINE_FLOW_TOOL_DEFINITIONS,
   {
     name: "list_api_keys",

@@ -172,6 +172,34 @@ describe("OpenBot channel tools", () => {
       ),
   );
 
+  it.effect(
+    "runs two distinct workflow requests in one bot session and keeps deletion subject to confirmation",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          const run = yield* botToolRunner();
+          const result = yield* run("edit_workflow", {
+            title: "Notes",
+            ops: [
+              { op: "add", kind: "prompt", ref: "a", fields: { text: "From the bot" } },
+              { op: "add", kind: "output", ref: "b", fields: { target: "notify" } },
+              { op: "connect", from: "a", to: "b" },
+            ],
+          });
+          expect(result.isFailure).toBe(false);
+          const workflowId = (yield* channels.workflows.list).items[0]!.id;
+          for (let n = 0; n < 2; n++) {
+            expect((yield* run("run_workflow", { workflowId })).isFailure).toBe(false);
+            yield* channels.workflows.sweep();
+          }
+          expect((yield* channels.workflows.runs(workflowId)).runs).toHaveLength(2);
+          expect((yield* run("delete_workflow", { workflowId })).isFailure).toBe(true);
+          expect((yield* channels.workflows.list).items).toHaveLength(1);
+        }),
+      ),
+  );
   it.effect("creates, connects, edits and tests bot routines using OpenBot tool calls", () =>
     withChannels(
       Effect.gen(function* () {

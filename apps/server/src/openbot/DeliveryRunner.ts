@@ -1,9 +1,7 @@
 // OpenBot's drain scheduler for channel lanes: each queued delivery becomes one turn on the
 // bot's thread for that channel, and the turn's replies flow back as conversation events.
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
-import { type ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import {
-  type AttachmentSummary,
   type ChannelOperationError,
   type ConversationSnapshot,
   type DeliveryContext,
@@ -29,7 +27,7 @@ import {
   type ThreadSession,
   type TurnMessage,
 } from "./ChannelThreads.ts";
-import { replyKey } from "./BotMessages.ts";
+import { replyKey, toChatAttachment } from "./BotMessages.ts";
 import { toConversationSnapshot } from "./conversationSnapshot.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
@@ -45,14 +43,6 @@ const laneOf = (context: DeliveryContext, runIn: "chat" | "thread") => {
   }
   return `task:${taskId ?? delivery.id}`;
 };
-
-const toChatAttachment = (summary: AttachmentSummary): ChatAttachment => ({
-  type: summary.kind,
-  id: ChatAttachmentId.make(summary.id),
-  name: summary.name,
-  mimeType: summary.mimeType,
-  sizeBytes: summary.size,
-});
 
 const stated = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 const reasonOf = (failure: ChannelOperationError | ChannelThreadError) =>
@@ -311,8 +301,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         ended.status == "completed" &&
         answer &&
         !turns.quietTurn(turn.turnId)
-      )
+      ) {
         channels.flows.saveAnswer(delivery.sender.runId, agentId, turn.turnId, answer.text);
+        channels.workflows.saveAnswer(delivery.id, agentId, turn.turnId, answer.text);
+      }
       if (
         senderTaskId &&
         isTeammateRequest(delivery) &&
@@ -580,6 +572,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             channels.agentRoutines.reconcile(agentId);
             channels.agentRoutines.waitDeliveryEnded(agentId, context.delivery.id);
             runFork(channels.flows.sweep());
+            runFork(channels.workflows.sweep());
           }
           const held = lanes.get(agentId);
           held?.delete(laneOf(context, runIn));
@@ -644,6 +637,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     );
     for (const bot of bots.all()) channels.agentRoutines.reconcile(bot.id);
     yield* channels.flows.sweep();
+    yield* channels.workflows.sweep();
     yield* scan;
   });
 

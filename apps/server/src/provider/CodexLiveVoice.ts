@@ -18,6 +18,7 @@ import type * as CodexClient from "effect-codex-app-server/client";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import { resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
 import { withCodexAppServerClient } from "./CodexProvider.ts";
+import { TOOLLESS_FEATURES, NO_AGENTS } from "./CodexToolless.ts";
 
 type LiveVoice = NonNullable<ProviderInstance["liveVoice"]>;
 type Relay = Parameters<LiveVoice>[0];
@@ -28,40 +29,6 @@ const Config = Schema.Struct({
   }),
 });
 const isAsk = Schema.is(Schema.Struct({ request: Schema.String }));
-const NO_TOOL_FEATURES = {
-  shell_tool: false,
-  unified_exec: false,
-  apply_patch_freeform: false,
-  apps: false,
-  plugins: false,
-  hooks: false,
-  codex_hooks: false,
-  multi_agent: false,
-  js_repl: false,
-  browser_use: false,
-  computer_use: false,
-  image_generation: false,
-  memories: false,
-  memory_tool: false,
-  view_image: false,
-  code_mode: false,
-  code_mode_host: false,
-  in_app_browser: false,
-  in_app_local_automation: false,
-  remote_plugin: false,
-  collab: false,
-  multi_agent_v2: false,
-  goals: false,
-  tool_search: false,
-  tool_suggest: false,
-  search_tool: false,
-  sleep_tool: false,
-};
-
-const TOOLLESS_FEATURES = { ...NO_TOOL_FEATURES, web_search: false, standalone_web_search: false };
-
-const NO_AGENTS = { enabled: false };
-
 const ASK_TOOL = "ask_agent";
 const ASK_NAMESPACE = "openbot";
 const RELAY_VERBATIM_BYTES = 600;

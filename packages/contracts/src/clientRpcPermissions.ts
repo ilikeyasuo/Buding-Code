@@ -15,6 +15,7 @@ import {
   mcpClientScopes,
 } from "./auth.ts";
 import { OpenBotBotCreateInput } from "./openbot.ts";
+import { OpenBotApplyHermes } from "./openbotImport.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
@@ -120,6 +121,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotChannelRoutine]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotUnreadChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotRoutineFeedChange]: AuthAccessWriteScope,
+  [WS_METHODS.openbotWorkflowAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotWebhookChange]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineAutomation]: AuthAccessWriteScope,
   [WS_METHODS.openbotDeleteSharedTable]: AuthOrchestrationOperateScope,
@@ -156,6 +158,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodeCreateBot = Schema.decodeUnknownSync(OpenBotBotCreateInput);
+const isApplyHermes = Schema.is(OpenBotApplyHermes);
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
@@ -165,6 +168,18 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
+    method == WS_METHODS.openbotWorkflowAction &&
+    input != null &&
+    typeof input == "object" &&
+    "_tag" in input &&
+    input._tag == "file"
+  )
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope];
+  if (
+    method == WS_METHODS.openbotWorkflows ||
+    method == WS_METHODS.openbotWorkflowDetail ||
+    method == WS_METHODS.openbotWorkflowRuns ||
+    method == WS_METHODS.openbotWorkflowAction ||
     method == WS_METHODS.openbotWebhooks ||
     method == WS_METHODS.openbotWebhookChange ||
     method == WS_METHODS.openbotRoutineAutomation ||
@@ -172,8 +187,20 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotRoutineFeed
   )
     return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
-  if (method == WS_METHODS.openbotImport || method == WS_METHODS.openbotMarketplace)
-    return [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope];
+  if (method == WS_METHODS.openbotImport || method == WS_METHODS.openbotMarketplace) {
+    const scopes = [
+      AuthAccessWriteScope,
+      AuthOrchestrationOperateScope,
+      AuthFilesystemReadScope,
+    ] as const;
+    if (
+      method == WS_METHODS.openbotImport &&
+      isApplyHermes(input) &&
+      input.profiles.some(({ allow }) => allow.some((id) => id.startsWith("mcp:")))
+    )
+      return [...scopes, AuthProvidersManageScope];
+    return scopes;
+  }
   if (
     method == WS_METHODS.openbotGithubSkills ||
     method == WS_METHODS.openbotSkillChange ||

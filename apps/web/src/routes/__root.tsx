@@ -12,7 +12,7 @@ import {
 } from "@tanstack/react-router";
 import { msg, T, useGT, Var } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
@@ -69,6 +69,8 @@ import { readProject } from "../state/entities";
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
+
+const BotPanelHost = lazy(() => import("../components/desktop/bots/BotPanelHost"));
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
@@ -221,6 +223,11 @@ function RootRouteBranch() {
       <AppSidebarLayout showSidebar={!isWelcome}>
         <Outlet />
         <ThreadPopoutHost />
+        {isElectron && window.desktopBridge?.botPanels && !isWelcome && (
+          <Suspense fallback={null}>
+            <BotPanelHost />
+          </Suspense>
+        )}
       </AppSidebarLayout>
     </CommandPalette>
   );

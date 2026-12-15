@@ -68,7 +68,7 @@ export function ChannelRequests({
   );
 }
 
-function MemberRequest({
+export function MemberRequest({
   threadRef,
   bot,
 }: {

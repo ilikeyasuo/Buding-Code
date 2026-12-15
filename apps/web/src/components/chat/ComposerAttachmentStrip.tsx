@@ -10,6 +10,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 import {
   CircleAlertIcon,
+  CircleDotIcon,
   FileIcon,
   FolderIcon,
   ImageIcon,
@@ -773,15 +774,16 @@ export function ComposerAttachInput({
 export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
+  onTeach,
 }: {
   readonly onOpenPicker: () => void;
-  /** Present when a folder can be attached; the button then opens a Files / Folder menu. */
   readonly onPickFolder?: (() => void) | undefined;
+  readonly onTeach?: (() => void) | undefined;
 }) {
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
   const icon = <PaperclipIcon className="translate-y-px" />;
-  if (onPickFolder === undefined) {
+  if (!onPickFolder && !onTeach) {
     return (
       <SharedTooltipTrigger
         render={
@@ -804,26 +806,16 @@ export function ComposerAttachButton({
       </SharedTooltipTrigger>
     );
   }
+  const label = onTeach ? gt`Add to conversation` : gt`Attach files or a folder`;
   return (
     <Menu>
       <SharedTooltipTrigger
         render={
           <MenuTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={gt`Attach files or a folder`}
-              />
-            }
+            render={<Button type="button" variant="ghost" size="icon-sm" aria-label={label} />}
           />
         }
-        label={
-          <>
-            <T>Attach files or a folder</T>
-          </>
-        }
+        label={label}
       >
         {icon}
       </SharedTooltipTrigger>
@@ -832,10 +824,18 @@ export function ComposerAttachButton({
           <FileIcon />
           <T context="attach menu item, opens a file picker">Files…</T>
         </MenuItem>
-        <MenuItem onClick={onPickFolder}>
-          <FolderIcon />
-          <T context="attach menu item, opens a folder picker">Folder…</T>
-        </MenuItem>
+        {onPickFolder && (
+          <MenuItem onClick={onPickFolder}>
+            <FolderIcon />
+            <T context="attach menu item, opens a folder picker">Folder…</T>
+          </MenuItem>
+        )}
+        {onTeach && (
+          <MenuItem onClick={onTeach}>
+            <CircleDotIcon />
+            <T>Teach a task</T>
+          </MenuItem>
+        )}
       </MenuPopup>
     </Menu>
   );

@@ -62,6 +62,7 @@ const DICTATED_REPLY_LIFETIME_MS = 10 * 60_000;
 export function ChannelPage(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
+  readonly embedded?: boolean;
 }) {
   const { environmentId, channelId } = props;
   const messages = useMessages();
@@ -69,7 +70,19 @@ export function ChannelPage(props: {
     serverEnvironment.openbotChannelLive({ environmentId, input: { channelId } }),
   );
   const page = AsyncResult.getOrElse(result, () => null);
+  if (props.embedded && page)
+    return <ChannelView key={channelId} environmentId={environmentId} page={page} embedded />;
 
+  if (props.embedded)
+    return (
+      <div className="grid flex-1 place-items-center p-4 text-sm" role="status">
+        {result._tag == "Failure" ? (
+          formatEnvironmentQueryError(result.cause, messages)
+        ) : (
+          <T>Loading channel…</T>
+        )}
+      </div>
+    );
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       {page ? (
@@ -106,6 +119,7 @@ export function ChannelPage(props: {
 function ChannelView(props: {
   readonly environmentId: EnvironmentId;
   readonly page: OpenBotChannelPage;
+  readonly embedded?: boolean;
 }) {
   const gt = useGT();
   const { environmentId, page } = props;
@@ -332,7 +346,10 @@ function ChannelView(props: {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
-      <WorkspacePageHeader electron={isElectron} className="border-b border-border">
+      <WorkspacePageHeader
+        electron={isElectron && !props.embedded}
+        className="border-b border-border"
+      >
         <button
           type="button"
           disabled={channel.archived}

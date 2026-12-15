@@ -67,6 +67,7 @@ export function ChannelComposer(props: {
   readonly inputRef: React.RefObject<HTMLTextAreaElement | null>;
   readonly members: ReadonlyArray<OpenBotBot>;
   readonly lead: OpenBotBot | undefined;
+  readonly directTo?: string;
   readonly reply: OpenBotChannelMessage | null;
   readonly onSend: (
     text: string,
@@ -76,6 +77,7 @@ export function ChannelComposer(props: {
 }) {
   const gt = useGT();
   const { inputRef, draftKey } = props;
+  const label = props.directTo ? gt`Message ${{ name: props.directTo }}` : gt`Message the channel`;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { body, files: staged } = useChannelDraft(draftKey);
   const { text } = body;
@@ -282,12 +284,8 @@ export function ChannelComposer(props: {
         />
         <textarea
           ref={inputRef}
-          aria-label={gt`Message the channel`}
-          placeholder={
-            props.lead
-              ? gt`Message ${{ name: props.lead.name }}, or @ a member`
-              : gt`Message the channel`
-          }
+          aria-label={label}
+          placeholder={props.lead ? gt`Message ${{ name: props.lead.name }}, or @ a member` : label}
           role="combobox"
           aria-expanded={options.length > 0}
           aria-controls={options.length > 0 ? listId : undefined}
@@ -357,44 +355,46 @@ export function ChannelComposer(props: {
           >
             <PaperclipIcon aria-hidden />
           </Button>
-          <Menu>
-            <MenuTrigger
-              render={<Button size="icon-sm" variant="ghost" aria-label={gt`Mention a member`} />}
-              disabled={props.members.length === 0}
-            >
-              <AtSignIcon aria-hidden />
-            </MenuTrigger>
-            <MenuPopup align="start" side="top">
-              {props.members.map((member) => (
-                <MenuItem key={member.id} onClick={() => mention(member)}>
-                  <MemberAvatar
-                    id={member.id}
-                    name={member.name}
-                    environmentId={props.environmentId}
-                    avatarUrl={member.avatarUrl}
-                    avatarHue={member.avatarHue}
-                    avatarSeed={member.avatarSeed}
-                    className="size-5 text-3xs"
-                  />
-                  <span className="min-w-0 truncate">{member.name}</span>
-                  {member.id === props.lead?.id ? (
-                    <span className="ms-auto text-xs text-muted-foreground">
-                      <T>Lead</T>
-                    </span>
-                  ) : null}
-                </MenuItem>
-              ))}
-              {props.members.length > 1 ? (
-                <>
-                  <MenuSeparator />
-                  <MenuItem onClick={() => mention(null)}>
-                    <UsersIcon aria-hidden />
-                    <T context="mention every member of the channel">Everyone</T>
+          {!props.directTo && (
+            <Menu>
+              <MenuTrigger
+                render={<Button size="icon-sm" variant="ghost" aria-label={gt`Mention a member`} />}
+                disabled={props.members.length === 0}
+              >
+                <AtSignIcon aria-hidden />
+              </MenuTrigger>
+              <MenuPopup align="start" side="top">
+                {props.members.map((member) => (
+                  <MenuItem key={member.id} onClick={() => mention(member)}>
+                    <MemberAvatar
+                      id={member.id}
+                      name={member.name}
+                      environmentId={props.environmentId}
+                      avatarUrl={member.avatarUrl}
+                      avatarHue={member.avatarHue}
+                      avatarSeed={member.avatarSeed}
+                      className="size-5 text-3xs"
+                    />
+                    <span className="min-w-0 truncate">{member.name}</span>
+                    {member.id === props.lead?.id ? (
+                      <span className="ms-auto text-xs text-muted-foreground">
+                        <T>Lead</T>
+                      </span>
+                    ) : null}
                   </MenuItem>
-                </>
-              ) : null}
-            </MenuPopup>
-          </Menu>
+                ))}
+                {props.members.length > 1 ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem onClick={() => mention(null)}>
+                      <UsersIcon aria-hidden />
+                      <T context="mention every member of the channel">Everyone</T>
+                    </MenuItem>
+                  </>
+                ) : null}
+              </MenuPopup>
+            </Menu>
+          )}
           <span className="min-w-0 flex-1" />
           <TextFieldSpeechControls speech={speech} disabled={sending} />
           <Button

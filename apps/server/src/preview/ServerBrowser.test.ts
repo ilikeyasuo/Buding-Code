@@ -3190,7 +3190,7 @@ it.effect("a page's file picker goes to the controller and takes its uploaded fi
 );
 
 /** A controlling viewer on a real Chromium page; `click` presses and releases at a point. */
-const realSelectPage = (html: string) =>
+const realViewerPage = (html: string) =>
   Effect.gen(function* () {
     const chromiumBrowser = yield* Effect.acquireRelease(
       Effect.promise(() => chromium.launch({ headless: true })),
@@ -3215,14 +3215,70 @@ const realSelectPage = (html: string) =>
         Effect.map((items) => items.filter((item) => (item as { _tag: string })._tag === tag)),
       ) as Effect.Effect<Array<{ _tag: string; id: string; options?: unknown }>>;
     const evaluate = (expression: string) => Effect.promise(() => page.evaluate(expression));
-    return { page, viewer, click, output, evaluate };
+    return { browser, tabId, page, viewer, click, output, evaluate };
   });
+
+it.live(
+  "a browser lesson belongs to its viewer and never includes typed values, sensitive fields or signed URLs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId, page, viewer, click, output } = yield* realViewerPage("");
+        const other = yield* browser.attachViewer(viewerInput(tabId, true));
+        yield* Effect.promise(async () => {
+          await page.route("https://lesson.example/**", (route) =>
+            route.fulfill({
+              contentType: "text/html",
+              body: `<title>Example</title>
+            <style>body { margin: 0 } input, button { display: block; box-sizing: border-box; height: 40px; width: 200px }</style>
+            <input aria-label="Name" value="private input">
+            <input type="password" aria-label="Password">
+            <input autocomplete="one-time-code" aria-label="Verification">
+            <input autocomplete="cc-number" aria-label="Card">
+            <button><span>Continue</span></button>`,
+            }),
+          );
+          await page.goto("https://lesson.example/123456789?signature=secret#private");
+        });
+        yield* viewer.input({ type: "teachStart" });
+        expect(yield* output("teach")).toEqual([
+          { _tag: "teach", result: { status: "recording" } },
+        ]);
+        for (const y of [20, 60, 100, 140, 180]) yield* click(90, y);
+        yield* other.input({ type: "teachStop", save: true });
+        const foreign = (yield* Queue.clear(other.output)).filter((item) => item._tag == "teach");
+        expect(foreign).toEqual([{ _tag: "teach", result: { status: "unavailable" } }]);
+        yield* viewer.input({ type: "teachStop", save: true });
+        const place = { host: "lesson.example", path: "/:id" };
+        expect(yield* output("teach")).toEqual([
+          {
+            _tag: "teach",
+            result: {
+              status: "stopped",
+              steps: [
+                { kind: "page", ...place, title: "Example" },
+                { kind: "click", ...place, role: "textbox", name: "Name" },
+                { kind: "click", ...place, role: "button", name: "Continue" },
+              ],
+            },
+          },
+        ]);
+        yield* viewer.input({ type: "teachStart" });
+        yield* click(90, 180);
+        yield* viewer.input({ type: "teachStop", save: false });
+        expect((yield* output("teach")).at(-1)).toEqual({
+          _tag: "teach",
+          result: { status: "stopped", steps: [] },
+        });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
 
 it.live("a click on a native select offers its options to the viewer and takes its choice", () =>
   Effect.scoped(
     Effect.gen(function* () {
       // Chromium draws the select popup outside the page, so the screencast never shows it.
-      const { viewer, click, output, evaluate } = yield* realSelectPage(
+      const { viewer, click, output, evaluate } = yield* realViewerPage(
         `<select style="position: absolute; left: 40px; top: 60px; width: 200px; height: 30px">
           <option>One</option><option disabled>Two</option><option selected>Three</option>
           <option>${"a".repeat(149)}😀</option>

@@ -1,4 +1,5 @@
 import { makeCodexLiveVoice } from "../CodexLiveVoice.ts";
+import { makeCodexWorkflowMedia } from "../CodexWorkflowMedia.ts";
 import {
   ProviderDriverKind,
   ProviderSetupError,
@@ -305,6 +306,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     orchestrationAdapter,
     textGeneration,
     liveVoice: yield* makeCodexLiveVoice(resolveRuntime),
+    workflowMedia: yield* makeCodexWorkflowMedia(resolveRuntime),
     auth: runtime.auth.controller,
     snapshotForCwd: (cwd: string) =>
       enabled

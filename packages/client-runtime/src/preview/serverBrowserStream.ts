@@ -4,6 +4,7 @@ import {
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   type PreviewStreamHostSetup,
+  type PreviewTeachCommand,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
@@ -61,6 +62,7 @@ const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["d
 
 /** Coordinates are page CSS px. */
 export type PreviewStreamInput =
+  | PreviewTeachCommand
   | { readonly type: "takeControl" }
   | { readonly type: "releaseControl" }
   | {
@@ -230,6 +232,8 @@ export interface PreviewStreamEvents {
   readonly onProbe?: (probe: PreviewStreamProbe) => void;
   readonly onPointer?: (pointer: PreviewStreamPointer) => void;
   readonly onControl?: (control: PreviewStreamControl) => void;
+  /** Decoded by the teaching UI so device WebViews need no schema runtime. */
+  readonly onTeach?: (result: unknown) => void;
   readonly onClipboard?: (text: string) => void;
   readonly onDownload?: (download: PreviewStreamDownload) => void;
   readonly onPopup?: (tabId: string) => void;
@@ -351,7 +355,9 @@ export function createPreviewStreamClient(
         selectedIndex,
         message: reason,
       } = message as Record<string, unknown>;
-      if (type === "hostSetup") {
+      if (type == "teach" && "result" in message) {
+        events.onTeach?.(message.result);
+      } else if (type === "hostSetup") {
         hostSetup = decodeHostSetup(event.data);
       } else if (type === "unavailable" && typeof reason === "string") {
         unavailable = reason;
@@ -480,7 +486,8 @@ export function createPreviewStreamClient(
     send: (input) => {
       if (socket?.readyState !== WebSocket.OPEN) return false;
       if (!control?.canOperate) return false;
-      if (input.type !== "takeControl" && control.controller !== "you") return false;
+      if (input.type != "takeControl" && input.type != "teachStart" && control.controller != "you")
+        return false;
       socket.send(JSON.stringify(input));
       return true;
     },

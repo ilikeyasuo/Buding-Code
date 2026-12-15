@@ -22,6 +22,14 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
+    },
+    "./workflow-media": {
+      "types": "./dist/workflow-media.d.mts",
+      "import": "./dist/workflow-media.mjs"
+    },
+    "./workflow": {
+      "types": "./dist/workflow.d.mts",
+      "import": "./dist/workflow.mjs"
     }
   },
   "scripts": {
@@ -31,6 +39,7 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "effect": "catalog:",
     "emoji-regex": "10.6.0",
     "fflate": "0.8.3",

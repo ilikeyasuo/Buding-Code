@@ -72,6 +72,8 @@ export type CursorWorkerRequest =
       readonly operation: CursorAgentSdkOpenInput["operation"];
       readonly agentId?: string;
       readonly storeCwd?: string;
+      /** Temporary SDK store shared only with the current workflow turn. */
+      readonly stateRoot?: string;
       readonly options: AgentOptions;
       readonly threadId: ThreadId;
       readonly providerSessionId: OrchestrationV2ProviderSession["id"];

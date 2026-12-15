@@ -19,6 +19,11 @@ import {
   type OpenBotRoutineFeed,
   type OpenBotRoutineFeedAction,
   type OpenBotRoutineAutomationInput,
+  type OpenBotWorkflows,
+  type OpenBotWorkflowDetail,
+  type OpenBotWorkflowRuns,
+  type OpenBotWorkflowResult,
+  type OpenBotWorkflowAction,
   type OpenBotWebhooks,
   type OpenBotWebhookInput,
   type OpenBotWebhookResult,
@@ -85,6 +90,7 @@ import {
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
+import { makeWorkflowFiles } from "./WorkflowFiles.ts";
 import type { ChannelEvent } from "./channelHooks.ts";
 
 const localViewer = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You", admin: true };
@@ -140,6 +146,16 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly routineCalendar: (
       input: OpenBotRoutineCalendarInput,
     ) => Stream.Stream<OpenBotRoutineCalendar, OpenBotChannelError>;
+    readonly workflows: Stream.Stream<OpenBotWorkflows, OpenBotChannelError>;
+    readonly workflowDetail: (
+      workflowId: string,
+    ) => Stream.Stream<OpenBotWorkflowDetail, OpenBotChannelError>;
+    readonly workflowRuns: (
+      workflowId: string,
+    ) => Stream.Stream<OpenBotWorkflowRuns, OpenBotChannelError>;
+    readonly workflowAction: (
+      input: OpenBotWorkflowAction,
+    ) => Effect.Effect<OpenBotWorkflowResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -232,6 +248,8 @@ const previewKindOf = (mimeType: string): AttachmentSummary["previewKind"] =>
 
 const make = Effect.gen(function* () {
   const channels = yield* OpenBotChannels;
+  const files = yield* makeWorkflowFiles(channels);
+  const workflowAction = channels.workflows.action(channels.webhooks);
   const { service } = channels;
   const random = yield* SecureRandom.SecureRandom;
   const threads = yield* ChannelThreads;
@@ -496,6 +514,37 @@ const make = Effect.gen(function* () {
         channels.routineFeed.calendar(DateTime.toDateUtc(from.value), DateTime.toDateUtc(to.value)),
       );
     },
+    workflows: changes((event) => event.type == "workflow", channels.workflows.list),
+    workflowDetail: (id) =>
+      changes(
+        (event) =>
+          (event.type == "workflow" && event.workflowId == id) || event.type == "webhookDomain",
+        channels.workflows.detail(id),
+      ).pipe(
+        Stream.changesWith(
+          (a, b) =>
+            a.revision == b.revision &&
+            a.summary.title == b.summary.title &&
+            a.summary.paused == b.summary.paused &&
+            a.versions[0]?.id == b.versions[0]?.id &&
+            a.versions.length == b.versions.length &&
+            a.triggers.length == b.triggers.length &&
+            a.triggers.every(
+              (t, i) =>
+                t.nodeId == b.triggers[i]?.nodeId &&
+                t.nextDueAt == b.triggers[i]?.nextDueAt &&
+                t.webhookUrl == b.triggers[i]?.webhookUrl,
+            ),
+        ),
+      ),
+    workflowRuns: (id) =>
+      changes(
+        (event) => event.type == "workflow" && event.workflowId == id,
+        channels.workflows.runs(id),
+      ),
+    workflowAction: Effect.fn("OpenBotChannelsApi.workflowAction")((input) =>
+      input._tag == "file" ? files(input.input) : workflowAction(input),
+    ),
     webhooks: (target) =>
       changes(
         (event) =>

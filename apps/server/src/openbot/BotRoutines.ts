@@ -271,10 +271,12 @@ export class BotRoutines extends AgentRoutineStore {
     text: string,
     idempotencyKey: string,
     target?: { taskId: string; continuesWait?: true },
+    sourcePaths?: readonly string[],
   ) {
     const receipt = yield* this.#host.mailbox
       .enqueue({
         ...target,
+        ...(sourcePaths?.length ? { sourcePaths: [...sourcePaths] } : {}),
         sender: {
           kind: "routine",
           routineId: run.routineId,

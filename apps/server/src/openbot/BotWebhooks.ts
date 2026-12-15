@@ -14,6 +14,7 @@ import {
   removeWebhookSecretKey,
   webhookDomainUrl,
   webhookEventFiles,
+  type WorkflowsHandle,
   type EventRoutineOwner,
   type OpenBotDatabase,
   type RoutineSchedule,
@@ -50,6 +51,7 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
   changed: (owner: EventRoutineOwner) => void,
   enabled: boolean,
   domainChanged: () => void,
+  workflows: { receive: WorkflowsHandle["receiveWebhook"]; changed: (workflowId: string) => void },
 ) {
   const path = yield* Path.Path;
   const secrets = yield* ServerSecretStore;
@@ -111,6 +113,7 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
       const key = yield* secrets.getOrCreateRandom("openbot-webhook-key", 32);
       return new HostEventsService({
         routines,
+        workflows,
         agentKeys,
         cipher: routineCipher(key),
         eventFiles: files,

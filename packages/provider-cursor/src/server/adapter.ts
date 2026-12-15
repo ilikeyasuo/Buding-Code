@@ -234,6 +234,7 @@ export function cursorMcpServers(
               type: "stdio",
               command: server.transport.command,
               args: [...server.transport.args],
+              ...(server.transport.cwd ? { cwd: server.transport.cwd } : {}),
               env: mcpServerVariableRecord(server.transport.env),
             }
           : {

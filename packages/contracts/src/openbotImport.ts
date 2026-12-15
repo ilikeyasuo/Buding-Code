@@ -8,7 +8,32 @@ const key = Schema.String.check(
   Schema.isMaxLength(64),
   Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u),
 );
+// Hermes profiles allow underscores and trailing separators, unlike exported ZIP keys.
+const hermesKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/u));
+const hermesItemId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(144));
+export const OpenBotApplyHermes = Schema.TaggedStruct("applyHermes", {
+  /** Single-use token for the profiles read by this session. */
+  token: id,
+  /** The included profiles and the explicit approvals for each of them. */
+  profiles: Schema.Array(
+    Schema.Struct({
+      /** Key from the corresponding preview. */
+      key: hermesKey,
+      /** Only reviewed script-bearing skills and MCP servers may appear here. */
+      allow: Schema.Array(hermesItemId).check(Schema.isMaxLength(96)),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+});
 export const OpenBotImportInput = Schema.Union([
+  Schema.TaggedStruct("readHermes", {
+    /** Native desktop selection. Remote clients may read only the host's Hermes home. */
+    directory: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
+  }),
+  Schema.TaggedStruct("discardHermes", {
+    /** Token of the preview being closed. */
+    token: id,
+  }),
+  OpenBotApplyHermes,
   Schema.TaggedStruct("open", {
     /** Total byte length of the selected ZIP, used to reserve disk space. */
     size: PositiveInt,
@@ -73,8 +98,86 @@ const preview = Schema.TaggedStruct("preview", {
   warnings: Schema.Array(Schema.String),
 });
 const imported = Schema.Array(Schema.Struct({ id, name: Schema.String }));
-const skipped = Schema.Array(Schema.Struct({ key, name: Schema.String, reason: Schema.String }));
+const skipped = Schema.Array(
+  Schema.Struct({
+    key: Schema.Union([key, hermesKey]),
+    name: Schema.String,
+    reason: Schema.String,
+  }),
+);
+const hermesItem = Schema.Struct({
+  /** Per-profile key used when approving an item. */
+  id: hermesItemId,
+  /** Kind of source data represented by this row. */
+  kind: Schema.Literals([
+    "instructions",
+    "memories",
+    "skills",
+    "skill",
+    "builtInSkills",
+    "mcpServer",
+    "routines",
+    "routine",
+    "terminal",
+    "gateway",
+    "secrets",
+    "history",
+  ]),
+  /** The host imports ready items automatically and requires consent for approve items. */
+  status: Schema.Literals(["ready", "approve", "skipped"]),
+  /** Display names only, never secret values. */
+  names: Schema.Array(Schema.String.check(Schema.isMaxLength(128))).check(Schema.isMaxLength(64)),
+  /** Number of entries, or character count for instructions. */
+  count: NonNegativeInt,
+  /** Why this item needs approval or cannot be imported. */
+  reason: Schema.NullOr(
+    Schema.Literals([
+      "defaultSoul",
+      "scripts",
+      "unsafeFile",
+      "invalidSkill",
+      "duplicateSkill",
+      "builtIn",
+      "mcpOff",
+      "mcpNameTaken",
+      "routineSchedule",
+      "routineScript",
+      "terminalBackend",
+      "gateway",
+      "secrets",
+      "history",
+    ]),
+  ),
+});
+const hermesPreview = Schema.TaggedStruct("hermesPreview", {
+  /** Identifies this host-side snapshot. */
+  token: id,
+  /** Display path of the Hermes home on the host. */
+  home: Schema.String,
+  /** Review data for the default and named profiles, without their contents. */
+  profiles: Schema.Array(
+    Schema.Struct({
+      /** Profile directory key within the Hermes home. */
+      key: hermesKey,
+      /** Name for a newly created bot. */
+      name: Schema.String,
+      /** Display path for this profile. */
+      path: Schema.String,
+      /** Hermes model label for review only. */
+      model: Schema.NullOr(Schema.String),
+      /** Prior import target in this environment, if it still exists. */
+      agent: Schema.NullOr(Schema.Struct({ id, name: Schema.String })),
+      /** Items and their consent requirements. */
+      items: Schema.Array(hermesItem).check(Schema.isMaxLength(96)),
+    }),
+  ).check(Schema.isMaxLength(64)),
+});
 export const OpenBotImportResult = Schema.Union([
+  hermesPreview,
+  Schema.TaggedStruct("hermesMissing", {
+    /** Initial folder for the local desktop picker. Remote clients cannot select a path. */
+    home: Schema.NullOr(Schema.String),
+  }),
   Schema.TaggedStruct("opened", { uploadId: id }),
   Schema.TaggedStruct("received", { received: PositiveInt }),
   preview,

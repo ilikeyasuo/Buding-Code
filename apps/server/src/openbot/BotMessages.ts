@@ -1,4 +1,5 @@
 import {
+  type ChatAttachment,
   ChatAttachmentId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -14,6 +15,14 @@ import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts
 import type { BotRegistry } from "./BotRegistry.ts";
 
 type FileCopy = AttachmentSummary & { path: string };
+
+export const toChatAttachment = (summary: AttachmentSummary): ChatAttachment => ({
+  type: summary.kind,
+  id: ChatAttachmentId.make(summary.id),
+  name: summary.name,
+  mimeType: summary.mimeType,
+  sizeBytes: summary.size,
+});
 
 export const replyKey = (deliveryId: string) => `teammate-reply:${deliveryId}`;
 

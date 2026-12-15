@@ -34,6 +34,7 @@ export type ChannelEvent =
   | { readonly type: "botNotifications"; readonly key: string }
   | { readonly type: "channelUnread"; readonly key: string }
   | { readonly type: "botUnread"; readonly key: string }
+  | { readonly type: "workflow"; readonly workflowId: string | null }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }
@@ -110,7 +111,7 @@ export const CHANNEL_CONTEXT_CHARACTERS = 120_000;
 
 const encodeProfileData = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeProfile = Schema.decodeUnknownEffect(OpenBotProfileDraft);
-const ANSWER_FRAME =
+export const ANSWER_FRAME =
   "Answer the request below. Put your whole answer, exactly as the request asks for it, in the `transcription` field.\n\n";
 
 export interface ChannelHookInputs {

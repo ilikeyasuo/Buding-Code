@@ -7,6 +7,7 @@ const serverValues = (server: ResolvedMcpServer): ReadonlyArray<string> =>
   server.transport.type === "stdio"
     ? [
         server.transport.command,
+        ...(server.transport.cwd ? [server.transport.cwd] : []),
         ...server.transport.args,
         ...server.transport.env.map((v) => v.value),
       ]
@@ -56,6 +57,7 @@ export function expandEnvironmentReferences(
         ? {
             ...server.transport,
             command: expand(server.transport.command),
+            ...(server.transport.cwd ? { cwd: expand(server.transport.cwd) } : {}),
             args: server.transport.args.map(expand),
             env: variables(server.transport.env),
           }

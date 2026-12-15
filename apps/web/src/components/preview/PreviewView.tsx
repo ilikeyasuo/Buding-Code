@@ -98,7 +98,11 @@ import {
   useDesktopLoadsLoopback,
   useRendersServerTabNatively,
 } from "~/browser/previewRuntime";
-import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/ServerBrowserSurface";
+import {
+  ServerBrowserSurface,
+  type BrowserTeachConnection,
+  type ServerBrowserHandle,
+} from "~/browser/ServerBrowserSurface";
 import { cn } from "~/lib/utils";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { usePreviewSession } from "./usePreviewSession";
@@ -130,6 +134,7 @@ interface Props {
   tabId?: string | null;
   configuredUrls?: ReadonlyArray<string> | undefined;
   visible: boolean;
+  teaching?: BrowserTeachConnection;
   onSendAnnotation?: (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -195,6 +200,7 @@ export function PreviewView({
   tabId: requestedTabId,
   configuredUrls,
   visible,
+  teaching,
   onSendAnnotation,
 }: Props) {
   const gt = useGT();
@@ -242,7 +248,8 @@ export function PreviewView({
       : null;
   const snapshot = tabId ? (previewState.sessions[tabId] ?? null) : null;
   const nativeServerTab = useRendersServerTabNatively(threadRef.environmentId, snapshot);
-  const isServerTab = snapshot?.runtime === "server" && !nativeServerTab;
+  // A demonstration uses one controlling viewer even when Electron hosts the tab.
+  const isServerTab = snapshot?.runtime == "server" && (!nativeServerTab || teaching != null);
   const serverOwnsRendering = snapshot?.runtime === "server";
   const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
   const serverSurfaceBoxRef = useRef<HTMLDivElement | null>(null);
@@ -480,13 +487,15 @@ export function PreviewView({
     void localApi.shell.openExternal(externalUrl).catch(() => undefined);
   };
 
-  const moveTarget = alternatePreviewRuntime(
-    threadRef.environmentId,
-    primaryEnvironmentId,
-    serverBrowser,
-    desktopLoadsLoopback,
-    snapshot,
-  );
+  const moveTarget = teaching
+    ? null
+    : alternatePreviewRuntime(
+        threadRef.environmentId,
+        primaryEnvironmentId,
+        serverBrowser,
+        desktopLoadsLoopback,
+        snapshot,
+      );
   const moveLabel =
     moveTarget === "server"
       ? environmentLabel === null
@@ -1020,7 +1029,7 @@ export function PreviewView({
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
-          tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
+          tabId && !teaching && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
         }
         pictureInPictureDisabled={
           isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
@@ -1113,6 +1122,7 @@ export function PreviewView({
                     : null
                 }
                 visible={visible}
+                teaching={teaching}
                 onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                 onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
                 onControl={(control) =>

@@ -112,6 +112,8 @@ export interface CursorAgentSdkOpenInput {
   readonly operation: "create" | "resume";
   readonly agentId?: string;
   readonly storeCwd?: string;
+  /** Private store for ephemeral sessions, removed after the SDK closes it. */
+  readonly stateRoot?: string;
   readonly options: AgentOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
@@ -607,17 +609,20 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
   }
   const workspaceStores = new Map<string, WorkspaceStoreLease>();
   const workspaceStoreLock = yield* Semaphore.make(1);
-  const acquireWorkspaceStore = (workspaceRef: string, method: string) =>
+  const acquireWorkspaceStore = (workspaceRef: string, method: string, stateRoot?: string) =>
     workspaceStoreLock.withPermits(1)(
       Effect.suspend(() => {
-        const existing = workspaceStores.get(workspaceRef);
+        const existing = stateRoot == null ? workspaceStores.get(workspaceRef) : undefined;
         if (existing !== undefined) {
           existing.users += 1;
           return Effect.succeed(existing);
         }
         return Effect.tryPromise({
           try: async () => {
-            const candidate = await sdk.loadSqlite().SqliteLocalAgentStore.open({ workspaceRef });
+            const candidate = await sdk.loadSqlite().SqliteLocalAgentStore.open({
+              workspaceRef,
+              ...(stateRoot == null ? {} : { stateRoot }),
+            });
             return isDisposableCursorLocalStore(candidate) ? candidate : undefined;
           },
           catch: (cause) => runnerError(cause, method),
@@ -629,7 +634,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
               store: Object.assign(opened, { persistRunEvents: false }),
               users: 1,
             };
-            workspaceStores.set(workspaceRef, lease);
+            if (stateRoot == null) workspaceStores.set(workspaceRef, lease);
             return lease;
           }),
         );
@@ -684,7 +689,11 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
         input.operation === "resume" && storeCwd !== undefined ? storeCwd : cwd;
       const ownedStoreLease =
         input.options.local?.store === undefined && storeWorkspace !== undefined
-          ? yield* acquireWorkspaceStore(storeWorkspace, `agent.${input.operation}`)
+          ? yield* acquireWorkspaceStore(
+              storeWorkspace,
+              `agent.${input.operation}`,
+              input.stateRoot,
+            )
           : undefined;
       let storeReleased = false;
       const disposeOwnedStore =

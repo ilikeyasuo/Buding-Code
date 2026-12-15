@@ -28,6 +28,7 @@ import {
   FolderPlusIcon,
   HashIcon,
   LayoutDashboardIcon,
+  WorkflowIcon,
   MoreHorizontalIcon,
   PinIcon,
   PlusIcon,
@@ -207,6 +208,7 @@ interface ListedBot {
 
 /** Bots and channels: everything OpenBot adds, apart from the code projects. */
 const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
+const BotWorkflows = lazy(() => import("./BotWorkflows.tsx"));
 const BotDashboard = lazy(() => import("./BotDashboard.tsx"));
 
 export function BotsSidebar() {
@@ -216,6 +218,7 @@ export function BotsSidebar() {
   const [envFilter, setEnvFilter] = useState<EnvironmentId | null>(null);
   const [listFilter, setListFilter] = useState<SidebarFilter>(EMPTY_FILTER);
   const [schedule, setSchedule] = useState(false);
+  const [workflows, setWorkflows] = useState(false);
   const [dashboard, setDashboard] = useState(false);
   const [botsExpanded, setBotsExpanded] = useState(true);
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
@@ -702,6 +705,11 @@ export function BotsSidebar() {
           <BotSchedule environments={shown} close={() => setSchedule(false)} />
         </Suspense>
       ) : null}
+      {workflows ? (
+        <Suspense fallback={null}>
+          <BotWorkflows environments={shown} close={() => setWorkflows(false)} />
+        </Suspense>
+      ) : null}
       {dashboard ? (
         <Suspense fallback={null}>
           <BotDashboard environments={shown} close={() => setDashboard(false)} />
@@ -892,6 +900,10 @@ export function BotsSidebar() {
             <Button variant="ghost" size="sm" onClick={() => setSchedule(true)}>
               <CalendarDaysIcon aria-hidden />
               <T>Schedule</T>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setWorkflows(true)}>
+              <WorkflowIcon aria-hidden />
+              <T>Workflows</T>
             </Button>
           </div>
         ) : null}

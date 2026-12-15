@@ -149,6 +149,7 @@ import { ComposerBanner } from "./ComposerBanner";
 import { isListedThreadLineage, isOpenBotWorkThreadId } from "@t3tools/contracts";
 import { useProjectBot } from "../../state/botProjects";
 import { BotVoiceButton } from "./BotVoiceButton";
+import { BotComposerAttachButton } from "../preview/BotComposerAttachButton";
 import { followDictatedBotReply } from "../../speech/dictatedBotReply";
 import { readAloudController } from "../../speech/readAloud";
 import { ReadAloudBar } from "./ReadAloudBar";
@@ -4331,11 +4332,38 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const attachActions = {
+    onOpenPicker: () => composerAttachInputRef.current?.click(),
+    onPickFolder: canPickLocalFolder ? pickComposerFolderStable : undefined,
+  };
   const composerAttachButton = showComposerAttachAction ? (
-    <ComposerAttachButton
-      onOpenPicker={() => composerAttachInputRef.current?.click()}
-      onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
-    />
+    botDm &&
+    canOperateThread &&
+    !hiddenThread &&
+    !questionAttachmentTarget &&
+    !isEditingQueuedMessage ? (
+      <BotComposerAttachButton
+        key={scopedThreadKey(routeThreadRef)}
+        {...attachActions}
+        target={{
+          name: projectBot.name,
+          thread: routeThreadRef,
+          projectId: activeProjectId,
+          modelSelection: selectedModelSelection,
+          runtimeMode: compatibleRuntimeMode,
+          draft: routeKind == "draft",
+          branch: activeThread.branch,
+          worktreePath: activeThread.worktreePath,
+          createdAt: activeThread.createdAt,
+        }}
+        canSend={
+          !dictationDisabled && !noProviderAvailable && !isSendBusy && supportsAttachmentUploads
+        }
+        appendText={insertComposerTextAtEndStable}
+      />
+    ) : (
+      <ComposerAttachButton {...attachActions} />
+    )
   ) : null;
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
   const alternateSendShortcutLabel = shortcutLabelForCommand(

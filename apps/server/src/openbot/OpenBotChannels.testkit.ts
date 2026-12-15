@@ -21,7 +21,9 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { McpClientOAuth } from "../mcp/McpClientOAuth.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import {
@@ -259,6 +261,8 @@ export const channelsAt = (
 ) =>
   openBotChannelsLayer.pipe(
     Layer.provide(Layer.mock(TextGeneration)(generation)),
+    Layer.provide(Layer.mock(McpClientOAuth)({ accessToken: () => Effect.undefined })),
+    Layer.provide(Layer.mock(ProviderInstanceRegistry)({ listInstances: Effect.succeed([]) })),
     Layer.provide(
       Layer.mock(ProviderRegistry)({
         getProviders: Effect.succeed(providers),

@@ -1,4 +1,5 @@
 import { makeCodexLiveVoice } from "../CodexLiveVoice.ts";
+import { makeCodexWorkflowMedia } from "../CodexWorkflowMedia.ts";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
@@ -510,6 +511,9 @@ export const CodexDriver: ProviderDriver<
       snapshot,
       snapshotForCwd,
       liveVoice: yield* makeCodexLiveVoice(
+        Effect.succeed({ config: effectiveConfig, environment: processEnv }),
+      ),
+      workflowMedia: yield* makeCodexWorkflowMedia(
         Effect.succeed({ config: effectiveConfig, environment: processEnv }),
       ),
       consumeResetCredit,

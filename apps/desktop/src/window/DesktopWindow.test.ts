@@ -24,6 +24,7 @@ vi.mock("electron", async (importOriginal) => ({
   screen: {
     getAllDisplays: vi.fn(() => [
       {
+        id: 7,
         bounds: { x: 0, y: 0, width: 1920, height: 1080 },
       },
     ]),
@@ -46,6 +47,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
+import { botPanelBounds, botPanelNotch, botPanelsFor } from "./BotPanels.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
   PRIMARY_PASTE_DISABLED_ARGUMENT,
@@ -945,6 +947,58 @@ describe("DesktopWindow", () => {
         assert.strictEqual(openHandler(popout).action, "allow");
         assert.deepEqual(openHandler(popout), { action: "deny" });
 
+        const controller = botPanelsFor(fakeWindow.window)!;
+        const name = "t3-bot-panel:75f267b0-aca1-4d92-9c31-c9aebee9a726";
+        const island = { ...popout, frameName: name };
+        controller.command({ type: "prepare", name, surface: "island", displayId: -9 });
+        assert.deepEqual(openHandler(island), { action: "deny" });
+        controller.command({ type: "prepare", name, surface: "island", displayId: 7 });
+        assert.deepEqual(openHandler({ ...island, url: "about:srcdoc" }), { action: "deny" });
+        const panel = openHandler(island);
+        assert.strictEqual(panel.action, "allow");
+        assert.strictEqual(panel.overrideBrowserWindowOptions?.show, false);
+        assert.strictEqual(panel.overrideBrowserWindowOptions?.focusable, false);
+        assert.strictEqual(panel.overrideBrowserWindowOptions?.webPreferences?.sandbox, true);
+        assert.deepEqual(openHandler(island), { action: "deny" });
+
+        const child = makeFakeBrowserWindow();
+        const destroy = vi.fn(() => child.windowListeners.get("closed")?.());
+        const showInactive = vi.fn();
+        const setBounds = vi.fn();
+        Object.assign(child.window.webContents, { setZoomMode: vi.fn(), setZoomFactor: vi.fn() });
+        Object.assign(child.window, {
+          destroy,
+          setBounds,
+          showInactive,
+          isVisible: () => false,
+          isFocused: () => false,
+          setAlwaysOnTop: vi.fn(),
+          setVisibleOnAllWorkspaces: vi.fn(),
+          setFocusable: vi.fn(),
+          setWindowButtonVisibility: vi.fn(),
+        });
+        assert.isTrue(controller.attach(name, child.window));
+        assert.isFalse(controller.attach(name, child.window));
+        assert.equal(showInactive.mock.calls.length, 0);
+        controller.command({
+          type: "layout",
+          name,
+          width: 400,
+          height: 32,
+          edge: "right",
+          offset: 0.5,
+          keyboard: false,
+          regions: [],
+        });
+        assert.deepEqual(setBounds.mock.lastCall, [
+          { x: 760, y: 0, width: 400, height: 32 },
+          false,
+        ]);
+        assert.equal(showInactive.mock.calls.length, 1);
+        assert.deepEqual(fakeWindow.setBackgroundThrottling.mock.lastCall, [false]);
+        fakeWindow.webContentsListeners.get("did-navigate")?.();
+        assert.equal(destroy.mock.calls.length, 1);
+
         const answerPermission = vi.mocked(
           fakeWindow.window.webContents.session.setPermissionRequestHandler,
         ).mock.lastCall?.[0];
@@ -963,6 +1017,38 @@ describe("DesktopWindow", () => {
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  it("places panels on displays with negative origins and reserves space for the menu bar", () => {
+    const display = {
+      internal: true,
+      bounds: { x: -1512, y: -100, width: 1512, height: 982 },
+      workArea: { x: -1512, y: -68, width: 1512, height: 900 },
+    };
+    assert.deepEqual(botPanelNotch(display, true), { width: 185, height: 32 });
+    assert.isNull(botPanelNotch({ ...display, internal: false }, true));
+    const layout = { width: 400, height: 100, edge: "right", offset: 0.5 } as const;
+    assert.deepEqual(botPanelBounds("island", display, true, layout), {
+      x: -956,
+      y: -100,
+      width: 400,
+      height: 100,
+    });
+    assert.deepEqual(botPanelBounds("dock", display, true, layout), {
+      x: -400,
+      y: 332,
+      width: 400,
+      height: 100,
+    });
+    assert.deepEqual(
+      botPanelBounds("dock", display, false, { ...layout, edge: "left", offset: 1 }),
+      {
+        x: -1512,
+        y: 732,
+        width: 400,
+        height: 100,
+      },
+    );
+  });
 
   it.effect("delivers capture completion and late errors without taking focus back", () =>
     Effect.gen(function* () {

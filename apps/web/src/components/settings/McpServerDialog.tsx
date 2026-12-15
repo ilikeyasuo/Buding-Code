@@ -250,6 +250,14 @@ function McpServerForm({
                   onChange={(event) => update({ args: event.target.value })}
                 />
               </Field>
+              <Field label={<T>Working directory (optional)</T>}>
+                <Input
+                  value={draft.cwd}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => update({ cwd: event.target.value })}
+                />
+              </Field>
             </>
           )}
           <div className="grid gap-2">

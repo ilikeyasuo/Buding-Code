@@ -188,7 +188,8 @@ function base64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+// V8 overflows its regexp stack when a repeated group matches multi-megabyte clips.
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
 
 function base64Length(data: string): number {
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
@@ -499,6 +500,7 @@ function isAsset(value: unknown): value is WorkflowFileAsset {
     isBoundedString(value.type, NAME_LIMIT) &&
     isString(value.data) &&
     value.data !== "" &&
+    value.data.length % 4 === 0 &&
     BASE64.test(value.data) &&
     base64Length(value.data) <= ATTACHMENT_LIMITS.fileBytes
   );

@@ -1629,7 +1629,25 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "bots",
     title: msg("Bots"),
     to: "/settings/bots",
-    searchTerms: [msg("openbot persistent agent rules identity memory direct message new bot")],
+    searchTerms: [
+      msg("openbot persistent agent rules identity memory direct message new bot"),
+      msg("Import from Hermes Agent"),
+      msg("Import bots from ZIP"),
+    ],
+  },
+  {
+    id: "dynamic-island",
+    title: msg("Dynamic Island"),
+    to: "/settings/bots",
+    searchTerms: [msg("bot activity approvals questions replies displays haptics")],
+    desktopOnly: true,
+  },
+  {
+    id: "agent-dock",
+    title: msg("Agent Dock"),
+    to: "/settings/bots",
+    searchTerms: [msg("bot shortcuts channels display edge auto hide size unread replies")],
+    desktopOnly: true,
   },
   {
     id: "secret-providers",

@@ -2,6 +2,8 @@ import {
   ContextMenuItemSchema,
   ContextMenuSource,
   DesktopAppBrandingSchema,
+  DesktopBotScreens,
+  DesktopBotPanelCommand,
   DatabaseMigrationProgress,
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
@@ -34,6 +36,12 @@ import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopCustomFrontend from "../../app/DesktopCustomFrontend.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
+import {
+  BOT_PANEL_XWAYLAND_FILE,
+  botPanelSupport,
+  x11CompositorRunning,
+} from "../../app/BotPanelPlatform.ts";
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopPrimaryPaste from "../../app/DesktopPrimaryPaste.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
@@ -48,6 +56,7 @@ import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
+import { botPanelsFor } from "../../window/BotPanels.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
@@ -323,6 +332,7 @@ export const pickFolder = DesktopIpc.makeIpcMethod({
     const selectedPath = yield* dialog.pickFolder({
       owner: yield* electronWindow.focusedMainOrFirst,
       defaultPath,
+      showHiddenFiles: options?.showHiddenFiles,
     });
     if (Option.isNone(selectedPath)) {
       return null;
@@ -575,6 +585,61 @@ export const revealWindow = DesktopIpc.makeIpcMethod({
       return;
     }
     yield* electronWindow.reveal(window.value);
+  }),
+});
+
+const mainBotPanels = Effect.gen(function* () {
+  const window = yield* (yield* ElectronWindow.ElectronWindow).main;
+  if (Option.isSome(window) && !window.value.isDestroyed()) return botPanelsFor(window.value);
+});
+
+const nativePanelSupport = Effect.gen(function* () {
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  if (environment.platform != "linux") return "native" as const;
+  const support = botPanelSupport(
+    process.env,
+    Electron.app.commandLine.getSwitchValue("ozone-platform"),
+    environment.isPackaged,
+  );
+  return support == "native" && !(yield* x11CompositorRunning)
+    ? ("no-compositor" as const)
+    : support;
+});
+
+export const botPanelDisplays = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.BOT_PANEL_DISPLAYS_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopBotScreens,
+  handler: Effect.fn("desktop.ipc.window.botPanelDisplays")(function* () {
+    const support = yield* nativePanelSupport;
+    return { support, displays: (yield* mainBotPanels)?.displays() ?? [] };
+  }),
+});
+
+export const setBotPanelXWayland = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.BOT_PANEL_XWAYLAND_CHANNEL,
+  payload: Schema.Boolean,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.setBotPanelXWayland")(function* (enabled) {
+    const support = yield* nativePanelSupport;
+    if (support != "restart" && support != "xwayland") return;
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const fs = yield* FileSystem.FileSystem;
+    const marker = environment.path.join(environment.stateDir, BOT_PANEL_XWAYLAND_FILE);
+    if (!enabled) return yield* fs.remove(marker, { force: true });
+    yield* fs.writeFileString(marker, "", { flag: "a", mode: 0o600 });
+    if (support == "restart") {
+      yield* (yield* DesktopLifecycle.DesktopLifecycle).relaunch("bot panels on XWayland");
+    }
+  }),
+});
+
+export const botPanelCommand = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.BOT_PANEL_COMMAND_CHANNEL,
+  payload: DesktopBotPanelCommand,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.botPanelCommand")(function* (command) {
+    (yield* mainBotPanels)?.command(command);
   }),
 });
 

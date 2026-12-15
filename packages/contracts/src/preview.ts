@@ -38,6 +38,53 @@ export type HtmlPreviewTheme = typeof HtmlPreviewTheme.Type;
 export const PreviewTabId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type PreviewTabId = typeof PreviewTabId.Type;
 
+export const PREVIEW_TEACH_MAX_STEPS = 200;
+export const PREVIEW_TEACH_MAX_DURATION_MS = 10 * 60_000;
+const TeachLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(80));
+const TeachPlace = {
+  /** HTTP(S) hostname without user info or port. */
+  host: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  /** Path with opaque ids masked and no query string or fragment. */
+  path: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+};
+const PreviewTeachStep = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("page"),
+    ...TeachPlace,
+    /** Page title at the time of navigation. */
+    title: Schema.optionalKey(TeachLabel),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("click"),
+    ...TeachPlace,
+    /** Accessible role of the pressed control. */
+    role: TeachLabel,
+    /** Control label, never the contents of a field. */
+    name: Schema.optionalKey(TeachLabel),
+  }),
+]);
+export type PreviewTeachStep = typeof PreviewTeachStep.Type;
+
+export type PreviewTeachCommand =
+  | { readonly type: "teachStart" }
+  | {
+      readonly type: "teachStop";
+      /** Return the captured steps to this viewer, or discard them immediately. */
+      readonly save: boolean;
+    };
+
+/** Sent only to the initiating viewer over its existing preview stream. */
+export const PreviewTeachResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("recording") }),
+  Schema.Struct({ status: Schema.Literal("unavailable") }),
+  Schema.Struct({
+    status: Schema.Literal("stopped"),
+    /** Empty when the viewer discarded the demonstration. */
+    steps: Schema.Array(PreviewTeachStep).check(Schema.isMaxLength(PREVIEW_TEACH_MAX_STEPS)),
+  }),
+]);
+export type PreviewTeachResult = typeof PreviewTeachResult.Type;
+
 export const PREVIEW_VIEWPORT_MIN_DIMENSION = 240;
 export const PREVIEW_VIEWPORT_MAX_DIMENSION = 3840;
 export const PREVIEW_VIEWPORT_MAX_AREA = 3840 * 2160;

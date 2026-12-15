@@ -2248,6 +2248,24 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:openbot-routine-calendar",
       tag: WS_METHODS.openbotRoutineCalendar,
     }),
+    openbotWorkflows: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-workflows",
+      tag: WS_METHODS.openbotWorkflows,
+    }),
+    openbotWorkflowDetail: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-workflows.detail",
+      tag: WS_METHODS.openbotWorkflowDetail,
+    }),
+    openbotWorkflowRuns: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-workflows.runs",
+      tag: WS_METHODS.openbotWorkflowRuns,
+    }),
+    openbotWorkflowAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-workflows.action",
+      tag: WS_METHODS.openbotWorkflowAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotWebhooks: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-webhooks",
       tag: WS_METHODS.openbotWebhooks,

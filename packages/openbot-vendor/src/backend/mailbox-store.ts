@@ -1,6 +1,6 @@
 // T3's DeliveryRunner drains both channel and teammate deliveries into persisted thread turns.
 import { randomUUID } from "node:crypto";
-import { isTeammateRequest, type AttachmentSummary } from "@openbot/contracts/ipc";
+import { isTeammateRequest, STORAGE_LIMITS, WORKFLOW_ASSET_TYPES, type AttachmentSummary } from "@openbot/contracts/ipc";
 import type { QueueDelivery, QueueDeliveryStatus, QueuedMessageReceipt } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
 import { Effect } from "effect";
@@ -353,9 +353,53 @@ export class MailboxStore {
     return upload && { path: upload.path, mimeType: upload.mimeType, name: upload.name };
   });
 
+  keepWorkflowAsset = Effect.fn("MailboxStore.keepWorkflowAsset")(function* (
+    this: MailboxStore,
+    { path, ...summary }: ChannelUpload,
+  ) {
+    yield* Effect.try({
+      try: () => this.#db()
+        .prepare("INSERT INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)")
+        .run(summary.id, path, JSON.stringify(summary)),
+      catch: failure,
+    });
+  });
+
+  forgetGeneratedPicture = Effect.fn("MailboxStore.forgetGeneratedPicture")(function* (
+    this: MailboxStore,
+    id: string,
+    path: string,
+  ) {
+    return yield* Effect.try({
+      try: () => this.#db()
+        .prepare("DELETE FROM t3_channel_attachments WHERE attachment_id = ? AND path = ? AND attachment_id LIKE 'openbot-generated-%'")
+        .run(id, path).changes === 1,
+      catch: failure,
+    });
+  });
+
+  workflowAssets = Effect.fn("MailboxStore.workflowAssets")(function* (this: MailboxStore) {
+    return yield* Effect.try({
+      try: () => this.#db()
+        .prepare(`SELECT path, summary_json FROM t3_channel_attachments
+          WHERE json_extract(summary_json, '$.mimeType') IN (SELECT value FROM json_each(?))
+          ORDER BY rowid DESC LIMIT ?`)
+        .all(JSON.stringify([...WORKFLOW_ASSET_TYPES]), STORAGE_LIMITS.files)
+        .map((row): ChannelUpload => ({
+          ...(JSON.parse(String(row.summary_json)) as AttachmentSummary),
+          path: String(row.path),
+        })),
+      catch: failure,
+    });
+  });
+
   /** The files a delivery hands its bot: the uploads of the message it answers. */
   deliveryAttachments(deliveryId: string): AttachmentSummary[] {
-    return this.sourcePaths(deliveryId).flatMap((path) => {
+    return this.attachmentsForPaths(this.sourcePaths(deliveryId));
+  }
+
+  attachmentsForPaths(paths: readonly string[]): AttachmentSummary[] {
+    return paths.flatMap((path) => {
       const upload = this.#upload("path", path);
       if (!upload) return [];
       const { path: _path, ...summary } = upload;

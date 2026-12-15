@@ -195,6 +195,7 @@ export default defineConfig({
       "infra/task-cache/vendor/**",
       // Byte-identical OpenBot copies and their build; see scripts/openbot-vendor.ts.
       "packages/openbot-vendor/src/**",
+      "packages/openbot-vendor/apps/mobile/src/features/workflows/model/**",
       "packages/openbot-vendor/packages/**",
       "packages/openbot-vendor/dist/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
@@ -237,6 +238,7 @@ export default defineConfig({
       "infra/task-cache/vendor/**",
       // Byte-identical OpenBot copies and their build; see scripts/openbot-vendor.ts.
       "packages/openbot-vendor/src/**",
+      "packages/openbot-vendor/apps/mobile/src/features/workflows/model/**",
       "packages/openbot-vendor/packages/**",
       "packages/openbot-vendor/dist/**",
       "dist",

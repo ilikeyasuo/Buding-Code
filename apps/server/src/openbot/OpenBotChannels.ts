@@ -41,6 +41,7 @@ import { BotMemoryStore } from "./BotMemories.ts";
 import { BotRegistry } from "./BotRegistry.ts";
 import { BotUsageLimits } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
+import { makeBotWorkflows } from "./BotWorkflows.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -61,6 +62,7 @@ export class OpenBotChannels extends Context.Service<
   OpenBotChannels,
   {
     readonly generateProfile: ReturnType<typeof makeChannelHooks>["generateProfile"];
+    readonly workflows: Effect.Success<ReturnType<typeof makeBotWorkflows>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -316,6 +318,27 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const flows = yield* makeBotRoutineFlows(
+    database,
+    agentRoutines,
+    mailbox,
+    bots,
+    () => delivery,
+    (botIds) => runSync(PubSub.publish(events, { type: "routineFlows", botIds })),
+  );
+  const workflowChanged = (workflowId: string | null) =>
+    runSync(PubSub.publish(events, { type: "workflow", workflowId }));
+  const workflows = yield* makeBotWorkflows(
+    database,
+    service,
+    agentRoutines,
+    mailbox,
+    bots,
+    () => delivery,
+    flows.stopDelivery,
+    workflowChanged,
+    () => settings.mcpServers,
+  );
   const webhooks = yield* makeBotWebhooks(
     database,
     config.stateDir,
@@ -334,6 +357,7 @@ const make = Effect.gen(function* () {
       ),
     serverSettings.managedPolicy?.limits?.webhookTasks != false,
     () => runSync(PubSub.publish(events, { type: "webhookDomain" })),
+    { receive: workflows.runtime.receiveWebhook, changed: workflowChanged },
   );
   const routineAutomation = yield* makeBotRoutineAutomation(
     database,
@@ -358,14 +382,6 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  const flows = yield* makeBotRoutineFlows(
-    database,
-    agentRoutines,
-    mailbox,
-    bots,
-    () => delivery,
-    (botIds) => runSync(PubSub.publish(events, { type: "routineFlows", botIds })),
-  );
   const scheduler = yield* Effect.serviceOption(Scheduler.Scheduler);
   if (Option.isSome(scheduler)) {
     let botRoutinesRecovered = false;
@@ -377,9 +393,17 @@ const make = Effect.gen(function* () {
           agentRoutines.skipMissed(now);
           for (const bot of bots.all()) agentRoutines.reconcile(bot.id);
           yield* flows.sweep();
+          yield* workflows.sweep();
           botRoutinesRecovered = true;
         }
         yield* agentRoutines.processDue(now);
+        yield* workflows.triggers.processDue(now, () => true);
+        if (webhooks.routines.routes.pendingRevocations().length) {
+          yield* webhooks.open.pipe(
+            Effect.flatMap((events) => events.syncRoutes({ all: false })),
+            Effect.ignore,
+          );
+        }
       }),
     );
     let recovered = false;
@@ -402,6 +426,7 @@ const make = Effect.gen(function* () {
   );
   return OpenBotChannels.of({
     webhooks,
+    workflows,
     routineAutomation,
     flows,
     routineFeed: yield* makeBotRoutineFeed(

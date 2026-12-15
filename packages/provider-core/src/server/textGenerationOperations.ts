@@ -217,6 +217,7 @@ export function fromRunner(
         cwd: input.cwd,
         prompt: input.prompt,
         outputSchema: TranscriptionPostProcessingOutput,
+        ...(input.attachments ? { attachments: input.attachments } : {}),
         modelSelection: input.modelSelection,
       });
     });

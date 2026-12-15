@@ -1,6 +1,5 @@
-import { randomUUID } from "../../lib/utils";
-import { botPinJump } from "./citationProcedure";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useOpenBotMessage } from "./citationProcedure";
+import { useAtomValue } from "@effect/atom-react";
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
@@ -100,7 +99,7 @@ function BotSession({
     serverEnvironment.openbotMessageState({ environmentId, input: { botId, threadId } }),
   );
   const state = AsyncResult.getOrElse(snapshot, () => null);
-  const jump = useAtomSet(botPinJump);
+  const jump = useOpenBotMessage();
   const [showPins, setShowPins] = useState(false);
   const changeUnread = useAtomCommand(serverEnvironment.changeOpenBotUnread);
 
@@ -110,10 +109,7 @@ function BotSession({
   };
 
   const jumpTo = (source: ThreadId, messageId: MessageId) => {
-    const key = randomUUID();
-    jump({ key, pin: true, environmentId, threadId: source, messageId });
-    // A target thread that never opened should not jump on a later visit.
-    window.setTimeout(() => jump((current) => (current?.key == key ? null : current)), 30000);
+    jump({ environmentId, threadId: source, messageId });
   };
   const entered = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consume the marker once upon entry. A mark made while reading must survive until the next visit.

@@ -5,6 +5,8 @@
   "exports": {
     "./chat-tag-references": "./src/chat-tag-references.ts",
     "./openbotMentionDraft": "./src/openbotMentionDraft.ts",
+    "./openbotWorkflows": "./src/openbotWorkflows.ts",
+    "./openbotWorkflowDraft": "./src/openbotWorkflowDraft.ts",
     "./openbotRoutineCalendar": "./src/openbotRoutineCalendar.ts",
     "./openbotRoutineFeed": "./src/openbotRoutineFeed.ts",
     "./openbotRoutineSchedule": "./src/openbotRoutineSchedule.ts",

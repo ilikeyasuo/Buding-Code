@@ -13,13 +13,32 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { MessageId, ThreadId, ChatAttachmentId, ProjectId, RunId } from "@t3tools/contracts";
+import {
+  MessageId,
+  ThreadId,
+  ChatAttachmentId,
+  ProjectId,
+  RunId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import type { ProviderInstance, ProviderWorkflowMedia } from "@t3tools/provider-core/server/driver";
+import sharp from "sharp";
 
 import { createPendingAttachmentId } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
+import { makeWorkflowMedia } from "./WorkflowMedia.ts";
 
 import { AgentWaitStore, automationRoot, INPUT_LIMITS } from "@t3tools/openbot-vendor";
+import {
+  decodeWorkflowFile,
+  fillWorkflowFileText,
+  workflowFileAssetBytes,
+  workflowFromFile,
+} from "@t3tools/openbot-vendor/workflow";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { readLocalAttention } from "./channelQuestions.ts";
 import { ChannelThreads } from "./ChannelThreads.ts";
@@ -54,6 +73,291 @@ const draft = {
 };
 
 describe("OpenBotChannelsApi", () => {
+  it.effect(
+    "routes paid media only to the selected account and keeps output after closing its workspace",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const base = yield* fs.makeTempDirectoryScoped();
+        const requests: Parameters<ProviderWorkflowMedia["generate"]>[0][] = [];
+        const png = yield* Effect.promise(() =>
+          sharp({
+            create: { width: 8, height: 6, channels: 4, background: "#00ff00" },
+          })
+            .png()
+            .toBuffer(),
+        );
+        const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+        const account = (
+          id: string,
+          provider: ProviderWorkflowMedia["provider"],
+          enabled: boolean,
+        ): ProviderInstance => {
+          const instanceId = ProviderInstanceId.make(id);
+          const driverKind = ProviderDriverKind.make(provider == "codex" ? "codex" : "acpRegistry");
+          const snapshot = Effect.succeed({
+            instanceId,
+            driver: driverKind,
+            enabled,
+            installed: true,
+            version: null,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-11T00:00:00.000Z",
+            models: [{ slug: "native", name: "Native", isCustom: false, capabilities: null }],
+            slashCommands: [],
+            skills: [],
+          } satisfies ServerProvider);
+          return {
+            instanceId,
+            driverKind,
+            enabled,
+            displayName: undefined,
+            continuationIdentity: { driverKind, continuationKey: id },
+            snapshot: {
+              getSnapshot: snapshot,
+              refresh: snapshot,
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+              resolveMaintenance: () => Effect.die("Unexpected maintenance"),
+            },
+            get orchestrationAdapter(): never {
+              throw new Error("Media must not run a normal bot turn.");
+            },
+            get textGeneration(): never {
+              throw new Error("Media must not use a text-only model.");
+            },
+            workflowMedia: {
+              provider,
+              video: provider == "grok",
+              generate: (input) =>
+                Effect.gen(function* () {
+                  requests.push(input);
+                  if (input.kind == "image") return { path: null, encoded: png.toString("base64") };
+                  const path = NodePath.join(input.cwd, "clip.mp4");
+                  yield* fs.writeFile(path, mp4).pipe(Effect.orDie);
+                  return { path, encoded: null };
+                }),
+            },
+          };
+        };
+        const available = [
+          account("off", "codex", false),
+          account("codex", "codex", true),
+          account("work", "codex", true),
+          account("film", "grok", true),
+        ];
+        yield* Effect.gen(function* () {
+          const { mailbox } = yield* OpenBotChannels;
+          const media = yield* makeWorkflowMedia(mailbox).pipe(
+            Effect.provide(
+              Layer.mock(ProviderInstanceRegistry)({
+                listInstances: Effect.succeed(available),
+              }),
+            ),
+          );
+          const input = {
+            jobId: "step",
+            earlierJobIds: [],
+            provider: "codex",
+            kind: "image",
+            account: "work",
+            model: "gpt-image",
+            catalogId: "gpt-image",
+            prompt: "Blue sky",
+            images: [],
+            voice: null,
+            specs: {
+              aspect: "1:1",
+              duration: 5,
+              resolution: null,
+              options: [],
+              transparent: false,
+              size: null,
+            },
+          } as const;
+          for (const id of ["off", "absent", "film"])
+            yield* Effect.flip(media.generateMedia({ ...input, account: id }));
+          yield* Effect.flip(
+            media.generateMedia({
+              ...input,
+              images: [{ role: "reference", attachmentId: "absent" }],
+            }),
+          );
+          expect(requests).toHaveLength(0);
+          const original = yield* media.generateMedia(input);
+          expect(requests[0]?.modelSelection).toMatchObject({
+            instanceId: "work",
+            model: "native",
+          });
+          const resized = yield* media.sizePicture(original, { width: 3, height: 4 });
+          expect(yield* mailbox.resolveAttachment(original)).toBeNull();
+          const picture = yield* mailbox.resolveAttachment(resized);
+          if (!picture) throw new Error("Missing resized picture");
+          expect(yield* Effect.promise(() => sharp(picture.path).metadata())).toMatchObject({
+            width: 3,
+            height: 4,
+          });
+          const grok = {
+            ...input,
+            provider: "grok",
+            model: "grok-imagine",
+            catalogId: "grok-imagine",
+            account: "film",
+          } as const;
+          const cleared = yield* media.generateMedia({
+            ...grok,
+            specs: { ...input.specs, transparent: true },
+          });
+          const cutout = yield* mailbox.resolveAttachment(cleared);
+          if (!cutout) throw new Error("Missing cutout");
+          expect((yield* Effect.promise(() => sharp(cutout.path).raw().toBuffer()))[3]).toBe(0);
+          const movie = yield* media.generateMedia({
+            ...grok,
+            kind: "video",
+            voice: "Sam",
+            images: [
+              { role: "first", attachmentId: resized },
+              { role: "reference", attachmentId: resized },
+            ],
+          });
+          const clip = yield* mailbox.resolveAttachment(movie);
+          if (!clip) throw new Error("Missing video");
+          const turn = requests[2]!;
+          expect(turn.images).toHaveLength(1);
+          expect(turn.prompt).toContain("first_frame: " + picture.path);
+          expect(turn.prompt).toContain('voices: ["Sam"]');
+          expect(yield* fs.exists(turn.cwd)).toBe(false);
+          expect(clip).toMatchObject({ mimeType: "video/mp4", name: "blue-sky.mp4" });
+          expect(Buffer.from(yield* fs.readFile(clip.path))).toEqual(mp4);
+          yield* Effect.flip(
+            media.generateMedia({ ...input, images: [{ role: "reference", attachmentId: movie }] }),
+          );
+          expect(requests).toHaveLength(3);
+          expect((yield* mailbox.workflowAssets()).map((file) => file.id)).toEqual([
+            movie,
+            cleared,
+            resized,
+          ]);
+        }).pipe(Effect.scoped, Effect.provide(apiAt(base)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps workflow files portable and refuses exports containing credentials", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const base = yield* fs.makeTempDirectoryScoped();
+      yield* Effect.gen(function* () {
+        const api = yield* OpenBotChannelsApi;
+        const { bots, mailbox, workflows } = yield* OpenBotChannels;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        bots.upsert(designBot);
+        const channel = yield* api.save({ draft });
+        const attachment = {
+          id: ChatAttachmentId.make(createPendingAttachmentId()),
+          type: "image",
+          name: "cover.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+        } as const;
+        const pending = NodePath.join(attachmentsDir, attachment.id + ".png");
+        yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+        yield* fs.writeFileString(pending, "png!");
+        const asset = yield* api.workflowAction({
+          _tag: "file",
+          input: { _tag: "asset", attachment },
+        });
+        if (asset._tag != "file" || asset.result._tag != "asset") throw new Error("No asset");
+        const { id } = asset.result;
+        yield* fs.remove(pending);
+        yield* Effect.flip(
+          api.workflowAction({
+            _tag: "file",
+            input: { _tag: "asset", attachment: { ...attachment, id } },
+          }),
+        );
+        const kept = yield* mailbox.resolveAttachment(id);
+        if (!kept) throw new Error("No durable attachment");
+        const gallery = yield* api.workflowAction({ _tag: "file", input: { _tag: "gallery" } });
+        expect(gallery).toMatchObject({ result: { files: [{ id, name: attachment.name }] } });
+        const created = yield* api.workflowAction({
+          _tag: "create",
+          title: "Release",
+          graph: {
+            nodes: [
+              {
+                id: "cover",
+                kind: "asset",
+                at: { x: 0, y: 0 },
+                fields: { fileId: id, file: attachment.name },
+              },
+              {
+                id: "edit",
+                kind: "agent",
+                at: { x: 1, y: 0 },
+                fields: { agentId: designBot.id, task: "Review" },
+              },
+              {
+                id: "post",
+                kind: "output",
+                at: { x: 2, y: 0 },
+                fields: { target: "chat-channel", channelId: channel.id },
+              },
+            ],
+            edges: [],
+            strokes: [],
+          },
+        });
+        if (created._tag != "created") throw new Error("No workflow");
+        const { workflowId } = created;
+        const request = { _tag: "file", input: { _tag: "export", workflowId } } as const;
+        const exported = yield* api.workflowAction(request);
+        if (exported._tag != "file" || exported.result._tag != "export" || !exported.result.text)
+          throw new Error("No export");
+        const { text, assets } = exported.result;
+        for (const key of [id, designBot.id, channel.id, attachmentsDir])
+          expect(text).not.toContain(key);
+        const bytes = yield* fs.readFile(kept.path);
+        const filled = fillWorkflowFileText(text, assets, new Map([[assets[0]!.key, bytes]]));
+        if (!filled.ok) throw new Error("Missing bytes");
+        const decoded = decodeWorkflowFile(filled.text);
+        if (!decoded.ok) throw new Error("Invalid workflow file");
+        expect(workflowFileAssetBytes(decoded.file.assets["file-1"]!)).toEqual(
+          new Uint8Array(bytes),
+        );
+        const withClip = (data: string) =>
+          decodeWorkflowFile(
+            JSON.stringify({
+              ...decoded.file,
+              assets: { "file-1": { name: "demo.mp4", type: "video/mp4", data } },
+            }),
+          );
+        expect(withClip("AAAA".repeat(1_400_000)).ok).toBe(true);
+        for (const malformed of ["AAAA=", "A===", "A==A", "AAA!", "AA"]) {
+          expect(withClip(malformed).ok).toBe(false);
+        }
+        const restored = workflowFromFile(decoded.file, {
+          references: new Map([["agent-1", "new-bot"]]),
+          assets: new Map([["file-1", { id: "new-cover", name: "cover.png" }]]),
+        });
+        const copy = yield* api.workflowAction({ _tag: "create", ...restored, paused: true });
+        if (copy._tag != "created") throw new Error("No copy");
+        expect((yield* workflows.detail(copy.workflowId)).summary.paused).toBe(true);
+        expect(restored.graph.nodes.map((node) => node.fields)).toMatchObject([
+          { fileId: "new-cover" },
+          { agentId: "new-bot" },
+          { channelId: "" },
+        ]);
+        yield* api.workflowAction({ _tag: "rename", workflowId, title: "token=example-value" });
+        const blocked = yield* api.workflowAction(request);
+        expect(blocked).toMatchObject({
+          result: { text: null, assets: [], problem: { kind: "secret" } },
+        });
+        expect(JSON.stringify(blocked)).not.toContain("example-value");
+      }).pipe(Effect.scoped, Effect.provide(apiAt(base)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "serves active bot and channel routines on loopback and revokes the old calendar URL",
     () =>

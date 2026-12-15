@@ -18,6 +18,7 @@ import {
 import type {
   EnvironmentId,
   PreviewStreamHostSetup,
+  PreviewTeachCommand,
   PreviewViewportSetting,
 } from "@t3tools/contracts";
 import {
@@ -56,6 +57,12 @@ export interface ServerBrowserHandle {
   readonly stopLoading: () => void;
   readonly viewport: (setting: PreviewViewportSetting) => void;
   readonly canvas: () => HTMLCanvasElement | null;
+}
+
+export interface BrowserTeachConnection {
+  readonly send: Ref<(command: PreviewTeachCommand) => boolean>;
+  readonly onResult: (result: unknown) => void;
+  readonly onControl: (control: PreviewStreamControl | null) => void;
 }
 
 const RESIZE_THROTTLE_MS = 150;
@@ -203,6 +210,7 @@ export function ServerBrowserSurface(props: {
   readonly onNoFrames?: () => void;
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
+  readonly teaching?: BrowserTeachConnection | undefined;
   readonly onPopup?: (tabId: string) => void;
   readonly className?: string;
   readonly pdfUrl?: string | null;
@@ -219,6 +227,7 @@ export function ServerBrowserSurface(props: {
     onNoFrames,
     onViewport,
     onControl,
+    teaching,
     onPopup,
     className,
     pdfUrl = null,
@@ -306,7 +315,17 @@ export function ServerBrowserSurface(props: {
   const viewportChanged = useEffectEvent((viewport: PreviewStreamViewport) =>
     onViewport?.(viewport),
   );
-  const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => onControl?.(next));
+  const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => {
+    onControl?.(next);
+    teaching?.onControl(next);
+  });
+  const teachResult = useEffectEvent((result: unknown) => teaching?.onResult(result));
+  useImperativeHandle(
+    teaching?.send,
+    () => (command) => clientRef.current?.send(command) == true,
+    [],
+  );
+  const teachingOpen = teaching != null;
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
   const [cap, setCap] = useState<{ width: number; height: number } | null>(null);
 
@@ -466,6 +485,8 @@ export function ServerBrowserSurface(props: {
       const height = Math.max(1, Math.round(size.height * ratio));
       setCap((current) => {
         if (current === null) return { width, height };
+        // A cap change replaces this viewer and would discard its teaching session.
+        if (teachingOpen) return current;
         const nextWidth =
           width > current.width || width <= current.width * CAP_SHRINK_HYSTERESIS
             ? width
@@ -501,7 +522,7 @@ export function ServerBrowserSurface(props: {
       if (timer !== null) clearTimeout(timer);
       if (capTimer !== null) clearTimeout(capTimer);
     };
-  }, [followSize]);
+  }, [followSize, teachingOpen]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the preview stream client and paints its frames onto the canvas while visible
   useEffect(() => {
@@ -547,6 +568,7 @@ export function ServerBrowserSurface(props: {
           if (placed) setAgentCursor(placed);
         },
         onClipboard: (text) => void copyPageText(text),
+        onTeach: teachResult,
         onDownload: offerDownload,
         onPopup: popupOpened,
         onFileChooser: setFileChooser,
@@ -955,7 +977,7 @@ export function ServerBrowserSurface(props: {
         <span role="status" className="text-xs text-muted-foreground">
           {previewStreamControlLabel(control, resolve)}
         </span>
-        {control?.canOperate ? (
+        {control?.canOperate && (!teaching || control.controller != "you") ? (
           <Button
             variant="outline"
             size="xs"

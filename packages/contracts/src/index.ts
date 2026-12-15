@@ -74,6 +74,8 @@ export * from "./openbot.ts";
 export * from "./openbotImport.ts";
 export * from "./openbotMarketplace.ts";
 export * from "./openbotChannels.ts";
+export * from "./openbotWorkflows.ts";
+export * from "./openbotWorkflowFiles.ts";
 export * from "./milestones.ts";
 export * from "./workflow.ts";
 export * from "./worktreeMcp.ts";

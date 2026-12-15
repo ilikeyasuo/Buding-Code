@@ -90,6 +90,7 @@ export const makeBotRoutineFlows = Effect.fn("OpenBot.routineFlows")(function* (
   );
   return {
     runtime,
+    stopDelivery,
     saveAnswer(runId: string, agentId: string, turnId: string, text: string) {
       put.run(agentId, turnId, text, runId);
     },

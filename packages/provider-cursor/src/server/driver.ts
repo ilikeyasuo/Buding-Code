@@ -36,6 +36,7 @@ import {
 } from "@t3tools/provider-core/server/snapshotSettings";
 import { probeCursorSkills } from "./skills.ts";
 import { makeCursorAuth } from "./auth.ts";
+import { makeCursorWorkflowMedia } from "./workflowMedia.ts";
 import * as CursorCredentialStore from "./credentialStore.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
@@ -351,6 +352,12 @@ export const CursorDriver: ProviderDriver<
             ]).pipe(Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills }))),
       orchestrationAdapter,
       textGeneration,
+      workflowMedia: yield* makeCursorWorkflowMedia(
+        auth,
+        sdkRunner,
+        () => catalogModels,
+        () => catalogSdkModels,
+      ),
     } satisfies ProviderInstance;
   }),
 };

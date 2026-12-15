@@ -14,6 +14,7 @@ import {
   type OpenBotWebhookInput,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
@@ -186,6 +187,74 @@ describe("OpenBotChannels", () => {
         const [run] = channels.routines.listRuns(channel.channelId, created.routineId);
         expect(run?.requestMessageId).toBeTruthy();
         expect(run?.source).toBe("webhook");
+        const action = channels.workflows.action(webhooks);
+        const workflow = yield* action({
+          _tag: "create",
+          title: "Events",
+          graph: {
+            nodes: [
+              { id: "hook", kind: "trigger", at: { x: 0, y: 0 }, fields: { trigger: "webhook" } },
+              {
+                id: "clock",
+                kind: "trigger",
+                at: { x: 0, y: 200 },
+                fields: { trigger: "schedule" },
+                schedule: { kind: "daily", time: "09:00" },
+              },
+              {
+                id: "confirm",
+                kind: "approval",
+                at: { x: 360, y: 0 },
+                fields: { question: "Deploy?" },
+              },
+            ],
+            edges: [
+              { id: "payload", from: "hook", to: "confirm", type: "text" },
+              { id: "hour", from: "clock", to: "confirm", type: "text" },
+            ],
+            strokes: [],
+          },
+        });
+        if (workflow._tag != "created") throw new Error("Missing workflow");
+        const { workflowId } = workflow;
+        const rotated = yield* action({ _tag: "rotate", workflowId, nodeId: "hook" });
+        if (rotated._tag != "rotated") throw new Error("Missing workflow secret");
+        const detail = yield* channels.workflows.detail(workflowId);
+        const route = detail.triggers.find((t) => t.nodeId == "hook")?.webhookUrl;
+        const due = detail.triggers.find((t) => t.nodeId == "clock")?.nextDueAt;
+        if (!route || !due) throw new Error("Missing workflow triggers");
+        expect(JSON.stringify(detail)).not.toContain(rotated.secret);
+        expect(yield* post(route, "incorrect", "workflow", body)).toBe(401);
+        expect(yield* post(route, rotated.secret, "workflow", body)).toBe(202);
+        expect(yield* post(route, rotated.secret, "workflow", body)).toBe(200);
+        const tick = (at: string) =>
+          channels.workflows.triggers.processDue(
+            DateTime.toDateUtc(DateTime.makeUnsafe(at)),
+            () => true,
+          );
+        yield* tick(due);
+        const active = (yield* channels.workflows.runs(workflowId)).runs;
+        expect(active).toHaveLength(1);
+        yield* action({ _tag: "stopRun", runId: active[0]!.run.id });
+        const next = (yield* channels.workflows.detail(workflowId)).triggers.find(
+          (t) => t.nodeId == "clock",
+        )?.nextDueAt;
+        expect(next).toBe(due);
+        yield* tick(due);
+        yield* tick(due);
+        expect(
+          (yield* channels.workflows.detail(workflowId)).triggers.find((t) => t.nodeId == "clock")
+            ?.nextDueAt,
+        ).not.toBe(due);
+        const page = yield* channels.workflows.runs(workflowId);
+        expect(page.runs.map((item) => item.run.source).sort()).toEqual(["schedule", "webhook"]);
+        yield* action({
+          _tag: "stopRun",
+          runId: page.runs.find((item) => item.run.source == "schedule")!.run.id,
+        });
+        yield* action({ _tag: "delete", workflowId });
+        expect(yield* post(route, rotated.secret, "late", body)).toBe(404);
+        expect((yield* channels.workflows.list).items).toHaveLength(0);
       }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

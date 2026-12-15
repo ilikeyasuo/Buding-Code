@@ -52,6 +52,7 @@ import { Note, SettingsPage } from "../settings/controls.tsx";
 import { settingsTargetsAtom, type SettingsTarget } from "../settings/EnvironmentPicker.tsx";
 import { BotSchedule } from "./BotSchedule.tsx";
 import { BotDashboard } from "./BotDashboard.tsx";
+import { BotWorkflows } from "./BotWorkflows.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -538,6 +539,12 @@ function EnvironmentOpenBotSection({
         />
       ) : null}
       <BotDashboard environmentId={environmentId} bots={bots} menu={menu} />
+      <BotWorkflows
+        environmentId={environmentId}
+        bots={bots}
+        channels={activeChannels}
+        menu={menu}
+      />
       <BotSchedule
         environmentId={environmentId}
         bots={bots}
@@ -811,7 +818,11 @@ function EnvironmentOpenBotSection({
           </View>
         ) : null}
       </GroupedSection>
-      <BotImport key={environmentId} environmentId={environmentId} />
+      <BotImport
+        key={environmentId}
+        environmentId={environmentId}
+        openBot={(botId) => navigation.push("OpenBotBot", { environmentId, botId })}
+      />
     </View>
   );
 }

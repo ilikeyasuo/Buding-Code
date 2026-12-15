@@ -7,6 +7,7 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { archiveDirectory, serializeEssentialMemories } from "@t3tools/openbot-vendor";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -432,6 +433,169 @@ describe("OpenBotBots", () => {
             yield* fs.readDirectory(path.join(config.stateDir, "openbot-import-uploads")),
           ).toEqual([]);
         }).pipe(Effect.scoped, Effect.provide(botsAt(base, fakeProjects())));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "binds Hermes review to the session and reimports into the same project with explicit approvals",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = yield* fs.makeTempDirectoryScoped();
+        const root = yield* fs.makeTempDirectoryScoped();
+        const directory = path.join(root, "profiles", "report_bot");
+        const write = Effect.fn("test.writeHermesFile")(function* (name: string, text: string) {
+          const file = path.join(directory, name);
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, text);
+        });
+        yield* fs.writeFileString(path.join(root, "SOUL.md"), "Leave this profile out.");
+        yield* write("SOUL.md", "Summarize the day.\n\n## Old rules\n\n```md\n## Example\n```");
+        yield* write(".env", "TOKEN=private-value");
+        yield* write("memories/MEMORY.md", "Use short headings.\n§\nUse plain language.");
+        yield* write("memories/USER.md", "Use plain language.");
+        yield* write(
+          "cron/jobs.json",
+          JSON.stringify([
+            {
+              name: "Digest",
+              prompt: "Read notes",
+              state: "paused",
+              schedule: { kind: "interval", minutes: 60 },
+            },
+            { name: "Script", script: "run.sh" },
+          ]),
+        );
+        yield* write(
+          "config.yaml",
+          [
+            "mcp_servers:",
+            "  tracker:",
+            "    command: npx",
+            "    cwd: /tracker",
+            "    args: [tracker-mcp, --token, private-value]",
+            "    env:",
+            "      TRACKER_TOKEN: private-value",
+            "  Remote API:",
+            "    url: https://example.com/mcp?key=private-value",
+            "    headers:",
+            "      Authorization: private-value",
+          ].join("\n"),
+        );
+        for (const name of ["notes", "digest"])
+          yield* write(
+            "skills/" + name + "/SKILL.md",
+            "---\nname: " + name + "\ndescription: Summarize.\n---\nRead notes.",
+          );
+        yield* write("skills/digest/scripts/run.sh", "echo digest");
+        const projects = fakeProjects();
+        yield* Effect.gen(function* () {
+          const bots = yield* OpenBotBots;
+          const channels = yield* OpenBotChannels;
+          const settings = yield* ServerSettingsService;
+          const actor = yield* ChannelViewer;
+          const sameName = yield* bots.create({ name: "Report bot", duties: "Unrelated." });
+          const read = { _tag: "readHermes", directory } as const;
+          const phone = { ...actor, id: "remote" };
+          yield* Effect.flip(bots.importArchive(read, "owner", { ...actor, admin: false }));
+          yield* Effect.flip(bots.importArchive(read, "phone", phone));
+          const remote = yield* bots
+            .importArchive({ _tag: "readHermes" }, "phone", phone)
+            .pipe(Effect.provideService(HostProcess.Environment, { HERMES_HOME: directory }));
+          if (remote._tag != "hermesPreview") throw new Error("Missing remote preview");
+          const preview = yield* bots.importArchive(read, "owner", actor);
+          if (preview._tag != "hermesPreview") throw new Error("Missing Hermes preview");
+          expect(preview.profiles.map((p) => p.key)).toEqual(["default", "report_bot"]);
+          expect(JSON.stringify(preview)).not.toContain("private-value");
+          expect(preview.profiles[1]?.items).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: "skill:digest", status: "approve" }),
+              expect.objectContaining({ id: "mcp:tracker", status: "approve" }),
+              expect.objectContaining({ id: "memories", count: 2 }),
+              expect.objectContaining({ reason: "routineScript", status: "skipped" }),
+              expect.objectContaining({ reason: "secrets", names: ["TOKEN"] }),
+            ]),
+          );
+          const apply = (token: string, allow: string[]) =>
+            ({
+              _tag: "applyHermes",
+              token,
+              profiles: [{ key: "report_bot", allow }],
+            }) as const;
+          const selection = apply(preview.token, []);
+          yield* Effect.flip(bots.importArchive(selection, "other", actor));
+          yield* Effect.flip(bots.importArchive(selection, "owner", { ...actor, id: "other" }));
+          yield* write("skills/notes/scripts/new.py", "print('changed')");
+          yield* Effect.flip(
+            bots.importArchive(apply(preview.token, ["skill:notes"]), "owner", actor),
+          );
+          const result = yield* bots.importArchive(selection, "owner", actor);
+          if (result._tag != "imported") throw new Error("Missing Hermes result");
+          expect(result.agents).toHaveLength(1);
+          yield* Effect.flip(bots.importArchive(selection, "owner", actor));
+          yield* Effect.flip(bots.importArchive(apply(remote.token, []), "phone", phone));
+          const id = result.agents[0]!.id;
+          expect(id).not.toBe(sameName.id);
+          expect(yield* channels.skills.library.list()).toEqual([]);
+          expect((yield* settings.getSettings).mcpServers).toEqual({});
+          const before = (yield* bots.readInstructions(id)).text;
+          expect(before).toContain("Summarize the day.\n\n### Old rules\n\n```md\n## Example\n```");
+          yield* bots.saveInstructions({
+            botId: id,
+            expected: before,
+            text: before + "\n## Project rules\nKeep this section.",
+          });
+          yield* write("SOUL.md", "## New rules\n\nUse a weekly summary.");
+          const second = yield* bots.importArchive(read, "owner", actor);
+          if (second._tag != "hermesPreview") throw new Error("Missing reimport preview");
+          expect(second.profiles[1]?.agent?.id).toBe(id);
+          const updated = yield* bots.importArchive(
+            apply(second.token, ["skill:digest", "mcp:tracker", "mcp:Remote API"]),
+            "owner",
+            actor,
+          );
+          expect(updated).toMatchObject({ agents: [{ id }], skipped: [] });
+          expect(projects.created).toHaveLength(2);
+          const after = (yield* bots.readInstructions(id)).text;
+          expect(after).toContain("### New rules\n\nUse a weekly summary.");
+          expect(after).toContain("## Project rules\nKeep this section.");
+          expect(after).not.toMatch(/Old rules|Example/);
+          expect((yield* bots.readInstructions(sameName.id)).text).toContain("Unrelated.");
+          expect(channels.botMemories.list(id)).toHaveLength(2);
+          expect(channels.agentRoutines.list(id)).toMatchObject([
+            { name: "Digest", active: false },
+          ]);
+          expect(yield* channels.skills.library.list()).toMatchObject([{ slug: "digest" }]);
+          const { mcpServers } = yield* settings.getSettings;
+          expect(JSON.stringify(mcpServers)).not.toContain("private-value");
+          expect(mcpServers).toMatchObject({
+            tracker: {
+              enabled: false,
+              transport: {
+                type: "stdio",
+                cwd: "/tracker",
+                env: [{ name: "TRACKER_TOKEN", value: "" }],
+              },
+            },
+            "remote-api": {
+              enabled: false,
+              transport: {
+                type: "http",
+                url: "https://example.com",
+                headers: [{ name: "Authorization", value: "" }],
+              },
+            },
+          });
+          const next = yield* bots.importArchive(read, "owner", actor);
+          if (next._tag != "hermesPreview") throw new Error("Missing reimport preview");
+          for (const name of ["tracker", "Remote API"])
+            expect(next.profiles[1]?.items.find((item) => item.id == "mcp:" + name)?.reason).toBe(
+              "mcpNameTaken",
+            );
+          yield* bots.importArchive({ _tag: "discardHermes", token: next.token }, "owner", actor);
+          yield* Effect.flip(bots.importArchive(apply(next.token, []), "owner", actor));
+        }).pipe(Effect.scoped, Effect.provide(botsAt(base, projects)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

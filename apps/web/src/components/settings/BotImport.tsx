@@ -1,15 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { AuthProvidersManageScope } from "@t3tools/contracts";
 import { BotImportSession } from "@t3tools/shared/openbotImport";
 import { T, useMessages } from "gt-react";
 import { useRef, useState, useSyncExternalStore } from "react";
 
+import { desktopLocalBackendId } from "../../connection/desktopLocal";
+import type { EnvironmentPresentation } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 
-export function BotImport({ environmentId }: { environmentId: EnvironmentId }) {
+export function BotImport({
+  environment,
+  openBot,
+}: {
+  environment: EnvironmentPresentation;
+  openBot: (id: string) => void;
+}) {
+  const environmentId = environment.environmentId;
+  const picker = window.desktopBridge?.pickFolder;
+  const targetEnvironmentId = picker ? desktopLocalBackendId(environment.entry.target) : null;
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const m = useMessages();
   const fileInput = useRef<HTMLInputElement>(null);
   const allowed = useAtomValue(serverEnvironment.openBotImport.permissionAtom(environmentId));
@@ -53,46 +66,60 @@ export function BotImport({ environmentId }: { environmentId: EnvironmentId }) {
           </Button>
         </>
       ) : null}
-      {session.items(page, m).map((item) => {
-        if (item.kind == "note")
-          return (
-            <p className="w-full text-xs text-muted-foreground wrap-anywhere" key={item.key}>
-              {item.label}
-            </p>
-          );
-        if (item.kind == "choice")
-          return (
-            <label
-              key={item.key}
-              className="flex w-full cursor-pointer items-start gap-2 rounded-lg border p-3 has-disabled:opacity-60"
-            >
-              <Checkbox
-                checked={item.checked}
-                disabled={item.disabled}
-                onCheckedChange={item.run}
-                aria-label={item.label}
-              />
-              <span className="min-w-0 text-sm wrap-anywhere">
+      {session
+        .items(page, m, {
+          canManageProviders,
+          openBot,
+          pickHermesFolder:
+            picker && targetEnvironmentId != null
+              ? (home) =>
+                  picker({
+                    initialPath: home,
+                    targetEnvironmentId,
+                    showHiddenFiles: true,
+                  })
+              : undefined,
+        })
+        .map((item) => {
+          if (item.kind == "note")
+            return (
+              <p className="w-full text-xs text-muted-foreground wrap-anywhere" key={item.key}>
                 {item.label}
-                <span className="block text-xs whitespace-pre-wrap text-muted-foreground">
-                  {item.detail}
+              </p>
+            );
+          if (item.kind == "choice")
+            return (
+              <label
+                key={item.key}
+                className="flex w-full cursor-pointer items-start gap-2 rounded-lg border p-3 has-disabled:opacity-60"
+              >
+                <Checkbox
+                  checked={item.checked}
+                  disabled={item.disabled}
+                  onCheckedChange={item.run}
+                  aria-label={item.label}
+                />
+                <span className="min-w-0 text-sm wrap-anywhere">
+                  {item.label}
+                  <span className="block text-xs whitespace-pre-wrap text-muted-foreground">
+                    {item.detail}
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+            );
+          return (
+            <Button
+              key={item.key}
+              type="button"
+              variant={item.primary ? "default" : "outline"}
+              size="sm"
+              disabled={item.disabled}
+              onClick={item.run}
+            >
+              {item.label}
+            </Button>
           );
-        return (
-          <Button
-            key={item.key}
-            type="button"
-            variant={item.primary ? "default" : "outline"}
-            size="sm"
-            disabled={item.disabled}
-            onClick={item.run}
-          >
-            {item.label}
-          </Button>
-        );
-      })}
+        })}
     </div>
   );
 }

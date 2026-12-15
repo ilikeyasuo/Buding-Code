@@ -43,6 +43,7 @@ import {
   type PreviewEvent,
   type PreviewNavStatus,
   type PreviewSessionSnapshot,
+  type PreviewTeachResult,
   type PreviewViewportSetting,
   ThreadId,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
@@ -60,6 +61,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -90,6 +92,7 @@ import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import { makeBrowserTakeovers } from "./BrowserTakeovers.ts";
+import { BrowserTeach } from "./BrowserTeach.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -323,6 +326,7 @@ export type ServerBrowserViewerOutput =
       readonly ack: Effect.Effect<void>;
     }
   | { readonly _tag: "viewport"; readonly width: number; readonly height: number }
+  | { readonly _tag: "teach"; readonly result: PreviewTeachResult }
   | {
       readonly _tag: "control";
       readonly canOperate: boolean;
@@ -433,6 +437,8 @@ export class ServerBrowser extends Context.Service<
 
 interface ViewerState {
   readonly releaseControl: () => Promise<void>;
+  /** Only this controlling viewer's presses can enter its demonstration. */
+  teaching: BrowserTeach | null;
   readonly id: string;
   readonly canOperate: boolean;
   readonly pressedKeys: Map<string, { key: string; code: string }>;
@@ -755,6 +761,7 @@ const CLIPBOARD_SCRIPT = `(() => {
 })();`;
 
 const make = Effect.gen(function* () {
+  const clock = yield* Clock.Clock;
   const config = yield* ServerConfig.ServerConfig;
   const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
   const manager = yield* PreviewManager.PreviewManager;
@@ -1054,6 +1061,11 @@ const make = Effect.gen(function* () {
       tab.page.url() !== url
     )
       return;
+    if (tab.control.controller && !tab.dialog && !tab.closing) {
+      for (const viewer of tab.viewers)
+        if (viewer.id == tab.control.controller)
+          viewer.teaching?.page(url, title, clock.currentTimeMillisUnsafe());
+    }
     report(tab, {
       _tag: "Success",
       url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
@@ -3557,6 +3569,15 @@ const make = Effect.gen(function* () {
       case "mouse": {
         const action = message.action;
         const left = message.button === "left";
+        if (action == "down" && viewer.teaching && !tab.dialog && !tab.closing) {
+          await viewer.teaching.press(
+            session,
+            tab.page.url(),
+            num(message.x),
+            num(message.y),
+            clock.currentTimeMillisUnsafe(),
+          );
+        }
         if (left && action === "down") {
           const stale = viewer.selectPress;
           viewer.selectPress = null;
@@ -3898,7 +3919,9 @@ const make = Effect.gen(function* () {
       }
     };
     const viewer: ViewerState = {
+      teaching: null,
       releaseControl: async () => {
+        viewer.teaching = null;
         const releasing = tab.control.release(viewer.id, async () => {
           await releaseViewerInput(viewer, session);
           viewer.requestedSize = null;
@@ -3931,6 +3954,7 @@ const make = Effect.gen(function* () {
             "gone",
             "reconnect",
             "control",
+            "teach",
             "viewport",
             "fileChooser",
             "selectMenu",
@@ -3984,6 +4008,7 @@ const make = Effect.gen(function* () {
       }),
       () =>
         Effect.promise(async () => {
+          viewer.teaching = null;
           await tab.control.disconnect(viewer.id, async () => {
             await releaseViewerInput(viewer, session);
             viewer.requestedSize = null;
@@ -4112,7 +4137,43 @@ const make = Effect.gen(function* () {
           const message = asRecord(raw);
           if (!message) return;
           try {
-            if (message.type === "takeControl") {
+            if (message.type == "teachStart") {
+              if (
+                tab.profileId == INCOGNITO_BROWSER_PROFILE_ID ||
+                tab.dialog ||
+                tab.closing ||
+                takeovers.blocks(tab.threadId) ||
+                viewer.teaching
+              ) {
+                viewer.push({ _tag: "teach", result: { status: "unavailable" } });
+                return;
+              }
+              await tab.control.take(viewer.id);
+              broadcastControl(tab);
+              pushFileChooser(tab);
+              const now = clock.currentTimeMillisUnsafe();
+              const url = tab.page.url();
+              const status = tab.lastReport?.navStatus;
+              viewer.teaching = new BrowserTeach(now);
+              viewer.teaching.page(
+                url,
+                status?._tag == "Success" && status.url == url ? status.title : "",
+                now,
+              );
+              viewer.push({ _tag: "teach", result: { status: "recording" } });
+            } else if (message.type == "teachStop" && typeof message.save == "boolean") {
+              if (!viewer.teaching) {
+                viewer.push({ _tag: "teach", result: { status: "unavailable" } });
+                return;
+              }
+              const steps = await tab.control.human(viewer.id, async () => {
+                const recording = viewer.teaching;
+                viewer.teaching = null;
+                return recording && message.save ? recording.steps : [];
+              });
+              await viewer.releaseControl();
+              viewer.push({ _tag: "teach", result: { status: "stopped", steps } });
+            } else if (message.type === "takeControl") {
               const taking = tab.control.take(viewer.id);
               broadcastControl(tab);
               await taking;
@@ -4172,6 +4233,8 @@ const make = Effect.gen(function* () {
               }
             }
           } catch {
+            if (message.type == "teachStart" || message.type == "teachStop")
+              viewer.push({ _tag: "teach", result: { status: "unavailable" } });
             broadcastControl(tab);
           }
         }),

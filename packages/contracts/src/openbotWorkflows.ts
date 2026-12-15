@@ -1,0 +1,314 @@
+import { OpenBotWorkflowFileAction, OpenBotWorkflowFileResult } from "./openbotWorkflowFiles.ts";
+import * as Schema from "effect/Schema";
+import { OpenBotRoutineSchedule } from "./openbotChannels.ts";
+
+const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256));
+const Point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
+const Port = Schema.Literals(["text", "image", "file"]);
+const Branch = Schema.Literals(["yes", "no"]);
+const Fields = Schema.Record(
+  Schema.String,
+  Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]),
+);
+const RunStatus = Schema.Literals(["running", "approval", "stopping", "done", "failed", "stopped"]);
+
+export const OpenBotWorkflowGraph = Schema.Struct({
+  /** Executable steps and canvas annotations, in creation order. */
+  nodes: Schema.Array(
+    Schema.Struct({
+      id: Id,
+      kind: Schema.Literals([
+        "text",
+        "prompt",
+        "asset",
+        "llm",
+        "agent",
+        "image",
+        "trigger",
+        "condition",
+        "approval",
+        "output",
+        "note",
+        "shape",
+      ]),
+      at: Point,
+      size: Schema.optionalKey(
+        Schema.Struct({
+          width: Schema.optionalKey(Schema.Finite),
+          height: Schema.optionalKey(Schema.Finite),
+          font: Schema.optionalKey(Schema.Finite),
+        }),
+      ),
+      locked: Schema.optionalKey(Schema.Boolean),
+      /** Persist the native OpenBot field names, including templates and answer specifications. */
+      fields: Fields,
+      schedule: Schema.optionalKey(OpenBotRoutineSchedule),
+    }),
+  ),
+  /** A condition's outgoing connections have an explicit yes or no branch. */
+  edges: Schema.Array(
+    Schema.Struct({
+      id: Id,
+      from: Id,
+      to: Id,
+      type: Port,
+      branch: Schema.optionalKey(Branch),
+    }),
+  ),
+  /** Freehand annotations use graph coordinates, independent of zoom. */
+  strokes: Schema.Array(
+    Schema.Struct({
+      id: Id,
+      brush: Schema.String,
+      color: Schema.String,
+      width: Schema.Finite,
+      points: Schema.Array(Point),
+    }),
+  ),
+});
+export type OpenBotWorkflowGraph = typeof OpenBotWorkflowGraph.Type;
+
+const Summary = Schema.Struct({
+  id: Id,
+  title: Schema.String,
+  steps: Schema.Int,
+  updatedAt: Schema.String,
+  /** Last attempted run, including a run awaiting a decision. */
+  lastRun: Schema.NullOr(Schema.Struct({ status: RunStatus, at: Schema.String })),
+  paused: Schema.optionalKey(Schema.Literal(true)),
+});
+export const OpenBotWorkflows = Schema.Struct({
+  /** Only summaries are sent while no canvas is open. */
+  items: Schema.Array(Summary),
+  /** Folder placement shared between devices on this environment. */
+  folders: Schema.Struct({
+    revision: Schema.Int,
+    folders: Schema.Array(Schema.Struct({ id: Id, name: Schema.String })),
+    placement: Schema.Record(Id, Id),
+  }),
+  /** The latest approval or output directed to connected viewers. */
+  notice: Schema.NullOr(
+    Schema.Struct({
+      id: Id,
+      kind: Schema.Literals(["approval", "output"]),
+      workflowId: Id,
+      workflowTitle: Schema.String,
+      text: Schema.String,
+    }),
+  ),
+});
+export type OpenBotWorkflows = typeof OpenBotWorkflows.Type;
+
+export const OpenBotWorkflowRef = Schema.Struct({ workflowId: Id });
+export const OpenBotWorkflowDetail = Schema.Struct({
+  summary: Summary,
+  graph: OpenBotWorkflowGraph,
+  /** Saving requires the revision on which the draft was based. */
+  revision: Schema.Int,
+  triggers: Schema.Array(
+    Schema.Struct({
+      nodeId: Id,
+      type: Schema.Literals([
+        "manual",
+        "schedule",
+        "webhook",
+        "message",
+        "github",
+        "discord",
+        "telegram",
+        "slack",
+      ]),
+      nextDueAt: Schema.NullOr(Schema.String),
+      webhookUrl: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** Never write a graph whose format this host cannot understand. */
+  needsNewerApp: Schema.optionalKey(Schema.Literal(true)),
+  format: Schema.optionalKey(Schema.Int),
+  hostFormat: Schema.optionalKey(Schema.Int),
+  versions: Schema.Array(
+    Schema.Struct({
+      id: Id,
+      at: Schema.String,
+      kind: Schema.Literals(["auto", "restore", "run"]),
+      revision: Schema.Int,
+    }),
+  ),
+});
+export type OpenBotWorkflowDetail = typeof OpenBotWorkflowDetail.Type;
+
+const Step = Schema.Struct({
+  id: Id,
+  workflowId: Id,
+  runId: Schema.NullOr(Id),
+  nodeId: Id,
+  attempt: Schema.Int,
+  agentId: Schema.NullOr(Id),
+  status: Schema.Literals(["running", "approval", "done", "failed", "stopped", "skipped"]),
+  /** Last response or branch chosen by this attempt. */
+  output: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Branch),
+  error: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(Schema.String),
+  endedAt: Schema.NullOr(Schema.String),
+  waiting: Schema.optionalKey(Schema.Boolean),
+});
+export const OpenBotWorkflowRuns = Schema.Struct({
+  /** Ordered runs with every step attempt, newest runs first. */
+  runs: Schema.Array(
+    Schema.Struct({
+      run: Schema.Struct({
+        id: Id,
+        workflowId: Id,
+        number: Schema.Int,
+        triggerNodeId: Schema.NullOr(Id),
+        source: Schema.Literals([
+          "manual",
+          "schedule",
+          "webhook",
+          "github",
+          "discord",
+          "telegram",
+          "slack",
+        ]),
+        status: RunStatus,
+        error: Schema.NullOr(Schema.String),
+        startedAt: Schema.String,
+        endedAt: Schema.NullOr(Schema.String),
+      }),
+      steps: Schema.Array(Step),
+    }),
+  ),
+  /** Steps explicitly run outside a full workflow. */
+  soloSteps: Schema.Array(Step),
+  nextBefore: Schema.NullOr(Schema.String),
+});
+export type OpenBotWorkflowRuns = typeof OpenBotWorkflowRuns.Type;
+
+const Folder = Schema.Union([
+  Schema.TaggedStruct("create", {
+    id: Id,
+    name: Schema.String,
+    workflowIds: Schema.optionalKey(Schema.Array(Id)),
+  }),
+  Schema.TaggedStruct("rename", { folderId: Id, name: Schema.String }),
+  Schema.TaggedStruct("delete", { folderId: Id }),
+  Schema.TaggedStruct("place", { folderId: Schema.NullOr(Id), workflowIds: Schema.Array(Id) }),
+]);
+const version = { workflowId: Id, versionId: Id };
+export const OpenBotWorkflowAction = Schema.Union([
+  /** Load host model choices, including signed-in media services only on request. */
+  Schema.TaggedStruct("models", { media: Schema.Boolean }),
+  /** Compute a quote from the same settings used at execution time. */
+  Schema.TaggedStruct("quote", { fields: Fields }),
+  Schema.TaggedStruct("file", { input: OpenBotWorkflowFileAction }),
+  Schema.TaggedStruct("create", {
+    title: Schema.String,
+    graph: Schema.optionalKey(OpenBotWorkflowGraph),
+    paused: Schema.optionalKey(Schema.Literal(true)),
+  }),
+  Schema.TaggedStruct("copy", { workflowId: Id, title: Schema.String }),
+  Schema.TaggedStruct("rename", { workflowId: Id, title: Schema.String }),
+  Schema.TaggedStruct("pause", { workflowId: Id, paused: Schema.Boolean }),
+  Schema.TaggedStruct("delete", { workflowId: Id }),
+  Schema.TaggedStruct("folder", { action: Folder }),
+  Schema.TaggedStruct("save", {
+    workflowId: Id,
+    baseRevision: Schema.Int,
+    graph: OpenBotWorkflowGraph,
+  }),
+  Schema.TaggedStruct("version", version),
+  Schema.TaggedStruct("restore", version),
+  /** Request IDs make retries after network interruptions safe. */
+  Schema.TaggedStruct("start", {
+    workflowId: Id,
+    requestId: Id,
+    fromNodeId: Schema.optionalKey(Id),
+  }),
+  Schema.TaggedStruct("step", { workflowId: Id, requestId: Id, nodeId: Id }),
+  Schema.TaggedStruct("stopStep", { stepId: Id }),
+  Schema.TaggedStruct("stopRun", { runId: Id }),
+  Schema.TaggedStruct("retry", { stepId: Id, requestId: Id }),
+  Schema.TaggedStruct("decide", { stepId: Id, approved: Schema.Boolean }),
+  Schema.TaggedStruct("settings", { stepId: Id }),
+  Schema.TaggedStruct("older", { workflowId: Id, before: Schema.String }),
+  Schema.TaggedStruct("rotate", { workflowId: Id, nodeId: Id }),
+]);
+export type OpenBotWorkflowAction = typeof OpenBotWorkflowAction.Type;
+export const OpenBotWorkflowResult = Schema.Union([
+  Schema.TaggedStruct("models", {
+    /** Model and reasoning choices reported by the enabled providers. */
+    text: Schema.Array(
+      Schema.Struct({
+        provider: Id,
+        id: Schema.String,
+        name: Schema.String,
+        efforts: Schema.Array(Schema.String),
+      }),
+    ),
+    /** Available subscriptions and live imagery catalogs, without credentials or endpoints. */
+    media: Schema.Array(
+      Schema.Struct({
+        id: Id,
+        provider: Schema.Literals(["codex", "grok", "sunra", "higgsfield", "openbot"]),
+        name: Schema.String,
+        maker: Schema.String,
+        subscription: Schema.String,
+        kinds: Schema.Array(Schema.Literals(["image", "video"])),
+        voices: Schema.Boolean,
+        aspects: Schema.optionalKey(
+          Schema.Array(
+            Schema.Literals(["1:1", "4:3", "16:9", "9:16", "4:5", "5:4", "21:9", "3:4"]),
+          ),
+        ),
+        durations: Schema.optionalKey(Schema.Array(Schema.Number)),
+        defaultDuration: Schema.optionalKey(Schema.Number),
+        resolutions: Schema.optionalKey(Schema.Array(Schema.String)),
+        transparent: Schema.optionalKey(Schema.Boolean),
+        options: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({
+              name: Id,
+              kind: Schema.Literals(["switch", "choice"]),
+              values: Schema.Array(Schema.String),
+              default: Schema.String,
+            }),
+          ),
+        ),
+      }),
+    ),
+    /** Names are scoped to the selected service on the active host. */
+    accounts: Schema.Array(
+      Schema.Struct({ provider: Id, id: Id, name: Schema.NullOr(Schema.String) }),
+    ),
+  }),
+  Schema.TaggedStruct("quote", {
+    /** Null means that the service did not report an estimate or balance. */
+    credits: Schema.NullOr(Schema.Finite),
+    available: Schema.NullOr(Schema.Finite),
+  }),
+  Schema.TaggedStruct("file", { result: OpenBotWorkflowFileResult }),
+  Schema.TaggedStruct("done", {}),
+  Schema.TaggedStruct("created", { workflowId: Id }),
+  Schema.TaggedStruct("saved", { revision: Schema.Int }),
+  Schema.TaggedStruct("conflict", { revision: Schema.Int, graph: OpenBotWorkflowGraph }),
+  Schema.TaggedStruct("version", { graph: OpenBotWorkflowGraph }),
+  Schema.TaggedStruct("older", { page: OpenBotWorkflowRuns }),
+  Schema.TaggedStruct("settings", {
+    /** Inputs captured when this specific step ran, even if the canvas changed later. */
+    settings: Schema.NullOr(Fields),
+    sources: Schema.NullOr(
+      Schema.Array(
+        Schema.Struct({
+          from: Id,
+          type: Port,
+          stepId: Schema.NullOr(Id),
+          attachmentId: Schema.NullOr(Id),
+        }),
+      ),
+    ),
+  }),
+  /** Secrets are returned only by the explicit rotation command. */
+  Schema.TaggedStruct("rotated", { secret: Schema.String }),
+]);
+export type OpenBotWorkflowResult = typeof OpenBotWorkflowResult.Type;

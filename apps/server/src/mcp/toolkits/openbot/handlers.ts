@@ -11,6 +11,9 @@ import {
   runDashboardTool,
   handleDataTool,
   handleRoutineFlowTool,
+  handleWorkflowTool,
+  handleWorkflowAnswerTool,
+  WORKFLOW_CHANGE_TOOL_NAMES,
   quietRoutineRun,
   agentWebhookRoutineWriter,
   webhookToolTrigger,
@@ -30,6 +33,7 @@ import { OpenBotChannelsApi } from "../../../openbot/OpenBotChannelsApi.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { currentBotChannel, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpClientInput from "../../McpClientInput.ts";
 import { assertNotLinked } from "../../linkOrigin.ts";
 import { assertFullAccess, loadCaller } from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -720,6 +724,49 @@ const waitTool = Effect.fn("OpenBotTools.wait")(function* (
   return yield* readToolResult(result);
 });
 
+const workflowTool = Effect.fn("OpenBotTools.workflows")(function* (name: string, input: unknown) {
+  const { channels, botId } = yield* currentBot();
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const { runtime } = channels.workflows;
+  if (name == "workflow_answer") {
+    const turnId = scope.openbotRunId;
+    if (!turnId || !scope.thread) return yield* invalid("Answer from the active workflow step.");
+    const ids = channels.mailbox
+      .findDeliveriesByTurn(botId, turnId)
+      .filter(
+        ({ taskId, delivery }) => taskId == scope.thread?.threadId && delivery.status == "running",
+      )
+      .map(({ delivery }) => delivery.id);
+    const answer = yield* handleWorkflowAnswerTool(input, runtime, ids).pipe(
+      Effect.mapError((error) => invalid(stated(error.cause))),
+    );
+    return yield* readToolResult(answer);
+  }
+  if (WORKFLOW_CHANGE_TOOL_NAMES.has(name)) {
+    const caller = yield* loadCaller();
+    yield* assertNotLinked(caller, "run or change a workflow");
+    yield* assertFullAccess(caller, "Running or changing workflows requires full access.");
+  }
+  const callKey = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const result = yield* handleWorkflowTool(
+    name,
+    input,
+    runtime,
+    botId,
+    callKey,
+    new Set(channels.bots.all().map((bot) => bot.id)),
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+    (title) =>
+      McpClientInput.askApproval({
+        key: "delete-workflow",
+        state: JSON.stringify([scope.requestNamespace, input, title]),
+        message: `Delete the workflow “${title}” together with all runs and saved versions?`,
+      }).pipe(Effect.map((answer) => answer == "accepted")),
+  ).pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+  if (!result) return yield* invalid("Unknown OpenBot workflow tool.");
+  return yield* readToolResult(result);
+}, Effect.provide(SecureRandom.layerWebCrypto));
+
 const routineFlowTool = Effect.fn("OpenBotTools.routineFlows")(function* (
   name: string,
   input: unknown,
@@ -801,6 +848,15 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   await_event: McpToolAccess.actsAsCaller((input) => waitTool("await_event", input)),
   list_waits: McpToolAccess.readsAsCaller((input) => waitTool("list_waits", input)),
   close_wait: McpToolAccess.actsAsCaller((input) => waitTool("close_wait", input)),
+  list_workflows: McpToolAccess.readsAsCaller((input) => workflowTool("list_workflows", input)),
+  read_workflow: McpToolAccess.readsAsCaller((input) => workflowTool("read_workflow", input)),
+  read_workflow_runs: McpToolAccess.readsAsCaller((input) =>
+    workflowTool("read_workflow_runs", input),
+  ),
+  edit_workflow: McpToolAccess.actsAsCaller((input) => workflowTool("edit_workflow", input)),
+  delete_workflow: McpToolAccess.actsAsCaller((input) => workflowTool("delete_workflow", input)),
+  run_workflow: McpToolAccess.actsAsCaller((input) => workflowTool("run_workflow", input)),
+  workflow_answer: McpToolAccess.actsAsCaller((input) => workflowTool("workflow_answer", input)),
   list_routine_flows: McpToolAccess.readsAsCaller((input) =>
     routineFlowTool("list_routine_flows", input),
   ),

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts";
 import { BotImportSession, type OpenBotArchive } from "@t3tools/shared/openbotImport";
 import { msg, useMessages } from "gt-react-native";
 import { useState, useSyncExternalStore } from "react";
@@ -8,6 +8,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
@@ -33,10 +34,17 @@ async function pickArchive(): Promise<OpenBotArchive | null> {
   };
 }
 
-export function BotImport({ environmentId }: { environmentId: EnvironmentId }) {
+export function BotImport({
+  environmentId,
+  openBot,
+}: {
+  environmentId: EnvironmentId;
+  openBot: (id: string) => void;
+}) {
   const m = useMessages();
   const allowed = useAtomValue(serverEnvironment.openBotImport.permissionAtom(environmentId));
-  const title = m(msg("Import bots from ZIP"));
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const title = m(msg("Import bots"));
   const request = useAtomCommand(serverEnvironment.openBotImport, { reportFailure: false });
   const [session] = useState(
     () =>
@@ -61,7 +69,7 @@ export function BotImport({ environmentId }: { environmentId: EnvironmentId }) {
             onPress={() => void session.choose(pickArchive)}
           />
         ) : null}
-        {session.items(page, m).map((item) => {
+        {session.items(page, m, { canManageProviders, openBot }).map((item) => {
           if (item.kind == "note")
             return (
               <Text key={item.key} selectable className="text-xs text-foreground-muted">

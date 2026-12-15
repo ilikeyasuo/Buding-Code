@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts";
 import { BotImportSession, type OpenBotArchive } from "@t3tools/shared/openbotImport";
 import { T3UIKit } from "app-t3uikit";
 import { msg } from "gt-i18n";
@@ -8,7 +8,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { useState, useSyncExternalStore } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -46,11 +46,18 @@ async function pickArchive(): Promise<OpenBotArchive | null> {
   };
 }
 
-export function BotImport({ environmentId }: { environmentId: EnvironmentId }) {
+export function BotImport({
+  environmentId,
+  openBot,
+}: {
+  environmentId: EnvironmentId;
+  openBot: (id: string) => void;
+}) {
   const m = useMessages();
   const theme = useTheme();
   const allowed = useAtomValue(serverEnvironment.openBotImport.permissionAtom(environmentId));
-  const title = m(msg("Import bots from ZIP"));
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const title = m(msg("Import bots"));
   const [session] = useState(
     () =>
       new BotImportSession(async (input) => {
@@ -77,7 +84,7 @@ export function BotImport({ environmentId }: { environmentId: EnvironmentId }) {
             onPress={() => void session.choose(pickArchive)}
           />
         ) : null}
-        {session.items(page, m).map((item) => {
+        {session.items(page, m, { canManageProviders, openBot }).map((item) => {
           if (item.kind == "note")
             return (
               <Text key={item.key} fontSize={13} color={theme.secondary} numberOfLines={0}>

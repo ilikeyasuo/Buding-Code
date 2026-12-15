@@ -3296,6 +3296,20 @@ export const layerWsRpc = (
           Option.isSome(openbotChannels)
             ? openbotChannels.value.routineCalendar(input)
             : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotWorkflows]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.workflows
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotWorkflowDetail]: ({ workflowId }) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.workflowDetail(workflowId)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotWorkflowRuns]: ({ workflowId }) =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.workflowRuns(workflowId)
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotWorkflowAction]: (input) =>
+          withChannels((api) => api.workflowAction(input)),
         [WS_METHODS.openbotWebhooks]: ({ target }) =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.webhooks(target)

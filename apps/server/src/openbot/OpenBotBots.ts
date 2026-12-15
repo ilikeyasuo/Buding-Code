@@ -158,7 +158,7 @@ export const botProjectsLayer = Layer.effect(
 export class OpenBotBots extends Context.Service<
   OpenBotBots,
   {
-    readonly importArchive: ReturnType<typeof makeBotImport>;
+    readonly importArchive: Effect.Success<ReturnType<typeof makeBotImport>>;
     readonly marketplace: (
       input: OpenBotMarketplaceInput,
     ) => Effect.Effect<OpenBotMarketplaceResult, OpenBotBotError>;
@@ -805,14 +805,7 @@ const make = Effect.gen(function* () {
   });
   return OpenBotBots.of({
     ...actions,
-    ...makeBotInstallers(
-      channels,
-      actions,
-      config.attachmentsDir,
-      path.join(config.stateDir, "openbot-import-uploads"),
-      discard,
-      fs,
-    ),
+    ...(yield* makeBotInstallers(channels, actions, config.attachmentsDir, discard, fs)),
   });
 });
 

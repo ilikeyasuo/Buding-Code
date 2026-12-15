@@ -1,14 +1,7 @@
 import * as NodeURL from "node:url";
 import { defineConfig } from "vite-plus";
 
-const EXTERNAL = [
-  "@anthropic-ai/claude-agent-sdk",
-  "effect",
-  "zod",
-  "marked",
-  "emoji-regex",
-  "ts-log",
-];
+const EXTERNAL = ["@anthropic-ai/claude-agent-sdk", "effect", "marked", "emoji-regex", "ts-log"];
 const here = (path: string) => NodeURL.fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
@@ -28,6 +21,8 @@ export default defineConfig({
     entry: [
       "index.ts",
       "dashboard.ts",
+      "workflow.ts",
+      "workflow-media.ts",
       "database-host.ts",
       "packages/contracts/src/event-filter-value.ts",
     ],
@@ -39,6 +34,11 @@ export default defineConfig({
     dts: true,
     clean: true,
     deps: {
+      // The standalone CLI keeps zod on disk for Cursor, but can't load external ESM imports.
+      alwaysBundle: (id: string) =>
+        ["zod", "@modelcontextprotocol/sdk"].some(
+          (name) => id === name || id.startsWith(`${name}/`),
+        ),
       neverBundle: (id: string) =>
         EXTERNAL.some((name) => id === name || id.startsWith(`${name}/`)) || id.startsWith("node:"),
     },

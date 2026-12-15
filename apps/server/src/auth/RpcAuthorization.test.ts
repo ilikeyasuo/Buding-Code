@@ -43,6 +43,10 @@ import * as RpcAuthorization from "./RpcAuthorization.ts";
 describe("RPC authorization scopes", () => {
   it("protects local calendar and routine automation controls", () => {
     for (const method of [
+      WS_METHODS.openbotWorkflows,
+      WS_METHODS.openbotWorkflowDetail,
+      WS_METHODS.openbotWorkflowRuns,
+      WS_METHODS.openbotWorkflowAction,
       WS_METHODS.openbotWebhooks,
       WS_METHODS.openbotWebhookChange,
       WS_METHODS.openbotRoutineFeed,
@@ -62,6 +66,20 @@ describe("RPC authorization scopes", () => {
         AuthOrchestrationOperateScope,
         AuthFilesystemReadScope,
       ]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotWorkflowAction, {
+        _tag: "file",
+        input: { _tag: "gallery" },
+      }),
+    ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope]);
+    const scopes = (allow: string[]) =>
+      clientRpcRequiredScopes(WS_METHODS.openbotImport, {
+        _tag: "applyHermes",
+        token: "review",
+        profiles: [{ key: "default", allow }],
+      });
+    expect(scopes(["skill:notes"])).not.toContain(AuthProvidersManageScope);
+    expect(scopes(["skill:notes", "mcp:tracker"])).toContain(AuthProvidersManageScope);
   });
   it("restricts host-wide bot visibility changes to administrators", () => {
     expect(

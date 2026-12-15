@@ -60,6 +60,8 @@ export type McpServerVariable = typeof McpServerVariable.Type;
 export const McpStdioTransport = Schema.Struct({
   type: Schema.Literal("stdio"),
   command: TrimmedNonEmptyString,
+  /** Working directory on the host for providers that accept it when launching a server. */
+  cwd: Schema.optionalKey(TrimmedNonEmptyString),
   args: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   env: Schema.Array(McpServerVariable).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });

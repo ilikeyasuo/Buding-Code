@@ -1,6 +1,7 @@
 // Context tags are runtime singletons; drivers need multiple instances.
 import type {
   OrchestrationMessageContext,
+  ModelSelection,
   OpenBotVoiceEvent,
   OpenBotVoiceInput,
   OpenBotBotError,
@@ -77,6 +78,8 @@ export interface ProviderInstance {
   readonly consumeResetCredit?: (
     creditId: string | undefined,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
+  /** Isolated workflow turns with only this account's media tools enabled. */
+  readonly workflowMedia?: ProviderWorkflowMedia;
   /** Isolated voice relay. The destination thread retains its own provider and permissions. */
   readonly liveVoice?: (input: {
     readonly offer: OpenBotVoiceInput;
@@ -113,6 +116,36 @@ export interface ProviderInstance {
       readonly providerId: string;
     }) => Effect.Effect<void, AcpRegistryOperationError>;
   };
+}
+
+export interface ProviderWorkflowMedia {
+  /** OpenBot subscription family. The T3 driver can be different, e.g. Grok Build. */
+  readonly provider: "codex" | "grok";
+  /** Whether the native tool set can also make videos. */
+  readonly video: boolean;
+  readonly generate: (input: {
+    /** Temporary workspace scoped to one generation. */
+    readonly cwd: string;
+    /** The account's text model that directs its native media tools. */
+    readonly modelSelection: ModelSelection;
+    /** Requested output type, used to ignore other tool results. */
+    readonly kind: "image" | "video";
+    /** Media-only base and developer instructions. */
+    readonly instructions: { readonly base: string; readonly developer: string };
+    /** Description with the step's settings and input roles. */
+    readonly prompt: string;
+    /** Images resolved by the host from committed workflow attachment IDs. */
+    readonly images: ReadonlyArray<{ readonly path: string; readonly mimeType: string }>;
+  }) => Effect.Effect<
+    {
+      /** File saved by a completed native generation tool, never a path from assistant text. */
+      readonly path: string | null;
+      /** Native in-line image data for tools that return base64. */
+      readonly encoded: string | null;
+    },
+    { readonly message: string },
+    Scope.Scope
+  >;
 }
 
 export interface ProviderContinuationIdentity {

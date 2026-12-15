@@ -94,6 +94,7 @@ const visibility = vi.hoisted(() => ({
   read: vi.fn(),
   layout: vi.fn(),
   dashboard: vi.fn(),
+  workflow: vi.fn(),
   routine: vi.fn(),
   run: vi.fn(),
   mute: vi.fn(),
@@ -140,6 +141,41 @@ vi.mock(import("../../state/server"), async (original) => {
       ],
     }),
   );
+  const flow = { id: "release", title: "Release notes", updatedAt: at, steps: 2, lastRun: null };
+  const catalog = Atom.make(
+    AsyncResult.success({
+      items: [flow],
+      folders: { revision: 1, folders: [], placement: {} },
+      notice: null,
+    }),
+  );
+  const detail = Atom.make(
+    AsyncResult.success({
+      summary: flow,
+      revision: 2,
+      triggers: [],
+      versions: [],
+      graph: {
+        nodes: [
+          {
+            id: "input",
+            kind: "prompt",
+            at: { x: 0, y: 0 },
+            fields: { text: "Draft announcement" },
+          },
+          {
+            id: "ask",
+            kind: "approval",
+            at: { x: 336, y: 0 },
+            fields: { question: "Publish the release?" },
+          },
+        ],
+        edges: [{ id: "edge", from: "input", to: "ask", type: "text" }],
+        strokes: [],
+      },
+    } as const),
+  );
+  const runs = Atom.make(AsyncResult.success({ runs: [], soloSteps: [], nextBefore: null }));
   const dashboard = Atom.make(
     AsyncResult.success({
       revision: 1,
@@ -177,6 +213,14 @@ vi.mock(import("../../state/server"), async (original) => {
         run: visibility.routine,
         permissionAtom: () => allowed,
       },
+      openbotWorkflows: () => catalog,
+      openbotWorkflowDetail: () => detail,
+      openbotWorkflowRuns: () => runs,
+      openbotWorkflowAction: {
+        ...actual.serverEnvironment.openbotWorkflowAction,
+        run: visibility.workflow,
+        permissionAtom: () => allowed,
+      },
       openbotDashboard: () => dashboard,
       changeOpenBotDashboard: {
         ...actual.serverEnvironment.changeOpenBotDashboard,
@@ -210,7 +254,9 @@ vi.mock("../../localApi", { spy: true });
 
 const sidebar = () => (
   <SidebarProvider>
-    <BotsSidebar />
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <BotsSidebar />
+    </div>
   </SidebarProvider>
 );
 const renderSidebar = () => render(sidebar());
@@ -245,6 +291,62 @@ describe("BotsSidebar", () => {
           change: { _tag: "update", routineId: "brief", name: "Daily report" },
         },
       }),
+    );
+  });
+  it("keeps a conflicted workflow edit on its host and only runs after a successful save", async () => {
+    vi.mocked(useOpenBotEnvironments).mockReturnValue([environment(laptop, "Laptop", [dana])]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    visibility.workflow
+      .mockReset()
+      .mockReturnValueOnce(
+        Effect.succeed({
+          _tag: "conflict",
+          revision: 3,
+          graph: { nodes: [], edges: [], strokes: [] },
+        }),
+      )
+      .mockReturnValueOnce(Effect.succeed({ _tag: "saved", revision: 4 }))
+      .mockReturnValue(Effect.succeed({ _tag: "done" }));
+    await using screen = await renderSidebar();
+    await userEvent.click(screen.getByRole("button", { name: "Workflows", exact: true }));
+    await userEvent.click(browserPage.getByRole("button", { name: /Release notes/ }));
+    await userEvent.click(browserPage.getByRole("button", { name: "Approval", exact: true }));
+    const question = browserPage.getByRole("textbox", { name: "Question", exact: true });
+    await userEvent.fill(question, "Ready to publish?");
+    await userEvent.click(browserPage.getByRole("button", { name: "Add step" }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "Output", exact: true }));
+    await expect
+      .element(browserPage.getByRole("button", { name: "Output", exact: true }))
+      .toBeVisible();
+    await userEvent.click(browserPage.getByRole("button", { name: "Undo" }));
+    await userEvent.click(browserPage.getByRole("button", { name: "Approval", exact: true }));
+    const run = browserPage.getByRole("button", { name: "Run", exact: true });
+    await userEvent.click(run);
+    await expect
+      .element(
+        browserPage.getByText("Another device saved this workflow. Your edits are still here."),
+      )
+      .toBeVisible();
+    await expect.element(question).toHaveValue("Ready to publish?");
+    await expect.element(run).toBeDisabled();
+    expect(visibility.workflow).toHaveBeenCalledTimes(1);
+    await userEvent.click(browserPage.getByRole("button", { name: "Overwrite" }));
+    await userEvent.click(run);
+    await vi.waitFor(() =>
+      expect(visibility.workflow.mock.calls.map(([, args]) => args)).toMatchObject([
+        {
+          environmentId: laptop,
+          input: {
+            _tag: "save",
+            workflowId: "release",
+            baseRevision: 2,
+            graph: { nodes: [{ id: "input" }, { fields: { question: "Ready to publish?" } }] },
+          },
+        },
+        { environmentId: laptop, input: { _tag: "save", workflowId: "release", baseRevision: 3 } },
+        { environmentId: laptop, input: { _tag: "start", workflowId: "release" } },
+      ]),
     );
   });
   it("edits the correct host dashboard and drafts an update for the card owner", async () => {

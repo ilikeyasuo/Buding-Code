@@ -360,6 +360,75 @@ export class BotRegistry {
     return { instanceId: instance.instanceId, model: slug, ...(options.length ? { options } : {}) };
   }
 
+  workflowModels() {
+    const seen = new Set<string>();
+    return this.#providers().flatMap((instance) => {
+      if (!instance.enabled || !isProviderAvailable(instance) || instance.status == "error")
+        return [];
+      const provider = providerOf(instance.driver);
+      return instance.models.flatMap((model) => {
+        const key = JSON.stringify([provider, model.slug]);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        const { id, name, supportedReasoningEfforts, reasoningEffortConfigurable } = scriptModel(
+          provider,
+          model,
+        );
+        return [
+          {
+            provider,
+            id,
+            name,
+            efforts: reasoningEffortConfigurable ? supportedReasoningEfforts : [],
+          },
+        ];
+      });
+    });
+  }
+
+  workflowSelection(request: {
+    provider: AgentProviderId | null;
+    model: string | null;
+    effort: string | null;
+  }): ModelSelection | null {
+    const preferred = this.#settings().defaultModelSelection;
+    const instances = this.#providers().filter(
+      (p) =>
+        p.enabled &&
+        isProviderAvailable(p) &&
+        p.status != "error" &&
+        (request.provider == null || providerOf(p.driver) == request.provider),
+    );
+    const available = instances.toSorted(
+      (a, b) =>
+        Number(b.instanceId == preferred?.instanceId) -
+        Number(a.instanceId == preferred?.instanceId),
+    );
+    for (const instance of available) {
+      const model =
+        request.model != null
+          ? instance.models.find((candidate) => candidate.slug == request.model)
+          : instance.models.toSorted((a, b) => {
+              const rank = (candidate: ServerProviderModel) =>
+                preferred?.instanceId == instance.instanceId && preferred.model == candidate.slug
+                  ? 2
+                  : Number(candidate.isDefault == true);
+              return rank(b) - rank(a);
+            })[0];
+      if (!model) continue;
+      const descriptor = reasoning(model);
+      if (request.effort && !descriptor?.options.some((opt) => opt.id == request.effort)) continue;
+      const options =
+        descriptor && request.effort ? [{ id: descriptor.id, value: request.effort }] : [];
+      return {
+        instanceId: instance.instanceId,
+        model: model.slug,
+        ...(options.length ? { options } : {}),
+      };
+    }
+    return null;
+  }
+
   list(): AgentSummary[] {
     return this.profiles().map((bot) => agentSummaryOf(bot, this.#runtime(bot)));
   }

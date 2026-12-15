@@ -112,6 +112,8 @@ export type ReviewGuideGenerationResult = Omit<
 >;
 
 export interface TranscriptionPostProcessingInput {
+  /** Image inputs for structured generation, resolved by the host provider. */
+  attachments?: ReadonlyArray<ChatAttachment>;
   cwd: string;
   prompt: string;
   modelSelection: ModelSelection;

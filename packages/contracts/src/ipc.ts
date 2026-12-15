@@ -540,11 +540,14 @@ export const DesktopServerExposureStateSchema = Schema.Struct({
 export interface PickFolderOptions {
   initialPath?: string | null;
   targetEnvironmentId?: string;
+  /** Show hidden application folders, including the default Hermes home. */
+  showHiddenFiles?: boolean;
 }
 
 export const PickFolderOptionsSchema = Schema.Struct({
   initialPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
   targetEnvironmentId: Schema.optionalKey(Schema.String),
+  showHiddenFiles: Schema.optionalKey(Schema.Boolean),
 });
 
 /** Oversized files have empty text so the main process never loads their contents. */
@@ -1123,6 +1126,78 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopBotDisplay = Schema.Struct({
+  /** Electron display id, stable while the screen is connected. */
+  id: Schema.Int,
+  /** Monitor name reported by the OS. */
+  label: Schema.String,
+  /** Primary monitor when no built-in panel is in use. */
+  primary: Schema.Boolean,
+  /** The laptop's own display. */
+  internal: Schema.Boolean,
+  /** The screen containing most of the main window. */
+  main: Schema.Boolean,
+  /** Full screen frame for recognizing reconnected monitors. */
+  bounds: Schema.Struct({ x: Schema.Int, y: Schema.Int, width: Schema.Int, height: Schema.Int }),
+  /** Available width and height after system toolbars and docks. */
+  workArea: Schema.Struct({ width: Schema.Int, height: Schema.Int }),
+  /** Reserved physical camera area on notched MacBooks. */
+  notch: Schema.NullOr(Schema.Struct({ width: Schema.Int, height: Schema.Int })),
+});
+export type DesktopBotDisplay = typeof DesktopBotDisplay.Type;
+
+export const DesktopBotScreens = Schema.Struct({
+  /** Connected displays in desktop coordinates. */
+  displays: Schema.Array(DesktopBotDisplay),
+  /** Whether native overlays are available in this display session. */
+  support: Schema.Literals(["native", "xwayland", "restart", "unsupported", "no-compositor"]),
+});
+export type DesktopBotScreens = typeof DesktopBotScreens.Type;
+
+const botPanelName = Schema.String.check(Schema.isPattern(/^t3-bot-panel:[0-9a-f-]{36}$/));
+/** Bot data and actions stay in the authenticated main page. Only window geometry crosses IPC. */
+export const DesktopBotPanelCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("prepare"),
+    /** One-use name for the empty child window. */
+    name: botPanelName,
+    /** The surface determines the permitted screen edge. */
+    surface: Schema.Literals(["island", "dock"]),
+    /** Destination screen, resolved by the desktop process. */
+    displayId: Schema.Int,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("layout"),
+    name: botPanelName,
+    /** Measured panel size in logical pixels. */
+    width: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 })),
+    height: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1200 })),
+    /** Side the dock is attached to. */
+    edge: Schema.Literals(["left", "right"]),
+    /** Fraction of available vertical travel. */
+    offset: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+    /** Only an open chat or text input should take focus. */
+    keyboard: Schema.Boolean,
+    /** X11 clips the transparent margins outside the rail and conversation. */
+    regions: Schema.Array(
+      Schema.Struct({
+        x: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1024 })),
+        y: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1200 })),
+        width: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 })),
+        height: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1200 })),
+      }),
+    ).check(Schema.isMaxLength(3)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("pointer"),
+    name: botPanelName,
+    /** Forward mouse movement while clicks pass to the app below. */
+    through: Schema.Boolean,
+  }),
+  Schema.Struct({ type: Schema.Literals(["close", "haptic"]), name: botPanelName }),
+]);
+export type DesktopBotPanelCommand = typeof DesktopBotPanelCommand.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1153,6 +1228,12 @@ export interface DesktopBridge {
    */
   allowThreadPopout: (name: string) => Promise<void>;
   revealThreadPopout: (name: string) => Promise<void>;
+  readonly botPanels?: {
+    displays: () => Promise<DesktopBotScreens>;
+    setXWayland: (enabled: boolean) => Promise<void>;
+    onDisplaysChanged: (listener: () => void) => () => void;
+    command: (command: DesktopBotPanelCommand) => Promise<void>;
+  };
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
    * the packaged app ships only the `en-US` Chromium locale pak, so

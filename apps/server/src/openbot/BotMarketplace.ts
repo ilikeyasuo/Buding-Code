@@ -8,6 +8,7 @@ import {
   AgentMarketplaceService,
   AgentTemplateService,
   CentralAuthOperationError,
+  type HermesImportAgents,
   isAgentTemplateId,
   isLocalSkillId,
   parseAgentTemplateUrl,
@@ -44,11 +45,10 @@ const previewKey = Effect.fn("BotMarketplace.previewKey")(function* (profile: un
   );
   return Hex.encode(new Uint8Array(digest));
 });
-export function makeBotInstallers(
+export const makeBotInstallers = Effect.fn("OpenBot.makeBotInstallers")(function* (
   channels: OpenBotChannels["Service"],
   actions: Pick<OpenBotBots["Service"], "create" | "readInstructions" | "update">,
   attachmentsDir: string,
-  importDirectory: string,
   discard: (id: string) => Effect.Effect<void, OpenBotBotError>,
   fs: FileSystem.FileSystem,
 ) {
@@ -68,6 +68,25 @@ export function makeBotInstallers(
     if (!bot) throw failure("The bot no longer exists.");
     return bot;
   };
+  const updateAgent: HermesImportAgents["updateAgent"] = Effect.fn("BotMarketplace.updateAgent")(
+    function* ({ agentId, description, name, title, avatarSeed, avatarHue }) {
+      if (description == null) return yield* failure("Missing bot instructions.");
+      const current = yield* actions.readInstructions(agentId);
+      yield* actions.update({
+        botId: agentId,
+        name,
+        title,
+        avatarSeed,
+        avatarHue,
+        reviewedRules: {
+          text: profileDuties(current.text, true).replace(description),
+          expected: current.text,
+        },
+      });
+      return summary(agentId);
+    },
+    Effect.mapError(lifecycle),
+  );
   const agents: ConstructorParameters<typeof AgentMarketplaceService>[1] = {
     listAgents: () => bots.list(),
     listRoutines: (id) => routines.list(id),
@@ -77,22 +96,7 @@ export function makeBotInstallers(
         Effect.map((bot) => summary(bot.id)),
         Effect.mapError(lifecycle),
       ),
-    updateAgent: Effect.fn("BotMarketplace.updateAgent")(function* ({
-      agentId,
-      description,
-      ...identity
-    }) {
-      const current = yield* actions.readInstructions(agentId);
-      yield* actions.update({
-        ...identity,
-        botId: agentId,
-        reviewedRules: {
-          text: profileDuties(current.text, true).replace(description),
-          expected: current.text,
-        },
-      });
-      return summary(agentId);
-    }, Effect.mapError(lifecycle)),
+    updateAgent,
     setAvatar: (botId, image) =>
       actions
         .update({
@@ -352,5 +356,6 @@ export function makeBotInstallers(
     Effect.mapError(marketplaceError),
     gate.withPermits(1),
   );
-  return { marketplace, importArchive: makeBotImport(channels, agents, importDirectory, gate) };
-}
+  const importArchive = yield* makeBotImport(channels, { ...agents, updateAgent }, gate);
+  return { marketplace, importArchive };
+});

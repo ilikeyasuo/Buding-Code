@@ -32,6 +32,107 @@ import {
 
 describe("DeliveryRunner", () => {
   it.effect(
+    "keeps a workflow approval and bot answer across a restart without resending the step",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+        const threads = fakeThreads();
+        const workflowId = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            channels.bots.upsert(designBot);
+            const { until } = yield* listen();
+            const act = channels.workflows.action(channels.webhooks);
+            const created = yield* act({ _tag: "create", title: "Release notes" });
+            if (created._tag != "created") throw new Error("Missing workflow");
+            const id = created.workflowId;
+            const { revision } = yield* channels.workflows.detail(id);
+            const graph = {
+              nodes: [
+                {
+                  id: "topic",
+                  kind: "prompt",
+                  at: { x: 0, y: 0 },
+                  fields: { text: "Feature list" },
+                },
+                {
+                  id: "review",
+                  kind: "agent",
+                  at: { x: 300, y: 0 },
+                  fields: { agentId: designBot.id, task: "Draft summary" },
+                },
+                {
+                  id: "gate",
+                  kind: "approval",
+                  at: { x: 600, y: 0 },
+                  fields: { question: "Publish?" },
+                },
+                {
+                  id: "result",
+                  kind: "output",
+                  at: { x: 900, y: 0 },
+                  fields: { target: "notify" },
+                },
+              ],
+              edges: [
+                { id: "a", from: "topic", to: "review", type: "text" },
+                { id: "b", from: "review", to: "gate", type: "text" },
+                { id: "c", from: "gate", to: "result", type: "text" },
+              ],
+              strokes: [],
+            } as const;
+            const save = { _tag: "save", workflowId: id, baseRevision: revision, graph } as const;
+            expect((yield* act(save))._tag).toBe("saved");
+            expect(
+              (yield* act({ ...save, graph: { nodes: [], edges: [], strokes: [] } }))._tag,
+            ).toBe("conflict");
+            const start = { _tag: "start", workflowId: id, requestId: "release-01" } as const;
+            yield* act(start);
+            yield* act(start);
+            const turn = yield* Queue.take(threads.startedTurns);
+            expect(turn.prompt).toContain("Feature list");
+            expect(turn.prompt).toContain("Draft summary");
+            threads.finish(turn.turnId, "Approved changes");
+            yield* until(
+              () =>
+                channels.database.connection
+                  .prepare("SELECT 1 FROM workflow_runs WHERE status='approval'")
+                  .get() != null,
+            );
+            expect((yield* channels.workflows.list).notice?.kind).toBe("approval");
+            return id;
+          }).pipe(Effect.provide(channelsAt(root))),
+        );
+        yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { until } = yield* listen();
+          const { workflows } = channels;
+          const page = yield* workflows.runs(workflowId);
+          expect(page.runs).toHaveLength(1);
+          const gate = page.runs[0]?.steps.find((s) => s.status == "approval");
+          if (!gate) throw new Error("Missing approval");
+          expect(page.runs[0]?.steps.find((s) => s.nodeId == "review")?.output).toBe(
+            "Approved changes",
+          );
+          yield* workflows.action(channels.webhooks)({
+            _tag: "decide",
+            stepId: gate.id,
+            approved: true,
+          });
+          yield* until(
+            () =>
+              channels.database.connection
+                .prepare("SELECT 1 FROM workflow_runs WHERE status='done'")
+                .get() != null,
+          );
+          expect((yield* workflows.list).notice?.text).toContain("Approved changes");
+          expect(yield* Queue.size(threads.startedTurns)).toBe(0);
+          const info = yield* workflows.detail(workflowId);
+          expect(info.versions.length).toBeGreaterThan(0);
+        }).pipe(Effect.provide(channelsAt(root)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
     "routes a routine answer through a fork and join once and stops undispatched steps",
     () =>
       Effect.gen(function* () {

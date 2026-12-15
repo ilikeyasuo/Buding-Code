@@ -265,3 +265,43 @@ export * as WebhookProtocol from "@openbot/contracts/signal-protocol/webhook-rou
 export { archiveDirectory } from "./src/main/skill-package";
 export { AgentImportService, type AgentImportAgents } from "./src/main/agent-import-service";
 export { HOST_AGENT_LIMIT_DEFAULT, parseApplyAgentImportInput } from "./packages/contracts/src/ipc";
+export { hermesRoot, profileRoot } from "./src/main/hermes-import-reader";
+export { HermesImportService, type HermesImportAgents } from "./src/main/hermes-import-service";
+export { parseApplyHermesImportInput } from "./packages/contracts/src/ipc-hermes-import";
+
+export {
+  createWorkflows,
+  type WorkflowsDependencies,
+  type WorkflowsHandle,
+} from "./src/backend/workflows/workflows";
+export { WorkflowStore, WorkflowStoreError } from "./src/backend/workflows/workflow-store";
+export { WorkflowRunStore } from "./src/backend/workflows/workflow-run-store";
+export { WorkflowGitHubStore } from "./src/backend/workflows/workflow-github-store";
+export { WorkflowTriggers, workflowScheduleDueAt } from "./src/backend/workflows/workflow-triggers";
+export { WorkflowFoldersStore, WORKFLOW_FOLDERS_FILE } from "./src/backend/workflow-folders-store";
+export * as WorkflowInputs from "./src/main/ipc/workflow-inputs";
+export {
+  WORKFLOW_TOOL_DEFINITIONS,
+  WORKFLOW_ANSWER_TOOL_DEFINITION,
+  WORKFLOW_TOOL_NAMES,
+  WORKFLOW_CHANGE_TOOL_NAMES,
+  handleWorkflowTool,
+  handleWorkflowAnswerTool,
+} from "./src/backend/workflows/workflow-tools";
+export { parseWorkflowFolderAction } from "./packages/contracts/src/ipc-workflow-folders";
+export {
+  isMcpServerConfig,
+  mcpConfigErrors,
+  normalizeMcpConfig,
+} from "./packages/contracts/src/ipc-mcp-servers";
+export { createWorkflowFileExporter } from "./src/main/workflow-file-export";
+export { ATTACHMENT_LIMITS } from "./packages/contracts/src/input-limits";
+export { agentProviderDescriptor } from "./packages/contracts/src/agent-providers";
+export { mediaInputText } from "./src/backend/workflows/workflow-walk";
+export { clearFlatBackground } from "./src/backend/workflows/flat-background";
+export {
+  decodeGeneratedImage,
+  generatedImageName,
+  generatedVideoName,
+} from "./src/backend/agent/image-generation";
+export { grokMediaItem, grokMediaKind, grokMediaToolKind } from "./src/backend/grok-media";
