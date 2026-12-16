@@ -1,11 +1,11 @@
 import { useAuth as useClerkAuth, useClerk as useClerkInstance } from "@clerk/react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
-import { msg } from "gt-react";
+import { msg, useMessages } from "gt-react";
 import { useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
-import { m } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import { type AccountProfileOptions, openAccountProfile } from "./oidc/accountProfile";
 import { getOidcSession, oidcAuthEnabled } from "./oidc/oidcSession";
 
@@ -44,7 +44,7 @@ function useOidcAuth(): CloudAuth {
   };
 }
 
-async function startOidcSignIn() {
+async function startOidcSignIn(m: MessageResolver) {
   const result = await settlePromise(() => getOidcSession().signIn());
   if (result._tag === "Success") return;
   const error = Cause.squash(result.cause);
@@ -55,16 +55,17 @@ async function startOidcSignIn() {
   });
 }
 
-const oidcClient: CloudAuthClient = {
-  status: "ready",
-  openSignIn: () => void startOidcSignIn(),
-  openUserProfile: openAccountProfile,
-  signOut: async () => getOidcSession().signOut(),
-};
-
-const readOidcClient = (): CloudAuthClient => oidcClient;
+function useOidcClient(): CloudAuthClient {
+  const m = useMessages();
+  return {
+    status: "ready",
+    openSignIn: () => void startOidcSignIn(m),
+    openUserProfile: openAccountProfile,
+    signOut: async () => getOidcSession().signOut(),
+  };
+}
 
 export const useAuth: (options?: { readonly treatPendingAsSignedOut?: boolean }) => CloudAuth =
   oidcAuthEnabled ? useOidcAuth : useClerkAuth;
 
-export const useClerk: () => CloudAuthClient = oidcAuthEnabled ? readOidcClient : useClerkInstance;
+export const useClerk: () => CloudAuthClient = oidcAuthEnabled ? useOidcClient : useClerkInstance;

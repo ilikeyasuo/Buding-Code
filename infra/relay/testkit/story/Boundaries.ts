@@ -48,6 +48,7 @@ import * as HookForwarder from "../../src/hooks/HookForwarder.ts";
 import * as HookInbox from "../../src/hooks/HookInbox.ts";
 import * as HookInboxStore from "../../src/hooks/HookInboxStore.ts";
 import * as Upstream from "../../src/hooks/upstream.ts";
+import * as RelayHttpApi from "../../src/http/Api.ts";
 import * as MobileTelemetry from "../../src/mobileTelemetry/MobileTelemetry.ts";
 import * as RelayRuntime from "../../src/runtime.ts";
 import * as PGliteRelayDb from "../PGliteRelayDb.ts";
@@ -980,6 +981,7 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
   const runtimeContext = yield* Layer.build(layerRuntime);
   const layerApp = RelayRuntime.layerRelayHttpApp.pipe(
     Layer.provide(Layer.mergeAll(layerRateLimiters, layerMobileTelemetry)),
+    Layer.provide(RelayHttpApi.layerClerkIdentityVerifier),
     Layer.provide(Layer.succeedContext(runtimeContext)),
   );
   const httpEffect = yield* RelayRuntime.makeRelayHttpEffect(layerApp).pipe(

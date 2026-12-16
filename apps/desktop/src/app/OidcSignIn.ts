@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Native loopback listener with a bounded lifetime, like CodexAuthCallback.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Native loopback listener with a bounded lifetime, like CodexAuthCallback.
 import * as NodeHttp from "node:http";
 
 import {

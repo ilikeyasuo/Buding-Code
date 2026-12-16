@@ -6296,6 +6296,7 @@
     ["port"],
     " se ejecuta en otro equipo y el reenvío de puertos no está disponible para él ahora."
   ],
+  "7eb1224f0e21c438": "No se completó el inicio de sesión",
   "fe1dd442722d35a9": "No se pudo leer el estado del vínculo con T3 Connect.",
   "1bd3d2043eeca3bf": "No se pudo abrir el almacenamiento de claves DPoP.",
   "2921b05cd53a6a10": "No se pudo leer la clave DPoP.",
@@ -9217,6 +9218,7 @@
   "516ba3b741c07f77": "Datos de inicio de terminal no válidos",
   "49413c094f376c9d": "Este entorno no pudo informar del uso.",
   "78a3c5c5e2ef4710": "Esta conexión no puede cambiar hilos ni proyectos.",
+  "b40217dc5989ea0e": "Gestionar cuenta",
   "6299380f954608f7": "No se pudo acceder a este entorno. Vuelve a intentarlo.",
   "697606d455431465": "Este enlace de inicio de sesión está incompleto",
   "f3232d0fa98c4014": "Cierra esta página y vuelve a iniciar sesión desde tu agente.",

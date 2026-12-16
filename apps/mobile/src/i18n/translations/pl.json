@@ -12113,6 +12113,9 @@
       "t": "s"
     }
   },
+  "36039ec59bee02bc": "To urządzenie nie połączy się z Twoimi serwerami przez przekaźnik, dopóki nie zalogujesz się ponownie. Połączenia bezpośrednie nadal działają.",
+  "87920c93f60e4a80": "Zaloguj się do przekaźnika",
+  "4575c1ce36900f00": "Konto pozwala temu urządzeniu łączyć się z Twoimi serwerami przez przekaźnik, gdy nie jest w tej samej sieci.",
   "bb42e5259b4a0da4": "Pomaga zespołowi T3 Code naprawiać problemy z połączeniami. Ślady zawierają czasy, typy błędów, identyfikator tej sesji aplikacji i wersję aplikacji, nigdy Twoje wątki, prompty ani kod. Możesz to zmienić w Ustawienia > O T3 Code > Diagnostyka.",
   "303f9e0e53a6ce33": ["Akcje dla ", ["environment"]],
   "380ac33a4ff9f22e": "Wczytywanie środowisk",

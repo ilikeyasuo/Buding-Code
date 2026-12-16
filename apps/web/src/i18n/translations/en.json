@@ -6176,6 +6176,7 @@
     ["port"],
     " runs on another machine, and port forwarding isn't available for it right now."
   ],
+  "7eb1224f0e21c438": "Sign-in did not finish",
   "fe1dd442722d35a9": "Could not read T3 Connect link state.",
   "1bd3d2043eeca3bf": "Could not open DPoP key storage.",
   "2921b05cd53a6a10": "Could not read DPoP key.",
@@ -9074,6 +9075,7 @@
   "516ba3b741c07f77": "Invalid terminal launch input",
   "49413c094f376c9d": "This environment could not report usage.",
   "78a3c5c5e2ef4710": "This connection cannot change threads or projects.",
+  "b40217dc5989ea0e": "Manage account",
   "6299380f954608f7": "Could not reach this environment. Try again.",
   "697606d455431465": "This sign-in link is incomplete",
   "f3232d0fa98c4014": "Close this page and start the sign-in again from your agent.",

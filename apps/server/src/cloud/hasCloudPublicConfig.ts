@@ -39,7 +39,7 @@ export const buildTimeOidcCliClientId = readBuildTimeValue(
 
 export const hasCloudPublicConfig = Boolean(
   (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
-  (Boolean(process.env.T3CODE_OIDC_ISSUER?.trim() || buildTimeOidcIssuer)
+  (process.env.T3CODE_OIDC_ISSUER?.trim() || buildTimeOidcIssuer
     ? process.env.T3CODE_OIDC_CLIENT_ID?.trim() || buildTimeOidcCliClientId
     : (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
       (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId)),

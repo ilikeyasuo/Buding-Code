@@ -1,4 +1,4 @@
-// @effect-diagnostics effectFnOpportunity:off - constant stand-ins for hosted-only services.
+// oxlint-disable effecttsgo/effect-fn-opportunity -- constant stand-ins for hosted-only services.
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -25,6 +25,7 @@ import * as LiveActivities from "t3code-relay/src/agentActivity/LiveActivities.t
 import * as MobileRegistrations from "t3code-relay/src/agentActivity/MobileRegistrations.ts";
 import * as CloudMintSigner from "t3code-relay/src/auth/CloudMintSigner.ts";
 import * as DpopProofs from "t3code-relay/src/auth/DpopProofs.ts";
+import * as IdentityProvider from "t3code-relay/src/auth/IdentityProvider.ts";
 import * as RelayTokens from "t3code-relay/src/auth/RelayTokens.ts";
 import * as RelayConfiguration from "t3code-relay/src/Config.ts";
 import * as CloudflareApiPause from "t3code-relay/src/environments/CloudflareApiPause.ts";
@@ -101,6 +102,25 @@ const layerNoPushQueues = Layer.mergeAll(
 /** Host requests match approvals by verified email; without that directory none match. */
 const layerNoAccountAddresses = Layer.succeed(HostRequests.AccountAddresses, {
   verifiedDigests: () => Effect.succeed([]),
+});
+
+/** Self-hosted relays verify tokens through OidcIdentityVerifier, not Clerk's IdentityProvider. */
+const layerNoIdentityProvider = Layer.succeed(IdentityProvider.IdentityProvider, {
+  verifySessionToken: () =>
+    Effect.fail(
+      new IdentityProvider.IdentityProviderError({
+        operation: "verify_session_token",
+        cause: "Self-hosted relay verifies tokens via OIDC.",
+      }),
+    ),
+  verifyOAuthToken: () =>
+    Effect.fail(
+      new IdentityProvider.IdentityProviderError({
+        operation: "verify_oauth_token",
+        cause: "Self-hosted relay verifies tokens via OIDC.",
+      }),
+    ),
+  getUserEmails: () => Effect.succeed({ primaryEmail: null, verifiedEmails: [] }),
 });
 
 const allowAll = { allow: () => Effect.succeed(true) };
@@ -213,6 +233,7 @@ export const layerRuntime = (settings: RelayNodeSettings, keys: CloudMintKeyPair
           keys: new URL(settings.oidc.jwksUrl),
         }),
       ),
+      Layer.provideMerge(layerNoIdentityProvider),
       Layer.provideMerge(
         Layer.succeed(RelayConfiguration.RelayConfiguration, relayConfiguration(settings, keys)),
       ),

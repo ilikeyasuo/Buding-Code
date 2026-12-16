@@ -1983,16 +1983,17 @@ export const layerClerkIdentityVerifier = Layer.effect(
   RelayIdentityVerifier.RelayIdentityVerifier,
   Effect.gen(function* () {
     const config = yield* RelayConfiguration.RelayConfiguration;
+    const identityProvider = yield* IdentityProvider.IdentityProvider;
     const failed = (cause: unknown) =>
       new RelayIdentityVerifier.RelayIdentityVerificationFailed({ cause });
     return {
       verifyClientBearer: Effect.fn("relay.auth.clerk.verifyClientBearer")((token: string) =>
-        verifyRelayClientBearerToken(config, token).pipe(
+        verifyRelayClientBearerToken(config, identityProvider, token).pipe(
           Effect.mapError((error) => failed(error.cause)),
         ),
       ),
       verifyExchangeSubject: Effect.fn("relay.auth.clerk.verifyExchangeSubject")((token: string) =>
-        verifyClerkBearerToken(config, token).pipe(
+        verifyClerkBearerToken(identityProvider, token).pipe(
           Effect.mapError((error) => failed(error.cause)),
           Effect.flatMap((verified) =>
             verified.sub && hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)

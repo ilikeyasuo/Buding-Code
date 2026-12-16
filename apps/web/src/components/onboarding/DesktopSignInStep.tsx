@@ -7,6 +7,7 @@ import { T, useGT } from "gt-react";
 import { FingerprintPatternIcon, MailIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
+import { oidcAuthEnabled } from "../../cloud/oidc/oidcSession";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -94,6 +95,7 @@ export function DesktopSignInStep({
   if (
     !enabled ||
     !isElectron ||
+    oidcAuthEnabled ||
     !hasCloudPublicConfig() ||
     !hydrated ||
     onboardingDone ||

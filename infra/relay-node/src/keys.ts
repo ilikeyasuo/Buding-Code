@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect has no API that exports Ed25519 keys as PEM.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect has no API that exports Ed25519 keys as PEM.
 import * as NodeCrypto from "node:crypto";
 
 import * as Effect from "effect/Effect";

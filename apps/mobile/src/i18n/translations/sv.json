@@ -11048,6 +11048,9 @@
       "t": "s"
     }
   },
+  "36039ec59bee02bc": "Den här enheten når inte dina servrar via reläet förrän du loggar in igen. Direktanslutningar fungerar fortfarande.",
+  "87920c93f60e4a80": "Logga in på ditt relä",
+  "4575c1ce36900f00": "Med ditt konto når den här enheten dina servrar via reläet när den inte är på samma nätverk.",
   "bb42e5259b4a0da4": "Hjälper T3 Code-teamet att åtgärda anslutningsproblem. Spårningar innehåller tider, feltyper, ett ID för den här appsessionen och appversionen, aldrig dina trådar, prompter eller din kod. Du kan ändra det under Inställningar > Om T3 Code > Diagnostik.",
   "303f9e0e53a6ce33": ["Åtgärder för ", ["environment"]],
   "380ac33a4ff9f22e": "Läser in miljöer",

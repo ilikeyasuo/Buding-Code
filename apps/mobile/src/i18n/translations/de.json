@@ -11165,6 +11165,9 @@
       "t": "s"
     }
   },
+  "36039ec59bee02bc": "Dieses Gerät erreicht deine Server erst wieder über das Relay, wenn du dich erneut anmeldest. Direkte Verbindungen funktionieren weiterhin.",
+  "87920c93f60e4a80": "Beim Relay anmelden",
+  "4575c1ce36900f00": "Mit deinem Konto erreicht dieses Gerät deine Server über das Relay, wenn es nicht im selben Netzwerk ist.",
   "bb42e5259b4a0da4": "Hilft dem T3 Code-Team, Verbindungsprobleme zu beheben. Traces enthalten Zeiten, Fehlertypen, eine ID für diese App-Sitzung und die App-Version, nie deine Threads, Prompts oder deinen Code. Du kannst das unter Einstellungen > Über T3 Code > Diagnose ändern.",
   "303f9e0e53a6ce33": ["Aktionen für ", ["environment"]],
   "380ac33a4ff9f22e": "Umgebungen werden geladen",

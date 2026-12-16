@@ -10937,6 +10937,9 @@
       "t": "s"
     }
   },
+  "36039ec59bee02bc": "This device stops reaching your servers through the relay until you sign in again. Direct connections keep working.",
+  "87920c93f60e4a80": "Sign in to your relay",
+  "4575c1ce36900f00": "Your account lets this device reach your servers through the relay when it is not on the same network.",
   "bb42e5259b4a0da4": "Helps the T3 Code team fix connection problems. Traces hold timings, error types, an ID for this app session, and the app version, never your threads, prompts, or code. You can change this in Settings > About T3 Code > Diagnostics.",
   "303f9e0e53a6ce33": ["Actions for ", ["environment"]],
   "380ac33a4ff9f22e": "Loading environments",

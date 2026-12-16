@@ -202,9 +202,9 @@ export const layerRelayClientStandIn = Layer.succeed(
   RelayClient.RelayClient.of({
     resolve: Effect.succeed(frpcRelayClient),
     install: Effect.succeed(frpcRelayClient),
-    installWithProgress: Effect.fn("FrpcBinary.installRelayClientStandIn")(function* () {
-      return frpcRelayClient;
-    }),
+    installWithProgress: Effect.fn("FrpcBinary.installRelayClientStandIn")(() =>
+      Effect.succeed(frpcRelayClient),
+    ),
     pruneManagedVersions: Effect.void,
   }),
 );

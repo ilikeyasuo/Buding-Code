@@ -1,11 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off - NodeHttpServer takes a node:http server factory.
+// oxlint-disable effecttsgo/node-builtin-import -- NodeHttpServer takes a node:http server factory.
 import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Etag from "effect/http/Etag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -34,10 +33,7 @@ import * as RelayLayers from "./relayLayers.ts";
 /** Same sweep the hosted relay runs from its five-minute cron. */
 const pruneExpiredState = Effect.gen(function* () {
   yield* (yield* DpopProofs.DpopProofReplay).pruneExpired;
-  const now = yield* DateTime.now;
-  yield* (yield* AgentActivityRows.AgentActivityRows).pruneTerminal({
-    updatedBefore: DateTime.formatIso(DateTime.subtract(now, { minutes: 30 })),
-  });
+  yield* (yield* AgentActivityRows.AgentActivityRows).prune;
   yield* (yield* DeliveryAttempts.DeliveryAttempts).pruneExpired;
   yield* (yield* HostRequests.HostRequests).pruneExpired;
   yield* (yield* ManagedEndpointReaper.ManagedEndpointReaper).sweep;

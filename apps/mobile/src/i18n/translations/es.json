@@ -11135,6 +11135,9 @@
       "t": "s"
     }
   },
+  "36039ec59bee02bc": "Este dispositivo dejará de llegar a tus servidores a través del relay hasta que vuelvas a iniciar sesión. Las conexiones directas siguen funcionando.",
+  "87920c93f60e4a80": "Inicia sesión en tu relay",
+  "4575c1ce36900f00": "Tu cuenta permite que este dispositivo llegue a tus servidores a través del relay cuando no está en la misma red.",
   "bb42e5259b4a0da4": "Ayuda al equipo de T3 Code a solucionar problemas de conexión. Las trazas incluyen tiempos, tipos de error, un ID de esta sesión de la app y la versión de la app, nunca tus hilos, prompts ni código. Puedes cambiarlo en Ajustes > Acerca de T3 Code > Diagnóstico.",
   "303f9e0e53a6ce33": ["Acciones de ", ["environment"]],
   "380ac33a4ff9f22e": "Cargando entornos",
