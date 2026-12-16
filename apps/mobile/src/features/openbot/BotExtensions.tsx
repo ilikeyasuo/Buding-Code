@@ -282,7 +282,7 @@ function PluginsSection({
               <View className="min-w-0 flex-1 gap-0.5">
                 <Text className="text-sm font-medium text-foreground">{plugin.name}</Text>
                 <Text className="text-xs text-foreground-muted">
-                  {`${plugin.slug} · v${plugin.version} · ${plugin.source}`}
+                  {`${plugin.slug} · v${plugin.version} · ${plugin.source}${plugin.syncedMcpServers && plugin.syncedMcpServers.length > 0 ? ` · ${m(msg("MCP synced"))} (${plugin.syncedMcpServers.length})` : ""}`}
                 </Text>
               </View>
               <Switch
@@ -526,10 +526,34 @@ function NearWalletSection({
   const [networkDraft, setNetworkDraft] = useState<OpenBotNearNetwork | null>(null);
   const [accountIdDraft, setAccountIdDraft] = useState<string | null>(null);
   const [privateKey, setPrivateKey] = useState("");
+  const [originAsset, setOriginAsset] = useState("nep141:wrap.near");
+  const [destinationAsset, setDestinationAsset] = useState("nep141:usdc.near");
+  const [quoteAmount, setQuoteAmount] = useState("1000000000000000000000000");
+  const [quoteSummary, setQuoteSummary] = useState<string | null>(null);
 
   const network = networkDraft ?? wallet.network;
   const accountId = accountIdDraft ?? wallet.accountId ?? "";
   const pendingRequests = wallet.pendingRequests.filter((req) => req.status === "pending");
+
+  const runQuote = async (dryRun: boolean) => {
+    if (!originAsset.trim() || !destinationAsset.trim() || !quoteAmount.trim()) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "nearIntentsQuote",
+      originAsset: originAsset.trim(),
+      destinationAsset: destinationAsset.trim(),
+      amount: quoteAmount.trim(),
+      dryRun,
+    });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "nearQuote") {
+      const parts = [
+        `${m(msg("Out"))}: ${res.value.amountOut ?? "-"}${res.value.amountOutUsd ? ` ($${res.value.amountOutUsd})` : ""}`,
+        ...(res.value.txHash ? [`${m(msg("Tx"))}: ${res.value.txHash}`] : []),
+      ];
+      setQuoteSummary(parts.join(" · "));
+    }
+  };
 
   const saveAccount = async () => {
     const cleanAccount = accountId.trim();
@@ -560,6 +584,11 @@ function NearWalletSection({
         {wallet.connected ? (
           <Text className="text-xs text-foreground-muted">
             {`${m(msg("Balance"))}: ${wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"}`}
+          </Text>
+        ) : null}
+        {wallet.lastTxHash ? (
+          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+            {`${m(msg("Last tx"))}: ${wallet.lastTxHash}`}
           </Text>
         ) : null}
         {wallet.connected ? (
@@ -678,6 +707,52 @@ function NearWalletSection({
           onPress={() => void saveAccount()}
         />
       </View>
+
+      <View className="gap-2 rounded-lg border border-border p-3">
+        <Text className="text-xs font-medium text-foreground">
+          {m(msg("NEAR Intents Quote & Swap"))}
+        </Text>
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Origin asset"))}
+          value={originAsset}
+          onChangeText={setOriginAsset}
+          autoCapitalize="none"
+        />
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Destination asset"))}
+          value={destinationAsset}
+          onChangeText={setDestinationAsset}
+          autoCapitalize="none"
+        />
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Amount (atomic)"))}
+          value={quoteAmount}
+          onChangeText={setQuoteAmount}
+          autoCapitalize="none"
+        />
+        <View className="flex-row flex-wrap gap-2">
+          <Button
+            size="compact"
+            tone="secondary"
+            disabled={busy || !canManage}
+            label={m(msg("Get Quote"))}
+            onPress={() => void runQuote(true)}
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !canManage || !wallet.connected}
+            label={m(msg("Execute Swap"))}
+            onPress={() => void runQuote(false)}
+          />
+        </View>
+        {quoteSummary ? (
+          <Text className="text-xs text-foreground-muted">{quoteSummary}</Text>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -736,20 +811,84 @@ function RemoteDesktopSection({
         <Text className="text-xs text-foreground-muted">
           {rd.sunshineInstalled ? m(msg("Sunshine installed")) : m(msg("Sunshine not installed"))}
         </Text>
+        {rd.remoteDesktopCapabilities?.runtimePath ? (
+          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+            {`${m(msg("Runtime"))}: ${rd.remoteDesktopCapabilities.runtimePath}`}
+          </Text>
+        ) : null}
+        {rd.remoteDesktopCapabilities ? (
+          <Text className="text-xs text-foreground-muted">
+            {`${m(msg("Active sessions"))}: ${rd.remoteDesktopCapabilities.activeSessions}`}
+          </Text>
+        ) : null}
         {rd.lastError ? <Text className="text-xs text-danger">{rd.lastError}</Text> : null}
-        <Button
-          size="compact"
-          tone={rd.running ? "danger" : "primary"}
-          disabled={busy || !canManage}
-          label={rd.running ? m(msg("Stop Streaming")) : m(msg("Start Streaming"))}
-          onPress={async () => {
-            setBusy(true);
-            await dispatch({
-              _tag: rd.running ? "stopRemoteDesktop" : "startRemoteDesktop",
-            });
-            setBusy(false);
-          }}
-        />
+        <View className="flex-row flex-wrap gap-2">
+          <Button
+            size="compact"
+            tone={rd.running ? "danger" : "primary"}
+            disabled={busy || !canManage}
+            label={rd.running ? m(msg("Stop Streaming")) : m(msg("Start Streaming"))}
+            onPress={async () => {
+              setBusy(true);
+              await dispatch({
+                _tag: rd.running ? "stopRemoteDesktop" : "startRemoteDesktop",
+              });
+              setBusy(false);
+            }}
+          />
+          <Button
+            size="compact"
+            tone="secondary"
+            disabled={busy || !canManage || (!rd.enabled && !rd.running)}
+            label={m(msg("New Session"))}
+            onPress={async () => {
+              setBusy(true);
+              await dispatch({ _tag: "createRemoteSession" });
+              setBusy(false);
+            }}
+          />
+        </View>
+        {rd.displays && rd.displays.length > 0 ? (
+          <View className="flex-row flex-wrap gap-1.5">
+            {rd.displays.map((display) => (
+              <Button
+                key={display.id}
+                size="compact"
+                tone={rd.selectedDisplayId === display.id ? "primary" : "secondary"}
+                disabled={busy || !canManage}
+                label={display.label}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "selectRemoteDisplay", displayId: display.id });
+                  setBusy(false);
+                }}
+              />
+            ))}
+          </View>
+        ) : null}
+        {rd.sessions && rd.sessions.length > 0
+          ? rd.sessions.map((session) => (
+              <View
+                key={session.id}
+                className="flex-row items-center justify-between gap-2 rounded-md border border-border/50 p-2"
+              >
+                <Text className="flex-1 text-xs text-foreground" numberOfLines={1}>
+                  {`${session.id} · ${session.phase}`}
+                </Text>
+                <Button
+                  size="compact"
+                  tone="danger"
+                  disabled={busy || !canManage}
+                  label={m(msg("Close"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    await dispatch({ _tag: "closeRemoteSession", sessionId: session.id });
+                    setBusy(false);
+                  }}
+                />
+              </View>
+            ))
+          : null}
       </View>
 
       <View className="gap-2 rounded-lg border border-border p-3">

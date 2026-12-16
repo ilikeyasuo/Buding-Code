@@ -1,6 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  openBotDeepLink,
+  openBotPluginLink,
+  openBotPluginPath,
+  parsePluginUrl,
+} from "@t3tools/shared/openbotLinks";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -12,6 +18,7 @@ import * as Path from "effect/Path";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { makeBotExtensions } from "./BotExtensions.ts";
 
 const makeTestLayer = (prefix: string) => {
@@ -265,9 +272,41 @@ describe("OpenBot Extensions Platform", () => {
           expect(approved._tag).toBe("nearSigned");
           if (approved._tag === "nearSigned") {
             expect(approved.request.status).toBe("approved");
-            expect(approved.signature).toMatch(/^ed25519:[0-9a-f]{64}$/);
+            // Genuine 64-byte Ed25519 signature (128 hex chars)
+            expect(approved.signature).toMatch(/^ed25519:[0-9a-f]{128}$/);
             expect(approved.signature).not.toContain(secretPrivateKey);
+            expect(approved.txHash).toBe("9hB3x9K2zR5tV7wX1yZ4mN6pQ8rS0uV2wX4yZ6aB8cD0");
+            expect(approved.snapshot.nearWallet.lastTxHash).toBe(
+              "9hB3x9K2zR5tV7wX1yZ4mN6pQ8rS0uV2wX4yZ6aB8cD0",
+            );
           }
+
+          // NEAR Intents quote & wallet lifecycle actions
+          const quote = yield* ext.action({
+            _tag: "nearIntentsQuote",
+            originAsset: "nep141:wrap.near",
+            destinationAsset: "nep141:usdc.near",
+            amount: "1000000000000000000000000",
+            dryRun: true,
+          });
+          expect(quote._tag).toBe("nearQuote");
+          if (quote._tag === "nearQuote") {
+            expect(quote.amountOut).toBe("4500000");
+            expect(quote.amountOutUsd).toBe("4.50");
+            expect(quote.depositAddress).toBe("intents-deposit.testnet");
+          }
+
+          const created = yield* ext.action({
+            _tag: "nearWalletCreate",
+            dailyBudgetUsd: "25.00",
+          });
+          expect(created._tag).toBe("snapshot");
+          if (created._tag === "snapshot") {
+            expect(created.snapshot.nearWallet.dailyBudgetUsd).toBe("25.00");
+          }
+
+          const backup = yield* ext.action({ _tag: "nearWalletBackup" });
+          expect(backup._tag).toBe("ok");
 
           // Request function call and reject
           const callReq = yield* ext.requestNearSign({
@@ -294,15 +333,47 @@ describe("OpenBot Extensions Platform", () => {
           expect(ext.snapshot().nearWallet.hasPrivateKey).toBe(false);
           expect(ext.snapshot().nearWallet.pendingRequests).toEqual([]);
         }).pipe(
-          Effect.provideService(FetchHttpClient.Fetch, async (input) => {
+          Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
             const url =
               typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
             if (url === "https://rpc.testnet.near.org") {
+              const bodyText = typeof init?.body === "string" ? init.body : "";
+              const body = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+              const params = (body.params ?? {}) as Record<string, unknown>;
+              if (body.method === "broadcast_tx_commit") {
+                return jsonResponse({
+                  jsonrpc: "2.0",
+                  id: "t3-openbot-broadcast",
+                  result: {
+                    transaction: { hash: "9hB3x9K2zR5tV7wX1yZ4mN6pQ8rS0uV2wX4yZ6aB8cD0" },
+                  },
+                });
+              }
+              if (params.request_type === "view_access_key") {
+                return jsonResponse({
+                  jsonrpc: "2.0",
+                  id: "t3-openbot-ak",
+                  result: {
+                    nonce: 42,
+                    block_hash: "11111111111111111111111111111111",
+                  },
+                });
+              }
               // 12.5 NEAR in yoctoNEAR = 12_500_000_000_000_000_000_000_000
               return jsonResponse({
                 jsonrpc: "2.0",
                 id: "t3-openbot",
                 result: { amount: "12500000000000000000000000" },
+              });
+            }
+            if (url.endsWith("/v0/quote")) {
+              return jsonResponse({
+                quote: {
+                  amountOut: "4500000",
+                  amountOutUsd: "4.50",
+                  depositAddress: "intents-deposit.testnet",
+                  deadline: "2026-12-17T00:00:00.000Z",
+                },
               });
             }
             return jsonResponse({ error: "unexpected" }, 500);
@@ -355,6 +426,51 @@ describe("OpenBot Extensions Platform", () => {
           if (paired._tag === "snapshot") {
             expect(paired.snapshot.remoteDesktop.pairedClients).toHaveLength(1);
             expect(paired.snapshot.remoteDesktop.pairedClients[0]?.name).toBe("MacBook Pro");
+            expect(
+              paired.snapshot.remoteDesktop.remoteDesktopCapabilities?.keyboardScriptReady,
+            ).toBe(true);
+            expect(paired.snapshot.remoteDesktop.remoteDesktopCapabilities?.activeSessions).toBe(0);
+          }
+
+          // Create, select display on, and close a RemoteDesktopManager session
+          const createdSession = yield* ext.action({
+            _tag: "createRemoteSession",
+            serverId: "workstation-1",
+          });
+          expect(createdSession._tag).toBe("snapshot");
+          let sessionId = "";
+          if (createdSession._tag === "snapshot") {
+            expect(createdSession.snapshot.remoteDesktop.sessions).toHaveLength(1);
+            expect(
+              createdSession.snapshot.remoteDesktop.remoteDesktopCapabilities?.activeSessions,
+            ).toBe(1);
+            sessionId = createdSession.snapshot.remoteDesktop.sessions?.[0]?.id ?? "";
+            expect(sessionId).toContain("rd-session-");
+          }
+
+          const selectedDisplay = yield* ext.action({
+            _tag: "selectRemoteDisplay",
+            serverId: "workstation-1",
+            displayId: "display-2",
+          });
+          expect(selectedDisplay._tag).toBe("snapshot");
+          if (selectedDisplay._tag === "snapshot") {
+            expect(selectedDisplay.snapshot.remoteDesktop.selectedDisplayId).toBe("display-2");
+            expect(selectedDisplay.snapshot.remoteDesktop.sessions?.[0]?.selectedDisplayId).toBe(
+              "display-2",
+            );
+          }
+
+          const closedSession = yield* ext.action({
+            _tag: "closeRemoteSession",
+            sessionId,
+          });
+          expect(closedSession._tag).toBe("snapshot");
+          if (closedSession._tag === "snapshot") {
+            expect(closedSession.snapshot.remoteDesktop.sessions).toEqual([]);
+            expect(
+              closedSession.snapshot.remoteDesktop.remoteDesktopCapabilities?.activeSessions,
+            ).toBe(0);
           }
 
           const stopped = yield* ext.action({ _tag: "stopRemoteDesktop" });
@@ -498,5 +614,102 @@ describe("OpenBot Extensions Platform", () => {
         }),
       ),
     ).pipe(Effect.provide(makeTestLayer("t3-ext-orgs-"))),
+  );
+
+  it.effect(
+    "syncs plugin MCP servers into ServerSettingsService on install/toggle/uninstall and resolves openbot://plugins deep links",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const settingsService = yield* ServerSettingsService;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-ext-mcp-" });
+
+          // Verify parsePluginUrl & openBotPluginLink deep link resolution
+          expect(parsePluginUrl("openbot://plugins/linear-mcp")).toBe("linear-mcp");
+          expect(parsePluginUrl("https://openbot.run/plugins/linear-mcp")).toBe("linear-mcp");
+          expect(openBotPluginLink("openbot://plugins/linear-mcp")).toEqual({
+            _tag: "plugin",
+            slug: "linear-mcp",
+            link: "https://openbot.run/plugins/linear-mcp",
+          });
+          expect(openBotPluginLink("t3code://plugins/linear-mcp")).toEqual({
+            _tag: "plugin",
+            slug: "linear-mcp",
+            link: "https://openbot.run/plugins/linear-mcp",
+          });
+          expect(openBotPluginPath("/app?plugin=linear-mcp")).toEqual({
+            _tag: "plugin",
+            slug: "linear-mcp",
+            link: "https://openbot.run/plugins/linear-mcp",
+          });
+          expect(openBotDeepLink("https://openbot.run/plugins/linear-mcp")).toEqual({
+            _tag: "plugin",
+            slug: "linear-mcp",
+            link: "https://openbot.run/plugins/linear-mcp",
+          });
+          expect(openBotPluginLink("openbot://plugins/Bad_Slug?x=1")).toBeNull();
+
+          const ext = yield* makeBotExtensions(baseDir, () => {});
+          const manifestJson = JSON.stringify({
+            apps: [
+              {
+                id: "linear-app",
+                name: "Linear",
+                description: "Linear MCP",
+                iconUrl: null,
+                server: {
+                  name: "linear",
+                  transport: "http",
+                  url: "https://mcp.linear.app/mcp",
+                },
+              },
+            ],
+          });
+
+          // Install directly from an openbot://plugins/<slug> deep link!
+          const installed = yield* ext.installPlugin({
+            slug: "openbot://plugins/linear-mcp",
+            name: "Linear MCP",
+            description: "Linear integration via MCP.",
+            category: "productivity",
+            version: "1.0.0",
+            manifestJson,
+          });
+          expect(installed.slug).toBe("linear-mcp");
+          expect(installed.syncedMcpServers).toEqual(["plugin-linear-mcp-linear"]);
+
+          // Live ServerSettingsService must now contain the registered MCP server
+          const settingsAfterInstall = yield* settingsService.getSettings;
+          const registered = settingsAfterInstall.mcpServers["plugin-linear-mcp-linear"];
+          expect(registered).toBeDefined();
+          expect(registered?.enabled).toBe(true);
+          expect(registered?.transport).toEqual({
+            type: "http",
+            url: "https://mcp.linear.app/mcp",
+            headers: [],
+          });
+
+          // Disabling plugin unregisters its MCP server from ServerSettingsService
+          yield* ext.setPluginEnabled(installed.id, false);
+          const settingsAfterDisable = yield* settingsService.getSettings;
+          expect(settingsAfterDisable.mcpServers["plugin-linear-mcp-linear"]).toBeUndefined();
+          expect(ext.snapshot().plugins[0]?.syncedMcpServers).toEqual([]);
+
+          // Re-enabling plugin restores the live MCP server
+          yield* ext.setPluginEnabled(installed.id, true);
+          const settingsAfterReenable = yield* settingsService.getSettings;
+          expect(settingsAfterReenable.mcpServers["plugin-linear-mcp-linear"]).toBeDefined();
+
+          // Uninstalling plugin removes the MCP server
+          yield* ext.uninstallPlugin(installed.id);
+          const settingsAfterUninstall = yield* settingsService.getSettings;
+          expect(settingsAfterUninstall.mcpServers["plugin-linear-mcp-linear"]).toBeUndefined();
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(makeTestLayer("t3-ext-mcp-"), ServerSettingsService.layerTest()),
+        ),
+      ),
   );
 });

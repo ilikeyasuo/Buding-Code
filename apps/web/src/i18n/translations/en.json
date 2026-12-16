@@ -15840,6 +15840,8 @@
   "cc310b2ec0179edf": "Configure background activity",
   "5d70d8f4b4a9f151": "Notes",
   "cc532498e9cd3042": "Mail.app",
+  "84173d68900b5a55": "Messages",
+  "7932f4642eaf2126": "Safari",
   "f9808ed6776e5b04": "Static prefix",
   "902116e86a4329e5": "Semantic prefix",
   "696d4f99ef8a6902": "Custom instructions",
@@ -16260,6 +16262,14 @@
   ],
   "e0c130082a159653": "Signing key stored",
   "e099576c75f4acd6": "Watch-only / approval mode",
+  "440bb54f86c8a5df": [
+    "Last tx: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
   "11189c4c4eb6c1c9": "Pending Sign Requests",
   "ad6392ce4488c5dc": "Use existing CLI",
   "a7c971fa72a5be93": "T3 Connect devices",
@@ -16285,6 +16295,7 @@
     ". Approve only if the device in front of you shows this code."
   ],
   "7c5eb60743d53f71": "Deny",
+  "3fbf44d30a514d17": "Approve & Fill",
   "4fc92c62a4361578": [
     "Trusted since",
     " ",
@@ -17892,6 +17903,34 @@
   "ace4064d62fe816c": "Update NEAR Account",
   "f190ceb07015b8b1": "Connect NEAR Account",
   "f762e40dd921400b": "Save NEAR Account",
+  "1cd4a13d90374cff": "NEAR Intents Quote & Swap",
+  "95d741cdb0fac72a": "Get Quote",
+  "6bc242fab78c912c": "Execute Swap",
+  "00a1e67b60651231": [
+    "Estimated out: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "3d3a4635967a11f4": [
+    "Deposit: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "fa8e89be922519c4": [
+    "Tx hash: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "e80d75d58323bfd8": "Remote Desktop Streaming",
   "10a8c5078d1f8e99": "Streaming",
   "7cda14a9e8aaefb0": "Stopped",
@@ -17899,6 +17938,19 @@
   "f23ac02816e5f9b8": "Sunshine not installed",
   "a3426b3a4dce7829": "Stop Streaming",
   "92ebe3ed0f7f99fc": "Start Streaming",
+  "c84999d4e9eec1f5": "Sunshine/Moonlight runtime ready",
+  "ae69afa49f6bff71": "Host fallback mode",
+  "3af39c97a584c755": [
+    "Active sessions: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "0905ee41547fbbc8": "Keyboard/Clipboard scripts ready",
+  "bef37c44241c43cb": "Remote Sessions & Displays",
+  "3e2a2ccca96f0946": "New Session",
+  "f813c4d3f391bac4": "No active remote desktop sessions.",
   "44d7113eb4f526a3": [
     "Host: ",
     {
@@ -18820,6 +18872,14 @@
   "c7c04bf2f0950429": "Install Local",
   "d9e2d4b385b63af2": "Publish to Relay",
   "845a5d1866a53181": "No plugins installed yet. Browse the relay catalog or install a local plugin.",
+  "dd6aab6c2414aac8": [
+    "MCP synced (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "cc0e82d6578ff61e": "Uninstall",
   "3ca98b0a3514d609": "Relay Plugin Catalog",
   "cccc3ade88afba84": "Relay connected",
@@ -19205,9 +19265,12 @@
   "23099884f1b67844": "HTML content for index.html",
   "7e264143d1719db5": ["Delete ", ["site"]],
   "68d346981f50e76f": "Site deleted",
+  "7edae97f5f4be989": "NEAR Intents quote fetched",
+  "09e8324d093492bd": "NEAR Intents swap submitted",
   "870c5260826e4736": "NEAR wallet connected",
   "80dd314761c5a403": "NEAR balance refreshed",
   "1ad5ee197741173c": "NEAR wallet disconnected",
+  "f460817557ca5b56": ["Sign request approved (tx ", ["_gt_1"], "…)"],
   "91d23226d096a3c4": "Sign request approved",
   "f119ff574cf42280": "Sign request rejected",
   "36d228d1b5dd319a": "NEAR network",
@@ -19215,10 +19278,17 @@
   "2bce3b936f21fc05": "NEAR account ID",
   "0ba3019168636fb1": "Private key (optional)",
   "b35e0ddb0a5506f6": "NEAR private key",
+  "6523095d8b13e017": "Origin asset",
+  "405646ae5d016791": "NEAR Intents origin asset",
+  "34350aa468d7e363": "Destination asset",
+  "6d789ac30b87646b": "NEAR Intents destination asset",
+  "2c439a2ca55a4707": "Amount (atomic)",
+  "c3ddce8dc4edef94": "NEAR Intents amount",
   "9d13460b0b3c3dab": "Remote desktop settings saved",
   "5895fe79de0f648c": "Client paired",
   "7eb4e5f00d6425fa": "Remote desktop stopped",
   "5a522a3701f85a67": "Remote desktop started",
+  "8c6dc6e6a4dc8f67": "Remote session created",
   "1c4a5a7f2d21af7d": "Remote desktop provider",
   "515276a96c03e6f4": [
     "This environment is managed by ",
@@ -24341,6 +24411,7 @@
   "9fe72a0837681781": "React to message",
   "a30c0c3311abd999": "Pinned messages",
   "36d82540f878c3ab": "React to message",
+  "2876b1551401fd18": "Could not respond to the vault request",
   "c6f6ab5e62c56cd9": "Could not open the bot conversation.",
   "d986fe2be98cd35e": ["GPT Live · ", ["account"]],
   "1f743ee23a0ec5ed": "Speaking",
@@ -24395,8 +24466,13 @@
   "c5fccab1d3e711a9": "No target window locked",
   "028e290d7e68ee9e": "Screen captured",
   "d7e5be0c0b269e77": "Host screen capture",
+  "1ea4fd3bdc3949ab": ["macOS Automation checked (", ["_gt_1"], "/", ["_gt_2"], " granted)"],
+  "3293ed634860c2ef": "Granted",
   "644694cc7cfcccda": "Loading Computer Use status…",
   "f0458a7e39de778f": "Enable Host Computer Use",
+  "bd9e08e32119a4e2": "CUA Driver: native",
+  "9a8a0c75be5ca95c": "CUA Driver: macOS JXA fallback",
+  "72758e5c4fd1217e": "CUA Driver: fallback",
   "5f1a98fd7ba41729": "Emergency Stopped",
   "f582c53d46ca0ddf": "Emergency Stop active",
   "323d9b962072fbb1": "All input control, screen capture, keep-awake, target lock, and macOS automation commands are blocked until resumed.",
@@ -24411,9 +24487,12 @@
   "e8b67acdf638b48d": "Test screenshot",
   "3830d7a75f0893a2": "macOS Native App Automation Rules",
   "466d3dc16329a17f": "macOS only",
+  "1dbedb9ced3dc084": "Request macOS Automation Permissions",
   "24fb7f0ef7acfbd6": "All native macOS apps are denied by default. Allow individual apps to let bots list, search, or create items.",
+  "f2c23af360bf49b7": "macOS TCC Status:",
   "5b860292a027036f": "Allowed",
   "8fdca2e5ce112b92": "Denied",
+  "298ff7a5cf4e2568": "Unavailable",
   "c139ca08fd967ac6": "Off by default. Turn on only when you want bots to inspect host windows, capture screenshots, or automate macOS desktop applications.",
   "1deb1a4681169770": "Could not load Extensions & Platform state.",
   "60b330d6c0b5f65c": "Plugins",
@@ -24919,6 +24998,9 @@
   "ea970d9fd35bef3b": "Webhook signing secret (optional)",
   "fa542920632a5a63": "Send test message",
   "cdcb188655146dd8": "Disconnect channel",
+  "3bf3ae846b7ac4fb": "Phone number for pairing code (optional, leave blank for QR)",
+  "c74962557307cc78": "Pairing code copied",
+  "20a8ad1dd591b23f": "WhatsApp pairing QR code",
   "d73f3c75d47514b1": "Connection name",
   "db7a56f5b9cacf5b": "WhatsApp Cloud API access token",
   "d81cf5193abf0a3a": "Bot token",
@@ -24968,10 +25050,35 @@
       "v": "v"
     }
   ],
+  "53aa9d1471a982c5": "Personal",
+  "6828aebcd4883822": "Cloud API",
+  "382f51b60adacc93": [
+    "WhatsApp:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "852cc20edac094f2": "Every message",
   "355a6fe114d7ab99": "Gateway",
+  "0ed4be02d824a0ff": "Disconnect session",
+  "40c73084d1833389": "Start Pairing",
+  "299f35b54ec1f0dc": "Enter this code in WhatsApp → Linked Devices",
+  "947b0e45fba1d073": "Open WhatsApp on your phone → Linked Devices → Link a Device, then scan this QR code.",
   "2cecea75d1f64f17": "Connect external messaging",
+  "acd3de25c1d5f0a3": "Personal (QR Pairing)",
+  "cf9b90a800858b17": "No API token required. After connecting, start pairing to scan a QR code or enter a pairing code from WhatsApp.",
   "bfac4962df2d7d39": "Discord Gateway (WebSocket)",
   "2dccca1abbd822c7": "Listen for inbound messages and mentions in real time.",
+  "601eddee8698c745": "Every Message",
+  "d85b0809b1c6801e": "Respond to every message in bound group chats, not just mentions.",
+  "07b026e2a93f7d57": "Read-Only",
+  "1f4d8659117fe259": "Archive and ingest messages without sending outbound replies.",
+  "9a712ec1c8c27f88": "Status Reactions",
+  "8c64bfbd6aa4b622": "React with 👀 and ✅ on incoming messages while processing.",
+  "131fbe488b33bf90": "Working Message",
+  "331aea87adcc1f31": "Send a temporary “Working on it…” reply while the bot runs.",
   "0760a433942200f5": "Disable Socket Mode (clear App-Level Token)",
   "e283f514a0702ebd": [
     "Send test message via ",
@@ -24985,13 +25092,18 @@
   "f93da03652b8fe10": "Copied to clipboard",
   "786e6a4b75402041": ["Imported ", ["imported"], " logins (", ["skipped"], " skipped)"],
   "a13c9a5deadc89e3": "Reset the Vault? This permanently deletes every saved login, card, contact, and API key on this host.",
+  "279899230f1a996d": "Installed 1Password CLI",
+  "df26b927f6cadae4": "Installed Proton Pass CLI",
   "b2d94b5988c0ed4d": "Synced items from Proton Pass",
   "169abd4ad64fd811": "Dismiss request",
   "a4a8dcc6a4e25f67": "Select a saved card…",
   "19dbef48f288d9da": "Enter a one-time value",
+  "d7bc69ed2823b25a": "Saved vault item",
   "60608876e6e1e419": "Username or email (optional)",
   "d45d2397e3901f9f": "One-time password",
   "7266e17cfd095172": "One-time secret value",
+  "614df1355afa30a0": "Vault approval requested",
+  "ba86b6de4f099ee1": "Filled directly into the browser without exposing plaintext to the bot.",
   "cc61c0e08d01bcfe": "All",
   "627cb15ba38afc2b": "Logins",
   "022b9d371a3db6ad": "Cards",
@@ -25008,11 +25120,14 @@
   "1fa5ca12b1e4e68a": "API Client Secret",
   "28d9a5e72cd58a02": "Master password",
   "6dee87087c97a187": ["Connected (", ["account"], ")"],
+  "f9381e2a359757c8": "Installing 1Password CLI…",
   "9310dda91674d9cb": "Connect 1Password CLI with a service account token for website sign-ins.",
   "916402678a8b045a": "Copy install command",
   "a4e13989e811c473": "Copied install command",
   "15d3e7167dfd5d77": "1Password service account token (ops_…)",
-  "d81a1787107659fb": "Sync logins and API keys from Proton Pass CLI (pass-cli).",
+  "5d198795c6c12fc6": "Installing Proton Pass CLI…",
+  "da17f4818d8c6524": "Connect Proton Pass CLI (pass-cli) for website sign-ins and 2FA.",
+  "74c1480f1a08c240": "Proton Pass access key (pst_…)",
   "293e9119e663b5b6": "Proton Pass vault name (optional)",
   "42d94a5e5d2c0764": "Custom pass-cli path (optional)",
   "2fe54edb8957a090": "Login",
@@ -25056,6 +25171,7 @@
       "v": "v"
     }
   ],
+  "624dbeb589102f70": "No saved cards are in Vault yet. Add a card in Vault settings to approve.",
   "8a3904a61ea07968": "Save to Vault",
   "f058b7df7c4f1f0d": "The Vault file could not be decrypted on this host.",
   "5d6e0b3a7da4c163": "Secret storage is currently unavailable on this host.",
@@ -25069,13 +25185,21 @@
   "8d1913010b570f2c": "Bitwarden",
   "4b1caa1d9dbdb3c7": "Connect Bitwarden",
   "c73cc4fd1a0f43f4": "1Password",
-  "1b3d29e8a6f9d6ff": "1Password CLI (op) is not installed. Install with:",
+  "63ae5280826f392c": "Installing CLI…",
   "d87f42506ae0921f": "Check CLI",
   "eb62269b34d3758e": "Connect 1Password",
   "32f300c62084d09f": "Proton Pass",
+  "5ef6a0a3f2f7a150": "Signing in…",
+  "a7cbd06085091ed5": "Install Proton Pass CLI",
   "99129767dd93494f": "CLI ready",
   "7999c0506ae2607c": "CLI missing",
+  "6ab05d286639293e": "Installing…",
+  "4d92776a4728b495": "Install 1Password CLI",
+  "77a9a4bd8e3d495e": "1Password CLI (op) is not installed. Install automatically or run:",
   "c86cbdf8889a91b9": "Configure",
+  "e29d7f41bc660a57": "Open Proton Pass sign-in page",
+  "ef05a5951ce6a667": "Sign in with browser",
+  "e5a2ea618c0c214d": "Connect with key",
   "6000065dab7815ee": "Check status",
   "6ecbd07fc8d8596d": "Edit Vault item",
   "e23754e9d5e3ac1c": "Add Vault item",
@@ -25292,6 +25416,7 @@
   "01d8485cb3477d54": "Show temporary shortcuts",
   "f3c3021cc5464813": "Include unpinned bots and channels with unread messages or pending requests.",
   "48074db307c99280": "Browser Dock",
+  "1ad98df1405db3f8": "bot browser sessions takeover teach url floating bar screen edge auto show",
   "f58532ab47eeec22": "Control active bot browser sessions, jump to URLs, teach tasks, and handle takeovers from a floating bar.",
   "dfa12d2cb6ae8579": "Show Browser Dock",
   "b59ad95fc5b80dfc": "Browser Dock screen edge",

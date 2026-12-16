@@ -4,6 +4,7 @@ import type {
   OpenBotMessagingConnection,
   OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
+  OpenBotWhatsAppMode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
@@ -82,6 +83,11 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
   const [connSecret, setConnSecret] = useState("");
   const [connPhoneId, setConnPhoneId] = useState("");
   const [connVerifyToken, setConnVerifyToken] = useState("");
+  const [connWhatsAppMode, setConnWhatsAppMode] = useState<OpenBotWhatsAppMode>("personal");
+  const [connEveryMessage, setConnEveryMessage] = useState(false);
+  const [connReadOnly, setConnReadOnly] = useState(false);
+  const [connStatusReactions, setConnStatusReactions] = useState(true);
+  const [connWorkingMessage, setConnWorkingMessage] = useState(true);
   const [connDefaultChat, setConnDefaultChat] = useState("");
   const [connChannelId, setConnChannelId] = useState("");
   const [connBotId, setConnBotId] = useState("");
@@ -95,9 +101,15 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
   const [editSecret, setEditSecret] = useState("");
   const [editPhoneId, setEditPhoneId] = useState("");
   const [editVerifyToken, setEditVerifyToken] = useState("");
+  const [editWhatsAppMode, setEditWhatsAppMode] = useState<OpenBotWhatsAppMode>("cloud");
+  const [editEveryMessage, setEditEveryMessage] = useState(false);
+  const [editReadOnly, setEditReadOnly] = useState(false);
+  const [editStatusReactions, setEditStatusReactions] = useState(true);
+  const [editWorkingMessage, setEditWorkingMessage] = useState(true);
   const [editDefaultChat, setEditDefaultChat] = useState("");
   const [editChannelId, setEditChannelId] = useState("");
   const [editBotId, setEditBotId] = useState("");
+  const [pairingPhones, setPairingPhones] = useState<Record<string, string>>({});
 
   const [testTarget, setTestTarget] = useState<OpenBotMessagingConnection | null>(null);
   const [testPlaceId, setTestPlaceId] = useState("");
@@ -142,6 +154,8 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     setGhToken("");
   };
 
+  const isAddingPersonalWhatsApp = platform === "whatsapp" && connWhatsAppMode === "personal";
+
   const resetCreateForm = () => {
     setConnName("");
     setConnToken("");
@@ -150,13 +164,18 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     setConnSecret("");
     setConnPhoneId("");
     setConnVerifyToken("");
+    setConnWhatsAppMode("personal");
+    setConnEveryMessage(false);
+    setConnReadOnly(false);
+    setConnStatusReactions(true);
+    setConnWorkingMessage(true);
     setConnDefaultChat("");
     setConnChannelId("");
     setConnBotId("");
   };
 
   const handleConnectMessaging = async () => {
-    if (!connName.trim() || !connToken.trim()) return;
+    if (!connName.trim() || (!isAddingPersonalWhatsApp && !connToken.trim())) return;
     setBusy(true);
     try {
       const res = await runMessaging({
@@ -165,12 +184,27 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
           _tag: "connect",
           platform,
           name: connName.trim(),
-          token: connToken.trim(),
+          ...(!isAddingPersonalWhatsApp ? { token: connToken.trim() } : {}),
           ...(platform === "discord" ? { gatewayEnabled: connGatewayEnabled } : {}),
           ...(platform === "slack" && connAppToken.trim() ? { appToken: connAppToken.trim() } : {}),
-          ...(connSecret.trim() ? { signingSecret: connSecret.trim() } : {}),
-          ...(connPhoneId.trim() ? { phoneNumberId: connPhoneId.trim() } : {}),
-          ...(connVerifyToken.trim() ? { verifyToken: connVerifyToken.trim() } : {}),
+          ...(platform === "whatsapp"
+            ? {
+                whatsappMode: connWhatsAppMode,
+                everyMessage: connEveryMessage,
+                readOnly: connReadOnly,
+                statusReactions: connStatusReactions,
+                workingMessage: connWorkingMessage,
+              }
+            : {}),
+          ...(!isAddingPersonalWhatsApp && connSecret.trim()
+            ? { signingSecret: connSecret.trim() }
+            : {}),
+          ...(!isAddingPersonalWhatsApp && connPhoneId.trim()
+            ? { phoneNumberId: connPhoneId.trim() }
+            : {}),
+          ...(!isAddingPersonalWhatsApp && connVerifyToken.trim()
+            ? { verifyToken: connVerifyToken.trim() }
+            : {}),
           ...(connDefaultChat.trim() ? { defaultChatId: connDefaultChat.trim() } : {}),
           ...(connChannelId ? { channelId: connChannelId } : {}),
           ...(connBotId ? { botId: connBotId } : {}),
@@ -196,6 +230,11 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     setEditSecret("");
     setEditPhoneId("");
     setEditVerifyToken("");
+    setEditWhatsAppMode(conn.whatsappMode ?? "cloud");
+    setEditEveryMessage(conn.everyMessage ?? false);
+    setEditReadOnly(conn.readOnly ?? false);
+    setEditStatusReactions(conn.statusReactions !== false);
+    setEditWorkingMessage(conn.workingMessage !== false);
     setEditDefaultChat(conn.defaultChatId ?? "");
     setEditChannelId(conn.channelId ?? "");
     setEditBotId(conn.botId ?? "");
@@ -220,6 +259,15 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 ? { appToken: editAppToken.trim() }
                 : {}
             : {}),
+          ...(editing.platform === "whatsapp"
+            ? {
+                whatsappMode: editWhatsAppMode,
+                everyMessage: editEveryMessage,
+                readOnly: editReadOnly,
+                statusReactions: editStatusReactions,
+                workingMessage: editWorkingMessage,
+              }
+            : {}),
           ...(editSecret.trim() ? { signingSecret: editSecret.trim() } : {}),
           ...(editPhoneId.trim() ? { phoneNumberId: editPhoneId.trim() } : {}),
           ...(editVerifyToken.trim() ? { verifyToken: editVerifyToken.trim() } : {}),
@@ -230,6 +278,40 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
       });
       if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
       setEditing(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartWhatsAppPairing = async (conn: OpenBotMessagingConnection) => {
+    const phone = pairingPhones[conn.id]?.trim() ?? "";
+    setBusy(true);
+    try {
+      const res = await runMessaging({
+        environmentId,
+        input: {
+          _tag: "whatsappStartPairing",
+          connectionId: conn.id,
+          ...(phone ? { phoneNumber: phone } : {}),
+        },
+      });
+      if (res._tag !== "Success") reportOpenBotFailure(m(msg("WhatsApp pairing")), res);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStopWhatsAppPairing = async (conn: OpenBotMessagingConnection) => {
+    setBusy(true);
+    try {
+      const res = await runMessaging({
+        environmentId,
+        input: {
+          _tag: "whatsappStopPairing",
+          connectionId: conn.id,
+        },
+      });
+      if (res._tag !== "Success") reportOpenBotFailure(m(msg("WhatsApp pairing")), res);
     } finally {
       setBusy(false);
     }
@@ -283,6 +365,9 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     }
     if (conn.platform === "slack" && conn.socketModeEnabled && conn.socketModeStatus) {
       return `${m(msg("Socket Mode"))}: ${m(LIVE_STATUS_LABELS[conn.socketModeStatus])}`;
+    }
+    if (conn.platform === "whatsapp" && conn.whatsappMode === "personal" && conn.whatsappStatus) {
+      return `${m(msg("Personal"))}: ${m(LIVE_STATUS_LABELS[conn.whatsappStatus])}`;
     }
     return null;
   };
@@ -363,17 +448,43 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               onChangeText={setConnName}
               placeholder={m(msg("Connection name"))}
             />
-            <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-              value={connToken}
-              onChangeText={setConnToken}
-              secureTextEntry
-              placeholder={
-                platform === "whatsapp"
-                  ? m(msg("WhatsApp Cloud API access token"))
-                  : m(msg("Bot token"))
-              }
-            />
+            {platform === "whatsapp" ? (
+              <View className="flex-row flex-wrap gap-1.5">
+                <Button
+                  size="compact"
+                  tone={connWhatsAppMode === "personal" ? "primary" : "secondary"}
+                  label={m(msg("Personal (QR Pairing)"))}
+                  onPress={() => setConnWhatsAppMode("personal")}
+                />
+                <Button
+                  size="compact"
+                  tone={connWhatsAppMode === "cloud" ? "primary" : "secondary"}
+                  label={m(msg("Cloud API"))}
+                  onPress={() => setConnWhatsAppMode("cloud")}
+                />
+              </View>
+            ) : null}
+            {!isAddingPersonalWhatsApp ? (
+              <TextInput
+                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                value={connToken}
+                onChangeText={setConnToken}
+                secureTextEntry
+                placeholder={
+                  platform === "whatsapp"
+                    ? m(msg("WhatsApp Cloud API access token"))
+                    : m(msg("Bot token"))
+                }
+              />
+            ) : (
+              <Text className="text-xs text-foreground-muted">
+                {m(
+                  msg(
+                    "No API token required. Start pairing after creating the connection to link your account.",
+                  ),
+                )}
+              </Text>
+            )}
             {platform === "discord" ? (
               <View className="flex-row items-center justify-between gap-2">
                 <Text className="flex-1 text-xs text-foreground">
@@ -391,7 +502,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 placeholder={m(msg("Socket Mode App-Level Token (xapp-…, optional)"))}
               />
             ) : null}
-            {platform === "whatsapp" ? (
+            {platform === "whatsapp" && connWhatsAppMode === "cloud" ? (
               <>
                 <TextInput
                   className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
@@ -407,7 +518,31 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 />
               </>
             ) : null}
-            {platform !== "discord" ? (
+            {platform === "whatsapp" ? (
+              <View className="gap-1.5 rounded-lg border border-border/60 p-2.5">
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">{m(msg("Every Message"))}</Text>
+                  <Switch value={connEveryMessage} onValueChange={setConnEveryMessage} />
+                </View>
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">{m(msg("Read-Only"))}</Text>
+                  <Switch value={connReadOnly} onValueChange={setConnReadOnly} />
+                </View>
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">
+                    {m(msg("Status Reactions"))}
+                  </Text>
+                  <Switch value={connStatusReactions} onValueChange={setConnStatusReactions} />
+                </View>
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">
+                    {m(msg("Working Message"))}
+                  </Text>
+                  <Switch value={connWorkingMessage} onValueChange={setConnWorkingMessage} />
+                </View>
+              </View>
+            ) : null}
+            {platform !== "discord" && !isAddingPersonalWhatsApp ? (
               <TextInput
                 className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                 value={connSecret}
@@ -440,7 +575,9 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
             ) : null}
             <Button
               size="compact"
-              disabled={busy || !connName.trim() || !connToken.trim()}
+              disabled={
+                busy || !connName.trim() || (!isAddingPersonalWhatsApp && !connToken.trim())
+              }
               label={m(msg("Connect"))}
               onPress={() => void handleConnectMessaging()}
             />
@@ -458,13 +595,31 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               onChangeText={setEditName}
               placeholder={m(msg("Connection name"))}
             />
-            <TextInput
-              className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
-              value={editToken}
-              onChangeText={setEditToken}
-              secureTextEntry
-              placeholder={m(msg("New token (optional)"))}
-            />
+            {editing.platform === "whatsapp" ? (
+              <View className="flex-row flex-wrap gap-1.5">
+                <Button
+                  size="compact"
+                  tone={editWhatsAppMode === "personal" ? "primary" : "secondary"}
+                  label={m(msg("Personal (QR Pairing)"))}
+                  onPress={() => setEditWhatsAppMode("personal")}
+                />
+                <Button
+                  size="compact"
+                  tone={editWhatsAppMode === "cloud" ? "primary" : "secondary"}
+                  label={m(msg("Cloud API"))}
+                  onPress={() => setEditWhatsAppMode("cloud")}
+                />
+              </View>
+            ) : null}
+            {!(editing.platform === "whatsapp" && editWhatsAppMode === "personal") ? (
+              <TextInput
+                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                value={editToken}
+                onChangeText={setEditToken}
+                secureTextEntry
+                placeholder={m(msg("New token (optional)"))}
+              />
+            ) : null}
             {editing.platform === "discord" ? (
               <View className="flex-row items-center justify-between gap-2">
                 <Text className="flex-1 text-xs text-foreground">
@@ -495,7 +650,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 ) : null}
               </>
             ) : null}
-            {editing.platform === "whatsapp" ? (
+            {editing.platform === "whatsapp" && editWhatsAppMode === "cloud" ? (
               <>
                 <TextInput
                   className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
@@ -511,7 +666,32 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 />
               </>
             ) : null}
-            {editing.platform !== "discord" ? (
+            {editing.platform === "whatsapp" ? (
+              <View className="gap-1.5 rounded-lg border border-border/60 p-2.5">
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">{m(msg("Every Message"))}</Text>
+                  <Switch value={editEveryMessage} onValueChange={setEditEveryMessage} />
+                </View>
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">{m(msg("Read-Only"))}</Text>
+                  <Switch value={editReadOnly} onValueChange={setEditReadOnly} />
+                </View>
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">
+                    {m(msg("Status Reactions"))}
+                  </Text>
+                  <Switch value={editStatusReactions} onValueChange={setEditStatusReactions} />
+                </View>
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 text-xs text-foreground">
+                    {m(msg("Working Message"))}
+                  </Text>
+                  <Switch value={editWorkingMessage} onValueChange={setEditWorkingMessage} />
+                </View>
+              </View>
+            ) : null}
+            {editing.platform !== "discord" &&
+            !(editing.platform === "whatsapp" && editWhatsAppMode === "personal") ? (
               <TextInput
                 className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                 value={editSecret}
@@ -623,6 +803,48 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                       }
                     />
                   </View>
+                  {conn.platform === "whatsapp" && conn.whatsappMode === "personal" ? (
+                    <View className="gap-2 rounded-lg border border-border/60 p-2">
+                      {conn.whatsappStatus === "connected" ||
+                      conn.whatsappStatus === "connecting" ||
+                      conn.whatsappStatus === "reconnecting" ? (
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={!canMessaging || busy}
+                          label={m(msg("Disconnect session"))}
+                          onPress={() => void handleStopWhatsAppPairing(conn)}
+                        />
+                      ) : (
+                        <View className="gap-1.5">
+                          <TextInput
+                            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                            value={pairingPhones[conn.id] ?? ""}
+                            onChangeText={(value) =>
+                              setPairingPhones((prev) => ({ ...prev, [conn.id]: value }))
+                            }
+                            placeholder={m(msg("Phone number for pairing code (optional)"))}
+                          />
+                          <Button
+                            size="compact"
+                            disabled={!canMessaging || busy}
+                            label={m(msg("Start Pairing"))}
+                            onPress={() => void handleStartWhatsAppPairing(conn)}
+                          />
+                        </View>
+                      )}
+                      {conn.whatsappPairingCode ? (
+                        <Text selectable className="font-mono text-base text-foreground">
+                          {`${m(msg("Pairing code"))}: ${conn.whatsappPairingCode}`}
+                        </Text>
+                      ) : null}
+                      {conn.whatsappQr ? (
+                        <Text selectable className="font-mono text-xs text-foreground-muted">
+                          {`${m(msg("QR data"))}: ${conn.whatsappQr}`}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {canMessaging ? (
                     <View className="flex-row flex-wrap gap-1.5">
                       <Button

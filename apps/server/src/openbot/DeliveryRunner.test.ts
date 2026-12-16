@@ -14,11 +14,15 @@ import {
   ThreadId,
   ProjectId,
   type OrchestrationV2TurnItem,
+  ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
+import { ChannelThreadError } from "./ChannelThreads.ts";
+import { makeDeliveryRunner } from "./DeliveryRunner.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import {
   actor,
@@ -1140,5 +1144,301 @@ describe("DeliveryRunner", () => {
           expect(prompts[1]).toContain("draft the settings page");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  const poolAccount = (
+    instanceId: string,
+    usedPercent: number,
+    driver = ProviderDriverKind.make("claudeAgent"),
+  ): ServerProvider => ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    driver,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated", type: "pro" },
+    checkedAt: "2026-12-11T00:00:00.000Z",
+    models: [{ slug: "claude-haiku-5-5", name: "Haiku", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt: "2026-12-11T00:00:00.000Z",
+      windows: [
+        {
+          id: "session",
+          kind: "session",
+          label: "Session",
+          usedPercent,
+          windowDurationMins: 300,
+        },
+      ],
+    },
+  });
+
+  const poolSettings = (
+    primary: ServerProvider,
+    others: ReadonlyArray<ServerProvider>,
+    strategy: "fillFirst" | "spread" = "fillFirst",
+  ) => ({
+    projectSettingsOverrides: {
+      [ProjectId.make(designBot.projectId)]: {
+        defaultModelSelection: {
+          instanceId: primary.instanceId,
+          model: "claude-haiku-5-5",
+        },
+        providerInstances: Object.fromEntries(
+          [primary, ...others].map((item) => [item.instanceId, { enabled: true }]),
+        ),
+      },
+    },
+    openbotAccountPools: { [primary.driver]: { strategy, leftOut: [] } },
+  });
+
+  it.effect(
+    "automatically fails over from limited pool account A to healthy account B and completes the delivery",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-pool-failover-" });
+        const accountA = poolAccount("claudeAgent", 10);
+        const accountB = poolAccount("claude-b", 20);
+        const threads = fakeThreads();
+
+        const result = yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { replyLanded } = yield* listen();
+          yield* openChannel();
+          const first = yield* Queue.take(threads.startedTurns);
+          expect([...threads.turns.values()][0]?.modelSelection?.instanceId).toBe(
+            accountA.instanceId,
+          );
+          threads.lose(first.turnId, "ProviderTurnFailed: HTTP 429 rate_limit exceeded");
+          const second = yield* Queue.take(threads.startedTurns);
+          expect([...threads.turns.values()][1]?.modelSelection?.instanceId).toBe(
+            accountB.instanceId,
+          );
+          threads.finish(second.turnId, "Completed on account B.");
+          const replies = yield* replyLanded;
+          const persistedLimits = channels.database.connection
+            .prepare("SELECT instance_id, model, reset_at FROM t3_bot_model_limits")
+            .all();
+          return {
+            replies,
+            persistedLimits,
+            limitedA: channels.limits.isLimited({
+              instanceId: accountA.instanceId,
+              model: "claude-haiku-5-5",
+            }),
+            limitedB: channels.limits.isLimited({
+              instanceId: accountB.instanceId,
+              model: "claude-haiku-5-5",
+            }),
+          };
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            channelsAt(baseDir, poolSettings(accountA, [accountB]), [accountA, accountB]),
+          ),
+        );
+
+        expect(result.replies.map((entry) => entry.message.text)).toEqual([
+          "Usage limit reached. Switched to claude-haiku-5-5 (claude-b).",
+          "Completed on account B.",
+        ]);
+        expect(result.limitedA).toBe(true);
+        expect(result.limitedB).toBe(false);
+        expect(result.persistedLimits).toEqual([
+          expect.objectContaining({
+            instance_id: accountA.instanceId,
+            model: "claude-haiku-5-5",
+          }),
+        ]);
+        expect(threads.startCalls()).toBe(2);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails cleanly without infinite retry when all accounts in the pool are exhausted",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-pool-exhaust-" });
+        const accountA = poolAccount("claudeAgent", 10);
+        const accountB = poolAccount("claude-b", 20);
+        const threads = fakeThreads();
+
+        const result = yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { taskFailed } = yield* listen();
+          yield* openChannel();
+          const first = yield* Queue.take(threads.startedTurns);
+          expect([...threads.turns.values()][0]?.modelSelection?.instanceId).toBe(
+            accountA.instanceId,
+          );
+          threads.lose(first.turnId, "HTTP 429 quota exceeded");
+          const second = yield* Queue.take(threads.startedTurns);
+          expect([...threads.turns.values()][1]?.modelSelection?.instanceId).toBe(
+            accountB.instanceId,
+          );
+          threads.lose(second.turnId, "HTTP 429 usage_limit reached");
+          yield* taskFailed;
+          const bot = channels.bots.profile(designBot.id)!;
+          return {
+            unfinished: channels.mailbox.unfinished(),
+            tasks: channels.service.store.tasks("channel-1").map((task) => task.state),
+            nextChoice: channels.limits.choose(bot)._tag,
+            furtherFailover: channels.limits.failoverForLimit(bot, {
+              instanceId: accountB.instanceId,
+              model: "claude-haiku-5-5",
+            }),
+          };
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            channelsAt(baseDir, poolSettings(accountA, [accountB]), [accountA, accountB]),
+          ),
+        );
+
+        expect(result.tasks).toEqual(["failed"]);
+        expect(result.unfinished).toEqual([]);
+        expect(result.nextChoice).toBe("held");
+        expect(result.furtherFailover).toBeNull();
+        expect(threads.startCalls()).toBe(2);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retries on account B when threads.start fails with 429 and stops at pool size when all reject",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-start-429-" });
+        const accountA = poolAccount("claudeAgent", 10);
+        const accountB = poolAccount("claude-b", 20);
+        const threads = fakeThreads();
+        const attemptedInstances: string[] = [];
+        let rejectB = false;
+        const wrappedThreads = {
+          ...threads.service,
+          start: (input: Parameters<typeof threads.service.start>[0]) => {
+            const instanceId = input.modelSelection?.instanceId ?? "";
+            attemptedInstances.push(instanceId);
+            if (instanceId === accountA.instanceId) {
+              return Effect.fail(
+                new ChannelThreadError({ reason: "HTTP 429 rate_limit exceeded" }),
+              );
+            }
+            if (rejectB && instanceId === accountB.instanceId) {
+              return Effect.fail(new ChannelThreadError({ reason: "HTTP 429 quota exceeded" }));
+            }
+            return threads.service.start(input);
+          },
+        };
+
+        yield* Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const runner = yield* makeDeliveryRunner(channels, wrappedThreads);
+          yield* runner.recover();
+          const { replyLanded, taskFailed } = yield* listen();
+          yield* openChannel();
+          const turn = yield* Queue.take(threads.startedTurns);
+          threads.finish(turn.turnId, "Recovered after start 429.");
+          const replies = yield* replyLanded;
+          expect(replies.map((entry) => entry.message.text)).toEqual([
+            "Recovered after start 429.",
+          ]);
+          expect(attemptedInstances).toEqual([accountA.instanceId, accountB.instanceId]);
+
+          rejectB = true;
+          yield* send("send-second", "@Dana try again");
+          yield* taskFailed;
+          expect(attemptedInstances).toEqual([
+            accountA.instanceId,
+            accountB.instanceId,
+            accountB.instanceId,
+          ]);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            channelsAt(baseDir, poolSettings(accountA, [accountB]), [accountA, accountB]),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "tracks incremental contextCharacters accurately across multi-turn deliveries and resets on compaction",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-context-chars-" });
+        const threads = fakeThreads();
+
+        yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { until } = yield* listen();
+          const settled = (count: number) =>
+            until(
+              () =>
+                channels.service.store
+                  .tasks("channel-1")
+                  .filter((task) => task.state === "completed").length >= count,
+            );
+          yield* openChannel();
+          const openbotThreadId = channels.service.store.context(
+            "channel-1",
+            designBot.id,
+          ).threadId;
+          const first = yield* Queue.take(threads.startedTurns);
+          threads.sessions.set(first.threadId, {
+            key: `${first.threadId}|provider-thread|0`,
+            instanceId: "claudeAgent",
+            contextTokens: 40_000,
+          });
+          const reply1 = "Settings page draft.";
+          threads.finish(first.turnId, reply1);
+          yield* settled(1);
+
+          const afterTurn1 = channels.limits.contextCharacters(openbotThreadId);
+          expect(afterTurn1).toBe(first.prompt.length + reply1.length);
+
+          yield* send("send-footer", "@Dana now add a footer");
+          const second = yield* Queue.take(threads.startedTurns);
+          const budgetBeforeTurn2 = channels.service.hooks.contextCharacters!(
+            designBot.id,
+            openbotThreadId,
+          );
+          expect(budgetBeforeTurn2).toBe(80_000 - (afterTurn1 + second.prompt.length));
+
+          const reply2 = "Footer added cleanly.";
+          threads.finish(second.turnId, reply2);
+          yield* settled(2);
+
+          const afterTurn2 = channels.limits.contextCharacters(openbotThreadId);
+          expect(afterTurn2).toBe(afterTurn1 + second.prompt.length + reply2.length);
+          expect(afterTurn2).toBeGreaterThan(afterTurn1);
+          expect(channels.service.hooks.contextCharacters!(designBot.id, openbotThreadId)).toBe(
+            80_000 - afterTurn2,
+          );
+
+          threads.sessions.set(first.threadId, {
+            key: `${first.threadId}|provider-thread|1`,
+            instanceId: "claudeAgent",
+            contextTokens: 40_000,
+          });
+          yield* send("send-header", "@Dana and a header");
+          const third = yield* Queue.take(threads.startedTurns);
+          const reply3 = "Header added.";
+          threads.finish(third.turnId, reply3);
+          yield* settled(3);
+
+          const afterCompaction = channels.limits.contextCharacters(openbotThreadId);
+          expect(afterCompaction).toBe(third.prompt.length + reply3.length);
+          expect(channels.service.hooks.contextCharacters!(designBot.id, openbotThreadId)).toBe(
+            80_000 - afterCompaction,
+          );
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

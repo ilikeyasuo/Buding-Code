@@ -35,6 +35,7 @@ import { StagedAttachmentList } from "./ChannelComposer";
 import { stageAttachment, type StagedAttachment } from "./channelDraftStore";
 
 import { BrowserTakeoverCard } from "../preview/BrowserTakeoverCard";
+import { BotVaultApprovalCard } from "../chat/BotVaultApprovalCard";
 
 type Member = Pick<OpenBotBot, "id" | "name" | "workspacePath">;
 
@@ -61,6 +62,7 @@ export function ChannelRequests({
   return (
     <>
       <BrowserTakeoverCard target={{ environmentId, threads, members }} />
+      <BotVaultApprovalCard environmentId={environmentId} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}

@@ -9,6 +9,7 @@ import {
   type OpenBotMessagingPlatform,
   type OpenBotMessagingResult,
   type OpenBotMessagingSnapshot,
+  type OpenBotWhatsAppMode,
 } from "@t3tools/contracts";
 import type {
   MessagingDiscordMention,
@@ -19,6 +20,31 @@ import type {
   MessagingTelegramMention,
   MessagingTelegramSend,
 } from "@t3tools/openbot-vendor";
+import {
+  answersEveryMessage,
+  downloadWhatsAppMedia,
+  fetchLatestWaWebVersion,
+  freshUpsert,
+  isJidGroup,
+  isReadOnlyChat,
+  jidNormalizedUser,
+  makeOpenBotSignalRepository,
+  makeWASocket,
+  maskedNumber,
+  newStoreKey,
+  userJid,
+  type WAMessage,
+  type WAVersion,
+  type WhatsAppConnectionHandle,
+  WhatsAppRuntime,
+  type WhatsAppSenderRules,
+  type WhatsAppSessionState,
+  type WhatsAppSocketFactory,
+  whatsAppChunks,
+  whatsAppDedupKey,
+  whatsAppIdentity,
+  whatsAppInbound,
+} from "@t3tools/openbot-vendor/whatsapp";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -27,6 +53,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -62,6 +89,12 @@ interface StoredConnection {
   readonly signingSecret: string | null;
   readonly phoneNumberId: string | null;
   readonly verifyToken: string | null;
+  readonly whatsappMode?: OpenBotWhatsAppMode;
+  readonly whatsappPhoneNumber?: string | null;
+  readonly everyMessage?: boolean;
+  readonly readOnly?: boolean;
+  readonly statusReactions?: boolean;
+  readonly workingMessage?: boolean;
   readonly enabled: boolean;
   readonly accountLabel: string | null;
   readonly botId: string | null;
@@ -92,7 +125,112 @@ export interface BotMessagingHooks {
   readonly discordGatewayUrl?: string;
   readonly slackApiBaseUrl?: string;
   readonly createWebSocket?: (url: string) => WebSocket;
+  readonly whatsappCreateSocket?: WhatsAppSocketFactory;
+  readonly whatsappFetchVersion?: () => Promise<WAVersion | null>;
+  readonly whatsappNow?: () => number;
 }
+
+const WHATSAPP_VERSION_TIMEOUT_MS = 5_000;
+const WHATSAPP_MEDIA_MAX_BYTES = 16 * 1024 * 1024;
+const WHATSAPP_SEEN_LIMIT = 2_000;
+
+interface PersonalWhatsAppState {
+  status: OpenBotMessagingLiveStatus;
+  qr: string | null;
+  pairingCode: string | null;
+  phoneNumber: string | null;
+  handle: WhatsAppConnectionHandle | null;
+  unsubscribe: Array<() => void>;
+  seen: Set<string>;
+}
+
+type WhatsAppQueueEvent =
+  | {
+      readonly _tag: "upsert";
+      readonly connectionId: string;
+      readonly messages: readonly WAMessage[];
+      readonly type: string;
+    }
+  | {
+      readonly _tag: "linked";
+      readonly connectionId: string;
+      readonly phoneNumber: string;
+      readonly accountLabel: string;
+    }
+  | {
+      readonly _tag: "requestPairingCode";
+      readonly connectionId: string;
+      readonly phoneNumber: string;
+    };
+
+const mapWhatsAppSessionState = (state: WhatsAppSessionState): OpenBotMessagingLiveStatus => {
+  switch (state) {
+    case "connecting":
+      return "connecting";
+    case "open":
+      return "connected";
+    case "reconnecting":
+    case "unreachable":
+      return "reconnecting";
+    case "failing":
+    case "logged_out":
+    case "replaced":
+      return "error";
+    case "stopped":
+      return "disconnected";
+  }
+};
+
+const normalizeWhatsAppJid = (target: string): string => {
+  const trimmed = target.trim();
+  if (trimmed.includes("@")) return jidNormalizedUser(trimmed);
+  const digits = trimmed.replace(/[^0-9]/gu, "");
+  return digits ? userJid(digits) : trimmed;
+};
+
+const buildWhatsAppRules = (
+  conn: StoredConnection,
+  rawChatJid: string,
+  contactNumber?: string | null,
+): WhatsAppSenderRules => {
+  const normalized = normalizeWhatsAppJid(rawChatJid);
+  const isGroup = Boolean(isJidGroup(normalized));
+  const number =
+    contactNumber ?? (isGroup ? null : (normalized.split("@")[0]?.split(":")[0] ?? null));
+  const contacts = new Map<string, string>();
+  const groups = new Set<string>();
+  const readOnly = new Set<string>();
+  const everyMessage = new Set<string>();
+
+  if (isGroup) {
+    groups.add(normalized);
+    if (conn.readOnly) {
+      readOnly.add(normalized);
+    } else if (conn.everyMessage) {
+      everyMessage.add(normalized);
+    }
+  } else if (number) {
+    contacts.set(number, "");
+    if (conn.readOnly) {
+      readOnly.add(number);
+    }
+  }
+
+  return {
+    ownNumber: true,
+    contacts,
+    groups,
+    readOnly,
+    everyMessage,
+  };
+};
+
+const fetchDefaultWaWebVersion = async (): Promise<WAVersion | null> => {
+  const result = await fetchLatestWaWebVersion({
+    signal: AbortSignal.timeout(WHATSAPP_VERSION_TIMEOUT_MS),
+  });
+  return result.isLatest ? result.version : null;
+};
 
 type SocketEvent =
   | { readonly _tag: "open" }
@@ -269,8 +407,70 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   let connections: StoredConnection[] = [];
   const discordGatewayStatuses = new Map<string, OpenBotMessagingLiveStatus>();
   const slackSocketStatuses = new Map<string, OpenBotMessagingLiveStatus>();
+  const personalWhatsApp = new Map<string, PersonalWhatsAppState>();
   const liveFibers = new Map<string, Fiber.Fiber<void>>();
   const activeSignatures = new Map<string, string>();
+
+  let closing = false;
+  const inFlightVersionFetches = new Set<Promise<WAVersion | null>>();
+  const safeFetchVersion = (): Promise<WAVersion | null> => {
+    if (closing) return Promise.resolve(null);
+    const rawFetch = hooks.whatsappFetchVersion ?? fetchDefaultWaWebVersion;
+    const pending = rawFetch()
+      .then((version) => {
+        if (closing) return null;
+        for (const state of personalWhatsApp.values()) {
+          if (state.handle !== null) return version;
+        }
+        return null;
+      })
+      .catch(() => null);
+    inFlightVersionFetches.add(pending);
+    void pending.finally(() => {
+      inFlightVersionFetches.delete(pending);
+    });
+    return pending;
+  };
+
+  const whatsappRuntime = new WhatsAppRuntime({
+    root: path.join(stateDir, "openbot-whatsapp"),
+    createSocket: hooks.whatsappCreateSocket ?? (makeWASocket as unknown as WhatsAppSocketFactory),
+    makeSignalRepository: makeOpenBotSignalRepository,
+    fetchVersion: safeFetchVersion,
+    ...(hooks.whatsappNow ? { now: hooks.whatsappNow } : {}),
+  });
+
+  whatsappRuntime.setPolicy({
+    rules: (workspaceId) => {
+      const conn = connections.find(
+        (c) =>
+          c.platform === "whatsapp" &&
+          (c.whatsappMode ?? "cloud") === "personal" &&
+          (c.whatsappPhoneNumber === workspaceId ||
+            personalWhatsApp.get(c.id)?.phoneNumber === workspaceId),
+      );
+      if (!conn?.readOnly) {
+        return {
+          ownNumber: true,
+          contacts: new Map(),
+          groups: new Set(),
+          readOnly: new Set(),
+          everyMessage: new Set(),
+        };
+      }
+      return {
+        ownNumber: true,
+        contacts: new Map(),
+        groups: new Set(),
+        readOnly: new Set(conn.defaultChatId ? [normalizeWhatsAppJid(conn.defaultChatId)] : []),
+        everyMessage: new Set(),
+      };
+    },
+    pairing: () => null,
+    history: () => null,
+  });
+
+  const whatsappEvents = yield* Queue.unbounded<WhatsAppQueueEvent>();
 
   if (yield* fs.exists(filePath)) {
     const raw = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
@@ -289,6 +489,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   }
 
   const toPublic = (connection: StoredConnection): OpenBotMessagingConnection => {
+    const whatsappMode: OpenBotWhatsAppMode = connection.whatsappMode ?? "cloud";
     const base = {
       id: connection.id,
       platform: connection.platform,
@@ -303,7 +504,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       botId: connection.botId,
       channelId: connection.channelId,
       defaultChatId: connection.defaultChatId,
-      webhookPath: webhookPathFor(connection.platform, connection.id),
+      webhookPath:
+        connection.platform === "whatsapp" && whatsappMode === "personal"
+          ? null
+          : webhookPathFor(connection.platform, connection.id),
       error: connection.error,
       updatedAt: connection.updatedAt,
     };
@@ -321,6 +525,27 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           (connection.enabled ? "connecting" : "disconnected"))
         : "idle";
       return { ...base, socketModeEnabled, socketModeStatus };
+    }
+    if (connection.platform === "whatsapp") {
+      const live = personalWhatsApp.get(connection.id);
+      const commonWhatsApp = {
+        whatsappMode,
+        everyMessage: connection.everyMessage ?? false,
+        readOnly: connection.readOnly ?? false,
+        statusReactions: connection.statusReactions !== false,
+        workingMessage: connection.workingMessage !== false,
+      };
+      if (whatsappMode === "personal") {
+        return {
+          ...base,
+          ...commonWhatsApp,
+          whatsappQr: live?.qr ?? null,
+          whatsappPairingCode: live?.pairingCode ?? null,
+          whatsappStatus: live?.status ?? "idle",
+          whatsappPhoneNumber: live?.phoneNumber ?? connection.whatsappPhoneNumber ?? null,
+        };
+      }
+      return { ...base, ...commonWhatsApp };
     }
     return base;
   };
@@ -816,6 +1041,100 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     },
   );
 
+  const sendPersonalWhatsApp = Effect.fn("OpenBot.messagingWhatsAppPersonalSend")(function* (
+    conn: StoredConnection,
+    target: string,
+    markdown: string,
+    attachments: ReadonlyArray<OpenBotMessagingAttachment>,
+  ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
+    const targetJid = normalizeWhatsAppJid(target);
+    const rules = buildWhatsAppRules(conn, targetJid);
+    if (conn.readOnly || isReadOnlyChat(rules, targetJid)) {
+      return { failure: "refused" };
+    }
+    const handle = personalWhatsApp.get(conn.id)?.handle ?? whatsappRuntime.get(conn.id);
+    if (!handle || !handle.session.socket()) {
+      return { failure: "not-running" };
+    }
+
+    const chunks = markdown.trim() ? whatsAppChunks(markdown) : [];
+    const sendContent = (
+      content: Parameters<typeof handle.session.send>[1],
+    ): Effect.Effect<{ posted: true } | { failure: MessagingPostFailure }> =>
+      handle.session.send(targetJid, content).pipe(
+        Effect.as({ posted: true as const }),
+        Effect.catch((err) => {
+          const message = err.cause instanceof Error ? err.cause.message : "";
+          const failure: MessagingPostFailure =
+            message === "place_read_only" || message === "place_not_allowed"
+              ? "refused"
+              : message === "not_connected"
+                ? "not-running"
+                : "unknown";
+          return Effect.succeed({ failure });
+        }),
+      );
+
+    if (attachments.length > 0) {
+      let caption = "";
+      if (chunks.length === 1 && (chunks[0]?.length ?? 0) <= 1024) {
+        caption = chunks[0] ?? "";
+      } else {
+        for (const chunk of chunks) {
+          if (!chunk) continue;
+          const res = yield* sendContent({ text: chunk });
+          if ("failure" in res) return res;
+        }
+      }
+
+      for (let i = 0; i < attachments.length; i += 1) {
+        const att = attachments[i]!;
+        const isImage = att.mimeType.startsWith("image/");
+        const attCaption = i === 0 && caption ? caption : undefined;
+        let content: Parameters<typeof handle.session.send>[1] | null = null;
+        if (att.dataBase64) {
+          const buffer = Buffer.from(decodeBase64Bytes(att.dataBase64));
+          content = isImage
+            ? {
+                image: buffer,
+                mimetype: att.mimeType,
+                ...(attCaption ? { caption: attCaption } : {}),
+              }
+            : {
+                document: buffer,
+                fileName: att.name.slice(0, 255) || "file",
+                mimetype: att.mimeType,
+                ...(attCaption ? { caption: attCaption } : {}),
+              };
+        } else if (att.url) {
+          content = isImage
+            ? {
+                image: { url: att.url },
+                mimetype: att.mimeType,
+                ...(attCaption ? { caption: attCaption } : {}),
+              }
+            : {
+                document: { url: att.url },
+                fileName: att.name.slice(0, 255) || "file",
+                mimetype: att.mimeType,
+                ...(attCaption ? { caption: attCaption } : {}),
+              };
+        }
+        if (!content) continue;
+        const res = yield* sendContent(content);
+        if ("failure" in res) return res;
+      }
+      return { posted: true };
+    }
+
+    for (const chunk of chunks) {
+      if (!chunk) continue;
+      const res = yield* sendContent({ text: chunk });
+      if ("failure" in res) return res;
+    }
+    return { posted: true };
+  });
+
   const post = Effect.fn("OpenBot.messagingPost")(function* (
     connectionId: string,
     placeId: string,
@@ -863,6 +1182,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           text: markdown,
         });
       case "whatsapp": {
+        if (conn.readOnly) return { failure: "refused" };
+        if ((conn.whatsappMode ?? "cloud") === "personal") {
+          return yield* sendPersonalWhatsApp(conn, target, markdown, attachments);
+        }
         if (!conn.phoneNumberId) return { failure: "refused" };
         if (attachments.length > 0) {
           return yield* sendWhatsAppWithAttachments(conn, target, markdown, attachments);
@@ -1444,6 +1767,356 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       ),
   );
 
+  const getOrCreateWhatsAppKey = Effect.fn("OpenBot.messagingWhatsAppKey")(function* (
+    connectionId: string,
+  ) {
+    const secretName = `openbot-whatsapp-key-${connectionId}`;
+    const existing = yield* secrets
+      .get(secretName)
+      .pipe(Effect.mapError(() => refused("Could not read WhatsApp encryption key.")));
+    if (Option.isSome(existing) && existing.value.byteLength === 32) {
+      return existing.value;
+    }
+    const fresh = newStoreKey();
+    yield* secrets
+      .set(secretName, fresh)
+      .pipe(Effect.mapError(() => refused("Could not persist WhatsApp encryption key.")));
+    return fresh;
+  });
+
+  const stopPersonalWhatsApp = Effect.fn("OpenBot.messagingWhatsAppStop")(function* (
+    connectionId: string,
+    removeStore: boolean,
+  ) {
+    const state = personalWhatsApp.get(connectionId);
+    if (state) {
+      for (const unsubscribe of state.unsubscribe.splice(0)) unsubscribe();
+      const handle = state.handle;
+      state.handle = null;
+      state.qr = null;
+      state.pairingCode = null;
+      state.status = "disconnected";
+      if (handle) {
+        yield* handle.session.stop().pipe(Effect.ignore);
+      }
+      if (removeStore) {
+        personalWhatsApp.delete(connectionId);
+      }
+    }
+    for (const pending of inFlightVersionFetches) {
+      yield* Effect.promise(() => pending).pipe(Effect.ignore);
+    }
+    if (removeStore) {
+      whatsappRuntime.delete(connectionId);
+      whatsappRuntime.deleteFiles(connectionId);
+      yield* secrets.remove(`openbot-whatsapp-key-${connectionId}`).pipe(Effect.ignore);
+    } else {
+      whatsappRuntime.close(connectionId);
+    }
+  });
+
+  const startPersonalWhatsApp = Effect.fn("OpenBot.messagingWhatsAppStart")(function* (
+    conn: StoredConnection,
+    options: { readonly phoneNumber?: string; readonly pairing?: boolean } = {},
+  ) {
+    yield* stopPersonalWhatsApp(conn.id, false);
+    const storeKey = yield* getOrCreateWhatsAppKey(conn.id);
+    const wantsPairing = options.pairing ?? true;
+    const handle = yield* Effect.try({
+      try: () => whatsappRuntime.open(conn.id, storeKey, wantsPairing),
+      catch: (cause) =>
+        refused(
+          cause instanceof Error
+            ? `Could not open WhatsApp session: ${cause.message}`
+            : "Could not open WhatsApp session.",
+        ),
+    });
+
+    const linkedIdentity = whatsAppIdentity(handle);
+    if (handle.store.linked) {
+      whatsappRuntime.promote(conn.id);
+    }
+
+    const state: PersonalWhatsAppState = {
+      status: "connecting",
+      qr: null,
+      pairingCode: null,
+      phoneNumber: linkedIdentity?.number ?? conn.whatsappPhoneNumber ?? null,
+      handle,
+      unsubscribe: [],
+      seen: new Set(),
+    };
+    personalWhatsApp.set(conn.id, state);
+
+    const requestedPhone = options.phoneNumber?.replace(/[^0-9]/gu, "") ?? "";
+    let pairingCodeRequested = false;
+
+    state.unsubscribe.push(
+      handle.session.onQr((qr) => {
+        if (personalWhatsApp.get(conn.id) !== state) return;
+        state.qr = qr;
+        if (requestedPhone && !pairingCodeRequested) {
+          pairingCodeRequested = true;
+          Queue.offerUnsafe(whatsappEvents, {
+            _tag: "requestPairingCode",
+            connectionId: conn.id,
+            phoneNumber: requestedPhone,
+          });
+        }
+        hooks.changed();
+      }),
+      handle.session.onState((sessionState) => {
+        if (personalWhatsApp.get(conn.id) !== state) return;
+        state.status = mapWhatsAppSessionState(sessionState);
+        if (sessionState === "open") {
+          state.qr = null;
+          state.pairingCode = null;
+          if (handle.store.linked) {
+            whatsappRuntime.promote(conn.id);
+          }
+          const identity = whatsAppIdentity(handle);
+          if (identity) {
+            state.phoneNumber = identity.number;
+            const displayName = handle.store.creds.me?.name?.trim();
+            const label = displayName
+              ? `${displayName} (${maskedNumber(identity.number)})`
+              : maskedNumber(identity.number);
+            Queue.offerUnsafe(whatsappEvents, {
+              _tag: "linked",
+              connectionId: conn.id,
+              phoneNumber: identity.number,
+              accountLabel: label,
+            });
+          }
+        }
+        hooks.changed();
+      }),
+      handle.session.onUpsert(({ messages, type }) => {
+        if (personalWhatsApp.get(conn.id) !== state) return;
+        Queue.offerUnsafe(whatsappEvents, {
+          _tag: "upsert",
+          connectionId: conn.id,
+          messages,
+          type,
+        });
+      }),
+    );
+
+    handle.session.start({ codeLink: Boolean(requestedPhone) });
+    hooks.changed();
+  });
+
+  const handlePersonalWhatsAppMessage = Effect.fn("OpenBot.messagingWhatsAppPersonalInbound")(
+    function* (conn: StoredConnection, state: PersonalWhatsAppState, msg: WAMessage, type: string) {
+      const handle = state.handle;
+      if (!handle) return;
+      const rawRemoteJid = msg.key.remoteJid;
+      if (!rawRemoteJid) return;
+
+      const dedupKey = whatsAppDedupKey(msg);
+      if (!dedupKey) return;
+      const isFresh = freshUpsert(type, msg, handle.session.upsertWindow());
+      if (!isFresh && type !== "append") return;
+      if (state.seen.has(dedupKey)) return;
+      state.seen.add(dedupKey);
+      if (state.seen.size > WHATSAPP_SEEN_LIMIT) {
+        const oldest = state.seen.values().next().value;
+        if (oldest !== undefined) state.seen.delete(oldest);
+      }
+
+      const rawChatJid = jidNormalizedUser(rawRemoteJid);
+      const isGroup = Boolean(isJidGroup(rawChatJid));
+      const contactNumber = isGroup ? null : (rawChatJid.split("@")[0]?.split(":")[0] ?? null);
+      const rules = buildWhatsAppRules(conn, rawChatJid, contactNumber);
+      const identity = whatsAppIdentity(handle) ?? {
+        number:
+          state.phoneNumber ??
+          conn.whatsappPhoneNumber ??
+          handle.session.socket()?.user?.id?.split("@")[0]?.split(":")[0] ??
+          "whatsapp",
+        lid: null,
+      };
+      const historyOnly = !isFresh || Boolean(conn.readOnly) || isReadOnlyChat(rules, rawChatJid);
+      const nowMs = hooks.whatsappNow ? hooks.whatsappNow() : yield* Clock.currentTimeMillis;
+
+      const event = yield* Effect.tryPromise({
+        try: () =>
+          whatsAppInbound(msg, {
+            me: identity,
+            openedAt: handle.session.openedAt,
+            now: nowMs,
+            rules,
+            chats: handle.chats,
+            isOwnPost: (id) => handle.session.isOwnPost(id),
+            threadOf: (id) => handle.store.getPost(id)?.threadKey ?? null,
+            numberForLid: async (lid) => {
+              const mapping = handle.session.socket()?.signalRepository.lidMapping;
+              const pn = mapping ? await mapping.getPNForLID(lid).catch(() => null) : null;
+              return pn ? (jidNormalizedUser(pn).split("@")[0]?.split(":")[0] ?? null) : null;
+            },
+            historyOnly,
+          }),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+
+      if (!event || event.type !== "message") return;
+      if (
+        event.isGroup &&
+        event.message.requiresLink &&
+        !answersEveryMessage(rules, event.chatJid)
+      ) {
+        return;
+      }
+
+      if (conn.statusReactions !== false && !conn.readOnly) {
+        yield* handle.session
+          .send(event.chatJid, { react: { text: "👀", key: msg.key } })
+          .pipe(Effect.ignore);
+      }
+      if (conn.workingMessage !== false && !conn.readOnly) {
+        yield* handle.session.send(event.chatJid, { text: "Working on it…" }).pipe(Effect.ignore);
+      }
+
+      const attachments: OpenBotMessagingAttachment[] = [];
+      for (const file of event.message.files) {
+        let dataBase64: string | undefined;
+        const mediaMessage = handle.chats.media(file.url);
+        if (mediaMessage && file.size <= WHATSAPP_MEDIA_MAX_BYTES) {
+          const filesDir = whatsappRuntime.filesPath(conn.id);
+          const safeName = file.name.replace(/[^a-zA-Z0-9._-]/gu, "_").slice(0, 120) || "media";
+          const destination = path.join(filesDir, `${event.message.platformMessageId}-${safeName}`);
+          yield* fs.makeDirectory(filesDir, { recursive: true }).pipe(Effect.ignore);
+          const downloaded = yield* Effect.tryPromise({
+            try: () =>
+              downloadWhatsAppMedia(
+                handle.session,
+                mediaMessage,
+                destination,
+                WHATSAPP_MEDIA_MAX_BYTES,
+              ),
+            catch: () => null,
+          }).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+          if (downloaded) {
+            const bytes = yield* fs.readFile(destination).pipe(Effect.orElseSucceed(() => null));
+            if (bytes) {
+              dataBase64 = Buffer.from(bytes).toString("base64");
+            }
+          }
+        }
+        attachments.push({
+          name: file.name,
+          mimeType: file.mimeType,
+          ...(dataBase64 ? { dataBase64 } : {}),
+          ...(file.size > 0 ? { sizeBytes: file.size } : {}),
+        });
+      }
+
+      if (hooks.onInboundMessage) {
+        const senderName =
+          handle.chats.name(event.message.authorId) ??
+          msg.pushName?.trim() ??
+          event.message.authorId;
+        yield* hooks
+          .onInboundMessage({
+            connectionId: conn.id,
+            platform: "whatsapp",
+            chatId: event.chatJid,
+            senderName,
+            text: formatInboundTextWithAttachments(event.message.text, attachments),
+            botId: conn.botId,
+            channelId: conn.channelId,
+            ...(attachments.length > 0 ? { attachments } : {}),
+          })
+          .pipe(Effect.ignore);
+      }
+
+      if (conn.statusReactions !== false && !conn.readOnly) {
+        yield* handle.session
+          .send(event.chatJid, { react: { text: "✅", key: msg.key } })
+          .pipe(Effect.ignore);
+      }
+    },
+  );
+
+  yield* Effect.forever(
+    Effect.gen(function* () {
+      const event = yield* Queue.take(whatsappEvents);
+      switch (event._tag) {
+        case "requestPairingCode": {
+          const state = personalWhatsApp.get(event.connectionId);
+          const handle = state?.handle;
+          if (!state || !handle) break;
+          const code = yield* handle.session
+            .requestPairingCode(event.phoneNumber)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (personalWhatsApp.get(event.connectionId) !== state) break;
+          if (code) {
+            state.pairingCode = code.replace(/[^A-Z0-9]/giu, "").toUpperCase();
+          } else {
+            state.status = "error";
+          }
+          hooks.changed();
+          break;
+        }
+        case "linked": {
+          yield* lock.withPermit(
+            Effect.gen(function* () {
+              const existing = connections.find((c) => c.id === event.connectionId);
+              if (!existing) return;
+              if (
+                existing.whatsappPhoneNumber === event.phoneNumber &&
+                existing.accountLabel === event.accountLabel
+              ) {
+                return;
+              }
+              const nowIso = DateTime.formatIso(yield* DateTime.now);
+              const next = connections.map((c) =>
+                c.id === event.connectionId
+                  ? {
+                      ...c,
+                      whatsappPhoneNumber: event.phoneNumber,
+                      accountLabel: event.accountLabel,
+                      updatedAt: nowIso,
+                    }
+                  : c,
+              );
+              yield* persist(next).pipe(Effect.ignore);
+            }),
+          );
+          hooks.changed();
+          break;
+        }
+        case "upsert": {
+          const conn = connections.find(
+            (c) =>
+              c.id === event.connectionId &&
+              c.platform === "whatsapp" &&
+              (c.whatsappMode ?? "cloud") === "personal",
+          );
+          const state = personalWhatsApp.get(event.connectionId);
+          if (!conn || !conn.enabled || !state?.handle) break;
+          for (const msg of event.messages) {
+            yield* handlePersonalWhatsAppMessage(conn, state, msg, event.type);
+          }
+          break;
+        }
+      }
+    }),
+  ).pipe(Effect.forkIn(scope));
+
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      closing = true;
+      for (const id of personalWhatsApp.keys()) {
+        yield* stopPersonalWhatsApp(id, false);
+      }
+      whatsappRuntime.closeAll();
+    }),
+  );
+
   const stopListener = Effect.fn("OpenBot.messagingStopListener")(function* (connectionId: string) {
     activeSignatures.delete(connectionId);
     const fiber = liveFibers.get(connectionId);
@@ -1453,6 +2126,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     }
     discordGatewayStatuses.delete(connectionId);
     slackSocketStatuses.delete(connectionId);
+    yield* stopPersonalWhatsApp(connectionId, true);
   });
 
   const desiredSignature = (conn: StoredConnection): string | null => {
@@ -1691,14 +2365,21 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       Effect.gen(function* () {
         switch (input._tag) {
           case "connect": {
-            const token = input.token.trim();
+            const whatsappMode: OpenBotWhatsAppMode = input.whatsappMode ?? "cloud";
+            const isPersonalWhatsApp = input.platform === "whatsapp" && whatsappMode === "personal";
+            const token = (input.token ?? "").trim();
+            if (!isPersonalWhatsApp && !token) {
+              return yield* refused("Bot / access token is required.");
+            }
             const phoneNumberId = input.phoneNumberId?.trim() || null;
             const appToken = input.appToken?.trim() || null;
-            const accountLabel = yield* verifyCredentials({
-              platform: input.platform,
-              token,
-              phoneNumberId,
-            });
+            const accountLabel = isPersonalWhatsApp
+              ? null
+              : yield* verifyCredentials({
+                  platform: input.platform,
+                  token,
+                  phoneNumberId,
+                });
             const id = `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
             const entry: StoredConnection = {
               id,
@@ -1708,6 +2389,16 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
               ...(input.platform === "slack" ? { appToken } : {}),
               ...(input.platform === "discord"
                 ? { gatewayEnabled: input.gatewayEnabled ?? true }
+                : {}),
+              ...(input.platform === "whatsapp"
+                ? {
+                    whatsappMode,
+                    whatsappPhoneNumber: null,
+                    everyMessage: input.everyMessage ?? false,
+                    readOnly: input.readOnly ?? false,
+                    statusReactions: input.statusReactions ?? true,
+                    workingMessage: input.workingMessage ?? true,
+                  }
                 : {}),
               signingSecret: input.signingSecret?.trim() || null,
               phoneNumberId,
@@ -1740,8 +2431,25 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
               input.phoneNumberId !== undefined
                 ? input.phoneNumberId?.trim() || null
                 : existing.phoneNumberId;
+            const prevWhatsAppMode: OpenBotWhatsAppMode = existing.whatsappMode ?? "cloud";
+            const nextWhatsAppMode: OpenBotWhatsAppMode =
+              existing.platform === "whatsapp"
+                ? (input.whatsappMode ?? prevWhatsAppMode)
+                : prevWhatsAppMode;
             let nextAccountLabel = existing.accountLabel;
-            if (input.token !== undefined || input.phoneNumberId !== undefined) {
+            const needsCloudVerify =
+              existing.platform !== "whatsapp" || nextWhatsAppMode === "cloud";
+            if (
+              needsCloudVerify &&
+              (input.token !== undefined ||
+                input.phoneNumberId !== undefined ||
+                (existing.platform === "whatsapp" &&
+                  prevWhatsAppMode === "personal" &&
+                  nextWhatsAppMode === "cloud"))
+            ) {
+              if (!nextToken) {
+                return yield* refused("Bot / access token is required.");
+              }
               nextAccountLabel = yield* verifyCredentials({
                 platform: existing.platform,
                 token: nextToken,
@@ -1771,6 +2479,25 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                         : (existing.gatewayEnabled ?? true),
                   }
                 : {}),
+              ...(existing.platform === "whatsapp"
+                ? {
+                    whatsappMode: nextWhatsAppMode,
+                    everyMessage:
+                      input.everyMessage !== undefined
+                        ? input.everyMessage
+                        : (existing.everyMessage ?? false),
+                    readOnly:
+                      input.readOnly !== undefined ? input.readOnly : (existing.readOnly ?? false),
+                    statusReactions:
+                      input.statusReactions !== undefined
+                        ? input.statusReactions
+                        : (existing.statusReactions ?? true),
+                    workingMessage:
+                      input.workingMessage !== undefined
+                        ? input.workingMessage
+                        : (existing.workingMessage ?? true),
+                  }
+                : {}),
               signingSecret:
                 input.signingSecret !== undefined
                   ? input.signingSecret?.trim() || null
@@ -1792,6 +2519,23 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             yield* persist(next).pipe(
               Effect.mapError(() => refused("Could not update messaging connection.")),
             );
+            if (
+              existing.platform === "whatsapp" &&
+              (nextWhatsAppMode !== "personal" || !updated.enabled)
+            ) {
+              yield* stopPersonalWhatsApp(updated.id, false);
+            } else if (
+              existing.platform === "whatsapp" &&
+              nextWhatsAppMode === "personal" &&
+              !existing.enabled &&
+              updated.enabled &&
+              updated.whatsappPhoneNumber &&
+              (yield* fs
+                .exists(whatsappRuntime.storePath(updated.id))
+                .pipe(Effect.orElseSucceed(() => false)))
+            ) {
+              yield* startPersonalWhatsApp(updated, { pairing: false }).pipe(Effect.ignore);
+            }
             yield* reconcileListener(updated);
             hooks.changed();
             return { _tag: "snapshot" as const, snapshot: snapshot() };
@@ -1802,6 +2546,41 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             yield* persist(next).pipe(
               Effect.mapError(() => refused("Could not remove messaging connection.")),
             );
+            hooks.changed();
+            return { _tag: "snapshot" as const, snapshot: snapshot() };
+          }
+          case "whatsappStartPairing": {
+            const conn = connections.find(
+              (c) => c.id === input.connectionId && c.platform === "whatsapp",
+            );
+            if (!conn) {
+              return yield* new OpenBotChannelError({
+                reason: "not-found",
+                message: "WhatsApp connection not found.",
+              });
+            }
+            if ((conn.whatsappMode ?? "cloud") !== "personal") {
+              return yield* refused(
+                "WhatsApp pairing is only available for Personal mode connections.",
+              );
+            }
+            yield* startPersonalWhatsApp(conn, {
+              ...(input.phoneNumber?.trim() ? { phoneNumber: input.phoneNumber.trim() } : {}),
+              pairing: true,
+            });
+            return { _tag: "snapshot" as const, snapshot: snapshot() };
+          }
+          case "whatsappStopPairing": {
+            const conn = connections.find(
+              (c) => c.id === input.connectionId && c.platform === "whatsapp",
+            );
+            if (!conn) {
+              return yield* new OpenBotChannelError({
+                reason: "not-found",
+                message: "WhatsApp connection not found.",
+              });
+            }
+            yield* stopPersonalWhatsApp(conn.id, false);
             hooks.changed();
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }
@@ -1859,6 +2638,15 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
 
   for (const conn of connections) {
     yield* reconcileListener(conn);
+    if (
+      conn.platform === "whatsapp" &&
+      conn.whatsappMode === "personal" &&
+      conn.enabled &&
+      conn.whatsappPhoneNumber &&
+      (yield* fs.exists(whatsappRuntime.storePath(conn.id)))
+    ) {
+      yield* startPersonalWhatsApp(conn, { pairing: false }).pipe(Effect.ignore);
+    }
   }
 
   return {

@@ -3,6 +3,9 @@ import type {
   EnvironmentId,
   OpenBotComputerUseAction,
   OpenBotMacAutomationApp,
+  OpenBotMacAutomationPermissionResult,
+  OpenBotMacAutomationPermissionStatus,
+  OpenBotMacAutomationPermissionTarget,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
@@ -36,6 +39,9 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
   });
   const [busy, setBusy] = useState(false);
   const [apps, setApps] = useState<readonly string[]>([]);
+  const [permissionResults, setPermissionResults] = useState<
+    readonly OpenBotMacAutomationPermissionResult[]
+  >([]);
   const snapshot = AsyncResult.getOrElse(state, () => null);
   const isMac = snapshot?.platform === "darwin";
 
@@ -49,7 +55,9 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
     return res;
   };
 
-  const macAppLabel = (app: OpenBotMacAutomationApp): string => {
+  const macAppLabel = (
+    app: OpenBotMacAutomationApp | OpenBotMacAutomationPermissionTarget,
+  ): string => {
     switch (app) {
       case "calendar":
         return m(msg("Calendar"));
@@ -61,6 +69,21 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
         return m(msg("Contacts"));
       case "mail":
         return m(msg("Mail.app"));
+      case "messages":
+        return m(msg("Messages"));
+      case "safari":
+        return m(msg("Safari"));
+    }
+  };
+
+  const permissionStatusLabel = (status: OpenBotMacAutomationPermissionStatus): string => {
+    switch (status) {
+      case "granted":
+        return m(msg("Granted"));
+      case "denied":
+        return m(msg("Denied"));
+      case "failed":
+        return m(msg("Unavailable"));
     }
   };
 
@@ -68,7 +91,18 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
     <SettingsSection title={m(msg("Host Computer Use"))}>
       <View className="gap-3 px-4 py-3">
         <View className="flex-row items-center justify-between">
-          <Text className="text-sm font-medium">{m(msg("Enable Host Computer Use"))}</Text>
+          <View className="gap-0.5">
+            <Text className="text-sm font-medium">{m(msg("Enable Host Computer Use"))}</Text>
+            {snapshot ? (
+              <Text className="text-xs text-foreground-muted">
+                {snapshot.cuaDriverAvailable
+                  ? m(msg("CUA Driver: native"))
+                  : isMac
+                    ? m(msg("CUA Driver: macOS JXA fallback"))
+                    : m(msg("CUA Driver: fallback"))}
+              </Text>
+            ) : null}
+          </View>
           <Switch
             value={Boolean(snapshot?.enabled)}
             disabled={!canManage || !snapshot?.supported}
@@ -234,6 +268,31 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
               <Text className="text-xs font-medium">
                 {m(msg("macOS Native App Automation Rules"))}
               </Text>
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage || !isMac || snapshot.emergencyStopped}
+                label={m(msg("Request macOS Automation Permissions"))}
+                onPress={() => {
+                  void dispatch({ _tag: "requestMacAutomationPermissions" }).then((res) => {
+                    if (res._tag === "Success" && res.value._tag === "macAutomationPermissions") {
+                      setPermissionResults(res.value.results);
+                    }
+                  });
+                }}
+              />
+              {permissionResults.length > 0 ? (
+                <View className="gap-1 rounded-md border border-border/50 p-2">
+                  <Text className="text-xs font-medium text-foreground-muted">
+                    {m(msg("macOS TCC Status"))}
+                  </Text>
+                  {permissionResults.map((entry) => (
+                    <Text key={entry.target} className="text-xs text-foreground-muted">
+                      {`${macAppLabel(entry.target)}: ${permissionStatusLabel(entry.status)}`}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
               {snapshot.macAutomationRules.map((rule) => (
                 <View key={rule.app} className="flex-row items-center justify-between">
                   <View className="gap-0.5">

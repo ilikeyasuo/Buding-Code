@@ -4,6 +4,7 @@ import type { DesktopBotDisplay, DesktopBotPanelCommand } from "@t3tools/contrac
 import * as Electron from "electron";
 import { BOT_PANEL_DISPLAYS_CHANNEL } from "../ipc/channels.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
+import { installComputerUseOverlay } from "./ComputerUseOverlay.ts";
 
 type Prepare = Extract<DesktopBotPanelCommand, { type: "prepare" }>;
 type Layout = Extract<DesktopBotPanelCommand, { type: "layout" }>;
@@ -96,10 +97,12 @@ export function installBotPanels(
   const prepared = new Map<string, Prepare>();
   const opening = new Map<string, Prepare>();
   const live = new Map<string, Panel>();
+  const computerUseOverlay = installComputerUseOverlay(main, platform);
   let listening = false;
   let followed: number | undefined;
   let lastHaptic = -Infinity;
   let feedback: NodeChildProcess.ChildProcess | undefined;
+  main.once("closed", () => computerUseOverlay.destroy());
 
   function haptic() {
     if (!mac || performance.now() - lastHaptic < 300) return;
@@ -208,6 +211,15 @@ export function installBotPanels(
   }
 
   function command(command: DesktopBotPanelCommand) {
+    if (command.type == "computerUseOverlay") {
+      computerUseOverlay.update({
+        active: command.active,
+        targetApp: command.targetApp,
+        ...(command.bounds !== undefined ? { bounds: command.bounds } : {}),
+        ...(command.sessions !== undefined ? { sessions: command.sessions } : {}),
+      });
+      return;
+    }
     const { name } = command;
     if (command.type == "prepare") {
       const exists = Electron.screen
@@ -311,6 +323,7 @@ export function installBotPanels(
   }
 
   function clear() {
+    computerUseOverlay.destroy();
     prepared.clear();
     opening.clear();
     for (const { window } of live.values()) {

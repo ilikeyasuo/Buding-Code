@@ -23,6 +23,7 @@ import { PendingUserInputCard } from "../threads/PendingUserInputCard";
 import { SecretRequestCard } from "../threads/SecretRequestCard";
 
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
+import { BotVaultApprovalCard } from "./BotVaultApprovalCard";
 
 type Member = Pick<OpenBotBot, "id" | "name" | "workspacePath">;
 
@@ -47,6 +48,7 @@ export function OpenBotChannelRequests(props: {
   return (
     <>
       <BrowserTakeoverCard target={{ environmentId, threads, members: props.members }} />
+      <BotVaultApprovalCard environmentId={environmentId} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}

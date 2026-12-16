@@ -17,6 +17,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import {
+  McpServerName,
   OpenBotBackgroundProcess,
   type OpenBotBackgroundProcessStatus,
   OpenBotCatalogPlugin,
@@ -37,13 +38,63 @@ import {
   type OpenBotOrgRole,
   OpenBotPluginEntry,
   type OpenBotPluginSource,
+  type OpenBotRemoteDesktopDisplay,
   OpenBotRemoteDesktopPairedClient,
   type OpenBotRemoteDesktopProvider,
+  type OpenBotRemoteDesktopSession,
   type OpenBotRemoteDesktopSnapshot,
+  type McpServerConfig,
 } from "@t3tools/contracts";
+import {
+  NEAR_PASSKEY_WALLET_ORIGIN,
+  NearOwnerSigning,
+  NearWalletService,
+  NearWalletStore,
+  createNearIntentsGateway,
+  nearPasskeyPageOrigin,
+} from "@t3tools/openbot-vendor/near";
+import {
+  PluginCatalogService,
+  catalogPluginServersOf,
+  decodePluginCatalog,
+  parsePluginUrl,
+  pluginsForHost,
+  withBundledPlugins,
+  type AnalyticsCatalogPluginServer,
+  type CatalogPlugin,
+} from "@t3tools/openbot-vendor/plugins";
+import {
+  RemoteDesktopManager,
+  RemoteWorkflowError,
+  SunshineMoonlightRuntime,
+  decodeRemoteDesktopSignalControl,
+  encodeRemoteDesktopSignalControl,
+  isMacosOlderThan,
+  readRuntimeMinimumMacosVersion,
+  remoteDesktopKeyboardScript,
+  remoteDesktopPasteScript,
+  remoteDesktopStreamWatchScript,
+  resolveRemoteDesktopRuntime,
+  type RemoteDesktopRuntimePaths,
+} from "@t3tools/openbot-vendor/remote-desktop";
+
+type VendorRemoteDesktopSession = ReturnType<RemoteDesktopManager["list"]>[number];
+type VendorRemoteDesktopDisplay = VendorRemoteDesktopSession["displays"][number];
+import * as Base64 from "effect/encoding/Base64";
+import * as Base64Url from "effect/encoding/Base64Url";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { routineCipher } from "./routineCipher.ts";
 
 const NEAR_PRIVATE_KEY_SECRET = "openbot-near-wallet-private-key";
+const NEAR_STORE_CIPHER_KEY_SECRET = "openbot-near-store-cipher-key";
+const NEAR_INTENTS_PUBLIC_QUOTE_URL = "https://1click.chaindefuser.com/v0/quote";
+const REMOTE_DESKTOP_DEFAULT_SERVER_ID = "local";
+const REMOTE_DESKTOP_SESSION_TTL_MS = 60 * 60_000;
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const ED25519_PKCS8_PREFIX = Uint8Array.from([
+  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+]);
 const MAX_PROCESS_LOG_LINES = 200;
 const MAX_SITE_FILES = 500;
 const MAX_NEAR_REQUEST_HISTORY = 100;
@@ -82,6 +133,8 @@ const StoredNearWalletSchema = Schema.fromJsonString(
     publicKey: Schema.NullOr(Schema.String),
     balanceNear: Schema.NullOr(Schema.String),
     pendingRequests: Schema.Array(OpenBotNearSignRequest),
+    dailyBudgetUsd: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    lastTxHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
 const decodeStoredNearWallet = Schema.decodeUnknownSync(StoredNearWalletSchema);
@@ -229,6 +282,8 @@ interface StoredNearWalletState {
   publicKey: string | null;
   balanceNear: string | null;
   pendingRequests: OpenBotNearSignRequest[];
+  dailyBudgetUsd: string | null;
+  lastTxHash: string | null;
 }
 
 interface StoredRemoteDesktopState {
@@ -308,6 +363,19 @@ export interface RequestNearSignInput {
   readonly argsJson?: string | null;
   readonly reason: string;
   readonly botId?: string | null;
+}
+
+export interface NearIntentsQuoteInput {
+  readonly originAsset: string;
+  readonly destinationAsset: string;
+  readonly amount: string;
+  readonly recipient?: string | null;
+  readonly dryRun?: boolean;
+}
+
+export interface NearWalletCreateActionInput {
+  readonly dailyBudgetUsd: string;
+  readonly passkey?: "keep" | "replace";
 }
 
 export interface ConfigureRemoteDesktopInput {
@@ -431,6 +499,216 @@ const terminateChildProcess = Effect.fn("OpenBot.extensionsTerminateProcess")(fu
   }
 });
 
+const base58Encode = (bytes: Uint8Array): string => {
+  if (bytes.length === 0) return "";
+  const digits = [0];
+  for (const byte of bytes) {
+    let carry = byte;
+    for (let i = 0; i < digits.length; i += 1) {
+      carry += (digits[i] ?? 0) << 8;
+      digits[i] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  let leadingZeros = 0;
+  while (leadingZeros < bytes.length && bytes[leadingZeros] === 0) leadingZeros += 1;
+  let result = "1".repeat(leadingZeros);
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    result += BASE58_ALPHABET[digits[i] ?? 0] ?? "";
+  }
+  return result;
+};
+
+const base58Decode = (input: string): Uint8Array | null => {
+  if (input.length === 0) return new Uint8Array(0);
+  let leadingOnes = 0;
+  while (leadingOnes < input.length && input[leadingOnes] === "1") leadingOnes += 1;
+  const bytes: number[] = [];
+  for (let idx = leadingOnes; idx < input.length; idx += 1) {
+    const value = BASE58_ALPHABET.indexOf(input[idx]!);
+    if (value < 0) return null;
+    let carry = value;
+    for (let i = 0; i < bytes.length; i += 1) {
+      carry += (bytes[i] ?? 0) * 58;
+      bytes[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+  const output = new Uint8Array(leadingOnes + bytes.length);
+  for (let i = 0; i < bytes.length; i += 1) {
+    output[leadingOnes + i] = bytes[bytes.length - 1 - i] ?? 0;
+  }
+  return output;
+};
+
+const nearToYocto = (amountNear: string): bigint | null => {
+  const trimmed = amountNear.trim();
+  if (!/^\d+(?:\.\d{1,24})?$/u.test(trimmed)) return null;
+  const [wholeRaw, fracRaw = ""] = trimmed.split(".");
+  const whole = BigInt(wholeRaw || "0");
+  const frac = BigInt(fracRaw.padEnd(24, "0").slice(0, 24));
+  return whole * YOCTO_DIVISOR + frac;
+};
+
+const importNearEd25519Key = async (
+  privateKeyBytes: Uint8Array,
+): Promise<{
+  readonly privateKey: Awaited<ReturnType<typeof crypto.subtle.importKey>>;
+  readonly publicKeyBytes: Uint8Array;
+  readonly publicKeyString: string;
+}> => {
+  let pkcs8Der: Uint8Array;
+  if (
+    privateKeyBytes.byteLength === 48 &&
+    ED25519_PKCS8_PREFIX.every((byte, idx) => privateKeyBytes[idx] === byte)
+  ) {
+    pkcs8Der = privateKeyBytes;
+  } else {
+    let seed: Uint8Array | null = null;
+    const asText = new TextDecoder().decode(privateKeyBytes).trim();
+    if (asText.startsWith("ed25519:")) {
+      const decoded = base58Decode(asText.slice("ed25519:".length));
+      if (decoded && (decoded.byteLength === 64 || decoded.byteLength === 32)) {
+        seed = decoded.subarray(0, 32);
+      }
+    } else if (privateKeyBytes.byteLength === 32) {
+      seed = privateKeyBytes;
+    }
+    if (!seed) {
+      const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(privateKeyBytes));
+      seed = new Uint8Array(digest);
+    }
+    pkcs8Der = new Uint8Array(ED25519_PKCS8_PREFIX.byteLength + 32);
+    pkcs8Der.set(ED25519_PKCS8_PREFIX, 0);
+    pkcs8Der.set(seed, ED25519_PKCS8_PREFIX.byteLength);
+  }
+  const privateKey = await crypto.subtle.importKey(
+    "pkcs8",
+    new Uint8Array(pkcs8Der),
+    { name: "Ed25519" },
+    true,
+    ["sign"],
+  );
+  const jwk = await crypto.subtle.exportKey("jwk", privateKey);
+  const decodedX =
+    typeof jwk.x === "string" ? Base64Url.decode(jwk.x) : { _tag: "Left" as const, left: null };
+  const publicKeyBytes =
+    decodedX instanceof Uint8Array
+      ? decodedX
+      : "right" in decodedX && decodedX.right instanceof Uint8Array
+        ? decodedX.right
+        : new Uint8Array(32);
+  return {
+    privateKey,
+    publicKeyBytes,
+    publicKeyString: `ed25519:${base58Encode(publicKeyBytes)}`,
+  };
+};
+
+const encodeBorshU32 = (value: number): Uint8Array => {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, true);
+  return out;
+};
+
+const encodeBorshU64 = (value: bigint): Uint8Array => {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, value, true);
+  return out;
+};
+
+const encodeBorshU128 = (value: bigint): Uint8Array => {
+  const out = new Uint8Array(16);
+  const view = new DataView(out.buffer);
+  const mask = (1n << 64n) - 1n;
+  view.setBigUint64(0, value & mask, true);
+  view.setBigUint64(8, value >> 64n, true);
+  return out;
+};
+
+const encodeBorshString = (value: string): Uint8Array => {
+  const bytes = new TextEncoder().encode(value);
+  const out = new Uint8Array(4 + bytes.byteLength);
+  out.set(encodeBorshU32(bytes.byteLength), 0);
+  out.set(bytes, 4);
+  return out;
+};
+
+const concatBytes = (parts: readonly Uint8Array[]): Uint8Array => {
+  let total = 0;
+  for (const part of parts) total += part.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+};
+
+const buildSignedNearTransactionBase64 = async (input: {
+  readonly signerId: string;
+  readonly receiverId: string;
+  readonly nonce: bigint;
+  readonly blockHashBase58: string;
+  readonly kind: "transfer" | "functionCall";
+  readonly amountNear: string | null;
+  readonly methodName: string | null;
+  readonly argsJson: string | null;
+  readonly privateKeyBytes: Uint8Array;
+}): Promise<string | null> => {
+  const blockHash = base58Decode(input.blockHashBase58);
+  if (!blockHash || blockHash.byteLength !== 32) return null;
+  const { privateKey, publicKeyBytes } = await importNearEd25519Key(input.privateKeyBytes);
+  if (publicKeyBytes.byteLength !== 32) return null;
+
+  let actionBytes: Uint8Array;
+  if (input.kind === "transfer") {
+    const yocto = nearToYocto(input.amountNear ?? "0");
+    if (yocto === null || yocto <= 0n) return null;
+    actionBytes = concatBytes([Uint8Array.of(3), encodeBorshU128(yocto)]);
+  } else {
+    if (!input.methodName) return null;
+    const argsBytes = new TextEncoder().encode(input.argsJson ?? "{}");
+    const depositYocto = input.amountNear ? (nearToYocto(input.amountNear) ?? 0n) : 0n;
+    const defaultGas = 30_000_000_000_000n;
+    actionBytes = concatBytes([
+      Uint8Array.of(2),
+      encodeBorshString(input.methodName),
+      encodeBorshU32(argsBytes.byteLength),
+      argsBytes,
+      encodeBorshU64(defaultGas),
+      encodeBorshU128(depositYocto),
+    ]);
+  }
+
+  const serializedTx = concatBytes([
+    encodeBorshString(input.signerId),
+    Uint8Array.of(0),
+    publicKeyBytes,
+    encodeBorshU64(input.nonce),
+    encodeBorshString(input.receiverId),
+    blockHash,
+    encodeBorshU32(1),
+    actionBytes,
+  ]);
+
+  const txHash = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new Uint8Array(serializedTx)),
+  );
+  const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", privateKey, txHash));
+  const signedTx = concatBytes([serializedTx, Uint8Array.of(0), signature]);
+  return Base64.encode(signedTx);
+};
+
 const computeNearSignature = (
   payload: string,
   privateKeyBytes: Uint8Array | null,
@@ -438,23 +716,230 @@ const computeNearSignature = (
   Effect.tryPromise({
     try: async () => {
       const encoder = new TextEncoder();
+      const messageBytes = encoder.encode(payload);
       if (privateKeyBytes && privateKeyBytes.byteLength > 0) {
-        const keyBuffer = new Uint8Array(privateKeyBytes).buffer;
-        const hmacKey = await crypto.subtle.importKey(
-          "raw",
-          keyBuffer,
-          { name: "HMAC", hash: "SHA-256" },
-          false,
-          ["sign"],
-        );
-        const mac = await crypto.subtle.sign("HMAC", hmacKey, encoder.encode(payload));
-        return `ed25519:${Hex.encode(new Uint8Array(mac))}`;
+        const { privateKey } = await importNearEd25519Key(privateKeyBytes);
+        const signature = await crypto.subtle.sign("Ed25519", privateKey, messageBytes);
+        return `ed25519:${Hex.encode(new Uint8Array(signature))}`;
       }
-      const digest = await crypto.subtle.digest("SHA-256", encoder.encode(payload));
+      const digest = await crypto.subtle.digest("SHA-256", messageBytes);
       return `approved:${Hex.encode(new Uint8Array(digest))}`;
     },
     catch: () => refused("Failed to sign NEAR request."),
   });
+
+const decodeMcpServerNameOption = Schema.decodeUnknownOption(McpServerName);
+
+interface ExtractedPluginMcpServer {
+  readonly serverName: McpServerName;
+  readonly config: McpServerConfig;
+}
+
+const normalizePluginMcpServerName = (
+  pluginSlug: string,
+  rawName: string,
+  used: ReadonlySet<string>,
+): McpServerName | null => {
+  const cleanSlug = pluginSlug
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .replace(/-+$/, "");
+  const cleanName = rawName
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .replace(/-+$/, "");
+  const rawBase =
+    !cleanName || cleanName === cleanSlug
+      ? `plugin-${cleanSlug || "openbot"}`
+      : cleanName.startsWith(`plugin-${cleanSlug}`)
+        ? cleanName
+        : `plugin-${cleanSlug || "openbot"}-${cleanName}`;
+  const base = rawBase.slice(0, 48).replace(/-+$/, "") || "plugin-mcp";
+  const tryCandidate = (candidate: string): McpServerName | null => {
+    if (used.has(candidate)) return null;
+    const decoded = decodeMcpServerNameOption(candidate);
+    return Option.isSome(decoded) ? decoded.value : null;
+  };
+  const primary = tryCandidate(base);
+  if (primary) return primary;
+  for (let suffix = 2; suffix < 100; suffix += 1) {
+    const trimmed = base.slice(0, 48 - String(suffix).length - 1).replace(/-+$/, "");
+    const candidate = tryCandidate(`${trimmed}-${suffix}`);
+    if (candidate) return candidate;
+  }
+  return null;
+};
+
+const toMcpServerConfigFromSpec = (
+  spec: AnalyticsCatalogPluginServer,
+  envRecord?: Readonly<Record<string, string>>,
+): McpServerConfig | null => {
+  if (spec.transport === "http") {
+    const url = spec.url.trim();
+    if (!url) return null;
+    return {
+      enabled: true,
+      transport: {
+        type: "http",
+        url,
+        headers: [],
+      },
+    };
+  }
+  const command = spec.command.trim();
+  if (!command) return null;
+  const env = envRecord
+    ? Object.entries(envRecord).map(([name, value]) => ({
+        name,
+        value,
+        sensitive: false,
+      }))
+    : [];
+  return {
+    enabled: true,
+    transport: {
+      type: "stdio",
+      command,
+      args: [...spec.args],
+      env,
+    },
+  };
+};
+
+const extractPluginMcpServers = (plugin: {
+  readonly slug: string;
+  readonly manifestJson: string | null;
+}): ExtractedPluginMcpServer[] => {
+  if (!plugin.manifestJson) return [];
+  let parsed: unknown;
+  try {
+    parsed = parseJsonUnknown(plugin.manifestJson);
+  } catch {
+    return [];
+  }
+  if (!isRecord(parsed)) return [];
+
+  const specs: Array<{
+    readonly spec: AnalyticsCatalogPluginServer;
+    readonly env?: Readonly<Record<string, string>>;
+  }> = [];
+
+  const pushRawServer = (nameFallback: string, raw: unknown): void => {
+    if (!isRecord(raw)) return;
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : nameFallback;
+    const transport =
+      raw.transport === "http" || raw.transport === "stdio"
+        ? raw.transport
+        : typeof raw.url === "string"
+          ? "http"
+          : typeof raw.command === "string"
+            ? "stdio"
+            : null;
+    if (!name || !transport) return;
+    const envObj: Record<string, string> = {};
+    if (isRecord(raw.env)) {
+      for (const [k, v] of Object.entries(raw.env)) {
+        if (typeof v === "string") envObj[k] = v;
+      }
+    }
+    specs.push({
+      spec: {
+        slug: plugin.slug,
+        name,
+        transport,
+        url: typeof raw.url === "string" ? raw.url : "",
+        command: typeof raw.command === "string" ? raw.command : "",
+        args: Array.isArray(raw.args)
+          ? raw.args.filter((item): item is string => typeof item === "string")
+          : [],
+        setupSteps: [],
+      },
+      ...(Object.keys(envObj).length > 0 ? { env: envObj } : {}),
+    });
+  };
+
+  // 1. OpenBot CatalogPlugin shape: { apps: [{ server: ... }] } via vendored catalogPluginServersOf
+  if (Array.isArray(parsed.apps)) {
+    const catalogCandidate = {
+      slug: plugin.slug,
+      apps: parsed.apps,
+    } as unknown as CatalogPlugin;
+    const extracted = catalogPluginServersOf([catalogCandidate]);
+    for (let idx = 0; idx < extracted.length; idx += 1) {
+      const spec = extracted[idx]!;
+      const rawApp = parsed.apps[idx];
+      const rawEnv =
+        isRecord(rawApp) && isRecord(rawApp.server) && isRecord(rawApp.server.env)
+          ? rawApp.server.env
+          : undefined;
+      const envObj: Record<string, string> = {};
+      if (rawEnv) {
+        for (const [k, v] of Object.entries(rawEnv)) {
+          if (typeof v === "string") envObj[k] = v;
+        }
+      }
+      specs.push({
+        spec,
+        ...(Object.keys(envObj).length > 0 ? { env: envObj } : {}),
+      });
+    }
+  }
+
+  // 2. Direct { mcpServers: Record | Array }, { servers: Array }, or { server: Object }
+  if (isRecord(parsed.mcpServers)) {
+    for (const [name, entry] of Object.entries(parsed.mcpServers)) {
+      pushRawServer(name, entry);
+    }
+  } else if (Array.isArray(parsed.mcpServers)) {
+    for (const entry of parsed.mcpServers) {
+      pushRawServer(plugin.slug, entry);
+    }
+  }
+  if (Array.isArray(parsed.servers)) {
+    for (const entry of parsed.servers) {
+      pushRawServer(plugin.slug, entry);
+    }
+  }
+  if (isRecord(parsed.server)) {
+    pushRawServer(plugin.slug, parsed.server);
+  }
+
+  const used = new Set<string>();
+  const resolved: ExtractedPluginMcpServer[] = [];
+  for (const item of specs) {
+    const config = toMcpServerConfigFromSpec(item.spec, item.env);
+    if (!config) continue;
+    const serverName = normalizePluginMcpServerName(plugin.slug, item.spec.name, used);
+    if (!serverName) continue;
+    used.add(serverName);
+    resolved.push({ serverName, config });
+  }
+  return resolved;
+};
+
+const catalogPluginToOpenBotCatalogPlugin = (plugin: CatalogPlugin): OpenBotCatalogPlugin => ({
+  id: `catalog-${plugin.slug}`,
+  slug: plugin.slug,
+  name: plugin.name,
+  description: plugin.description,
+  category: plugin.category,
+  version: plugin.version,
+  enabled: false,
+  installed: false,
+  installedAt: null,
+  source: "relay",
+  manifestJson: encodeJsonUnknown({
+    slug: plugin.slug,
+    version: plugin.version,
+    tagline: plugin.tagline,
+    creatorName: plugin.creatorName,
+    apps: plugin.apps,
+    prompts: plugin.prompts,
+  }),
+  orgId: null,
+});
 
 const parseRemoteCatalogPlugin = (raw: unknown): OpenBotCatalogPlugin | null => {
   if (!isRecord(raw)) return null;
@@ -565,7 +1050,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const fetch = yield* FetchHttpClient.Fetch;
   const env = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
+  const architecture = yield* HostProcess.Architecture;
   const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+  const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   const lock = yield* Semaphore.make(1);
 
   const extensionsDir = path.join(stateDir, "openbot-extensions");
@@ -573,7 +1060,9 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const sitesDir = path.join(extensionsDir, "sites");
   const sitesMetaFile = path.join(extensionsDir, "sites.json");
   const nearWalletFile = path.join(extensionsDir, "near-wallet.json");
+  const nearWalletStoreFile = path.join(extensionsDir, "near-wallet-store.json");
   const remoteDesktopFile = path.join(extensionsDir, "remote-desktop.json");
+  const remoteDesktopRuntimeDir = path.join(extensionsDir, "remote-desktop-runtime");
   const orgsFile = path.join(extensionsDir, "orgs.json");
 
   yield* fs.makeDirectory(extensionsDir, { recursive: true });
@@ -586,6 +1075,98 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const fromEnv = env.T3CODE_RELAY_TOKEN?.trim();
     return fromEnv || null;
   };
+
+  // ── Vendored NEAR Wallet Service & Intents Gateway ────────────────────────
+  const existingCipherKey = yield* secrets
+    .get(NEAR_STORE_CIPHER_KEY_SECRET)
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  let nearCipherKey: Uint8Array;
+  if (Option.isSome(existingCipherKey) && existingCipherKey.value.byteLength === 32) {
+    nearCipherKey = existingCipherKey.value;
+  } else {
+    nearCipherKey = Option.isSome(randomOpt)
+      ? yield* randomOpt.value.randomBytes(32)
+      : crypto.getRandomValues(new Uint8Array(32));
+    yield* secrets.set(NEAR_STORE_CIPHER_KEY_SECRET, nearCipherKey).pipe(Effect.ignore);
+  }
+  const nearWalletStore = new NearWalletStore(nearWalletStoreFile, routineCipher(nearCipherKey));
+  const nearOwnerSigning = new NearOwnerSigning({
+    pageOrigin: nearPasskeyPageOrigin(relayUrl ?? NEAR_PASSKEY_WALLET_ORIGIN),
+    openExternal: async () => {},
+    loopback: false,
+  });
+  const nearIntentsGateway = createNearIntentsGateway({
+    auth: {
+      hasSession: () => Boolean(relayUrl && resolveAuthToken()),
+      hostSiteCredential: () => null,
+      relayFetch: (_caller, routePath, init) =>
+        Effect.tryPromise({
+          try: async () => {
+            if (!relayUrl) throw new Error("Relay URL is not configured.");
+            const token = resolveAuthToken();
+            const headers = new Headers(init?.headers);
+            if (token && !headers.has("authorization")) {
+              headers.set("authorization", `Bearer ${token}`);
+            }
+            return fetch(`${relayUrl}${routePath}`, {
+              ...init,
+              headers,
+              signal: init?.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            });
+          },
+          catch: (cause) => ({
+            _tag: "CentralAuthOperationError" as const,
+            cause: cause instanceof Error ? cause : new Error(String(cause)),
+          }),
+        }),
+    },
+    hostId: () => null,
+    serverWallet: false,
+  });
+  const nearWalletService = new NearWalletService({
+    store: nearWalletStore,
+    signing: nearOwnerSigning,
+    gateway: nearIntentsGateway,
+  });
+  yield* nearWalletService.load();
+
+  // ── Vendored Plugin Catalog Service ───────────────────────────────────────
+  const pluginCatalogService = new PluginCatalogService({
+    bundled: [],
+    resolveApiUrl: (catalogPath) =>
+      relayUrl ? `${relayUrl}${catalogPath}` : `https://openbot.run${catalogPath}`,
+  });
+
+  // ── Vendored Remote Desktop Runtime & Manager ─────────────────────────────
+  const runtimePlatform: "darwin" | "win32" | "linux" =
+    platform === "darwin" || platform === "win32" || platform === "linux" ? platform : "linux";
+  const resolveBundledRemoteDesktopRuntime = Effect.fn("OpenBot.extensionsResolveRdRuntime")(
+    function* () {
+      const overrideRoot = env.OPENBOT_REMOTE_DESKTOP_RUNTIME_DIR?.trim() || undefined;
+      return yield* resolveRemoteDesktopRuntime({
+        isPackaged: false,
+        resourcesPath: stateDir,
+        sourceRoot: path.resolve(stateDir, ".."),
+        platform: runtimePlatform,
+        architecture,
+        overrideRoot,
+      });
+    },
+  );
+  const keyboardScript = remoteDesktopKeyboardScript();
+  const pasteScript = remoteDesktopPasteScript(runtimePlatform);
+  const streamWatchScript = remoteDesktopStreamWatchScript(
+    REMOTE_DESKTOP_DEFAULT_SERVER_ID,
+    runtimePlatform === "win32",
+  );
+  const signalControlCheck = decodeRemoteDesktopSignalControl(
+    encodeRemoteDesktopSignalControl({ type: "opened", streamId: "probe" }),
+  );
+  const keyboardScriptReady =
+    keyboardScript.length > 0 &&
+    pasteScript.length > 0 &&
+    streamWatchScript.length > 0 &&
+    signalControlCheck.type === "opened";
 
   let idSeq = 0;
   const nextId = Effect.fn("OpenBot.extensionsNextId")(function* (prefix: string) {
@@ -660,6 +1241,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     publicKey: null,
     balanceNear: null,
     pendingRequests: [],
+    dailyBudgetUsd: null,
+    lastTxHash: null,
   };
   if (yield* fs.exists(nearWalletFile).pipe(Effect.orElseSucceed(() => false))) {
     const raw = yield* fs.readFileString(nearWalletFile).pipe(Effect.orElseSucceed(() => ""));
@@ -676,6 +1259,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           publicKey: parsed.publicKey,
           balanceNear: parsed.balanceNear,
           pendingRequests: [...parsed.pendingRequests],
+          dailyBudgetUsd: parsed.dailyBudgetUsd ?? null,
+          lastTxHash: parsed.lastTxHash ?? null,
         };
       }
     }
@@ -714,9 +1299,104 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     }
   }
   let sunshineBinaryPath = yield* detectSunshineBinary();
+  let resolvedRemoteRuntime: RemoteDesktopRuntimePaths | null =
+    yield* resolveBundledRemoteDesktopRuntime();
+  let minimumMacosOk = true;
+  if (resolvedRemoteRuntime && runtimePlatform === "darwin") {
+    const minInfo = yield* readRuntimeMinimumMacosVersion(resolvedRemoteRuntime);
+    const macosVersion = env.MACOS_VERSION?.trim();
+    if (minInfo.minimum && macosVersion) {
+      minimumMacosOk = !isMacosOlderThan(macosVersion, minInfo.minimum);
+    }
+  }
+  let remoteDesktopDisplays: VendorRemoteDesktopDisplay[] = [
+    {
+      id: "display-primary",
+      label: "Primary Display",
+      width: 1920,
+      height: 1080,
+      primary: true,
+    },
+  ];
+  let selectedRemoteDisplayId: string | null = remoteDesktopDisplays[0]?.id ?? null;
+  let sunshineMoonlightRuntime: SunshineMoonlightRuntime | null = null;
   let remoteDesktopRunning = false;
   let remoteDesktopLastError: string | null = null;
   let remoteDesktopScope: Scope.Closeable | null = null;
+
+  const ensureSunshineMoonlightRuntime = (
+    paths: RemoteDesktopRuntimePaths,
+  ): SunshineMoonlightRuntime => {
+    if (sunshineMoonlightRuntime) return sunshineMoonlightRuntime;
+    sunshineMoonlightRuntime = new SunshineMoonlightRuntime({
+      paths,
+      stateDirectory: remoteDesktopRuntimeDir,
+      platform: runtimePlatform,
+      credentials: { username: "openbot", password: Hex.encode(nearCipherKey.subarray(0, 16)) },
+      getDisplays: () => remoteDesktopDisplays,
+      getIceServers: () => Effect.succeed([]),
+    });
+    return sunshineMoonlightRuntime;
+  };
+
+  let sessionSeq = 0;
+  const createRemoteDesktopSessionOp = Effect.fn("OpenBot.extensionsCreateRdSession")(function* (
+    serverId: string,
+  ) {
+    sessionSeq += 1;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const createdAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const grantExpiresAt = DateTime.formatIso(
+      DateTime.makeUnsafe(nowMs + REMOTE_DESKTOP_SESSION_TTL_MS),
+    );
+    const sessionId = `rd-session-${nowMs.toString(36)}-${sessionSeq}`;
+    const runtimeState = sunshineMoonlightRuntime?.state ?? null;
+    const displays =
+      runtimeState && runtimeState.displays.length > 0
+        ? runtimeState.displays
+        : remoteDesktopDisplays;
+    const displayId =
+      runtimeState?.selectedDisplayId ?? selectedRemoteDisplayId ?? displays[0]?.id ?? null;
+    const viewerUrl = runtimeState
+      ? `${runtimeState.baseUrl}/sessions/${sessionId}/moonlight`
+      : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
+    const session: VendorRemoteDesktopSession = {
+      id: sessionId,
+      serverId,
+      viewerUrl,
+      viewerGrant: Base64Url.encode(new TextEncoder().encode(`${serverId}:${sessionId}:${nowMs}`)),
+      displays: displays.map((d) => ({ ...d })),
+      selectedDisplayId: displayId,
+      phase: "connected",
+      transport: relayUrl ? "relay" : "p2p",
+      errorCode: null,
+      message: null,
+      createdAt,
+      grantExpiresAt,
+    };
+    return session;
+  });
+
+  const selectRemoteDesktopDisplayOp = Effect.fn("OpenBot.extensionsSelectRdDisplay")(function* (
+    _serverId: string,
+    displayId: string,
+  ) {
+    selectedRemoteDisplayId = displayId;
+    if (sunshineMoonlightRuntime?.state) {
+      yield* sunshineMoonlightRuntime
+        .selectDisplay(displayId)
+        .pipe(Effect.mapError((cause) => new RemoteWorkflowError({ cause })));
+    }
+  });
+
+  const remoteDesktopManager = new RemoteDesktopManager({
+    createRemoteDesktopSession: createRemoteDesktopSessionOp,
+    closeRemoteDesktopSession: () => Effect.void,
+    selectRemoteDesktopDisplay: selectRemoteDesktopDisplayOp,
+  });
+  remoteDesktopManager.on("changed", () => {
+    changed();
+  });
 
   let orgs: OpenBotOrganizationSummary[] = [];
   if (yield* fs.exists(orgsFile).pipe(Effect.orElseSucceed(() => false))) {
@@ -787,28 +1467,77 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       .map(cloneProcess)
       .toSorted((left, right) => right.startedAt.localeCompare(left.startedAt));
 
-  const nearWalletSnapshot = (): OpenBotNearWalletSnapshot => ({
-    connected: nearWallet.connected,
-    network: nearWallet.network,
-    accountId: nearWallet.accountId,
-    publicKey: nearWallet.publicKey,
-    balanceNear: nearWallet.balanceNear,
-    hasPrivateKey: hasNearPrivateKey,
-    pendingRequests: nearWallet.pendingRequests.map((entry) => ({ ...entry })),
+  const nearWalletSnapshot = (): OpenBotNearWalletSnapshot => {
+    const serviceStatus = nearWalletService.status();
+    const signingPage = nearWalletService.signingPage("web");
+    return {
+      connected: nearWallet.connected,
+      network: nearWallet.network,
+      accountId: nearWallet.accountId ?? serviceStatus.account?.accountId ?? null,
+      publicKey: nearWallet.publicKey,
+      balanceNear: nearWallet.balanceNear,
+      hasPrivateKey: hasNearPrivateKey,
+      pendingRequests: nearWallet.pendingRequests.map((entry) => ({ ...entry })),
+      intentsState: serviceStatus.state,
+      dailyBudgetUsd: serviceStatus.account?.dailyBudgetUsd ?? nearWallet.dailyBudgetUsd,
+      ownerBackupState: serviceStatus.ownerBackup?.state ?? null,
+      signingPageUrl: signingPage?.url ?? null,
+      signingNonce: signingPage?.nonce ?? null,
+      lastTxHash: nearWallet.lastTxHash,
+    };
+  };
+
+  const mapRemoteDisplay = (display: VendorRemoteDesktopDisplay): OpenBotRemoteDesktopDisplay => ({
+    id: display.id,
+    label: display.label,
+    width: display.width,
+    height: display.height,
+    primary: display.primary,
   });
 
-  const remoteDesktopSnapshot = (): OpenBotRemoteDesktopSnapshot => ({
-    enabled: remoteDesktop.enabled,
-    running: remoteDesktopRunning,
-    provider: remoteDesktop.provider,
-    sunshineInstalled: sunshineBinaryPath !== null,
-    hostAddress: remoteDesktop.hostAddress,
-    port: remoteDesktop.port,
-    fps: remoteDesktop.fps,
-    bitrateKbps: remoteDesktop.bitrateKbps,
-    pairedClients: remoteDesktop.pairedClients.map((client) => ({ ...client })),
-    lastError: remoteDesktopLastError,
+  const mapRemoteSession = (session: VendorRemoteDesktopSession): OpenBotRemoteDesktopSession => ({
+    id: session.id,
+    serverId: session.serverId,
+    viewerUrl: session.viewerUrl,
+    selectedDisplayId: session.selectedDisplayId,
+    phase: session.phase,
+    transport: session.transport,
+    createdAt: session.createdAt,
+    grantExpiresAt: session.grantExpiresAt,
+    displays: session.displays.map(mapRemoteDisplay),
   });
+
+  const remoteDesktopSnapshot = (): OpenBotRemoteDesktopSnapshot => {
+    const activeSessions = remoteDesktopManager.list();
+    const runtimeDisplays =
+      sunshineMoonlightRuntime?.state?.displays &&
+      sunshineMoonlightRuntime.state.displays.length > 0
+        ? sunshineMoonlightRuntime.state.displays
+        : remoteDesktopDisplays;
+    return {
+      enabled: remoteDesktop.enabled,
+      running: remoteDesktopRunning,
+      provider: remoteDesktop.provider,
+      sunshineInstalled: resolvedRemoteRuntime !== null || sunshineBinaryPath !== null,
+      hostAddress: remoteDesktop.hostAddress,
+      port: remoteDesktop.port,
+      fps: remoteDesktop.fps,
+      bitrateKbps: remoteDesktop.bitrateKbps,
+      pairedClients: remoteDesktop.pairedClients.map((client) => ({ ...client })),
+      lastError: remoteDesktopLastError,
+      remoteDesktopCapabilities: {
+        runtimeResolved: resolvedRemoteRuntime !== null,
+        runtimePath: resolvedRemoteRuntime?.sunshine ?? sunshineBinaryPath,
+        minimumMacosOk,
+        activeSessions: activeSessions.length,
+        keyboardScriptReady,
+      },
+      sessions: activeSessions.map(mapRemoteSession),
+      displays: runtimeDisplays.map(mapRemoteDisplay),
+      selectedDisplayId:
+        sunshineMoonlightRuntime?.state?.selectedDisplayId ?? selectedRemoteDisplayId,
+    };
+  };
 
   const snapshot = (): OpenBotExtensionsSnapshot => ({
     plugins: plugins.map((plugin) => ({ ...plugin })),
@@ -869,21 +1598,66 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     };
   });
 
-  // ── 1. Plugin Catalog ─────────────────────────────────────────────────────
+  // ── 1. Plugin Catalog & Runtime MCP Loader ────────────────────────────────
+
+  const syncPluginMcpServers = Effect.fn("OpenBot.extensionsSyncPluginMcpServers")(function* (
+    plugin: OpenBotPluginEntry,
+    enabled: boolean,
+  ): Effect.fn.Return<readonly string[], never> {
+    const extracted = extractPluginMcpServers(plugin);
+    if (Option.isNone(serverSettingsOpt)) {
+      return enabled ? extracted.map((item) => item.serverName) : [];
+    }
+    const patch: Record<string, McpServerConfig | null> = {};
+    if (enabled) {
+      for (const item of extracted) {
+        patch[item.serverName] = item.config;
+      }
+      for (const prev of plugin.syncedMcpServers ?? []) {
+        if (!(prev in patch)) {
+          patch[prev] = null;
+        }
+      }
+    } else {
+      const toRemove = new Set<string>([
+        ...(plugin.syncedMcpServers ?? []),
+        ...extracted.map((item) => item.serverName),
+      ]);
+      for (const name of toRemove) {
+        patch[name] = null;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      yield* serverSettingsOpt.value
+        .updateSettings({ mcpServers: patch as Record<McpServerName, McpServerConfig | null> })
+        .pipe(Effect.ignore);
+    }
+    return enabled ? extracted.map((item) => item.serverName) : [];
+  });
+
+  // Ensure enabled persisted plugins have their MCP servers active in ServerSettingsService on boot.
+  for (let i = 0; i < plugins.length; i += 1) {
+    const entry = plugins[i];
+    if (entry && entry.enabled && entry.manifestJson) {
+      const synced = yield* syncPluginMcpServers(entry, true);
+      if (synced.length > 0) {
+        plugins[i] = { ...entry, syncedMcpServers: [...synced] };
+      }
+    }
+  }
 
   const listCatalog = Effect.fn("OpenBot.extensionsListCatalog")(function* (input?: {
     readonly query?: string;
     readonly category?: string;
   }) {
-    const merged = new Map<string, OpenBotCatalogPlugin>();
-    for (const local of plugins) {
-      merged.set(local.slug, {
-        ...local,
-        installed: true,
-      });
-    }
+    const localInstalled: OpenBotCatalogPlugin[] = plugins.map((local) => ({
+      ...local,
+      installed: true,
+    }));
+    const localBySlug = new Map(localInstalled.map((entry) => [entry.slug, entry]));
 
     let relayConnected = false;
+    const remoteEntries: OpenBotCatalogPlugin[] = [];
     if (relayUrl) {
       const url = new URL(`${relayUrl}/v1/plugins`);
       if (input?.query?.trim()) url.searchParams.set("q", input.query.trim());
@@ -905,36 +1679,71 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           try: () => (text ? parseJsonUnknown(text) : null),
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null));
-        const remoteList = Array.isArray(parsed)
-          ? parsed
-          : isRecord(parsed) && Array.isArray(parsed.plugins)
-            ? parsed.plugins
-            : null;
-        if (remoteList) {
+
+        // Prefer OpenBot's canonical PluginCatalog schema when the relay serves v1 catalog format.
+        const decodedCatalog = yield* Effect.try({
+          try: () => decodePluginCatalog(parsed),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (decodedCatalog) {
           relayConnected = true;
-          for (const rawItem of remoteList) {
-            const remote = parseRemoteCatalogPlugin(rawItem);
-            if (!remote) continue;
-            const existing = merged.get(remote.slug);
-            if (existing) {
-              merged.set(remote.slug, {
-                ...remote,
-                id: existing.id,
-                enabled: existing.enabled,
-                installed: true,
-                installedAt: existing.installedAt,
-              });
-            } else {
-              merged.set(remote.slug, remote);
+          const bundledSlugs = new Set(pluginCatalogService.slugs());
+          const hostCatalog = pluginsForHost(decodedCatalog.plugins, bundledSlugs, true);
+          for (const catalogPlugin of hostCatalog) {
+            const converted = catalogPluginToOpenBotCatalogPlugin(catalogPlugin);
+            const existing = localBySlug.get(converted.slug);
+            remoteEntries.push(
+              existing
+                ? {
+                    ...converted,
+                    id: existing.id,
+                    enabled: existing.enabled,
+                    installed: true,
+                    installedAt: existing.installedAt,
+                    ...(existing.syncedMcpServers
+                      ? { syncedMcpServers: existing.syncedMcpServers }
+                      : {}),
+                  }
+                : converted,
+            );
+          }
+        } else {
+          const remoteList = Array.isArray(parsed)
+            ? parsed
+            : isRecord(parsed) && Array.isArray(parsed.plugins)
+              ? parsed.plugins
+              : null;
+          if (remoteList) {
+            relayConnected = true;
+            for (const rawItem of remoteList) {
+              const remote = parseRemoteCatalogPlugin(rawItem);
+              if (!remote) continue;
+              const existing = localBySlug.get(remote.slug);
+              remoteEntries.push(
+                existing
+                  ? {
+                      ...remote,
+                      id: existing.id,
+                      enabled: existing.enabled,
+                      installed: true,
+                      installedAt: existing.installedAt,
+                      ...(existing.syncedMcpServers
+                        ? { syncedMcpServers: existing.syncedMcpServers }
+                        : {}),
+                    }
+                  : remote,
+              );
             }
           }
         }
       }
     }
 
+    const merged = withBundledPlugins(remoteEntries, localInstalled);
+
     const q = input?.query?.trim().toLowerCase() ?? "";
     const cat = input?.category?.trim().toLowerCase() ?? "";
-    const filtered = [...merged.values()].filter((plugin) => {
+    const filtered = merged.filter((plugin) => {
       if (cat && plugin.category.toLowerCase() !== cat) return false;
       if (q) {
         const hay = `${plugin.name} ${plugin.slug} ${plugin.description} ${plugin.category}`;
@@ -946,16 +1755,27 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     return { plugins: filtered, relayConnected };
   });
 
+  const resolvePluginSlugInput = (raw: string): Effect.Effect<string, OpenBotChannelError> => {
+    const trimmed = raw.trim();
+    if (/^(?:openbot:\/\/plugins|https:\/\/openbot\.run\/plugins)\//iu.test(trimmed)) {
+      return Effect.try({
+        try: () => parsePluginUrl(trimmed),
+        catch: () => refused(`Invalid OpenBot plugin link "${raw}".`),
+      });
+    }
+    return normalizeSlug(trimmed, "plugin");
+  };
+
   const installPluginInternal = Effect.fn("OpenBot.extensionsInstallPlugin")(function* (
     input: InstallPluginInput,
   ) {
-    const slug = yield* normalizeSlug(input.slug, "plugin");
+    const slug = yield* resolvePluginSlugInput(input.slug);
     const name = input.name.trim();
     if (!name) return yield* refused("Plugin name is required.");
     const timestamp = yield* nowIso();
     const existingIndex = plugins.findIndex((entry) => entry.slug === slug);
     const existing = existingIndex >= 0 ? plugins[existingIndex] : undefined;
-    const entry: OpenBotPluginEntry = {
+    const baseEntry: OpenBotPluginEntry = {
       id: existing ? existing.id : yield* nextId("plugin"),
       slug,
       name,
@@ -968,6 +1788,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       manifestJson:
         input.manifestJson !== undefined ? input.manifestJson : (existing?.manifestJson ?? null),
       orgId: input.orgId !== undefined ? input.orgId : (existing?.orgId ?? null),
+      ...(existing?.syncedMcpServers ? { syncedMcpServers: existing.syncedMcpServers } : {}),
+    };
+    const syncedMcpServers = yield* syncPluginMcpServers(baseEntry, baseEntry.enabled);
+    const entry: OpenBotPluginEntry = {
+      ...baseEntry,
+      ...(syncedMcpServers.length > 0 ? { syncedMcpServers: [...syncedMcpServers] } : {}),
     };
     if (existingIndex >= 0) {
       plugins[existingIndex] = entry;
@@ -986,17 +1812,25 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const index = plugins.findIndex((entry) => entry.id === id);
     const existing = index >= 0 ? plugins[index] : undefined;
     if (!existing) return yield* notFound(`Plugin "${id}" was not found.`);
-    plugins[index] = { ...existing, enabled };
+    const syncedMcpServers = yield* syncPluginMcpServers(existing, enabled);
+    const updated: OpenBotPluginEntry = {
+      ...existing,
+      enabled,
+      syncedMcpServers: [...syncedMcpServers],
+    };
+    plugins[index] = updated;
     yield* persistPlugins();
     changed();
-    return plugins[index];
+    return updated;
   });
 
   const uninstallPluginInternal = Effect.fn("OpenBot.extensionsUninstallPlugin")(function* (
     id: string,
   ) {
     const index = plugins.findIndex((entry) => entry.id === id);
-    if (index < 0) return yield* notFound(`Plugin "${id}" was not found.`);
+    const existing = index >= 0 ? plugins[index] : undefined;
+    if (!existing) return yield* notFound(`Plugin "${id}" was not found.`);
+    yield* syncPluginMcpServers(existing, false);
     plugins.splice(index, 1);
     yield* persistPlugins();
     changed();
@@ -1292,6 +2126,142 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     return balance;
   });
 
+  const nearRpcUrlFor = (network: OpenBotNearNetwork): string =>
+    network === "mainnet" ? "https://rpc.mainnet.near.org" : "https://rpc.testnet.near.org";
+
+  const broadcastNearTransaction = Effect.fn("OpenBot.extensionsBroadcastNearTx")(function* (
+    network: OpenBotNearNetwork,
+    accountId: string,
+    request: OpenBotNearSignRequest,
+    privateKeyBytes: Uint8Array,
+  ): Effect.fn.Return<string | null, never> {
+    const rpcUrl = nearRpcUrlFor(network);
+    let signedTxBase64: string | null = null;
+
+    if (request.argsJson) {
+      const parsedArgs = yield* Effect.try({
+        try: () => parseJsonUnknown(request.argsJson!),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (
+        isRecord(parsedArgs) &&
+        typeof parsedArgs.signedTransactionBase64 === "string" &&
+        parsedArgs.signedTransactionBase64.trim().length > 0
+      ) {
+        signedTxBase64 = parsedArgs.signedTransactionBase64.trim();
+      }
+    }
+
+    if (
+      signedTxBase64 === null &&
+      (request.kind === "transfer" || request.kind === "functionCall") &&
+      request.receiverId
+    ) {
+      const derivedKey = yield* Effect.tryPromise({
+        try: () => importNearEd25519Key(privateKeyBytes),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!derivedKey) return null;
+
+      const accessKeyResponse = yield* Effect.tryPromise({
+        try: () =>
+          fetch(rpcUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJsonUnknown({
+              jsonrpc: "2.0",
+              id: "t3-openbot-ak",
+              method: "query",
+              params: {
+                request_type: "view_access_key",
+                finality: "final",
+                account_id: accountId,
+                public_key: derivedKey.publicKeyString,
+              },
+            }),
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          }),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+
+      if (!accessKeyResponse || !accessKeyResponse.ok) return null;
+      const accessKeyText = yield* Effect.tryPromise({
+        try: () => accessKeyResponse.text(),
+        catch: () => "",
+      }).pipe(Effect.orElseSucceed(() => ""));
+      const accessKeyJson = yield* Effect.try({
+        try: () => (accessKeyText ? parseJsonUnknown(accessKeyText) : null),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (
+        !isRecord(accessKeyJson) ||
+        !isRecord(accessKeyJson.result) ||
+        typeof accessKeyJson.result.nonce !== "number" ||
+        typeof accessKeyJson.result.block_hash !== "string"
+      ) {
+        return null;
+      }
+      const accessKeyNonce = accessKeyJson.result.nonce;
+      const accessKeyBlockHash = accessKeyJson.result.block_hash;
+
+      signedTxBase64 = yield* Effect.tryPromise({
+        try: () =>
+          buildSignedNearTransactionBase64({
+            signerId: accountId,
+            receiverId: request.receiverId!,
+            nonce: BigInt(accessKeyNonce) + 1n,
+            blockHashBase58: accessKeyBlockHash,
+            kind: request.kind as "transfer" | "functionCall",
+            amountNear: request.amountNear,
+            methodName: request.methodName,
+            argsJson: request.argsJson ?? null,
+            privateKeyBytes,
+          }),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+    }
+
+    if (!signedTxBase64) return null;
+
+    const broadcastResponse = yield* Effect.tryPromise({
+      try: () =>
+        fetch(rpcUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: encodeJsonUnknown({
+            jsonrpc: "2.0",
+            id: "t3-openbot-broadcast",
+            method: "broadcast_tx_commit",
+            params: [signedTxBase64],
+          }),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        }),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+
+    if (!broadcastResponse || !broadcastResponse.ok) return null;
+    const text = yield* Effect.tryPromise({
+      try: () => broadcastResponse.text(),
+      catch: () => "",
+    }).pipe(Effect.orElseSucceed(() => ""));
+    const parsed = yield* Effect.try({
+      try: () => (text ? parseJsonUnknown(text) : null),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (!isRecord(parsed) || !isRecord(parsed.result)) return null;
+    const result = parsed.result;
+    if (isRecord(result.transaction) && typeof result.transaction.hash === "string") {
+      return result.transaction.hash;
+    }
+    if (isRecord(result.transaction_outcome) && typeof result.transaction_outcome.id === "string") {
+      return result.transaction_outcome.id;
+    }
+    if (typeof result.transaction_hash === "string") {
+      return result.transaction_hash;
+    }
+    return null;
+  });
+
   const configureNearWalletInternal = Effect.fn("OpenBot.extensionsConfigureNearWallet")(function* (
     input: ConfigureNearWalletInput,
   ) {
@@ -1300,11 +2270,18 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       return yield* refused("A valid NEAR accountId is required.");
     }
     const privateKey = input.privateKey?.trim();
+    let derivedPublicKey: string | null = null;
     if (privateKey) {
+      const privateKeyBytes = new TextEncoder().encode(privateKey);
       yield* secrets
-        .set(NEAR_PRIVATE_KEY_SECRET, new TextEncoder().encode(privateKey))
+        .set(NEAR_PRIVATE_KEY_SECRET, privateKeyBytes)
         .pipe(Effect.mapError(() => refused("Could not store NEAR private key in secret store.")));
       hasNearPrivateKey = true;
+      const imported = yield* Effect.tryPromise({
+        try: () => importNearEd25519Key(privateKeyBytes),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (imported) derivedPublicKey = imported.publicKeyString;
     }
     const liveBalance = yield* fetchNearBalance(input.network, accountId).pipe(
       Effect.orElseSucceed(() => nearWallet.balanceNear),
@@ -1313,9 +2290,11 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       connected: true,
       network: input.network,
       accountId,
-      publicKey: input.publicKey?.trim() || nearWallet.publicKey || null,
+      publicKey: input.publicKey?.trim() || derivedPublicKey || nearWallet.publicKey || null,
       balanceNear: liveBalance,
       pendingRequests: nearWallet.pendingRequests,
+      dailyBudgetUsd: nearWallet.dailyBudgetUsd,
+      lastTxHash: nearWallet.lastTxHash,
     };
     yield* persistNearWallet();
     changed();
@@ -1408,7 +2387,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       nearWallet.pendingRequests[index] = rejected;
       yield* persistNearWallet();
       changed();
-      return { request: rejected, signature: null as string | null };
+      return { request: rejected, signature: null as string | null, txHash: null as string | null };
     }
 
     const secretOpt = yield* secrets
@@ -1426,25 +2405,193 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       existing.argsJson ?? "",
       existing.createdAt,
     ].join("|");
-    const signature = yield* computeNearSignature(
-      canonicalPayload,
-      Option.isSome(secretOpt) ? secretOpt.value : null,
-    );
+    const privateKeyBytes = Option.isSome(secretOpt) ? secretOpt.value : null;
+    const signature = yield* computeNearSignature(canonicalPayload, privateKeyBytes);
+    const txHash =
+      privateKeyBytes && nearWallet.accountId
+        ? yield* broadcastNearTransaction(
+            nearWallet.network,
+            nearWallet.accountId,
+            existing,
+            privateKeyBytes,
+          )
+        : null;
     const updated: OpenBotNearSignRequest = {
       ...existing,
       status: "approved",
       respondedAt,
       signature,
+      ...(txHash ? { txHash } : {}),
     };
     nearWallet.pendingRequests[index] = updated;
+    if (txHash) {
+      nearWallet = { ...nearWallet, lastTxHash: txHash };
+    }
     yield* persistNearWallet();
     changed();
-    return { request: updated, signature };
+    return { request: updated, signature, txHash };
   });
+
+  const nearIntentsQuoteInternal = Effect.fn("OpenBot.extensionsNearIntentsQuote")(function* (
+    input: NearIntentsQuoteInput,
+  ) {
+    const originAsset = input.originAsset.trim();
+    const destinationAsset = input.destinationAsset.trim();
+    const amount = input.amount.trim();
+    if (!originAsset || !destinationAsset || !amount) {
+      return yield* refused("originAsset, destinationAsset, and amount are required.");
+    }
+    const dryRun = input.dryRun ?? true;
+    const recipient = input.recipient?.trim() || nearWallet.accountId || "";
+    const deadlineMs = (yield* Clock.currentTimeMillis) + 10 * 60_000;
+    const defaultDeadline = DateTime.formatIso(DateTime.makeUnsafe(deadlineMs));
+    const quoteBody = {
+      dry: dryRun,
+      swapType: "EXACT_INPUT",
+      slippageTolerance: 100,
+      originAsset,
+      depositType: "ORIGIN_CHAIN",
+      destinationAsset,
+      amount,
+      refundTo: nearWallet.accountId ?? recipient,
+      refundType: "ORIGIN_CHAIN",
+      recipient,
+      recipientType: "DESTINATION_CHAIN",
+      deadline: defaultDeadline,
+    };
+
+    const gatewayOwners = nearIntentsGateway.owners();
+    const quoteFetch =
+      gatewayOwners.length > 0 ? nearIntentsGateway.fetch(gatewayOwners[0]!) : fetch;
+    const quoteUrl =
+      gatewayOwners.length > 0 && relayUrl ? `${relayUrl}/v0/quote` : NEAR_INTENTS_PUBLIC_QUOTE_URL;
+
+    const response = yield* Effect.tryPromise({
+      try: () =>
+        quoteFetch(quoteUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: encodeJsonUnknown(quoteBody),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        }),
+      catch: () => refused("Could not reach NEAR Intents quote service."),
+    });
+    if (!response.ok) {
+      return yield* refused(`NEAR Intents quote failed (HTTP ${response.status}).`);
+    }
+    const text = yield* Effect.tryPromise({
+      try: () => response.text(),
+      catch: () => refused("Could not read NEAR Intents quote response."),
+    });
+    const parsed = yield* Effect.try({
+      try: () => (text ? parseJsonUnknown(text) : null),
+      catch: () => refused("Invalid JSON returned by NEAR Intents quote service."),
+    });
+    const quoteObj =
+      isRecord(parsed) && isRecord(parsed.quote) ? parsed.quote : isRecord(parsed) ? parsed : {};
+    const amountOut =
+      typeof quoteObj.amountOut === "string"
+        ? quoteObj.amountOut
+        : typeof quoteObj.amountOutFormatted === "string"
+          ? quoteObj.amountOutFormatted
+          : null;
+    const amountOutUsd = typeof quoteObj.amountOutUsd === "string" ? quoteObj.amountOutUsd : null;
+    const depositAddress =
+      typeof quoteObj.depositAddress === "string" ? quoteObj.depositAddress : null;
+    const deadline = typeof quoteObj.deadline === "string" ? quoteObj.deadline : defaultDeadline;
+
+    let txHash: string | null = null;
+    if (!dryRun && depositAddress && nearWallet.connected && nearWallet.accountId) {
+      const secretOpt = yield* secrets
+        .get(NEAR_PRIVATE_KEY_SECRET)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isSome(secretOpt)) {
+        const swapReq: OpenBotNearSignRequest = {
+          id: yield* nextId("near-swap"),
+          kind: "transfer",
+          receiverId: depositAddress,
+          amountNear: amount,
+          methodName: null,
+          reason: `NEAR Intents swap ${originAsset} -> ${destinationAsset}`,
+          status: "approved",
+          createdAt: yield* nowIso(),
+        };
+        txHash = yield* broadcastNearTransaction(
+          nearWallet.network,
+          nearWallet.accountId,
+          swapReq,
+          secretOpt.value,
+        );
+        if (txHash) {
+          nearWallet = { ...nearWallet, lastTxHash: txHash };
+          yield* persistNearWallet();
+          changed();
+        }
+      }
+    }
+
+    return {
+      originAsset,
+      destinationAsset,
+      amountIn: amount,
+      amountOut,
+      amountOutUsd,
+      depositAddress,
+      deadline,
+      dryRun,
+      txHash,
+    };
+  });
+
+  const nearWalletCreateInternal = Effect.fn("OpenBot.extensionsNearWalletCreate")(function* (
+    input: NearWalletCreateActionInput,
+  ) {
+    const budget = input.dailyBudgetUsd.trim();
+    if (!/^\d{1,9}(?:\.\d{1,2})?$/u.test(budget) || Number(budget) <= 0) {
+      return yield* refused("dailyBudgetUsd must be a positive USD amount (e.g. 25.00).");
+    }
+    yield* nearWalletService.create({
+      dailyBudgetUsd: budget,
+      ...(input.passkey !== undefined ? { passkey: input.passkey } : {}),
+    });
+    nearWallet = { ...nearWallet, dailyBudgetUsd: budget };
+    yield* persistNearWallet();
+    changed();
+    return nearWalletSnapshot();
+  });
+
+  const nearWalletBackupInternal = Effect.fn("OpenBot.extensionsNearWalletBackup")(() =>
+    Effect.sync(() => {
+      const status = nearWalletService.status();
+      const backupState = status.ownerBackup?.state ?? null;
+      changed();
+      return {
+        ok: true as const,
+        message: backupState
+          ? `NEAR passkey backup state: ${backupState}.`
+          : "NEAR passkey backup not registered yet.",
+      };
+    }),
+  );
+
+  const submitNearSignatureInternal = Effect.fn("OpenBot.extensionsSubmitNearSignature")(
+    (nonce: string, data: string) =>
+      Effect.sync(() => {
+        const accepted = nearWalletService.receiveSignature(nonce.trim(), data.trim());
+        changed();
+        return {
+          ok: accepted,
+          message: accepted
+            ? "NEAR signature accepted."
+            : "No pending NEAR signing session matched that nonce.",
+        };
+      }),
+  );
 
   const disconnectNearWalletInternal = Effect.fn("OpenBot.extensionsDisconnectNearWallet")(
     function* () {
       yield* secrets.remove(NEAR_PRIVATE_KEY_SECRET).pipe(Effect.ignore);
+      yield* nearWalletService.disconnect().pipe(Effect.ignore);
       hasNearPrivateKey = false;
       nearWallet = {
         connected: false,
@@ -1453,6 +2600,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         publicKey: null,
         balanceNear: null,
         pendingRequests: [],
+        dailyBudgetUsd: null,
+        lastTxHash: null,
       };
       yield* persistNearWallet();
       changed();
@@ -1466,6 +2615,10 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const activeScope = remoteDesktopScope;
     remoteDesktopScope = null;
     remoteDesktopRunning = false;
+    yield* remoteDesktopManager.stop().pipe(Effect.ignore);
+    if (sunshineMoonlightRuntime) {
+      yield* sunshineMoonlightRuntime.stop().pipe(Effect.ignore);
+    }
     if (activeScope) {
       yield* Scope.close(activeScope, Exit.void).pipe(Effect.ignore);
     }
@@ -1518,6 +2671,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const startRemoteDesktopInternal = Effect.fn("OpenBot.extensionsStartRemoteDesktop")(
     function* () {
       sunshineBinaryPath = yield* detectSunshineBinary();
+      resolvedRemoteRuntime = yield* resolveBundledRemoteDesktopRuntime();
       remoteDesktopLastError = null;
 
       if (remoteDesktopRunning) {
@@ -1525,54 +2679,73 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       }
 
       if (remoteDesktop.provider === "sunshine") {
-        if (!sunshineBinaryPath) {
+        if (resolvedRemoteRuntime) {
+          const runtime = ensureSunshineMoonlightRuntime(resolvedRemoteRuntime);
+          const started = yield* runtime.start().pipe(Effect.result);
+          if (started._tag === "Failure") {
+            const cause = started.failure.cause;
+            const message =
+              cause instanceof Error
+                ? `Could not start Sunshine/Moonlight runtime: ${cause.message}`
+                : "Could not start Sunshine/Moonlight runtime.";
+            remoteDesktopLastError = message;
+            changed();
+            return yield* refused(message);
+          }
+          if (started.success.displays.length > 0) {
+            remoteDesktopDisplays = started.success.displays;
+            selectedRemoteDisplayId =
+              started.success.selectedDisplayId ?? started.success.displays[0]?.id ?? null;
+          }
+        } else if (!sunshineBinaryPath) {
           const message = "Sunshine binary was not found in PATH.";
           remoteDesktopLastError = message;
           changed();
           return yield* refused(message);
-        }
-        const binaryPath = sunshineBinaryPath;
-        const scope = yield* Scope.make();
-        const acquired = yield* Effect.acquireRelease(
-          Effect.try({
-            try: () => {
-              const child = NodeChildProcess.spawn(binaryPath, [], {
-                stdio: "ignore",
-              });
-              child.once("exit", () => {
-                if (remoteDesktopScope === scope) {
-                  remoteDesktopScope = null;
-                  remoteDesktopRunning = false;
-                  changed();
-                }
-              });
-              child.once("error", (error) => {
-                if (remoteDesktopScope === scope) {
-                  remoteDesktopScope = null;
-                  remoteDesktopRunning = false;
-                  remoteDesktopLastError = error.message;
-                  changed();
-                }
-              });
-              return child;
-            },
-            catch: (error) =>
-              refused(
-                error instanceof Error
-                  ? `Could not launch Sunshine: ${error.message}`
-                  : "Could not launch Sunshine.",
-              ),
-          }),
-          (child) => terminateChildProcess(child),
-        ).pipe(Scope.provide(scope), Effect.result);
+        } else {
+          const binaryPath = sunshineBinaryPath;
+          const scope = yield* Scope.make();
+          const acquired = yield* Effect.acquireRelease(
+            Effect.try({
+              try: () => {
+                const child = NodeChildProcess.spawn(binaryPath, [], {
+                  stdio: "ignore",
+                });
+                child.once("exit", () => {
+                  if (remoteDesktopScope === scope) {
+                    remoteDesktopScope = null;
+                    remoteDesktopRunning = false;
+                    changed();
+                  }
+                });
+                child.once("error", (error) => {
+                  if (remoteDesktopScope === scope) {
+                    remoteDesktopScope = null;
+                    remoteDesktopRunning = false;
+                    remoteDesktopLastError = error.message;
+                    changed();
+                  }
+                });
+                return child;
+              },
+              catch: (error) =>
+                refused(
+                  error instanceof Error
+                    ? `Could not launch Sunshine: ${error.message}`
+                    : "Could not launch Sunshine.",
+                ),
+            }),
+            (child) => terminateChildProcess(child),
+          ).pipe(Scope.provide(scope), Effect.result);
 
-        if (acquired._tag === "Failure") {
-          yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
-          remoteDesktopLastError = acquired.failure.message;
-          changed();
-          return yield* acquired.failure;
+          if (acquired._tag === "Failure") {
+            yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
+            remoteDesktopLastError = acquired.failure.message;
+            changed();
+            return yield* acquired.failure;
+          }
+          remoteDesktopScope = scope;
         }
-        remoteDesktopScope = scope;
       }
 
       remoteDesktop = { ...remoteDesktop, enabled: true };
@@ -1582,6 +2755,48 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       return remoteDesktopSnapshot();
     },
   );
+
+  const createRemoteSessionInternal = Effect.fn("OpenBot.extensionsCreateRemoteSession")(function* (
+    serverId?: string,
+  ) {
+    if (!remoteDesktop.enabled && !remoteDesktopRunning) {
+      return yield* refused("Enable or start Remote Desktop before creating a session.");
+    }
+    const targetServer = serverId?.trim() || REMOTE_DESKTOP_DEFAULT_SERVER_ID;
+    const outcome = yield* remoteDesktopManager
+      .connect({ serverId: targetServer })
+      .pipe(Effect.mapError(() => refused("Failed to create remote desktop session.")));
+    if (outcome.status === "refused") {
+      remoteDesktopLastError = outcome.message;
+      changed();
+      return yield* refused(outcome.message);
+    }
+    remoteDesktopLastError = null;
+    changed();
+    return remoteDesktopSnapshot();
+  });
+
+  const closeRemoteSessionInternal = Effect.fn("OpenBot.extensionsCloseRemoteSession")(function* (
+    sessionId: string,
+  ) {
+    yield* remoteDesktopManager.disconnect(sessionId.trim());
+    changed();
+    return remoteDesktopSnapshot();
+  });
+
+  const selectRemoteDisplayInternal = Effect.fn("OpenBot.extensionsSelectRemoteDisplay")(function* (
+    displayId: string,
+    serverId?: string,
+  ) {
+    const trimmed = displayId.trim();
+    if (!trimmed) return yield* refused("displayId is required.");
+    const targetServer = serverId?.trim() || REMOTE_DESKTOP_DEFAULT_SERVER_ID;
+    yield* remoteDesktopManager
+      .selectDisplay(targetServer, trimmed)
+      .pipe(Effect.mapError(() => refused(`Failed to select display "${trimmed}".`)));
+    changed();
+    return remoteDesktopSnapshot();
+  });
 
   const pairRemoteDesktopInternal = Effect.fn("OpenBot.extensionsPairRemoteDesktop")(function* (
     pin: string,
@@ -2096,6 +3311,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
+      yield* nearWalletService.dispose().pipe(Effect.ignore);
       yield* stopRemoteDesktopInternal().pipe(Effect.ignore);
       const runningIds = [...processes.values()]
         .filter((entry) => entry.child !== null && entry.status === "running")
@@ -2128,6 +3344,13 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     lock.withPermit(requestNearSignInternal(input));
   const respondNearSignRequest = (requestId: string, approved: boolean) =>
     lock.withPermit(respondNearSignRequestInternal(requestId, approved));
+  const nearIntentsQuote = (input: NearIntentsQuoteInput) =>
+    lock.withPermit(nearIntentsQuoteInternal(input));
+  const nearWalletCreate = (input: NearWalletCreateActionInput) =>
+    lock.withPermit(nearWalletCreateInternal(input));
+  const nearWalletBackup = () => lock.withPermit(nearWalletBackupInternal());
+  const submitNearSignature = (nonce: string, data: string) =>
+    lock.withPermit(submitNearSignatureInternal(nonce, data));
   const disconnectNearWallet = () => lock.withPermit(disconnectNearWalletInternal());
 
   const configureRemoteDesktop = (input: ConfigureRemoteDesktopInput) =>
@@ -2136,6 +3359,12 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const stopRemoteDesktop = () => lock.withPermit(stopRemoteDesktopInternal());
   const pairRemoteDesktop = (pin: string, clientName?: string) =>
     lock.withPermit(pairRemoteDesktopInternal(pin, clientName));
+  const createRemoteSession = (serverId?: string) =>
+    lock.withPermit(createRemoteSessionInternal(serverId));
+  const closeRemoteSession = (sessionId: string) =>
+    lock.withPermit(closeRemoteSessionInternal(sessionId));
+  const selectRemoteDisplay = (displayId: string, serverId?: string) =>
+    lock.withPermit(selectRemoteDisplayInternal(displayId, serverId));
 
   const startProcess = (input: StartProcessInput) => lock.withPermit(startProcessInternal(input));
   const stopProcess = (id: string) => lock.withPermit(stopProcessInternal(id));
@@ -2248,8 +3477,38 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           _tag: "nearSigned" as const,
           request: res.request,
           signature: res.signature,
+          ...(res.txHash !== undefined ? { txHash: res.txHash } : {}),
           snapshot: snapshot(),
         };
+      }
+      case "nearIntentsQuote": {
+        const quote = yield* nearIntentsQuote({
+          originAsset: input.originAsset,
+          destinationAsset: input.destinationAsset,
+          amount: input.amount,
+          ...(input.recipient !== undefined ? { recipient: input.recipient } : {}),
+          ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
+        });
+        return {
+          _tag: "nearQuote" as const,
+          ...quote,
+          snapshot: snapshot(),
+        };
+      }
+      case "nearWalletCreate": {
+        yield* nearWalletCreate({
+          dailyBudgetUsd: input.dailyBudgetUsd,
+          ...(input.passkey !== undefined ? { passkey: input.passkey } : {}),
+        });
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "nearWalletBackup": {
+        const res = yield* nearWalletBackup();
+        return { _tag: "ok" as const, ok: res.ok, message: res.message, snapshot: snapshot() };
+      }
+      case "submitNearSignature": {
+        const res = yield* submitNearSignature(input.nonce, input.data);
+        return { _tag: "ok" as const, ok: res.ok, message: res.message, snapshot: snapshot() };
       }
       case "disconnectNearWallet": {
         yield* disconnectNearWallet();
@@ -2276,6 +3535,18 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       }
       case "pairRemoteDesktop": {
         yield* pairRemoteDesktop(input.pin, input.clientName);
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "createRemoteSession": {
+        yield* createRemoteSession(input.serverId);
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "closeRemoteSession": {
+        yield* closeRemoteSession(input.sessionId);
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "selectRemoteDisplay": {
+        yield* selectRemoteDisplay(input.displayId, input.serverId);
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "startProcess": {
@@ -2360,11 +3631,18 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     refreshNearBalance,
     requestNearSign,
     respondNearSignRequest,
+    nearIntentsQuote,
+    nearWalletCreate,
+    nearWalletBackup,
+    submitNearSignature,
     disconnectNearWallet,
     configureRemoteDesktop,
     startRemoteDesktop,
     stopRemoteDesktop,
     pairRemoteDesktop,
+    createRemoteSession,
+    closeRemoteSession,
+    selectRemoteDisplay,
     startProcess,
     stopProcess,
     listProcesses,

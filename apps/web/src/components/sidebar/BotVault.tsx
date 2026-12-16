@@ -14,6 +14,7 @@ import {
   CheckIcon,
   CopyIcon,
   CreditCardIcon,
+  DownloadIcon,
   EyeIcon,
   EyeOffIcon,
   GlobeIcon,
@@ -360,6 +361,8 @@ function VaultEnvironmentPanel({
   const [opOpen, setOpOpen] = useState(false);
   const [opToken, setOpToken] = useState("");
   const [ppOpen, setPpOpen] = useState(false);
+  const [ppConnectOpen, setPpConnectOpen] = useState(false);
+  const [ppAccessKey, setPpAccessKey] = useState("");
   const [ppVaultName, setPpVaultName] = useState("");
   const [ppCliPath, setPpCliPath] = useState("");
   const [secretDrafts, setSecretDrafts] = useState<Record<string, SecretRequestDraft>>({});
@@ -564,6 +567,52 @@ function VaultEnvironmentPanel({
       environmentId,
       input: { _tag: "dismissSecretRequest", requestId },
     });
+  };
+
+  const handleOnePasswordInstallCli = () => {
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: { _tag: "onePasswordInstallCli" },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          toastManager.add({ type: "success", title: gt`Installed 1Password CLI` });
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const handleProtonPassInstallCli = () => {
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: { _tag: "protonPassInstallCli" },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          toastManager.add({ type: "success", title: gt`Installed Proton Pass CLI` });
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const handleProtonPassConnect = (key?: string) => {
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: {
+        _tag: "protonPassConnect",
+        ...(key?.trim() ? { key: key.trim() } : {}),
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setPpConnectOpen(false);
+          setPpAccessKey("");
+        }
+      })
+      .finally(() => setSaving(false));
   };
 
   const handleProtonPassConfigure = () => {
@@ -1030,18 +1079,62 @@ function VaultEnvironmentPanel({
           <div className="flex items-center gap-2">
             <KeyRoundIcon className="size-4 text-muted-foreground" aria-hidden />
             <div>
-              <p className="text-sm font-medium">
-                <T>1Password</T>
-              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-sm font-medium">
+                  <T>1Password</T>
+                </p>
+                {snapshot.onePassword ? (
+                  <Badge
+                    variant={
+                      snapshot.onePassword.connected
+                        ? "secondary"
+                        : snapshot.onePassword.installingCli || snapshot.onePassword.cliAvailable
+                          ? "outline"
+                          : "destructive"
+                    }
+                  >
+                    {snapshot.onePassword.connected ? (
+                      <T>Connected</T>
+                    ) : snapshot.onePassword.installingCli ? (
+                      <T>Installing CLI…</T>
+                    ) : snapshot.onePassword.cliAvailable ? (
+                      <T>CLI ready</T>
+                    ) : (
+                      <T>CLI missing</T>
+                    )}
+                  </Badge>
+                ) : null}
+              </div>
               <p className="text-xs text-muted-foreground">
                 {snapshot.onePassword?.connected
                   ? gt`Connected (${{ account: snapshot.onePassword.accountLabel ?? "1Password" }})`
-                  : (snapshot.onePassword?.error ??
-                    gt`Connect 1Password CLI with a service account token for website sign-ins.`)}
+                  : snapshot.onePassword?.installingCli
+                    ? gt`Installing 1Password CLI…`
+                    : snapshot.onePassword?.connecting
+                      ? gt`Connecting…`
+                      : (snapshot.onePassword?.error ??
+                        gt`Connect 1Password CLI with a service account token for website sign-ins.`)}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!snapshot.onePassword?.connected &&
+            !snapshot.onePassword?.cliAvailable &&
+            snapshot.onePassword?.canInstallCli ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving || snapshot.onePassword.installingCli}
+                onClick={handleOnePasswordInstallCli}
+              >
+                <DownloadIcon className="size-3" aria-hidden />
+                {snapshot.onePassword.installingCli ? (
+                  <T>Installing…</T>
+                ) : (
+                  <T>Install 1Password CLI</T>
+                )}
+              </Button>
+            ) : null}
             {snapshot.onePassword?.connected ? (
               <Button
                 size="xs"
@@ -1069,7 +1162,7 @@ function VaultEnvironmentPanel({
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-2">
             <div className="min-w-0 flex-1 space-y-0.5">
               <p className="text-xs text-muted-foreground">
-                <T>1Password CLI (op) is not installed. Install with:</T>
+                <T>1Password CLI (op) is not installed. Install automatically or run:</T>
               </p>
               <code className="block font-mono text-xs break-all text-foreground">
                 {snapshot.onePasswordInstallHint}
@@ -1091,7 +1184,7 @@ function VaultEnvironmentPanel({
               <Button
                 size="xs"
                 variant="outline"
-                disabled={!canManage}
+                disabled={!canManage || snapshot.onePassword?.installingCli}
                 onClick={() =>
                   void runAction({ environmentId, input: { _tag: "onePasswordInstallCheck" } })
                 }
@@ -1152,13 +1245,19 @@ function VaultEnvironmentPanel({
                   variant={
                     snapshot.protonPass.connected
                       ? "secondary"
-                      : snapshot.protonPass.cliAvailable
+                      : snapshot.protonPass.installingCli ||
+                          snapshot.protonPass.signingIn ||
+                          snapshot.protonPass.cliAvailable
                         ? "outline"
                         : "destructive"
                   }
                 >
                   {snapshot.protonPass.connected ? (
                     <T>Connected</T>
+                  ) : snapshot.protonPass.installingCli ? (
+                    <T>Installing CLI…</T>
+                  ) : snapshot.protonPass.signingIn ? (
+                    <T>Signing in…</T>
                   ) : snapshot.protonPass.cliAvailable ? (
                     <T>CLI ready</T>
                   ) : (
@@ -1174,12 +1273,50 @@ function VaultEnvironmentPanel({
                         snapshot.protonPass.account ??
                         "Proton Pass",
                     }})`
-                  : (snapshot.protonPass.error ??
-                    gt`Sync logins and API keys from Proton Pass CLI (pass-cli).`)}
+                  : snapshot.protonPass.installingCli
+                    ? gt`Installing Proton Pass CLI…`
+                    : (snapshot.protonPass.error ??
+                      gt`Connect Proton Pass CLI (pass-cli) for website sign-ins and 2FA.`)}
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            {!snapshot.protonPass.cliAvailable && snapshot.protonPass.canInstallCli ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving || snapshot.protonPass.installingCli}
+                onClick={handleProtonPassInstallCli}
+              >
+                <DownloadIcon className="size-3" aria-hidden />
+                {snapshot.protonPass.installingCli ? (
+                  <T>Installing…</T>
+                ) : (
+                  <T>Install Proton Pass CLI</T>
+                )}
+              </Button>
+            ) : null}
+            {snapshot.protonPass.signingIn ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving}
+                onClick={() =>
+                  void runAction({ environmentId, input: { _tag: "protonPassCancel" } })
+                }
+              >
+                <T>Cancel</T>
+              </Button>
+            ) : !snapshot.protonPass.connected ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving || snapshot.protonPass.installingCli}
+                onClick={() => setPpConnectOpen((open) => !open)}
+              >
+                <T>Connect</T>
+              </Button>
+            ) : null}
             {snapshot.protonPass.cliAvailable ? (
               <Button
                 size="xs"
@@ -1216,6 +1353,48 @@ function VaultEnvironmentPanel({
             ) : null}
           </div>
         </div>
+        {snapshot.protonPass.signingIn && snapshot.protonPass.signInUrl ? (
+          <div className="mt-3 rounded-md border bg-muted/40 px-2.5 py-2 text-xs">
+            <a
+              href={snapshot.protonPass.signInUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline break-all"
+            >
+              <T>Open Proton Pass sign-in page</T>
+            </a>
+          </div>
+        ) : null}
+        {ppConnectOpen && !snapshot.protonPass.connected ? (
+          <div className="mt-3 grid gap-2 border-t pt-3">
+            <Input
+              type="password"
+              value={ppAccessKey}
+              onChange={(event) => setPpAccessKey(event.target.value)}
+              placeholder={gt`Proton Pass access key (pst_…)`}
+            />
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving}
+                onClick={() => handleProtonPassConnect()}
+              >
+                <T>Sign in with browser</T>
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setPpConnectOpen(false)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                size="xs"
+                disabled={!canManage || saving || !ppAccessKey.trim()}
+                onClick={() => handleProtonPassConnect(ppAccessKey)}
+              >
+                <T>Connect with key</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {ppOpen ? (
           <div className="mt-3 grid gap-2 border-t pt-3">
             <Input

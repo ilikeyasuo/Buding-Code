@@ -4,6 +4,7 @@ import type { RelayNodeSettings } from "../config.ts";
 import * as OpenBotAuth from "./OpenBotAuth.ts";
 import * as OpenBotHostedSites from "./OpenBotHostedSites.ts";
 import * as OpenBotMarketplace from "./OpenBotMarketplace.ts";
+import * as OpenBotNearRelay from "./OpenBotNearRelay.ts";
 import * as OpenBotOrganizations from "./OpenBotOrganizations.ts";
 import * as OpenBotStore from "./OpenBotStore.ts";
 import * as OpenBotWebhookRelay from "./OpenBotWebhookRelay.ts";
@@ -17,6 +18,7 @@ export const layerRoutesWithServices = (settings: OpenBotRoutesSettings) => {
     OpenBotMarketplace.layer,
     OpenBotHostedSites.layer,
     OpenBotWebhookRelay.layer,
+    OpenBotNearRelay.layer,
   ).pipe(Layer.provideMerge(OpenBotAuth.layer));
 
   return Layer.mergeAll(
@@ -28,6 +30,7 @@ export const layerRoutesWithServices = (settings: OpenBotRoutesSettings) => {
       publicUrl: settings.publicUrl,
       tunnelDomain: settings.tunnelDomain,
     }),
+    OpenBotNearRelay.layerRoutes,
   ).pipe(Layer.provide(layerServices));
 };
 

@@ -1360,6 +1360,47 @@ const NearWalletRequestSignTool = Tool.make("near_wallet_request_sign", {
   .annotate(Tool.Title, "Request NEAR wallet signature")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
+const BrowserProfileTool = Tool.make("browser_profile", {
+  description:
+    'Manage browser profiles: list profiles (always includes "default"), get or set the active profile, or delete a custom profile.',
+  parameters: Schema.Struct({
+    action: Schema.Literals(["list", "get", "set", "delete"]),
+    profileName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(80))),
+    botId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Manage browser profiles")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const LibraryFoldersTool = Tool.make("library_folders", {
+  description:
+    "Manage user library folders: list folders, add or remove a folder, or list files safely inside a registered folder.",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["list", "add", "remove", "list_files"]),
+    path: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
+    name: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+    folderId: Schema.optional(TrimmedNonEmptyString),
+    subpath: Schema.optional(Schema.String.check(Schema.isMaxLength(1024))),
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Manage library folders")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
 export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("list_routines").annotate(Tool.Readonly, true),
   openBotTool("list_api_keys").annotate(Tool.Readonly, true),
@@ -1462,4 +1503,6 @@ export const OpenBotBotToolkit = Toolkit.make(
   PluginInstallTool,
   NearWalletStatusTool,
   NearWalletRequestSignTool,
+  BrowserProfileTool,
+  LibraryFoldersTool,
 );

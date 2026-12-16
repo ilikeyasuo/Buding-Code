@@ -89,6 +89,13 @@ export type OpenBotBitwardenStatus = typeof OpenBotBitwardenStatus.Type;
 
 export const OpenBotOnePasswordStatus = Schema.Struct({
   connected: Schema.Boolean,
+  connecting: Schema.Boolean,
+  cliAvailable: Schema.Boolean,
+  installingCli: Schema.Boolean,
+  canInstallCli: Schema.Boolean,
+  cliVersion: Schema.NullOr(Schema.String),
+  vaultNames: Schema.Array(Schema.String),
+  loginCount: Schema.NullOr(Schema.Int),
   accountLabel: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
 });
@@ -96,7 +103,13 @@ export type OpenBotOnePasswordStatus = typeof OpenBotOnePasswordStatus.Type;
 
 export const OpenBotProtonPassStatus = Schema.Struct({
   connected: Schema.Boolean,
+  signingIn: Schema.Boolean,
   cliAvailable: Schema.Boolean,
+  installingCli: Schema.Boolean,
+  canInstallCli: Schema.Boolean,
+  signInUrl: Schema.NullOr(Schema.String),
+  vaultNames: Schema.Array(Schema.String),
+  loginCount: Schema.NullOr(Schema.Int),
   account: Schema.NullOr(Schema.String),
   vaultName: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
@@ -169,11 +182,18 @@ export const OpenBotVaultAction = Schema.Union([
   }),
   Schema.TaggedStruct("onePasswordDisconnect", {}),
   Schema.TaggedStruct("onePasswordInstallCheck", {}),
+  Schema.TaggedStruct("onePasswordInstallCli", {}),
   Schema.TaggedStruct("protonPassStatus", {}),
   Schema.TaggedStruct("protonPassConfigure", {
     vaultName: Schema.optionalKey(Schema.String),
     cliPath: Schema.optionalKey(Schema.String),
   }),
+  Schema.TaggedStruct("protonPassConnect", {
+    key: Schema.optionalKey(Schema.String),
+    extraPassword: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("protonPassCancel", {}),
+  Schema.TaggedStruct("protonPassInstallCli", {}),
   Schema.TaggedStruct("protonPassSync", {}),
   Schema.TaggedStruct("protonPassDisconnect", {}),
   Schema.TaggedStruct("respondSecretRequest", {

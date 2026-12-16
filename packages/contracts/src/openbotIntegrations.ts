@@ -53,6 +53,9 @@ export const OpenBotMessagingLiveStatus = Schema.Literals([
 ]);
 export type OpenBotMessagingLiveStatus = typeof OpenBotMessagingLiveStatus.Type;
 
+export const OpenBotWhatsAppMode = Schema.Literals(["cloud", "personal"]);
+export type OpenBotWhatsAppMode = typeof OpenBotWhatsAppMode.Type;
+
 export const OpenBotMessagingAttachment = Schema.Struct({
   name: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
   mimeType: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
@@ -77,6 +80,15 @@ export const OpenBotMessagingConnection = Schema.Struct({
   gatewayStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
   socketModeEnabled: Schema.optionalKey(Schema.Boolean),
   socketModeStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
+  whatsappMode: Schema.optionalKey(OpenBotWhatsAppMode),
+  whatsappQr: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  whatsappPairingCode: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  whatsappStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
+  whatsappPhoneNumber: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  everyMessage: Schema.optionalKey(Schema.Boolean),
+  readOnly: Schema.optionalKey(Schema.Boolean),
+  statusReactions: Schema.optionalKey(Schema.Boolean),
+  workingMessage: Schema.optionalKey(Schema.Boolean),
   error: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
 });
@@ -91,12 +103,17 @@ export const OpenBotMessagingAction = Schema.Union([
   Schema.TaggedStruct("connect", {
     platform: OpenBotMessagingPlatform,
     name: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
-    token: Schema.NonEmptyString.check(Schema.isMaxLength(1024)),
+    token: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
     appToken: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
     gatewayEnabled: Schema.optionalKey(Schema.Boolean),
     signingSecret: Schema.optionalKey(Schema.String),
     phoneNumberId: Schema.optionalKey(Schema.String),
     verifyToken: Schema.optionalKey(Schema.String),
+    whatsappMode: Schema.optionalKey(OpenBotWhatsAppMode),
+    everyMessage: Schema.optionalKey(Schema.Boolean),
+    readOnly: Schema.optionalKey(Schema.Boolean),
+    statusReactions: Schema.optionalKey(Schema.Boolean),
+    workingMessage: Schema.optionalKey(Schema.Boolean),
     botId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     channelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     defaultChatId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -111,12 +128,24 @@ export const OpenBotMessagingAction = Schema.Union([
     signingSecret: Schema.optionalKey(Schema.NullOr(Schema.String)),
     phoneNumberId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     verifyToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    whatsappMode: Schema.optionalKey(OpenBotWhatsAppMode),
+    everyMessage: Schema.optionalKey(Schema.Boolean),
+    readOnly: Schema.optionalKey(Schema.Boolean),
+    statusReactions: Schema.optionalKey(Schema.Boolean),
+    workingMessage: Schema.optionalKey(Schema.Boolean),
     botId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     channelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     defaultChatId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
   Schema.TaggedStruct("disconnect", {
     id: Id,
+  }),
+  Schema.TaggedStruct("whatsappStartPairing", {
+    connectionId: Id,
+    phoneNumber: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32))),
+  }),
+  Schema.TaggedStruct("whatsappStopPairing", {
+    connectionId: Id,
   }),
   Schema.TaggedStruct("send", {
     connectionId: Id,

@@ -868,4 +868,130 @@ describe("OpenBot relay-node platform", () => {
         }
       }),
   );
+
+  it.effect(
+    "relays authenticated NEAR signature requests, enforces owner isolation, and forwards completions",
+    () =>
+      Effect.gen(function* () {
+        const allocation: ManagedEndpointAllocations.ManagedEndpointAllocation = {
+          userId: "user-alice",
+          environmentId: "env-near-1",
+          hostname: `t3-near-aaaa.${TUNNEL_DOMAIN}`,
+          tunnelId: "tunnel-near-1",
+          tunnelName: "t3coderelay-managedendpoint-near-aaaa",
+          dnsRecordId: `wildcard:t3-near-aaaa.${TUNNEL_DOMAIN}`,
+          readyAt: "2026-12-16T00:00:00.000Z",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+          updatedAt: "2026-12-16T00:00:00.000Z",
+          generation: 1,
+          tunnelReleasedAt: null,
+        };
+        const liveTunnel: FrpTunnelRow = {
+          id: "tunnel-near-1",
+          name: allocation.tunnelName,
+          secret: "secret",
+          ingress: [{ hostname: allocation.hostname, service: "http://127.0.0.1:3773" }],
+          createdAt: "2026-12-16T00:00:00.000Z",
+          deletedAt: null,
+          connectedAt: "2026-12-16T00:00:00.000Z",
+          connsInactiveAt: null,
+        };
+        const app = makeTestHarness({
+          allocations: [allocation],
+          tunnels: [liveTunnel],
+          upstreamResponses: [
+            new Response('{"accepted":true}', {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          ],
+        });
+        try {
+          // Unauthenticated request is rejected.
+          const unauth = yield* app.json(
+            "/v1/near/signatures",
+            jsonInit("POST", { action: "approve-payment", summary: "Pay 1 NEAR" }),
+          );
+          expect(unauth.status).toBe(401);
+
+          // Alice registers a relayed NEAR signature session bound to her managed environment.
+          const created = yield* app.json(
+            "/v1/near/signatures",
+            jsonInit(
+              "POST",
+              {
+                serverId: "env-near-1",
+                action: "approve-payment",
+                summary: "Transfer 1.25 NEAR to bob.testnet",
+                signingUrl: "https://nearintents.openbot.run/near/sign#payload",
+              },
+              "oidc-alice",
+            ),
+          );
+          expect(created.status).toBe(201);
+          const nonce = created.body.nonce as string;
+          expect(nonce.length).toBeGreaterThanOrEqual(8);
+          expect(created.body.status).toBe("pending");
+
+          // Bob cannot read or complete Alice's signature request.
+          const bobRead = yield* app.json(`/v1/near/signatures/${nonce}`, {
+            headers: bearer("oidc-bob"),
+          });
+          expect(bobRead.status).toBe(403);
+
+          const bobComplete = yield* app.json(
+            `/v1/near/signatures/${nonce}/complete`,
+            jsonInit("POST", { data: "spoofed" }, "oidc-bob"),
+          );
+          expect(bobComplete.status).toBe(403);
+
+          // Alice polls pending state.
+          const pending = yield* app.json(`/v1/near/signatures/${nonce}`, {
+            headers: bearer("oidc-alice"),
+          });
+          expect(pending.status).toBe(200);
+          expect(pending.body.status).toBe("pending");
+          expect(pending.body.summary).toBe("Transfer 1.25 NEAR to bob.testnet");
+
+          // Alice completes the signature from mobile/remote client.
+          const completed = yield* app.json(
+            `/v1/near/signatures/${nonce}/complete`,
+            jsonInit(
+              "POST",
+              {
+                data: "eyJjcmVkZW50aWFsIjp7fX0",
+                signature: "ed25519:abcd1234",
+              },
+              "oidc-alice",
+            ),
+          );
+          expect(completed.status).toBe(200);
+          expect(completed.body.accepted).toBe(true);
+          expect(completed.body.status).toBe("completed");
+          expect(completed.body.forwarded).toBe(true);
+          expect(app.capturedUpstream.length).toBe(1);
+          expect(app.capturedUpstream[0]?.url).toBe(
+            `https://t3-near-aaaa.${TUNNEL_DOMAIN}:18443/v1/admin/near-wallet/v1/signature`,
+          );
+
+          // Duplicate completion is rejected with 409.
+          const duplicate = yield* app.json(
+            `/v1/near/signatures/${nonce}/complete`,
+            jsonInit("POST", { data: "replay" }, "oidc-alice"),
+          );
+          expect(duplicate.status).toBe(409);
+
+          // Alice reads back the completed signature.
+          const fetched = yield* app.json(`/v1/near/signatures/${nonce}`, {
+            headers: bearer("oidc-alice"),
+          });
+          expect(fetched.status).toBe(200);
+          expect(fetched.body.status).toBe("completed");
+          expect(fetched.body.data).toBe("eyJjcmVkZW50aWFsIjp7fX0");
+          expect(fetched.body.signature).toBe("ed25519:abcd1234");
+        } finally {
+          yield* app.dispose();
+        }
+      }),
+  );
 });

@@ -1736,6 +1736,15 @@ const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "browser-dock",
+    title: msg("Browser Dock"),
+    to: "/settings/bots",
+    searchTerms: [
+      msg("bot browser sessions takeover teach url floating bar screen edge auto show"),
+    ],
+    desktopOnly: true,
+  },
+  {
     id: "secret-providers",
     title: msg("Secret providers"),
     to: "/settings/secrets",

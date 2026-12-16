@@ -1,19 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotMacAutomationApp } from "@t3tools/contracts";
+import {
+  COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION,
+  type EnvironmentId,
+  type OpenBotMacAutomationApp,
+  type OpenBotMacAutomationPermissionResult,
+  type OpenBotMacAutomationPermissionStatus,
+  type OpenBotMacAutomationPermissionTarget,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CameraIcon,
   ClockIcon,
+  CpuIcon,
   LockIcon,
   LockOpenIcon,
   MonitorIcon,
   OctagonAlertIcon,
   PlayIcon,
   RefreshCwIcon,
+  ShieldCheckIcon,
   SunIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -50,8 +59,41 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
   const [apps, setApps] = useState<readonly string[]>([]);
   const [frontmost, setFrontmost] = useState<string | null>(null);
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
+  const [permissionResults, setPermissionResults] = useState<
+    readonly OpenBotMacAutomationPermissionResult[]
+  >([]);
 
-  const macAppLabel = (app: OpenBotMacAutomationApp): string => {
+  const snapshot = AsyncResult.getOrElse(stateResult, () => null);
+  const overlayActive = Boolean(snapshot?.enabled && !snapshot.emergencyStopped);
+  const overlayTargetApp = snapshot?.targetApp ?? null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize native Electron highlight overlay and tray menu with Computer Use active state.
+  useEffect(() => {
+    const botPanels = window.desktopBridge?.botPanels;
+    if (!botPanels || !snapshot) return;
+    void botPanels.command({
+      type: "computerUseOverlay",
+      active: overlayActive,
+      targetApp: overlayTargetApp,
+    });
+  }, [overlayActive, overlayTargetApp, snapshot]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to Electron system tray Emergency Stop menu action.
+  useEffect(() => {
+    const onMenuAction = window.desktopBridge?.onMenuAction;
+    if (!onMenuAction) return;
+    return onMenuAction((menuAction) => {
+      if (menuAction !== COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION) return;
+      void runAction({
+        environmentId,
+        input: { _tag: "emergencyStop", stopped: true },
+      });
+    });
+  }, [environmentId, runAction]);
+
+  const macAppLabel = (
+    app: OpenBotMacAutomationApp | OpenBotMacAutomationPermissionTarget,
+  ): string => {
     switch (app) {
       case "calendar":
         return gt`Calendar`;
@@ -63,6 +105,34 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
         return gt`Contacts`;
       case "mail":
         return gt`Mail.app`;
+      case "messages":
+        return gt`Messages`;
+      case "safari":
+        return gt`Safari`;
+    }
+  };
+
+  const permissionStatusBadgeVariant = (
+    status: OpenBotMacAutomationPermissionStatus,
+  ): "success" | "destructive" | "outline" => {
+    switch (status) {
+      case "granted":
+        return "success";
+      case "denied":
+        return "destructive";
+      case "failed":
+        return "outline";
+    }
+  };
+
+  const permissionStatusLabel = (status: OpenBotMacAutomationPermissionStatus) => {
+    switch (status) {
+      case "granted":
+        return <T>Granted</T>;
+      case "denied":
+        return <T>Denied</T>;
+      case "failed":
+        return <T>Unavailable</T>;
     }
   };
 
@@ -75,7 +145,6 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
     );
   }
 
-  const snapshot = AsyncResult.getOrElse(stateResult, () => null);
   if (!snapshot) {
     return (
       <p className="text-sm text-muted-foreground">
@@ -96,6 +165,19 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
           </span>
           <Badge variant={snapshot.enabled ? "secondary" : "outline"}>
             <Var>{snapshot.platform}</Var>
+          </Badge>
+          <Badge
+            variant={snapshot.cuaDriverAvailable ? "success" : "outline"}
+            title={snapshot.cuaDriverPath ?? undefined}
+          >
+            <CpuIcon className="size-3" />
+            {snapshot.cuaDriverAvailable ? (
+              <T>CUA Driver: native</T>
+            ) : isMac ? (
+              <T>CUA Driver: macOS JXA fallback</T>
+            ) : (
+              <T>CUA Driver: fallback</T>
+            )}
           </Badge>
           {snapshot.emergencyStopped ? (
             <Badge variant="destructive">
@@ -404,15 +486,43 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
           </div>
 
           <div className="space-y-2 border-t border-border pt-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium">
-                <T>macOS Native App Automation Rules</T>
-              </span>
-              {!isMac ? (
-                <Badge variant="outline">
-                  <T>macOS only</T>
-                </Badge>
-              ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium">
+                  <T>macOS Native App Automation Rules</T>
+                </span>
+                {!isMac ? (
+                  <Badge variant="outline">
+                    <T>macOS only</T>
+                  </Badge>
+                ) : null}
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || !canManage || !isMac || snapshot.emergencyStopped}
+                onClick={async () => {
+                  setBusy(true);
+                  const res = await runAction({
+                    environmentId,
+                    input: { _tag: "requestMacAutomationPermissions" },
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success" && res.value._tag === "macAutomationPermissions") {
+                    setPermissionResults(res.value.results);
+                    const grantedCount = res.value.results.filter(
+                      (entry) => entry.status === "granted",
+                    ).length;
+                    toastManager.add({
+                      type: "info",
+                      title: gt`macOS Automation checked (${grantedCount}/${res.value.results.length} granted)`,
+                    });
+                  }
+                }}
+              >
+                <ShieldCheckIcon className="size-3.5" />
+                <T>Request macOS Automation Permissions</T>
+              </Button>
             </div>
             <p className="text-xs text-muted-foreground">
               <T>
@@ -420,6 +530,18 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
                 search, or create items.
               </T>
             </p>
+            {permissionResults.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border/60 bg-muted/30 p-2 text-xs">
+                <span className="font-medium text-muted-foreground">
+                  <T>macOS TCC Status:</T>
+                </span>
+                {permissionResults.map((entry) => (
+                  <Badge key={entry.target} variant={permissionStatusBadgeVariant(entry.status)}>
+                    <Var>{macAppLabel(entry.target)}</Var>: {permissionStatusLabel(entry.status)}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
             <div className="space-y-1.5">
               {snapshot.macAutomationRules.map((rule) => (
                 <div

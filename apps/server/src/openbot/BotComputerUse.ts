@@ -1,5 +1,7 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Host desktop capture, caffeinate keep-awake, and macOS JXA/CoreGraphics automation require node:child_process.
+// oxlint-disable effecttsgo/node-builtin-import -- Host desktop capture, CUA driver daemon sockets, and macOS JXA/CoreGraphics automation require node:child_process, node:net, and node:os.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import {
   OpenBotChannelError,
   type OpenBotComputerUseAction,
@@ -8,18 +10,35 @@ import {
   type OpenBotMacAutomationApp,
   OpenBotMacAutomationItem,
   type OpenBotMacAutomationOperation,
+  type OpenBotMacAutomationPermissionResult,
+  type OpenBotMacAutomationPermissionTarget,
   type OpenBotMacAutomationRule,
   type OpenBotMouseButton,
 } from "@t3tools/contracts";
+import {
+  caffeinateDisplayHold,
+  ComputerUseDisplayAwake,
+  createComputerIdle,
+  CuaDriverDaemonClient,
+  CuaDriverRuntime,
+  isSupportedCuaDriverTarget,
+  parseAnswerLine,
+  resolveCuaDriver,
+  resolveCuaDriverEndpoint,
+  rewriteCallAnswer,
+} from "@t3tools/openbot-vendor/cua";
+import {
+  MAC_AUTOMATION_TARGETS,
+  type MacAutomationTarget,
+  requestMacAutomation,
+} from "@t3tools/openbot-vendor/mac-automation";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -112,6 +131,161 @@ export interface MacAutomationResult {
   readonly items: readonly OpenBotMacAutomationItem[];
   readonly output: string;
 }
+
+export interface ReadStructuredTreeInput {
+  readonly app?: string;
+  readonly query?: string;
+  readonly maxElements?: number;
+}
+
+export interface BotComputerUseOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly cuaDriverPath?: string | null;
+  readonly requestMacAutomation?: (
+    platform: NodeJS.Platform,
+    targets: readonly MacAutomationTarget[],
+  ) => Effect.Effect<readonly OpenBotMacAutomationPermissionResult[]>;
+}
+
+const CUA_CALL_TIMEOUT_MS = 10_000;
+const CUA_CALL_MAX_BYTES = 4 * 1024 * 1024;
+const CUA_SESSION_ID = "t3-computer-use";
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const extractCuaResultText = (result: unknown): string => {
+  if (!isPlainRecord(result)) return "";
+  const content = result.content;
+  if (!Array.isArray(content)) return "";
+  const lines: string[] = [];
+  for (const item of content) {
+    if (isPlainRecord(item) && item.type === "text" && typeof item.text === "string") {
+      lines.push(item.text);
+    }
+  }
+  return lines.join("\n").trim();
+};
+
+const extractCuaWindows = (
+  payload: unknown,
+): { readonly apps: string[]; readonly frontmost: string | null } => {
+  if (!isPlainRecord(payload) || !Array.isArray(payload.windows)) {
+    return { apps: [], frontmost: null };
+  }
+  const seen = new Set<string>();
+  const apps: string[] = [];
+  let frontmost: string | null = null;
+  let bestZ = -Infinity;
+  for (const entry of payload.windows) {
+    if (!isPlainRecord(entry)) continue;
+    const name = typeof entry.app_name === "string" ? entry.app_name.trim() : "";
+    if (!name || name === "cua-driver") continue;
+    if (!seen.has(name)) {
+      seen.add(name);
+      apps.push(name);
+    }
+    const zIndex = typeof entry.z_index === "number" ? entry.z_index : 0;
+    const onScreen = entry.is_on_screen !== false;
+    if (onScreen && zIndex >= bestZ) {
+      bestZ = zIndex;
+      frontmost = name;
+    }
+  }
+  return { apps, frontmost };
+};
+
+const cuaDaemonCall = (
+  socketPath: string,
+  name: string,
+  args: Record<string, unknown>,
+): Effect.Effect<{ readonly result: unknown; readonly text: string }, OpenBotChannelError> =>
+  Effect.callback<{ readonly result: unknown; readonly text: string }, OpenBotChannelError>(
+    (resume) => {
+      const socket = NodeNet.connect(socketPath);
+      let buffer = "";
+      let settled = false;
+      const finish = (
+        outcome: Effect.Effect<
+          { readonly result: unknown; readonly text: string },
+          OpenBotChannelError
+        >,
+      ) => {
+        if (settled) return;
+        settled = true;
+        socket.removeAllListeners();
+        socket.destroy();
+        resume(outcome);
+      };
+      socket.setEncoding("utf8");
+      socket.once("connect", () => {
+        const line = `${JSON.stringify({
+          method: "call",
+          name,
+          args,
+          session_id: CUA_SESSION_ID,
+          client_kind: "cli",
+        })}\n`;
+        socket.write(line);
+      });
+      socket.on("data", (chunk: string) => {
+        buffer += chunk;
+        const newline = buffer.indexOf("\n");
+        if (newline >= 0) {
+          const rawLine = buffer.slice(0, newline);
+          const parsed = parseAnswerLine(rawLine);
+          if (!parsed) {
+            finish(Effect.fail(refused("CUA driver returned invalid JSON.")));
+            return;
+          }
+          const rewritten = rewriteCallAnswer(parsed);
+          const normalized = rewritten ? (parseAnswerLine(rewritten) ?? parsed) : parsed;
+          if (normalized.ok !== true) {
+            const errorText =
+              typeof normalized.error === "string"
+                ? normalized.error
+                : `CUA driver call ${name} failed.`;
+            finish(Effect.fail(refused(errorText)));
+            return;
+          }
+          const result = normalized.result;
+          const text = extractCuaResultText(result);
+          if (isPlainRecord(result) && result.isError === true) {
+            const structured = isPlainRecord(result.structuredContent)
+              ? result.structuredContent
+              : null;
+            const message =
+              (structured && typeof structured.message === "string" ? structured.message : "") ||
+              text ||
+              `CUA driver call ${name} was refused.`;
+            finish(Effect.fail(refused(message)));
+            return;
+          }
+          finish(Effect.succeed({ result, text }));
+          return;
+        }
+        if (buffer.length > CUA_CALL_MAX_BYTES) {
+          finish(Effect.fail(refused("CUA driver response exceeded maximum size.")));
+        }
+      });
+      socket.once("error", (error) => {
+        finish(Effect.fail(refused(error.message || "CUA driver connection error.")));
+      });
+      socket.once("close", () => {
+        finish(Effect.fail(refused("CUA driver closed the connection before answering.")));
+      });
+      return Effect.sync(() => {
+        settled = true;
+        socket.removeAllListeners();
+        socket.destroy();
+      });
+    },
+  ).pipe(
+    Effect.timeoutOrElse({
+      duration: CUA_CALL_TIMEOUT_MS,
+      orElse: () => Effect.fail(refused(`CUA driver call ${name} timed out.`)),
+    }),
+  );
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 
@@ -539,6 +713,7 @@ const isMacAutomationApp = (value: unknown): value is OpenBotMacAutomationApp =>
 export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   stateDir: string,
   changed: () => void,
+  options?: BotComputerUseOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -548,8 +723,58 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   const capturesDir = path.join(stateDir, "openbot-captures");
   const lock = Semaphore.makeUnsafe(1);
 
-  const platform = yield* HostProcess.Platform;
-  const supported = platform === "darwin" || platform === "linux";
+  const hostPlatform = yield* HostProcess.Platform;
+  const platform = options?.platform ?? hostPlatform;
+  const architecture = yield* HostProcess.Architecture;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const env = yield* HostProcess.Environment;
+  const cuaSupported = isSupportedCuaDriverTarget(platform, architecture);
+
+  const cuaDriverPath =
+    options?.cuaDriverPath !== undefined
+      ? options.cuaDriverPath
+      : yield* resolveCuaDriver({
+          isPackaged: false,
+          resourcesPath: stateDir,
+          sourceRoot: stateDir,
+          platform,
+          architecture,
+          homeDirectory,
+          pathVariable: env.PATH ?? null,
+          overrides: [env.T3_CUA_DRIVER_PATH, env.OPENBOT_CUA_DRIVER_PATH],
+          installDirectory: env.CUA_DRIVER_INSTALL_DIR,
+          localAppDataDirectory: env.LOCALAPPDATA,
+          applicationsDirectory: "/Applications",
+        });
+
+  const cuaDriverAvailable = cuaDriverPath !== null;
+  const supported = platform === "darwin" || platform === "linux" || cuaDriverAvailable;
+
+  const cuaEndpoint = yield* resolveCuaDriverEndpoint({
+    platform,
+    userDataPath: stateDir,
+    temporaryDirectory: NodeOS.tmpdir(),
+    runtimeDirectory: env.XDG_RUNTIME_DIR,
+  }).pipe(Effect.orElseSucceed(() => null));
+
+  const cuaRuntime =
+    cuaEndpoint !== null
+      ? new CuaDriverRuntime({
+          executable: cuaDriverPath,
+          endpoint: cuaEndpoint,
+          stateDirectory: path.join(stateDir, "cua-driver"),
+          supported: cuaSupported,
+          hostBundleId: "com.t3code.desktop",
+          platform,
+        })
+      : null;
+
+  const cuaDaemon = new CuaDriverDaemonClient(() =>
+    cuaRuntime?.running() ? cuaRuntime.socketPath() : null,
+  );
+
+  const computerIdle = createComputerIdle(() => false);
+  const runRequestMacAutomation = options?.requestMacAutomation ?? requestMacAutomation;
 
   let settings: StoredComputerUseSettings = {
     enabled: false,
@@ -559,10 +784,19 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   };
 
   let macRules: Record<OpenBotMacAutomationApp, OpenBotMacAutomationRule> = defaultMacRules();
-  let keepAwakeScope: Scope.Closeable | null = null;
   let keepAwake = false;
   let emergencyStopped = false;
   let idleSeconds = 0;
+
+  const displayAwake = new ComputerUseDisplayAwake({
+    turnRunning: () => keepAwake,
+    hold: caffeinateDisplayHold(() => {
+      if (keepAwake) {
+        keepAwake = false;
+        changed();
+      }
+    }),
+  });
 
   if (yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => false))) {
     const raw = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
@@ -626,69 +860,58 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   });
 
   const stopKeepAwake = Effect.fn("OpenBot.computerUseStopKeepAwake")(function* () {
-    const active = keepAwakeScope;
-    keepAwakeScope = null;
     keepAwake = false;
-    if (active) {
-      yield* Scope.close(active, Exit.void).pipe(Effect.ignore);
-    }
+    yield* Effect.sync(() => {
+      displayAwake.release();
+    });
   });
 
   const startKeepAwake = Effect.fn("OpenBot.computerUseStartKeepAwake")(function* () {
-    if (keepAwakeScope !== null) return;
-    const scope = yield* Scope.make();
-    const acquireResult = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () => {
-          const child = NodeChildProcess.spawn("/usr/bin/caffeinate", ["-di"], {
-            stdio: "ignore",
-          });
-          child.once("exit", () => {
-            if (keepAwakeScope === scope) {
-              keepAwakeScope = null;
-              keepAwake = false;
-              changed();
-            }
-          });
-          child.once("error", () => {
-            if (keepAwakeScope === scope) {
-              keepAwakeScope = null;
-              keepAwake = false;
-              changed();
-            }
-          });
-          return child;
-        },
-        catch: (error) =>
-          refused(
-            error instanceof Error
-              ? `Could not start caffeinate: ${error.message}`
-              : "Could not start caffeinate.",
-          ),
-      }),
-      (child) =>
-        Effect.sync(() => {
-          if (child.exitCode === null && child.signalCode === null) {
-            child.kill("SIGTERM");
-          }
-        }),
-    ).pipe(Scope.provide(scope), Effect.result);
-
-    if (acquireResult._tag === "Failure") {
-      yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
-      return yield* acquireResult.failure;
-    }
-
-    keepAwakeScope = scope;
     keepAwake = true;
+    yield* Effect.sync(() => {
+      displayAwake.noteToolCall();
+    });
   });
 
-  yield* Effect.addFinalizer(() => stopKeepAwake());
+  const ensureCuaDriverRunning = Effect.fn("OpenBot.computerUseEnsureCuaDriver")(function* () {
+    if (!cuaDriverAvailable || !cuaRuntime) return false;
+    if (cuaRuntime.running()) return true;
+    return yield* cuaRuntime.start().pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+  });
+
+  const cuaCall = Effect.fn("OpenBot.computerUseCuaCall")(function* (
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    const running = yield* ensureCuaDriverRunning();
+    if (!running || !cuaRuntime) {
+      return yield* refused("CUA driver is not available.");
+    }
+    if (keepAwake) {
+      displayAwake.noteToolCall();
+    }
+    return yield* cuaDaemonCall(cuaRuntime.socketPath(), name, args);
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      yield* stopKeepAwake();
+      yield* cuaDaemon.close().pipe(Effect.ignore);
+      if (cuaRuntime) {
+        yield* cuaRuntime.stop().pipe(Effect.ignore);
+      }
+    }),
+  );
 
   const snapshot = (): OpenBotComputerUseSnapshot => ({
     enabled: settings.enabled,
     platform,
     supported,
+    cuaDriverAvailable,
+    cuaDriverPath,
     allowScreenCapture: settings.allowScreenCapture,
     allowInputControl: settings.allowInputControl,
     keepAwake,
@@ -708,9 +931,9 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     if (!settings.enabled || !settings.allowInputControl) {
       return yield* refused("Desktop input control is disabled. Enable it in Settings → Bots.");
     }
-    if (platform !== "darwin") {
+    if (platform !== "darwin" && !cuaDriverAvailable) {
       return yield* refused(
-        `Desktop input control is only supported on macOS (current: ${platform}).`,
+        `Desktop input control is only supported on macOS or when cua-driver is installed (current: ${platform}).`,
       );
     }
   });
@@ -777,6 +1000,13 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     if (!settings.enabled) {
       return yield* refused("Computer Use is disabled. Enable it in Settings → Bots.");
     }
+    if (cuaDriverAvailable && (yield* ensureCuaDriverRunning())) {
+      const payload = yield* cuaDaemon.listWindows().pipe(Effect.orElseSucceed(() => null));
+      const extracted = extractCuaWindows(payload);
+      if (extracted.apps.length > 0) {
+        return extracted;
+      }
+    }
     if (platform !== "darwin") {
       return { apps: [] as string[], frontmost: null as string | null };
     }
@@ -796,6 +1026,38 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return { apps, frontmost };
   });
 
+  const readStructuredTree = Effect.fn("OpenBot.computerUseReadStructuredTree")(function* (
+    input: ReadStructuredTreeInput = {},
+  ) {
+    yield* requireNotStopped();
+    if (!settings.enabled) {
+      return yield* refused("Computer Use is disabled. Enable it in Settings → Bots.");
+    }
+    const targetApp = input.app?.trim() || settings.targetApp || undefined;
+    if (cuaDriverAvailable) {
+      const args: Record<string, unknown> = {
+        ...(targetApp ? { app: targetApp } : {}),
+        ...(input.query?.trim() ? { query: input.query.trim() } : {}),
+        ...(input.maxElements !== undefined && Number.isFinite(input.maxElements)
+          ? { max_elements: Math.max(1, Math.floor(input.maxElements)) }
+          : {}),
+      };
+      const driverResult = yield* cuaCall("get_window_state", args).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (driverResult && driverResult.text.length > 0) {
+        return { text: driverResult.text, source: "cua-driver" as const };
+      }
+    }
+    const listed = yield* listWindows();
+    const fallbackSummary = encodeJsonUnknown({
+      targetApp: targetApp ?? null,
+      frontmost: listed.frontmost,
+      apps: listed.apps,
+    });
+    return { text: fallbackSummary, source: "fallback" as const };
+  });
+
   const activateApp = Effect.fn("OpenBot.computerUseActivateApp")(function* (app: string) {
     yield* requireInputControl();
     const appName = app.trim();
@@ -805,12 +1067,30 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
         `Target window is locked to "${settings.targetApp}". Unlock it before activating "${appName}".`,
       );
     }
+    if (cuaDriverAvailable) {
+      const handled = yield* cuaCall("focus_window", { app: appName }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (handled) return { ok: true as const };
+    }
     yield* execFileAsync("/usr/bin/open", ["-a", appName]);
     return { ok: true as const };
   });
 
   const typeText = Effect.fn("OpenBot.computerUseTypeText")(function* (text: string) {
     yield* requireInputControl();
+    const bounded = text.slice(0, 1000);
+    if (cuaDriverAvailable) {
+      const handled = yield* cuaCall("type_text", {
+        text: bounded,
+        ...(settings.targetApp ? { app: settings.targetApp } : {}),
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (handled) return { ok: true as const };
+    }
     yield* ensureTargetAppFocused();
     yield* execFileAsync("/usr/bin/osascript", [
       "-l",
@@ -818,7 +1098,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
       "-e",
       JXA_TYPE_TEXT_SCRIPT,
       "--",
-      text.slice(0, 1000),
+      bounded,
     ]);
     return { ok: true as const };
   });
@@ -830,6 +1110,17 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* requireInputControl();
     const trimmed = key.slice(0, 32);
     if (!trimmed) return yield* refused("Key is required.");
+    if (cuaDriverAvailable) {
+      const handled = yield* cuaCall("press_key", {
+        key: trimmed,
+        ...(modifiers && modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
+        ...(settings.targetApp ? { app: settings.targetApp } : {}),
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (handled) return { ok: true as const };
+    }
     yield* ensureTargetAppFocused();
     const mods = (modifiers ?? [])
       .map((m) => JXA_MODIFIER_MAP[m.toLowerCase()])
@@ -852,6 +1143,20 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* assertFiniteNumber(input.y, "y");
     const clicks = input.clicks ?? 1;
     yield* assertFiniteNumber(clicks, "clicks");
+    const clampedClicks = Math.max(1, Math.min(3, Math.floor(clicks)));
+    if (cuaDriverAvailable) {
+      const handled = yield* cuaCall("click", {
+        x: input.x,
+        y: input.y,
+        button: input.button ?? "left",
+        clicks: clampedClicks,
+        ...(settings.targetApp ? { app: settings.targetApp } : {}),
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (handled) return { ok: true as const };
+    }
     yield* ensureTargetAppFocused();
     yield* execFileAsync("/usr/bin/osascript", [
       "-l",
@@ -862,7 +1167,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
       String(input.x),
       String(input.y),
       input.button ?? "left",
-      String(Math.max(1, Math.min(3, Math.floor(clicks)))),
+      String(clampedClicks),
     ]);
     return { ok: true as const };
   });
@@ -871,6 +1176,17 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* requireInputControl();
     yield* assertFiniteNumber(input.x, "x");
     yield* assertFiniteNumber(input.y, "y");
+    if (cuaDriverAvailable) {
+      const handled = yield* cuaCall("move_cursor", {
+        x: input.x,
+        y: input.y,
+        ...(settings.targetApp ? { app: settings.targetApp } : {}),
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (handled) return { ok: true as const };
+    }
     yield* ensureTargetAppFocused();
     yield* execFileAsync("/usr/bin/osascript", [
       "-l",
@@ -890,6 +1206,19 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* assertFiniteNumber(input.fromY, "fromY");
     yield* assertFiniteNumber(input.toX, "toX");
     yield* assertFiniteNumber(input.toY, "toY");
+    if (cuaDriverAvailable) {
+      const handled = yield* cuaCall("drag", {
+        from_x: input.fromX,
+        from_y: input.fromY,
+        to_x: input.toX,
+        to_y: input.toY,
+        ...(settings.targetApp ? { app: settings.targetApp } : {}),
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (handled) return { ok: true as const };
+    }
     yield* ensureTargetAppFocused();
     yield* execFileAsync("/usr/bin/osascript", [
       "-l",
@@ -913,6 +1242,19 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* assertFiniteNumber(input.y, "y");
     yield* assertFiniteNumber(input.deltaX, "deltaX");
     yield* assertFiniteNumber(input.deltaY, "deltaY");
+    if (cuaDriverAvailable) {
+      const handled = yield* cuaCall("scroll", {
+        x: input.x,
+        y: input.y,
+        delta_x: input.deltaX,
+        delta_y: input.deltaY,
+        ...(settings.targetApp ? { app: settings.targetApp } : {}),
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (handled) return { ok: true as const };
+    }
     yield* ensureTargetAppFocused();
     yield* execFileAsync("/usr/bin/osascript", [
       "-l",
@@ -940,19 +1282,21 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   });
 
   const getIdleTimeInternal = Effect.fn("OpenBot.computerUseIdleTime")(function* () {
-    if (platform !== "darwin") {
-      if (idleSeconds !== 0) {
-        idleSeconds = 0;
-        changed();
-      }
-      return { idleSeconds: 0 };
+    const idleFromPowerMonitor = computerIdle.seconds();
+    let normalized =
+      Number.isFinite(idleFromPowerMonitor) && idleFromPowerMonitor > 0
+        ? Math.floor(idleFromPowerMonitor)
+        : 0;
+    if (normalized === 0 && platform === "darwin") {
+      const raw = yield* execFileAsync("/usr/sbin/ioreg", ["-c", "IOHIDSystem"]).pipe(
+        Effect.orElseSucceed(() => ""),
+      );
+      const match = raw.match(/"HIDIdleTime"\s*=\s*(\d+)/u);
+      const nextSeconds = match?.[1]
+        ? Math.max(0, Math.floor(Number(match[1]) / 1_000_000_000))
+        : 0;
+      normalized = Number.isFinite(nextSeconds) ? nextSeconds : 0;
     }
-    const raw = yield* execFileAsync("/usr/sbin/ioreg", ["-c", "IOHIDSystem"]).pipe(
-      Effect.orElseSucceed(() => ""),
-    );
-    const match = raw.match(/"HIDIdleTime"\s*=\s*(\d+)/u);
-    const nextSeconds = match?.[1] ? Math.max(0, Math.floor(Number(match[1]) / 1_000_000_000)) : 0;
-    const normalized = Number.isFinite(nextSeconds) ? nextSeconds : 0;
     if (normalized !== idleSeconds) {
       idleSeconds = normalized;
       changed();
@@ -1034,6 +1378,16 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     return snapshot();
   });
 
+  const requestMacAutomationPermissionsInternal = Effect.fn(
+    "OpenBot.computerUseRequestMacAutomationPermissions",
+  )(function* (targets?: readonly OpenBotMacAutomationPermissionTarget[]) {
+    yield* requireNotStopped();
+    const resolvedTargets: readonly MacAutomationTarget[] =
+      targets && targets.length > 0 ? targets : MAC_AUTOMATION_TARGETS;
+    const results = yield* runRequestMacAutomation(platform, resolvedTargets);
+    return { results: [...results] };
+  });
+
   const runMacAutomationInternal = Effect.fn("OpenBot.computerUseRunMacAutomation")(function* (
     input: RunMacAutomationInput,
   ): Effect.fn.Return<MacAutomationResult, OpenBotChannelError> {
@@ -1093,6 +1447,9 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   const getIdleTime = () => getIdleTimeInternal();
   const setMacAutomationRule = (app: OpenBotMacAutomationApp, allowed: boolean) =>
     lock.withPermit(setMacAutomationRuleInternal(app, allowed));
+  const requestMacAutomationPermissions = (
+    targets?: readonly OpenBotMacAutomationPermissionTarget[],
+  ) => lock.withPermit(requestMacAutomationPermissionsInternal(targets));
   const runMacAutomation = (input: RunMacAutomationInput) => runMacAutomationInternal(input);
 
   const action = Effect.fn("OpenBot.computerUseAction")(function* (
@@ -1126,6 +1483,14 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
           case "listWindows": {
             const listed = yield* listWindows();
             return { _tag: "windows" as const, ...listed };
+          }
+          case "readStructuredTree": {
+            const tree = yield* readStructuredTree({
+              ...(input.app !== undefined ? { app: input.app } : {}),
+              ...(input.query !== undefined ? { query: input.query } : {}),
+              ...(input.maxElements !== undefined ? { maxElements: input.maxElements } : {}),
+            });
+            return { _tag: "structuredTree" as const, ...tree };
           }
           case "mouseClick": {
             const res = yield* mouseClick({
@@ -1178,6 +1543,10 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
             const nextSnap = yield* setMacAutomationRuleInternal(input.app, input.allowed);
             return { _tag: "snapshot" as const, snapshot: nextSnap };
           }
+          case "requestMacAutomationPermissions": {
+            const res = yield* requestMacAutomationPermissionsInternal(input.targets);
+            return { _tag: "macAutomationPermissions" as const, ...res };
+          }
           case "runMacAutomation": {
             const res = yield* runMacAutomationInternal({
               app: input.app,
@@ -1199,6 +1568,8 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     action,
     captureScreen,
     listWindows,
+    readStructuredTree,
+    cuaCall,
     control,
     activateApp,
     typeText,
@@ -1212,6 +1583,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     emergencyStop,
     getIdleTime,
     setMacAutomationRule,
+    requestMacAutomationPermissions,
     runMacAutomation,
   };
 });

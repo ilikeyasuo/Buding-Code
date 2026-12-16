@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { MAC_AUTOMATION_TARGETS } from "@t3tools/openbot-vendor/mac-automation";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -237,6 +238,111 @@ describe("OpenBot Host Computer Use", () => {
           // Unlock target app
           const unlocked = yield* reloaded.setTargetApp(null);
           expect(unlocked.targetApp).toBeNull();
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "reports cuaDriverAvailable and cuaDriverPath accurately and falls back cleanly on structured tree reads",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-cua-driver-" });
+
+          const autoDetected = yield* makeBotComputerUse(baseDir, () => {});
+          const autoSnap = autoDetected.snapshot();
+          expect(typeof autoSnap.cuaDriverAvailable).toBe("boolean");
+          expect(
+            autoSnap.cuaDriverAvailable
+              ? typeof autoSnap.cuaDriverPath === "string" && autoSnap.cuaDriverPath.length > 0
+              : autoSnap.cuaDriverPath === null,
+          ).toBe(true);
+
+          const withoutDriver = yield* makeBotComputerUse(baseDir, () => {}, {
+            platform: "linux",
+            cuaDriverPath: null,
+          });
+          expect(withoutDriver.snapshot().cuaDriverAvailable).toBe(false);
+          expect(withoutDriver.snapshot().cuaDriverPath).toBeNull();
+
+          yield* withoutDriver.action({ _tag: "setSettings", enabled: true });
+          const treeRes = yield* withoutDriver.action({ _tag: "readStructuredTree" });
+          expect(treeRes._tag).toBe("structuredTree");
+          if (treeRes._tag === "structuredTree") {
+            expect(treeRes.source).toBe("fallback");
+            expect(treeRes.text.length).toBeGreaterThan(0);
+          }
+
+          const withDriverPath = yield* makeBotComputerUse(baseDir, () => {}, {
+            platform: "darwin",
+            cuaDriverPath: "/usr/local/bin/cua-driver",
+          });
+          expect(withDriverPath.snapshot().cuaDriverAvailable).toBe(true);
+          expect(withDriverPath.snapshot().cuaDriverPath).toBe("/usr/local/bin/cua-driver");
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "delegates requestMacAutomationPermissions to vendored mac-automation and blocks while emergency stopped",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-cua-tcc-" });
+
+          // Non-macOS exercises the real vendored requestMacAutomation without triggering macOS TCC dialogs
+          const linuxComputerUse = yield* makeBotComputerUse(baseDir, () => {}, {
+            platform: "linux",
+            cuaDriverPath: null,
+          });
+          const linuxResult = yield* linuxComputerUse.action({
+            _tag: "requestMacAutomationPermissions",
+          });
+          expect(linuxResult._tag).toBe("macAutomationPermissions");
+          if (linuxResult._tag === "macAutomationPermissions") {
+            expect(linuxResult.results).toHaveLength(MAC_AUTOMATION_TARGETS.length);
+            expect(linuxResult.results.map((r) => r.target)).toEqual([...MAC_AUTOMATION_TARGETS]);
+            expect(linuxResult.results.every((r) => r.status === "failed")).toBe(true);
+          }
+
+          // Custom target probe returns per-target granted/denied/failed status
+          const macComputerUse = yield* makeBotComputerUse(baseDir, () => {}, {
+            platform: "darwin",
+            cuaDriverPath: null,
+            requestMacAutomation: (_platform, targets) =>
+              Effect.succeed(
+                targets.map((target) => ({
+                  target,
+                  status:
+                    target === "calendar"
+                      ? ("granted" as const)
+                      : target === "mail"
+                        ? ("denied" as const)
+                        : ("failed" as const),
+                })),
+              ),
+          });
+          const macResult = yield* macComputerUse.action({
+            _tag: "requestMacAutomationPermissions",
+            targets: ["calendar", "mail", "safari"],
+          });
+          expect(macResult._tag).toBe("macAutomationPermissions");
+          if (macResult._tag === "macAutomationPermissions") {
+            expect(macResult.results).toEqual([
+              { target: "calendar", status: "granted" },
+              { target: "mail", status: "denied" },
+              { target: "safari", status: "failed" },
+            ]);
+          }
+
+          // Emergency stop blocks permission probing until resumed
+          yield* macComputerUse.action({ _tag: "emergencyStop", stopped: true });
+          const blocked = yield* macComputerUse
+            .action({ _tag: "requestMacAutomationPermissions" })
+            .pipe(Effect.exit);
+          expect(blocked._tag).toBe("Failure");
         }),
       ).pipe(Effect.provide(testLayer)),
   );

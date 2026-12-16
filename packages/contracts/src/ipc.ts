@@ -1157,6 +1157,8 @@ export const DesktopBotScreens = Schema.Struct({
 });
 export type DesktopBotScreens = typeof DesktopBotScreens.Type;
 
+export const COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION = "openbot.computer-use.emergency-stop";
+
 const botPanelName = Schema.String.check(Schema.isPattern(/^t3-bot-panel:[0-9a-f-]{36}$/));
 /** Bot data and actions stay in the authenticated main page. Only window geometry crosses IPC. */
 export const DesktopBotPanelCommand = Schema.Union([
@@ -1198,6 +1200,29 @@ export const DesktopBotPanelCommand = Schema.Union([
     through: Schema.Boolean,
   }),
   Schema.Struct({ type: Schema.Literals(["close", "haptic"]), name: botPanelName }),
+  Schema.Struct({
+    type: Schema.Literal("computerUseOverlay"),
+    active: Schema.Boolean,
+    targetApp: Schema.NullOr(Schema.String.check(Schema.isMaxLength(256))),
+    bounds: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Struct({
+          x: Schema.Int,
+          y: Schema.Int,
+          width: Schema.Int.check(Schema.isGreaterThan(0)),
+          height: Schema.Int.check(Schema.isGreaterThan(0)),
+        }),
+      ),
+    ),
+    sessions: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          agentId: Schema.String.check(Schema.isMaxLength(128)),
+          name: Schema.String.check(Schema.isMaxLength(128)),
+        }),
+      ).check(Schema.isMaxLength(32)),
+    ),
+  }),
 ]);
 export type DesktopBotPanelCommand = typeof DesktopBotPanelCommand.Type;
 

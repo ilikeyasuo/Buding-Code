@@ -8,6 +8,14 @@ import type {
   MessagingSlackMention,
   MessagingTelegramMention,
 } from "@t3tools/openbot-vendor";
+import {
+  MESSAGE_ACK,
+  type WAMessage,
+  type WhatsAppAck,
+  type WhatsAppSocket,
+  type WhatsAppSocketFactory,
+  whatsAppChunks,
+} from "@t3tools/openbot-vendor/whatsapp";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -994,6 +1002,412 @@ describe("OpenBot GitHub and External Messaging", () => {
             },
           ]);
           expect(inboundMessages[1]?.text).toContain("receipt");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "pairs personal WhatsApp via WhatsAppRuntime QR/code flow, enforces 4 OpenBot behavior modes, chunks outbound messages, and cleans up cleanly",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-wa-personal-" });
+
+          interface FakeWhatsAppSocketControl {
+            socket: WhatsAppSocket;
+            readonly sent: Array<{ jid: string; content: unknown }>;
+            readonly pairingCodePhones: string[];
+            ended: boolean;
+            emitEv: (event: string, arg: unknown) => void;
+          }
+
+          const createdSockets: FakeWhatsAppSocketControl[] = [];
+          const socketCreatedQueue = yield* Queue.unbounded<FakeWhatsAppSocketControl>();
+          const sentQueue = yield* Queue.unbounded<{ jid: string; content: unknown }>();
+          let msgSeq = 0;
+
+          const createFakeWhatsAppSocket: WhatsAppSocketFactory = () => {
+            const evListeners = new Map<string, Array<(arg: unknown) => void>>();
+            const ackListeners: Array<(ack: WhatsAppAck) => void> = [];
+            const sent: Array<{ jid: string; content: unknown }> = [];
+            const pairingCodePhones: string[] = [];
+
+            const control: FakeWhatsAppSocketControl = {
+              socket: null as unknown as WhatsAppSocket,
+              sent,
+              pairingCodePhones,
+              ended: false,
+              emitEv: (event, arg) => {
+                for (const listener of evListeners.get(event) ?? []) {
+                  listener(arg);
+                }
+              },
+            };
+
+            const socket: WhatsAppSocket = {
+              ev: {
+                on(event, listener) {
+                  const key = String(event);
+                  const list = evListeners.get(key) ?? [];
+                  list.push(listener as (arg: unknown) => void);
+                  evListeners.set(key, list);
+                },
+              },
+              ws: {
+                on(event, listener) {
+                  if (event === MESSAGE_ACK) {
+                    ackListeners.push(listener as (ack: WhatsAppAck) => void);
+                  }
+                },
+              },
+              user: { id: "15551234567:1@s.whatsapp.net" },
+              async sendMessage(jid, content, options) {
+                msgSeq += 1;
+                const id = options?.messageId ?? `sent-${msgSeq}`;
+                sent.push({ jid, content });
+                Queue.offerUnsafe(sentQueue, { jid, content });
+                queueMicrotask(() => {
+                  for (const listener of ackListeners) {
+                    listener({ attrs: { id } });
+                  }
+                });
+                return {
+                  key: { remoteJid: jid, id, fromMe: true },
+                  message: { conversation: "text" in content ? content.text : "" },
+                } as WAMessage;
+              },
+              async requestPairingCode(phoneNumber) {
+                pairingCodePhones.push(phoneNumber);
+                return "AB12-CD34";
+              },
+              async logout() {},
+              end() {
+                control.ended = true;
+              },
+              async groupFetchAllParticipating() {
+                return {};
+              },
+              async groupMetadata(jid) {
+                return { id: jid, subject: "Test Group" } as Awaited<
+                  ReturnType<WhatsAppSocket["groupMetadata"]>
+                >;
+              },
+              async onWhatsApp(...numbers) {
+                return numbers.map((n) => ({ jid: `${n}@s.whatsapp.net`, exists: true }));
+              },
+              async updateMediaMessage(message) {
+                return message;
+              },
+              signalRepository: {
+                lidMapping: {
+                  async getPNForLID() {
+                    return null;
+                  },
+                  async getLIDForPN() {
+                    return null;
+                  },
+                },
+              },
+            };
+            control.socket = socket;
+            createdSockets.push(control);
+            Queue.offerUnsafe(socketCreatedQueue, control);
+            return socket;
+          };
+
+          let fakeNow = 1_750_000_000_000;
+          const nextNow = () => {
+            fakeNow += 2_000;
+            return fakeNow;
+          };
+
+          const inboundQueue = yield* Queue.unbounded<InboundExternalMessage>();
+          const changeQueue = yield* Queue.unbounded<void>();
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {
+                Queue.offerUnsafe(changeQueue, undefined);
+              },
+              onInboundMessage: (msg) => Queue.offer(inboundQueue, msg).pipe(Effect.asVoid),
+              whatsappCreateSocket: createFakeWhatsAppSocket,
+              whatsappFetchVersion: async () => [2, 3000, 1],
+              whatsappNow: nextNow,
+            });
+
+            // 1. Create Personal WhatsApp connection without needing a Cloud API token
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "whatsapp",
+              name: "My Personal WhatsApp",
+              whatsappMode: "personal",
+              everyMessage: false,
+              readOnly: false,
+              statusReactions: true,
+              workingMessage: true,
+              channelId: "chan-wa",
+              botId: "bot-wa",
+            });
+
+            const initial = messaging.snapshot().connections[0]!;
+            expect(initial.platform).toBe("whatsapp");
+            expect(initial.whatsappMode).toBe("personal");
+            expect(initial.whatsappStatus).toBe("idle");
+            expect(initial.webhookPath).toBeNull();
+            expect(initial.everyMessage).toBe(false);
+            expect(initial.readOnly).toBe(false);
+            expect(initial.statusReactions).toBe(true);
+            expect(initial.workingMessage).toBe(true);
+
+            // 2. Start QR pairing and stream live QR update via changed()
+            yield* messaging.action({
+              _tag: "whatsappStartPairing",
+              connectionId: initial.id,
+            });
+            const sock1 = yield* Queue.take(socketCreatedQueue);
+            sock1.emitEv("connection.update", { qr: "2@LIVE-QR-PAYLOAD" });
+
+            const pairingSnap = messaging.snapshot().connections[0]!;
+            expect(pairingSnap.whatsappStatus).toBe("connecting");
+            expect(pairingSnap.whatsappQr).toBe("2@LIVE-QR-PAYLOAD");
+
+            // 3. Complete pairing (creds.update + connection open)
+            sock1.emitEv("creds.update", {
+              me: { id: "15551234567:1@s.whatsapp.net", name: "Owner" },
+            });
+            sock1.emitEv("connection.update", { connection: "open" });
+
+            // Wait for the linked event to persist phone number + accountLabel
+            let linkedConn = messaging.snapshot().connections[0]!;
+            while (!linkedConn.accountLabel) {
+              yield* Queue.take(changeQueue);
+              linkedConn = messaging.snapshot().connections[0]!;
+            }
+            expect(linkedConn.whatsappStatus).toBe("connected");
+            expect(linkedConn.whatsappQr).toBeNull();
+            expect(linkedConn.whatsappPhoneNumber).toBe("15551234567");
+            expect(linkedConn.accountLabel).toContain("4567");
+
+            const groupJid = "120363012345678901@g.us";
+            const msgTimestampSec = Math.floor(fakeNow / 1_000) + 10;
+
+            // 4. Group message WITHOUT mention when everyMessage=false is gated out
+            sock1.emitEv("messages.upsert", {
+              type: "notify",
+              messages: [
+                {
+                  key: {
+                    remoteJid: groupJid,
+                    id: "grp-no-mention",
+                    fromMe: false,
+                    participant: "15550001111@s.whatsapp.net",
+                  },
+                  pushName: "Bob",
+                  messageTimestamp: msgTimestampSec,
+                  message: { conversation: "casual chatter without mention" },
+                } as WAMessage,
+              ],
+            });
+
+            // 5. Group message WITH mention triggers statusReactions (👀/✅), workingMessage, and onInboundMessage
+            sock1.emitEv("messages.upsert", {
+              type: "notify",
+              messages: [
+                {
+                  key: {
+                    remoteJid: groupJid,
+                    id: "grp-mentioned",
+                    fromMe: false,
+                    participant: "15550001111@s.whatsapp.net",
+                  },
+                  pushName: "Bob",
+                  messageTimestamp: msgTimestampSec + 1,
+                  message: {
+                    extendedTextMessage: {
+                      text: "@15551234567 summarize the sprint",
+                      contextInfo: {
+                        mentionedJid: ["15551234567@s.whatsapp.net"],
+                      },
+                    },
+                  },
+                } as WAMessage,
+              ],
+            });
+
+            const firstInbound = yield* Queue.take(inboundQueue);
+            expect(firstInbound.platform).toBe("whatsapp");
+            expect(firstInbound.chatId).toBe(groupJid);
+            expect(firstInbound.text).toBe("summarize the sprint");
+            expect(firstInbound.botId).toBe("bot-wa");
+            expect(firstInbound.channelId).toBe("chan-wa");
+
+            // Drain 👀 reaction, "Working on it…", and ✅ completion reaction deterministically
+            const firstThree = [
+              yield* Queue.take(sentQueue),
+              yield* Queue.take(sentQueue),
+              yield* Queue.take(sentQueue),
+            ];
+            const reactions = firstThree
+              .map((entry) =>
+                typeof entry.content === "object" &&
+                entry.content !== null &&
+                "react" in entry.content
+                  ? (entry.content as { react: { text: string } }).react.text
+                  : null,
+              )
+              .filter((r): r is string => r !== null);
+            const texts = firstThree
+              .map((entry) =>
+                typeof entry.content === "object" &&
+                entry.content !== null &&
+                "text" in entry.content
+                  ? (entry.content as { text: string }).text
+                  : null,
+              )
+              .filter((t): t is string => t !== null);
+            expect(reactions).toEqual(["👀", "✅"]);
+            expect(texts).toEqual(["Working on it…"]);
+
+            yield* messaging.action({
+              _tag: "update",
+              id: initial.id,
+              everyMessage: true,
+              statusReactions: false,
+              workingMessage: false,
+            });
+
+            // 6. With everyMessage=true, group message WITHOUT mention is now routed without reactions/workingMessage
+            const sentCountBeforeEveryMsg = sock1.sent.length;
+            sock1.emitEv("messages.upsert", {
+              type: "notify",
+              messages: [
+                {
+                  key: {
+                    remoteJid: groupJid,
+                    id: "grp-every-msg",
+                    fromMe: false,
+                    participant: "15550002222@s.whatsapp.net",
+                  },
+                  pushName: "Carol",
+                  messageTimestamp: msgTimestampSec + 2,
+                  message: { conversation: "plain group message answered in everyMessage mode" },
+                } as WAMessage,
+              ],
+            });
+            const secondInbound = yield* Queue.take(inboundQueue);
+            expect(secondInbound.text).toBe("plain group message answered in everyMessage mode");
+            expect(secondInbound.senderName).toBe("Carol");
+            // statusReactions & workingMessage are now off
+            expect(sock1.sent.length).toBe(sentCountBeforeEveryMsg);
+
+            // 7. Outbound long markdown splits via vendored whatsAppChunks and sends via live socket
+            const longParagraph = "Paragraph content for chunk verification. ".repeat(140);
+            const expectedChunks = whatsAppChunks(longParagraph);
+            expect(expectedChunks.length).toBeGreaterThan(1);
+            const sentCountBeforeLong = sock1.sent.length;
+            expect(yield* messaging.post(initial.id, "+1 555-0199", longParagraph)).toEqual({
+              posted: true,
+            });
+            const outboundChunks = sock1.sent.slice(sentCountBeforeLong);
+            expect(outboundChunks).toHaveLength(expectedChunks.length);
+            expect(outboundChunks[0]?.jid).toBe("15550199@s.whatsapp.net");
+            expect((outboundChunks[0]?.content as { text?: string } | undefined)?.text).toBe(
+              expectedChunks[0],
+            );
+
+            // 8. Outbound attachment sends buffer via live socket
+            const sentCountBeforeAtt = sock1.sent.length;
+            expect(
+              yield* messaging.action({
+                _tag: "send",
+                connectionId: initial.id,
+                placeId: "+15550199",
+                text: "Here is a chart",
+                attachments: [
+                  {
+                    name: "chart.png",
+                    mimeType: "image/png",
+                    dataBase64: Buffer.from("png-bytes").toString("base64"),
+                  },
+                ],
+              }),
+            ).toEqual({ _tag: "sent", posted: true });
+            const attSent = sock1.sent[sentCountBeforeAtt]?.content as {
+              image?: Buffer;
+              caption?: string;
+            };
+            expect(Buffer.isBuffer(attSent?.image)).toBe(true);
+            expect(attSent?.caption).toBe("Here is a chart");
+
+            // 9. Read-only mode blocks outbound sends cleanly
+            yield* messaging.action({
+              _tag: "update",
+              id: initial.id,
+              readOnly: true,
+            });
+            const sentCountBeforeReadOnly = sock1.sent.length;
+            expect(yield* messaging.post(initial.id, "+15550199", "Should be blocked")).toEqual({
+              failure: "refused",
+            });
+            expect(sock1.sent.length).toBe(sentCountBeforeReadOnly);
+
+            // 10. Stop pairing closes socket cleanly
+            yield* messaging.action({
+              _tag: "whatsappStopPairing",
+              connectionId: initial.id,
+            });
+            expect(sock1.ended).toBe(true);
+            expect(messaging.snapshot().connections[0]?.whatsappStatus).toBe("disconnected");
+
+            // 11. Phone-number pairing code flow
+            yield* messaging.action({
+              _tag: "whatsappStartPairing",
+              connectionId: initial.id,
+              phoneNumber: "+1 555 123 4567",
+            });
+            const sock2 = yield* Queue.take(socketCreatedQueue);
+            sock2.emitEv("connection.update", { qr: "2@PHONE-CODE-QR" });
+            let codeConn = messaging.snapshot().connections[0]!;
+            while (!codeConn.whatsappPairingCode) {
+              yield* Queue.take(changeQueue);
+              codeConn = messaging.snapshot().connections[0]!;
+            }
+            expect(sock2.pairingCodePhones).toEqual(["15551234567"]);
+            expect(codeConn.whatsappPairingCode).toBe("AB12CD34");
+
+            // Stop cleanly before verifying persistence across reload
+            yield* messaging.action({
+              _tag: "whatsappStopPairing",
+              connectionId: initial.id,
+            });
+            expect(sock2.ended).toBe(true);
+          }).pipe(
+            Effect.scoped,
+            Effect.andThen(
+              // Verify all 4 behavior modes + whatsappMode persisted cleanly to disk
+              Effect.scoped(
+                Effect.gen(function* () {
+                  const reloaded = yield* makeBotMessaging(baseDir, {
+                    changed: () => {},
+                    whatsappCreateSocket: createFakeWhatsAppSocket,
+                    whatsappFetchVersion: async () => [2, 3000, 1],
+                    whatsappNow: nextNow,
+                  });
+                  const persisted = reloaded.snapshot().connections[0]!;
+                  expect(persisted.whatsappMode).toBe("personal");
+                  expect(persisted.whatsappPhoneNumber).toBe("15551234567");
+                  expect(persisted.everyMessage).toBe(true);
+                  expect(persisted.readOnly).toBe(true);
+                  expect(persisted.statusReactions).toBe(false);
+                  expect(persisted.workingMessage).toBe(false);
+                }),
+              ),
+            ),
+            Effect.provide(testLayer("t3-openbot-wa-personal-cfg-")),
+          );
+
+          expect(createdSockets.length).toBeGreaterThanOrEqual(2);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

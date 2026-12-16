@@ -5,6 +5,7 @@ import type {
   OpenBotMessagingConnection,
   OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
+  OpenBotWhatsAppMode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -15,6 +16,7 @@ import {
   PaperclipIcon,
   PencilIcon,
   PlusIcon,
+  QrCodeIcon,
   RefreshCwIcon,
   SendIcon,
   Trash2Icon,
@@ -39,6 +41,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { QRCodeSvg } from "../ui/qr-code";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 
@@ -166,6 +169,11 @@ export function BotIntegrationsPanel({
   const [connSecret, setConnSecret] = useState("");
   const [connPhoneId, setConnPhoneId] = useState("");
   const [connVerifyToken, setConnVerifyToken] = useState("");
+  const [connWhatsAppMode, setConnWhatsAppMode] = useState<OpenBotWhatsAppMode>("personal");
+  const [connEveryMessage, setConnEveryMessage] = useState(false);
+  const [connReadOnly, setConnReadOnly] = useState(false);
+  const [connStatusReactions, setConnStatusReactions] = useState(true);
+  const [connWorkingMessage, setConnWorkingMessage] = useState(true);
   const [connDefaultChat, setConnDefaultChat] = useState("");
   const [connChannelId, setConnChannelId] = useState("");
   const [connBotId, setConnBotId] = useState("");
@@ -176,9 +184,15 @@ export function BotIntegrationsPanel({
   const [editAppToken, setEditAppToken] = useState("");
   const [editClearAppToken, setEditClearAppToken] = useState(false);
   const [editGatewayEnabled, setEditGatewayEnabled] = useState(true);
+  const [editWhatsAppMode, setEditWhatsAppMode] = useState<OpenBotWhatsAppMode>("cloud");
+  const [editEveryMessage, setEditEveryMessage] = useState(false);
+  const [editReadOnly, setEditReadOnly] = useState(false);
+  const [editStatusReactions, setEditStatusReactions] = useState(true);
+  const [editWorkingMessage, setEditWorkingMessage] = useState(true);
   const [editDefaultChat, setEditDefaultChat] = useState("");
   const [editChannelId, setEditChannelId] = useState("");
   const [editBotId, setEditBotId] = useState("");
+  const [pairingPhones, setPairingPhones] = useState<Record<string, string>>({});
 
   const [testTarget, setTestTarget] = useState<OpenBotMessagingConnection | null>(null);
   const [testPlaceId, setTestPlaceId] = useState("");
@@ -217,8 +231,10 @@ export function BotIntegrationsPanel({
       .finally(() => setBusy(false));
   };
 
+  const isAddingPersonalWhatsApp = platform === "whatsapp" && connWhatsAppMode === "personal";
+
   const handleConnectMessaging = () => {
-    if (!connName.trim() || !connToken.trim()) return;
+    if (!connName.trim() || (!isAddingPersonalWhatsApp && !connToken.trim())) return;
     setBusy(true);
     void runMessaging({
       environmentId,
@@ -226,12 +242,27 @@ export function BotIntegrationsPanel({
         _tag: "connect",
         platform,
         name: connName.trim(),
-        token: connToken.trim(),
+        ...(!isAddingPersonalWhatsApp ? { token: connToken.trim() } : {}),
         ...(platform === "slack" && connAppToken.trim() ? { appToken: connAppToken.trim() } : {}),
         ...(platform === "discord" ? { gatewayEnabled: connGatewayEnabled } : {}),
-        ...(connSecret.trim() ? { signingSecret: connSecret.trim() } : {}),
-        ...(connPhoneId.trim() ? { phoneNumberId: connPhoneId.trim() } : {}),
-        ...(connVerifyToken.trim() ? { verifyToken: connVerifyToken.trim() } : {}),
+        ...(platform === "whatsapp"
+          ? {
+              whatsappMode: connWhatsAppMode,
+              everyMessage: connEveryMessage,
+              readOnly: connReadOnly,
+              statusReactions: connStatusReactions,
+              workingMessage: connWorkingMessage,
+            }
+          : {}),
+        ...(!isAddingPersonalWhatsApp && connSecret.trim()
+          ? { signingSecret: connSecret.trim() }
+          : {}),
+        ...(!isAddingPersonalWhatsApp && connPhoneId.trim()
+          ? { phoneNumberId: connPhoneId.trim() }
+          : {}),
+        ...(!isAddingPersonalWhatsApp && connVerifyToken.trim()
+          ? { verifyToken: connVerifyToken.trim() }
+          : {}),
         ...(connDefaultChat.trim() ? { defaultChatId: connDefaultChat.trim() } : {}),
         ...(connChannelId ? { channelId: connChannelId } : {}),
         ...(connBotId ? { botId: connBotId } : {}),
@@ -247,6 +278,11 @@ export function BotIntegrationsPanel({
           setConnSecret("");
           setConnPhoneId("");
           setConnVerifyToken("");
+          setConnWhatsAppMode("personal");
+          setConnEveryMessage(false);
+          setConnReadOnly(false);
+          setConnStatusReactions(true);
+          setConnWorkingMessage(true);
           setConnDefaultChat("");
           toastManager.add({ type: "success", title: gt`Channel connected` });
         }
@@ -261,6 +297,11 @@ export function BotIntegrationsPanel({
     setEditAppToken("");
     setEditClearAppToken(false);
     setEditGatewayEnabled(conn.gatewayEnabled !== false);
+    setEditWhatsAppMode(conn.whatsappMode ?? "cloud");
+    setEditEveryMessage(conn.everyMessage ?? false);
+    setEditReadOnly(conn.readOnly ?? false);
+    setEditStatusReactions(conn.statusReactions !== false);
+    setEditWorkingMessage(conn.workingMessage !== false);
     setEditDefaultChat(conn.defaultChatId ?? "");
     setEditChannelId(conn.channelId ?? "");
     setEditBotId(conn.botId ?? "");
@@ -284,6 +325,15 @@ export function BotIntegrationsPanel({
               ? { appToken: editAppToken.trim() }
               : {}
           : {}),
+        ...(editing.platform === "whatsapp"
+          ? {
+              whatsappMode: editWhatsAppMode,
+              everyMessage: editEveryMessage,
+              readOnly: editReadOnly,
+              statusReactions: editStatusReactions,
+              workingMessage: editWorkingMessage,
+            }
+          : {}),
         defaultChatId: editDefaultChat.trim() || null,
         channelId: editChannelId || null,
         botId: editBotId || null,
@@ -296,6 +346,30 @@ export function BotIntegrationsPanel({
         }
       })
       .finally(() => setBusy(false));
+  };
+
+  const handleStartWhatsAppPairing = (conn: OpenBotMessagingConnection) => {
+    const phone = pairingPhones[conn.id]?.trim() ?? "";
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappStartPairing",
+        connectionId: conn.id,
+        ...(phone ? { phoneNumber: phone } : {}),
+      },
+    }).finally(() => setBusy(false));
+  };
+
+  const handleStopWhatsAppPairing = (conn: OpenBotMessagingConnection) => {
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappStopPairing",
+        connectionId: conn.id,
+      },
+    }).finally(() => setBusy(false));
   };
 
   const handleDisconnectMessaging = (conn: OpenBotMessagingConnection) => {
@@ -552,9 +626,44 @@ export function BotIntegrationsPanel({
                               </T>
                             </Badge>
                           ) : null}
+                          {conn.platform === "whatsapp" ? (
+                            <Badge variant="outline">
+                              {conn.whatsappMode === "personal" ? (
+                                <T>Personal</T>
+                              ) : (
+                                <T>Cloud API</T>
+                              )}
+                            </Badge>
+                          ) : null}
+                          {conn.platform === "whatsapp" &&
+                          conn.whatsappMode === "personal" &&
+                          conn.whatsappStatus ? (
+                            <Badge
+                              variant={
+                                conn.whatsappStatus === "connected" ? "secondary" : "outline"
+                              }
+                            >
+                              <T>
+                                WhatsApp:{" "}
+                                <Var>{messages(LIVE_STATUS_LABELS[conn.whatsappStatus])}</Var>
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {conn.platform === "whatsapp" && conn.everyMessage ? (
+                            <Badge variant="outline">
+                              <T>Every message</T>
+                            </Badge>
+                          ) : null}
+                          {conn.platform === "whatsapp" && conn.readOnly ? (
+                            <Badge variant="outline">
+                              <T>Read-only</T>
+                            </Badge>
+                          ) : null}
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          {[conn.accountLabel, conn.defaultChatId].filter(Boolean).join(" · ")}
+                          {[conn.accountLabel ?? conn.whatsappPhoneNumber, conn.defaultChatId]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -618,6 +727,89 @@ export function BotIntegrationsPanel({
                         </Button>
                       </div>
                     </div>
+                    {conn.platform === "whatsapp" && conn.whatsappMode === "personal" ? (
+                      <div className="space-y-2 rounded-md border bg-muted/30 p-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {conn.whatsappStatus === "connected" ||
+                          conn.whatsappStatus === "connecting" ||
+                          conn.whatsappStatus === "reconnecting" ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!canManageMessaging || busy}
+                              onClick={() => handleStopWhatsAppPairing(conn)}
+                            >
+                              <T>Disconnect session</T>
+                            </Button>
+                          ) : (
+                            <>
+                              <Input
+                                value={pairingPhones[conn.id] ?? ""}
+                                onChange={(event) =>
+                                  setPairingPhones((prev) => ({
+                                    ...prev,
+                                    [conn.id]: event.target.value,
+                                  }))
+                                }
+                                placeholder={gt`Phone number for pairing code (optional, leave blank for QR)`}
+                              />
+                              <Button
+                                size="xs"
+                                disabled={!canManageMessaging || busy}
+                                onClick={() => handleStartWhatsAppPairing(conn)}
+                              >
+                                <QrCodeIcon className="size-3" aria-hidden />
+                                <T>Start Pairing</T>
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                        {conn.whatsappPairingCode ? (
+                          <div className="flex items-center justify-between gap-2 rounded bg-background px-2.5 py-2">
+                            <div>
+                              <p className="text-xs text-muted-foreground">
+                                <T>Enter this code in WhatsApp → Linked Devices</T>
+                              </p>
+                              <p className="font-mono text-base font-semibold tracking-widest">
+                                {conn.whatsappPairingCode}
+                              </p>
+                            </div>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(conn.whatsappPairingCode ?? "");
+                                toastManager.add({
+                                  type: "success",
+                                  title: gt`Pairing code copied`,
+                                });
+                              }}
+                            >
+                              <CopyIcon className="size-3" aria-hidden />
+                              <T>Copy</T>
+                            </Button>
+                          </div>
+                        ) : null}
+                        {conn.whatsappQr ? (
+                          <div className="flex flex-wrap items-center gap-3">
+                            <div className="inline-flex rounded-md bg-white p-2">
+                              <QRCodeSvg
+                                value={conn.whatsappQr}
+                                size={168}
+                                marginSize={2}
+                                title={gt`WhatsApp pairing QR code`}
+                              />
+                            </div>
+                            <p className="max-w-xs text-xs text-muted-foreground">
+                              <T>
+                                Open WhatsApp on your phone → Linked Devices → Link a Device, then
+                                scan this QR code.
+                              </T>
+                            </p>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {conn.webhookPath ? (
                       <div className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 text-xs">
                         <span className="font-mono break-all">{conn.webhookPath}</span>
@@ -670,14 +862,42 @@ export function BotIntegrationsPanel({
                   onChange={(event) => setConnName(event.target.value)}
                   placeholder={gt`Connection name`}
                 />
-                <Input
-                  type="password"
-                  value={connToken}
-                  onChange={(event) => setConnToken(event.target.value)}
-                  placeholder={
-                    platform === "whatsapp" ? gt`WhatsApp Cloud API access token` : gt`Bot token`
-                  }
-                />
+                {platform === "whatsapp" ? (
+                  <div className="flex flex-wrap gap-1">
+                    <Button
+                      size="xs"
+                      variant={connWhatsAppMode === "personal" ? "secondary" : "outline"}
+                      onClick={() => setConnWhatsAppMode("personal")}
+                    >
+                      <QrCodeIcon className="size-3" aria-hidden />
+                      <T>Personal (QR Pairing)</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={connWhatsAppMode === "cloud" ? "secondary" : "outline"}
+                      onClick={() => setConnWhatsAppMode("cloud")}
+                    >
+                      <T>Cloud API</T>
+                    </Button>
+                  </div>
+                ) : null}
+                {!isAddingPersonalWhatsApp ? (
+                  <Input
+                    type="password"
+                    value={connToken}
+                    onChange={(event) => setConnToken(event.target.value)}
+                    placeholder={
+                      platform === "whatsapp" ? gt`WhatsApp Cloud API access token` : gt`Bot token`
+                    }
+                  />
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      No API token required. After connecting, start pairing to scan a QR code or
+                      enter a pairing code from WhatsApp.
+                    </T>
+                  </p>
+                )}
                 {platform === "discord" ? (
                   <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
                     <div>
@@ -699,7 +919,7 @@ export function BotIntegrationsPanel({
                     placeholder={gt`Socket Mode App-Level Token (xapp-…, optional)`}
                   />
                 ) : null}
-                {platform === "whatsapp" ? (
+                {platform === "whatsapp" && connWhatsAppMode === "cloud" ? (
                   <>
                     <Input
                       value={connPhoneId}
@@ -713,7 +933,61 @@ export function BotIntegrationsPanel({
                     />
                   </>
                 ) : null}
-                {platform !== "discord" ? (
+                {platform === "whatsapp" ? (
+                  <div className="space-y-2 rounded-md border p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium">
+                          <T>Every Message</T>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <T>Respond to every message in bound group chats, not just mentions.</T>
+                        </p>
+                      </div>
+                      <Switch checked={connEveryMessage} onCheckedChange={setConnEveryMessage} />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium">
+                          <T>Read-Only</T>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <T>Archive and ingest messages without sending outbound replies.</T>
+                        </p>
+                      </div>
+                      <Switch checked={connReadOnly} onCheckedChange={setConnReadOnly} />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium">
+                          <T>Status Reactions</T>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <T>React with 👀 and ✅ on incoming messages while processing.</T>
+                        </p>
+                      </div>
+                      <Switch
+                        checked={connStatusReactions}
+                        onCheckedChange={setConnStatusReactions}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium">
+                          <T>Working Message</T>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <T>Send a temporary “Working on it…” reply while the bot runs.</T>
+                        </p>
+                      </div>
+                      <Switch
+                        checked={connWorkingMessage}
+                        onCheckedChange={setConnWorkingMessage}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+                {platform !== "discord" && !isAddingPersonalWhatsApp ? (
                   <Input
                     type="password"
                     value={connSecret}
@@ -761,7 +1035,9 @@ export function BotIntegrationsPanel({
                 <T>Cancel</T>
               </Button>
               <Button
-                disabled={busy || !connName.trim() || !connToken.trim()}
+                disabled={
+                  busy || !connName.trim() || (!isAddingPersonalWhatsApp && !connToken.trim())
+                }
                 onClick={handleConnectMessaging}
               >
                 <T>Connect</T>
@@ -793,12 +1069,67 @@ export function BotIntegrationsPanel({
                   onChange={(event) => setEditName(event.target.value)}
                   placeholder={gt`Connection name`}
                 />
-                <Input
-                  type="password"
-                  value={editToken}
-                  onChange={(event) => setEditToken(event.target.value)}
-                  placeholder={gt`Rotate bot / access token (leave blank to keep current)`}
-                />
+                {editing.platform === "whatsapp" ? (
+                  <div className="flex flex-wrap gap-1">
+                    <Button
+                      size="xs"
+                      variant={editWhatsAppMode === "personal" ? "secondary" : "outline"}
+                      onClick={() => setEditWhatsAppMode("personal")}
+                    >
+                      <QrCodeIcon className="size-3" aria-hidden />
+                      <T>Personal (QR Pairing)</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={editWhatsAppMode === "cloud" ? "secondary" : "outline"}
+                      onClick={() => setEditWhatsAppMode("cloud")}
+                    >
+                      <T>Cloud API</T>
+                    </Button>
+                  </div>
+                ) : null}
+                {!(editing.platform === "whatsapp" && editWhatsAppMode === "personal") ? (
+                  <Input
+                    type="password"
+                    value={editToken}
+                    onChange={(event) => setEditToken(event.target.value)}
+                    placeholder={gt`Rotate bot / access token (leave blank to keep current)`}
+                  />
+                ) : null}
+                {editing.platform === "whatsapp" ? (
+                  <div className="space-y-2 rounded-md border p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm">
+                        <T>Every Message</T>
+                      </span>
+                      <Switch checked={editEveryMessage} onCheckedChange={setEditEveryMessage} />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm">
+                        <T>Read-Only</T>
+                      </span>
+                      <Switch checked={editReadOnly} onCheckedChange={setEditReadOnly} />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm">
+                        <T>Status Reactions</T>
+                      </span>
+                      <Switch
+                        checked={editStatusReactions}
+                        onCheckedChange={setEditStatusReactions}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm">
+                        <T>Working Message</T>
+                      </span>
+                      <Switch
+                        checked={editWorkingMessage}
+                        onCheckedChange={setEditWorkingMessage}
+                      />
+                    </div>
+                  </div>
+                ) : null}
                 {editing.platform === "discord" ? (
                   <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
                     <span className="text-sm">

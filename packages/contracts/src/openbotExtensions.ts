@@ -19,6 +19,7 @@ export const OpenBotPluginEntry = Schema.Struct({
   source: OpenBotPluginSource,
   manifestJson: Schema.NullOr(Schema.String),
   orgId: Schema.NullOr(Schema.String),
+  syncedMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type OpenBotPluginEntry = typeof OpenBotPluginEntry.Type;
 
@@ -35,6 +36,7 @@ export const OpenBotCatalogPlugin = Schema.Struct({
   source: OpenBotPluginSource,
   manifestJson: Schema.NullOr(Schema.String),
   orgId: Schema.NullOr(Schema.String),
+  syncedMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type OpenBotCatalogPlugin = typeof OpenBotCatalogPlugin.Type;
 
@@ -93,6 +95,7 @@ export const OpenBotNearSignRequest = Schema.Struct({
   argsJson: Schema.optionalKey(Schema.NullOr(Schema.String)),
   respondedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   signature: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  txHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type OpenBotNearSignRequest = typeof OpenBotNearSignRequest.Type;
 
@@ -104,6 +107,14 @@ export const OpenBotNearWalletSnapshot = Schema.Struct({
   balanceNear: Schema.NullOr(Schema.String),
   hasPrivateKey: Schema.Boolean,
   pendingRequests: Schema.Array(OpenBotNearSignRequest),
+  intentsState: Schema.optionalKey(Schema.Literals(["signed-out", "no-wallet", "ready", "frozen"])),
+  dailyBudgetUsd: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  ownerBackupState: Schema.optionalKey(
+    Schema.NullOr(Schema.Literals(["synced", "notSynced", "deviceOnly"])),
+  ),
+  signingPageUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  signingNonce: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  lastTxHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type OpenBotNearWalletSnapshot = typeof OpenBotNearWalletSnapshot.Type;
 
@@ -119,6 +130,37 @@ export const OpenBotRemoteDesktopPairedClient = Schema.Struct({
 });
 export type OpenBotRemoteDesktopPairedClient = typeof OpenBotRemoteDesktopPairedClient.Type;
 
+export const OpenBotRemoteDesktopDisplay = Schema.Struct({
+  id: Id,
+  label: Schema.NonEmptyString,
+  width: Schema.Int,
+  height: Schema.Int,
+  primary: Schema.Boolean,
+});
+export type OpenBotRemoteDesktopDisplay = typeof OpenBotRemoteDesktopDisplay.Type;
+
+export const OpenBotRemoteDesktopSession = Schema.Struct({
+  id: Id,
+  serverId: Schema.NonEmptyString,
+  viewerUrl: Schema.String,
+  selectedDisplayId: Schema.NullOr(Schema.String),
+  phase: Schema.Literals(["starting_host", "connecting", "connected", "disconnecting", "error"]),
+  transport: Schema.Literals(["unknown", "p2p", "relay"]),
+  createdAt: Schema.String,
+  grantExpiresAt: Schema.String,
+  displays: Schema.Array(OpenBotRemoteDesktopDisplay),
+});
+export type OpenBotRemoteDesktopSession = typeof OpenBotRemoteDesktopSession.Type;
+
+export const OpenBotRemoteDesktopCapabilities = Schema.Struct({
+  runtimeResolved: Schema.Boolean,
+  runtimePath: Schema.NullOr(Schema.String),
+  minimumMacosOk: Schema.Boolean,
+  activeSessions: Schema.Int,
+  keyboardScriptReady: Schema.Boolean,
+});
+export type OpenBotRemoteDesktopCapabilities = typeof OpenBotRemoteDesktopCapabilities.Type;
+
 export const OpenBotRemoteDesktopSnapshot = Schema.Struct({
   enabled: Schema.Boolean,
   running: Schema.Boolean,
@@ -130,6 +172,10 @@ export const OpenBotRemoteDesktopSnapshot = Schema.Struct({
   bitrateKbps: Schema.Int,
   pairedClients: Schema.Array(OpenBotRemoteDesktopPairedClient),
   lastError: Schema.NullOr(Schema.String),
+  remoteDesktopCapabilities: Schema.optionalKey(OpenBotRemoteDesktopCapabilities),
+  sessions: Schema.optionalKey(Schema.Array(OpenBotRemoteDesktopSession)),
+  displays: Schema.optionalKey(Schema.Array(OpenBotRemoteDesktopDisplay)),
+  selectedDisplayId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type OpenBotRemoteDesktopSnapshot = typeof OpenBotRemoteDesktopSnapshot.Type;
 
@@ -281,6 +327,22 @@ export const OpenBotExtensionsAction = Schema.Union([
     requestId: Id,
     approved: Schema.Boolean,
   }),
+  Schema.TaggedStruct("nearIntentsQuote", {
+    originAsset: Schema.NonEmptyString,
+    destinationAsset: Schema.NonEmptyString,
+    amount: Schema.NonEmptyString,
+    recipient: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    dryRun: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.TaggedStruct("nearWalletCreate", {
+    dailyBudgetUsd: Schema.NonEmptyString,
+    passkey: Schema.optionalKey(Schema.Literals(["keep", "replace"])),
+  }),
+  Schema.TaggedStruct("nearWalletBackup", {}),
+  Schema.TaggedStruct("submitNearSignature", {
+    nonce: Schema.NonEmptyString,
+    data: Schema.NonEmptyString,
+  }),
   Schema.TaggedStruct("disconnectNearWallet", {}),
   // Remote Desktop
   Schema.TaggedStruct("configureRemoteDesktop", {
@@ -296,6 +358,16 @@ export const OpenBotExtensionsAction = Schema.Union([
   Schema.TaggedStruct("pairRemoteDesktop", {
     pin: Schema.NonEmptyString,
     clientName: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("createRemoteSession", {
+    serverId: Schema.optionalKey(Schema.NonEmptyString),
+  }),
+  Schema.TaggedStruct("closeRemoteSession", {
+    sessionId: Id,
+  }),
+  Schema.TaggedStruct("selectRemoteDisplay", {
+    serverId: Schema.optionalKey(Schema.NonEmptyString),
+    displayId: Id,
   }),
   // Background Processes
   Schema.TaggedStruct("startProcess", {
@@ -367,6 +439,19 @@ export const OpenBotExtensionsResult = Schema.Union([
   Schema.TaggedStruct("nearSigned", {
     request: OpenBotNearSignRequest,
     signature: Schema.NullOr(Schema.String),
+    txHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    snapshot: OpenBotExtensionsSnapshot,
+  }),
+  Schema.TaggedStruct("nearQuote", {
+    originAsset: Schema.String,
+    destinationAsset: Schema.String,
+    amountIn: Schema.String,
+    amountOut: Schema.NullOr(Schema.String),
+    amountOutUsd: Schema.NullOr(Schema.String),
+    depositAddress: Schema.NullOr(Schema.String),
+    deadline: Schema.NullOr(Schema.String),
+    dryRun: Schema.Boolean,
+    txHash: Schema.NullOr(Schema.String),
     snapshot: OpenBotExtensionsSnapshot,
   }),
   Schema.TaggedStruct("processLogs", {

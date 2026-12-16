@@ -1289,4 +1289,168 @@ echo '{"wakeAgent": false}'
         }),
       ),
   );
+
+  it.effect(
+    "browser_profile and library_folders manage profiles and confined library folder listings",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          const fs = yield* FileSystem.FileSystem;
+          channels.bots.upsert(designBot);
+          const runTool = yield* botToolRunner();
+
+          const initialProfiles = yield* runTool("browser_profile", { action: "list" });
+          expect(initialProfiles).toMatchObject({
+            isFailure: false,
+            result: {
+              activeProfile: "default",
+              profiles: [{ name: "default" }],
+            },
+          });
+
+          const initialActive = yield* runTool("browser_profile", { action: "get" });
+          expect(initialActive).toMatchObject({
+            isFailure: false,
+            result: { profileName: "default" },
+          });
+
+          const createdProfile = yield* runTool("browser_profile", {
+            action: "set",
+            profileName: "work",
+          });
+          expect(createdProfile).toMatchObject({
+            isFailure: false,
+            result: {
+              status: "changed",
+              created: true,
+              profileName: "work",
+              activeProfile: "work",
+            },
+          });
+
+          expect(yield* runTool("browser_profile", { action: "get" })).toMatchObject({
+            isFailure: false,
+            result: { profileName: "work" },
+          });
+
+          expect(
+            (yield* runTool("browser_profile", { action: "delete", profileName: "default" }))
+              .isFailure,
+          ).toBe(true);
+
+          const deletedProfile = yield* runTool("browser_profile", {
+            action: "delete",
+            profileName: "work",
+          });
+          expect(deletedProfile).toMatchObject({
+            isFailure: false,
+            result: {
+              deleted: true,
+              profileName: "work",
+              activeProfile: "default",
+              profiles: [{ name: "default" }],
+            },
+          });
+          expect(yield* runTool("browser_profile", { action: "get" })).toMatchObject({
+            isFailure: false,
+            result: { profileName: "default" },
+          });
+
+          const rootTemp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-library-" });
+          const docsDir = `${rootTemp}/docs`;
+          const notesDir = `${rootTemp}/notes`;
+          yield* fs.writeFileString(`${rootTemp}/outside.txt`, "secret");
+
+          expect(yield* runTool("library_folders", { action: "list" })).toMatchObject({
+            isFailure: false,
+            result: { folders: [] },
+          });
+
+          const addedDocs = yield* runTool("library_folders", {
+            action: "add",
+            path: docsDir,
+            name: "Docs",
+          });
+          expect(addedDocs.isFailure).toBe(false);
+          const docsFolderId = (addedDocs.result as { folder: { id: string } }).folder.id;
+          expect(yield* fs.exists(docsDir)).toBe(true);
+
+          yield* fs.writeFileString(`${docsDir}/a.txt`, "alpha");
+          yield* fs.writeFileString(`${docsDir}/b.txt`, "beta");
+          yield* fs.makeDirectory(`${docsDir}/nested`);
+          yield* fs.writeFileString(`${docsDir}/nested/c.txt`, "gamma");
+
+          const bounded = yield* runTool("library_folders", {
+            action: "list_files",
+            folderId: docsFolderId,
+            limit: 2,
+          });
+          expect(bounded).toMatchObject({
+            isFailure: false,
+            result: {
+              folderId: docsFolderId,
+              total: 3,
+              truncated: true,
+              entries: [
+                { name: "a.txt", kind: "file" },
+                { name: "b.txt", kind: "file" },
+              ],
+            },
+          });
+
+          const nested = yield* runTool("library_folders", {
+            action: "list_files",
+            folderId: docsFolderId,
+            subpath: "nested",
+          });
+          expect(nested).toMatchObject({
+            isFailure: false,
+            result: {
+              subpath: "nested",
+              total: 1,
+              truncated: false,
+              entries: [{ name: "c.txt", relativePath: "nested/c.txt", kind: "file" }],
+            },
+          });
+
+          expect(
+            (yield* runTool("library_folders", {
+              action: "list_files",
+              folderId: docsFolderId,
+              subpath: "..",
+            })).isFailure,
+          ).toBe(true);
+
+          const addedNotes = yield* runTool("library_folders", {
+            action: "add",
+            path: notesDir,
+          });
+          expect(addedNotes.isFailure).toBe(false);
+
+          const removedById = yield* runTool("library_folders", {
+            action: "remove",
+            folderId: docsFolderId,
+          });
+          expect(removedById).toMatchObject({
+            isFailure: false,
+            result: { removed: true },
+          });
+          expect(yield* fs.exists(`${docsDir}/a.txt`)).toBe(true);
+
+          const removedByPath = yield* runTool("library_folders", {
+            action: "remove",
+            path: notesDir,
+          });
+          expect(removedByPath).toMatchObject({
+            isFailure: false,
+            result: { removed: true },
+          });
+          expect(yield* runTool("library_folders", { action: "list" })).toMatchObject({
+            isFailure: false,
+            result: { folders: [] },
+          });
+        }),
+      ),
+  );
 });

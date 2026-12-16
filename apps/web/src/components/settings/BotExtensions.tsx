@@ -422,6 +422,13 @@ function PluginsTab({
                   <Badge size="sm" variant="secondary">
                     {plugin.source}
                   </Badge>
+                  {plugin.syncedMcpServers && plugin.syncedMcpServers.length > 0 ? (
+                    <Badge size="sm" variant="success">
+                      <T>
+                        MCP synced (<Var>{plugin.syncedMcpServers.length}</Var>)
+                      </T>
+                    </Badge>
+                  ) : null}
                 </div>
                 {plugin.description ? (
                   <p className="text-xs text-muted-foreground">{plugin.description}</p>
@@ -757,10 +764,46 @@ function NearWalletTab({
   const [networkDraft, setNetworkDraft] = useState<OpenBotNearNetwork | null>(null);
   const [accountIdDraft, setAccountIdDraft] = useState<string | null>(null);
   const [privateKey, setPrivateKey] = useState("");
+  const [originAsset, setOriginAsset] = useState("nep141:wrap.near");
+  const [destinationAsset, setDestinationAsset] = useState("nep141:usdc.near");
+  const [quoteAmount, setQuoteAmount] = useState("1000000000000000000000000");
+  const [lastQuote, setLastQuote] = useState<{
+    readonly amountOut: string | null;
+    readonly amountOutUsd: string | null;
+    readonly depositAddress: string | null;
+    readonly txHash: string | null;
+    readonly dryRun: boolean;
+  } | null>(null);
 
   const network = networkDraft ?? wallet.network;
   const accountId = accountIdDraft ?? wallet.accountId ?? "";
   const pendingRequests = wallet.pendingRequests.filter((req) => req.status === "pending");
+
+  const handleQuote = async (dryRun: boolean) => {
+    if (!originAsset.trim() || !destinationAsset.trim() || !quoteAmount.trim()) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "nearIntentsQuote",
+      originAsset: originAsset.trim(),
+      destinationAsset: destinationAsset.trim(),
+      amount: quoteAmount.trim(),
+      dryRun,
+    });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "nearQuote") {
+      setLastQuote({
+        amountOut: res.value.amountOut,
+        amountOutUsd: res.value.amountOutUsd,
+        depositAddress: res.value.depositAddress,
+        txHash: res.value.txHash,
+        dryRun: res.value.dryRun,
+      });
+      toastManager.add({
+        type: "success",
+        title: dryRun ? gt`NEAR Intents quote fetched` : gt`NEAR Intents swap submitted`,
+      });
+    }
+  };
 
   const handleSave = async () => {
     const cleanAccount = accountId.trim();
@@ -849,6 +892,13 @@ function NearWalletTab({
           <Badge size="sm" variant={wallet.hasPrivateKey ? "info" : "outline"}>
             {wallet.hasPrivateKey ? <T>Signing key stored</T> : <T>Watch-only / approval mode</T>}
           </Badge>
+          {wallet.lastTxHash ? (
+            <Badge size="sm" variant="success">
+              <T>
+                Last tx: <Var>{wallet.lastTxHash.slice(0, 12)}</Var>…
+              </T>
+            </Badge>
+          ) : null}
         </div>
       ) : null}
 
@@ -902,7 +952,13 @@ function NearWalletTab({
                     });
                     setBusy(false);
                     if (res._tag === "Success") {
-                      toastManager.add({ type: "success", title: gt`Sign request approved` });
+                      const txHash = res.value._tag === "nearSigned" ? res.value.txHash : null;
+                      toastManager.add({
+                        type: "success",
+                        title: txHash
+                          ? gt`Sign request approved (tx ${txHash.slice(0, 10)}…)`
+                          : gt`Sign request approved`,
+                      });
                     }
                   }}
                 >
@@ -981,6 +1037,84 @@ function NearWalletTab({
         >
           <T>Save NEAR Account</T>
         </Button>
+      </div>
+
+      <div className="space-y-2.5 rounded-lg border border-border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium">
+            <T>NEAR Intents Quote &amp; Swap</T>
+          </span>
+          {wallet.intentsState ? (
+            <Badge size="sm" variant="outline">
+              {wallet.intentsState}
+            </Badge>
+          ) : null}
+        </div>
+        <div className="grid gap-2 sm:grid-cols-3">
+          <Input
+            size="compact"
+            placeholder={gt`Origin asset`}
+            aria-label={gt`NEAR Intents origin asset`}
+            value={originAsset}
+            onChange={(event) => setOriginAsset(event.target.value)}
+          />
+          <Input
+            size="compact"
+            placeholder={gt`Destination asset`}
+            aria-label={gt`NEAR Intents destination asset`}
+            value={destinationAsset}
+            onChange={(event) => setDestinationAsset(event.target.value)}
+          />
+          <Input
+            size="compact"
+            placeholder={gt`Amount (atomic)`}
+            aria-label={gt`NEAR Intents amount`}
+            value={quoteAmount}
+            onChange={(event) => setQuoteAmount(event.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy || !canManage}
+            onClick={() => void handleQuote(true)}
+          >
+            <T>Get Quote</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="default"
+            disabled={busy || !canManage || !wallet.connected}
+            onClick={() => void handleQuote(false)}
+          >
+            <T>Execute Swap</T>
+          </Button>
+        </div>
+        {lastQuote ? (
+          <div className="space-y-1 rounded-md border border-border/60 bg-muted/30 p-2 text-xs">
+            <div>
+              <T>
+                Estimated out: <Var>{lastQuote.amountOut ?? "-"}</Var>
+                <Var>{lastQuote.amountOutUsd ? ` ($${lastQuote.amountOutUsd})` : ""}</Var>
+              </T>
+            </div>
+            {lastQuote.depositAddress ? (
+              <div className="truncate font-mono text-muted-foreground">
+                <T>
+                  Deposit: <Var>{lastQuote.depositAddress}</Var>
+                </T>
+              </div>
+            ) : null}
+            {lastQuote.txHash ? (
+              <div className="truncate font-mono text-foreground">
+                <T>
+                  Tx hash: <Var>{lastQuote.txHash}</Var>
+                </T>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -1092,6 +1226,121 @@ function RemoteDesktopTab({
           {rd.lastError}
         </p>
       ) : null}
+
+      {rd.remoteDesktopCapabilities ? (
+        <div className="space-y-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              size="sm"
+              variant={rd.remoteDesktopCapabilities.runtimeResolved ? "success" : "outline"}
+            >
+              {rd.remoteDesktopCapabilities.runtimeResolved ? (
+                <T>Sunshine/Moonlight runtime ready</T>
+              ) : (
+                <T>Host fallback mode</T>
+              )}
+            </Badge>
+            <Badge size="sm" variant="outline">
+              <T>
+                Active sessions: <Var>{rd.remoteDesktopCapabilities.activeSessions}</Var>
+              </T>
+            </Badge>
+            {rd.remoteDesktopCapabilities.keyboardScriptReady ? (
+              <Badge size="sm" variant="secondary">
+                <T>Keyboard/Clipboard scripts ready</T>
+              </Badge>
+            ) : null}
+          </div>
+          {rd.remoteDesktopCapabilities.runtimePath ? (
+            <p className="truncate font-mono text-muted-foreground">
+              {rd.remoteDesktopCapabilities.runtimePath}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="space-y-2.5 rounded-lg border border-border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium">
+            <T>Remote Sessions &amp; Displays</T>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy || !canManage || (!rd.enabled && !rd.running)}
+            onClick={async () => {
+              setBusy(true);
+              const res = await dispatch({ _tag: "createRemoteSession" });
+              setBusy(false);
+              if (res._tag === "Success") {
+                toastManager.add({ type: "success", title: gt`Remote session created` });
+              }
+            }}
+          >
+            <PlusIcon className="size-3.5" />
+            <T>New Session</T>
+          </Button>
+        </div>
+        {rd.displays && rd.displays.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {rd.displays.map((display) => (
+              <Button
+                key={display.id}
+                size="xs"
+                variant={rd.selectedDisplayId === display.id ? "secondary" : "outline"}
+                disabled={busy || !canManage}
+                onClick={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "selectRemoteDisplay", displayId: display.id });
+                  setBusy(false);
+                }}
+              >
+                {display.label} ({display.width}x{display.height})
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        {rd.sessions && rd.sessions.length > 0 ? (
+          <div className="space-y-1.5">
+            {rd.sessions.map((session) => (
+              <div
+                key={session.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 px-2.5 py-1.5 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono">{session.id}</span>
+                    <Badge size="sm" variant="success">
+                      {session.phase}
+                    </Badge>
+                    <Badge size="sm" variant="outline">
+                      {session.transport}
+                    </Badge>
+                  </div>
+                  <p className="truncate font-mono text-muted-foreground">{session.viewerUrl}</p>
+                </div>
+                <Button
+                  size="xs"
+                  variant="ghost-destructive"
+                  disabled={busy || !canManage}
+                  onClick={async () => {
+                    setBusy(true);
+                    await dispatch({ _tag: "closeRemoteSession", sessionId: session.id });
+                    setBusy(false);
+                  }}
+                >
+                  <XIcon className="size-3.5" />
+                  <T>Close</T>
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            <T>No active remote desktop sessions.</T>
+          </p>
+        )}
+      </div>
 
       <div className="space-y-2.5 rounded-lg border border-border p-3">
         <div className="grid gap-2 sm:grid-cols-4">

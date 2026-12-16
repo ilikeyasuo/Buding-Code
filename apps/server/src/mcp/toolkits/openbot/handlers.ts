@@ -34,10 +34,13 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as PubSub from "effect/PubSub";
 
+import * as ServerConfig from "../../../config.ts";
 import { OpenBotChannelsApi } from "../../../openbot/OpenBotChannelsApi.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { currentBotChannel, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
@@ -1172,6 +1175,175 @@ const slugifyBotName = (name: string, fallbackId: string): string =>
     .replace(/[^a-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "") || fallbackId;
 
+const DEFAULT_BROWSER_PROFILE = "default";
+const BROWSER_PROFILES_FILE = "openbot-browser-profiles.json";
+const BROWSER_PROFILE_LIMIT = 50;
+
+const BrowserProfileEntrySchema = Schema.Struct({
+  name: Schema.String,
+  createdAt: Schema.String,
+});
+type BrowserProfileEntry = typeof BrowserProfileEntrySchema.Type;
+
+const BrowserProfilesStateSchema = Schema.Struct({
+  activeProfile: Schema.String,
+  activeByBot: Schema.Record(Schema.String, Schema.String),
+  profiles: Schema.Array(BrowserProfileEntrySchema),
+});
+type BrowserProfilesState = typeof BrowserProfilesStateSchema.Type;
+const BrowserProfilesJson = Schema.fromJsonString(BrowserProfilesStateSchema);
+const decodeBrowserProfilesState = Schema.decodeUnknownEffect(BrowserProfilesJson);
+const encodeBrowserProfilesState = Schema.encodeEffect(BrowserProfilesJson);
+
+const LIBRARY_FOLDERS_FILE = "openbot-library-folders.json";
+const LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT = 100;
+
+const LibraryFolderEntrySchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  path: Schema.String,
+  createdAt: Schema.String,
+});
+type LibraryFolderEntry = typeof LibraryFolderEntrySchema.Type;
+
+const LibraryFoldersStateSchema = Schema.Struct({
+  folders: Schema.Array(LibraryFolderEntrySchema),
+});
+type LibraryFoldersState = typeof LibraryFoldersStateSchema.Type;
+const LibraryFoldersJson = Schema.fromJsonString(LibraryFoldersStateSchema);
+const decodeLibraryFoldersState = Schema.decodeUnknownEffect(LibraryFoldersJson);
+const encodeLibraryFoldersState = Schema.encodeEffect(LibraryFoldersJson);
+
+const requireStateServices = Effect.fn("OpenBotTools.stateServices")(function* () {
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const path = yield* Effect.serviceOption(Path.Path);
+  if (Option.isNone(config) || Option.isNone(fs) || Option.isNone(path)) {
+    return yield* invalid("Server storage services are not available.");
+  }
+  return { stateDir: config.value.stateDir, fs: fs.value, path: path.value };
+});
+
+const normalizeBrowserProfilesState = (
+  raw: BrowserProfilesState,
+  fallbackCreatedAt: string,
+): BrowserProfilesState => {
+  const seen = new Set<string>();
+  const profiles: BrowserProfileEntry[] = [];
+  for (const entry of raw.profiles) {
+    const trimmed = entry.name.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    profiles.push({
+      name: key === DEFAULT_BROWSER_PROFILE ? DEFAULT_BROWSER_PROFILE : trimmed,
+      createdAt: entry.createdAt || fallbackCreatedAt,
+    });
+  }
+  if (!seen.has(DEFAULT_BROWSER_PROFILE)) {
+    profiles.unshift({ name: DEFAULT_BROWSER_PROFILE, createdAt: fallbackCreatedAt });
+  }
+  const byLower = new Map(profiles.map((entry) => [entry.name.toLowerCase(), entry.name]));
+  const activeProfile =
+    byLower.get(raw.activeProfile.trim().toLowerCase()) ?? DEFAULT_BROWSER_PROFILE;
+  const activeByBot: Record<string, string> = {};
+  for (const [entryBotId, entryProfile] of Object.entries(raw.activeByBot)) {
+    const resolved = byLower.get(entryProfile.trim().toLowerCase());
+    if (resolved !== undefined) {
+      activeByBot[entryBotId] = resolved;
+    }
+  }
+  return { activeProfile, activeByBot, profiles };
+};
+
+const readBrowserProfiles = Effect.fn("OpenBotTools.readBrowserProfiles")(function* (
+  fs: FileSystem.FileSystem,
+  filePath: string,
+) {
+  const now = DateTime.formatIso(yield* DateTime.now);
+  const exists = yield* fs
+    .exists(filePath)
+    .pipe(Effect.mapError((error) => invalid(stated(error))));
+  if (!exists) {
+    return normalizeBrowserProfilesState(
+      { activeProfile: DEFAULT_BROWSER_PROFILE, activeByBot: {}, profiles: [] },
+      now,
+    );
+  }
+  const content = yield* fs
+    .readFileString(filePath)
+    .pipe(Effect.mapError((error) => invalid(stated(error))));
+  const decoded = yield* decodeBrowserProfilesState(content).pipe(
+    Effect.mapError(() => invalid("Browser profiles state file is invalid.")),
+  );
+  return normalizeBrowserProfilesState(decoded, now);
+});
+
+const writeJsonText = Effect.fn("OpenBotTools.writeJsonText")(
+  function* (fs: FileSystem.FileSystem, path: Path.Path, filePath: string, content: string) {
+    yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
+    yield* fs.writeFileString(filePath, `${content}\n`);
+  },
+  Effect.mapError((error) => invalid(stated(error))),
+);
+
+const writeBrowserProfiles = Effect.fn("OpenBotTools.writeBrowserProfiles")(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  filePath: string,
+  state: BrowserProfilesState,
+) {
+  const encoded = yield* encodeBrowserProfilesState(state).pipe(
+    Effect.mapError((error) => invalid(stated(error))),
+  );
+  yield* writeJsonText(fs, path, filePath, encoded);
+});
+
+const writeLibraryFolders = Effect.fn("OpenBotTools.writeLibraryFolders")(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  filePath: string,
+  state: LibraryFoldersState,
+) {
+  const encoded = yield* encodeLibraryFoldersState(state).pipe(
+    Effect.mapError((error) => invalid(stated(error))),
+  );
+  yield* writeJsonText(fs, path, filePath, encoded);
+});
+
+const readLibraryFolders = Effect.fn("OpenBotTools.readLibraryFolders")(function* (
+  fs: FileSystem.FileSystem,
+  filePath: string,
+): Effect.fn.Return<LibraryFoldersState, OrchestratorMcpFailure> {
+  const exists = yield* fs
+    .exists(filePath)
+    .pipe(Effect.mapError((error) => invalid(stated(error))));
+  if (!exists) {
+    return { folders: [] };
+  }
+  const content = yield* fs
+    .readFileString(filePath)
+    .pipe(Effect.mapError((error) => invalid(stated(error))));
+  return yield* decodeLibraryFoldersState(content).pipe(
+    Effect.mapError(() => invalid("Library folders state file is invalid.")),
+  );
+});
+
+const isPathWithin = (pathApi: Path.Path, root: string, target: string): boolean => {
+  const rel = pathApi.relative(root, target);
+  if (rel === "") return true;
+  if (
+    rel === ".." ||
+    rel.startsWith(`..${pathApi.sep}`) ||
+    rel.startsWith("../") ||
+    rel.startsWith("..\\")
+  ) {
+    return false;
+  }
+  return !pathApi.isAbsolute(rel);
+};
+
 export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   list_routines: McpToolAccess.readsAsCaller((input) => routineTool("list_routines", input)),
   list_api_keys: McpToolAccess.readsAsCaller(() =>
@@ -2218,6 +2390,279 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         .pipe(Effect.mapError((error) => invalid(error.message)));
       return { request };
     }),
+  ),
+  browser_profile: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const targetBotId = input.botId ?? botId;
+      if (input.botId !== undefined && !channels.bots.get(input.botId)) {
+        return yield* invalid(`No bot ${input.botId}.`);
+      }
+      const { stateDir, fs, path } = yield* requireStateServices();
+      const filePath = path.join(stateDir, BROWSER_PROFILES_FILE);
+      const state = yield* readBrowserProfiles(fs, filePath);
+      const currentActive = state.activeByBot[targetBotId] ?? state.activeProfile;
+      if (input.action === "list") {
+        return {
+          profiles: state.profiles,
+          activeProfile: currentActive,
+          hostActiveProfile: state.activeProfile,
+          activeByBot: state.activeByBot,
+        };
+      }
+      if (input.action === "get") {
+        const profile =
+          state.profiles.find((entry) => entry.name === currentActive) ?? state.profiles[0]!;
+        return {
+          profileName: profile.name,
+          profile,
+          botId: targetBotId,
+          hostActiveProfile: state.activeProfile,
+        };
+      }
+      if (input.action === "set") {
+        const rawName = yield* required(input.profileName, "profileName");
+        if (/[\\/\0]/u.test(rawName)) {
+          return yield* invalid("Profile name cannot contain path separators or null bytes.");
+        }
+        const existing = state.profiles.find(
+          (entry) => entry.name.toLowerCase() === rawName.toLowerCase(),
+        );
+        if (!existing && state.profiles.length >= BROWSER_PROFILE_LIMIT) {
+          return yield* invalid(
+            `Cannot create more than ${BROWSER_PROFILE_LIMIT} browser profiles.`,
+          );
+        }
+        const resolvedName = existing ? existing.name : rawName;
+        const nextProfiles = existing
+          ? state.profiles
+          : [
+              ...state.profiles,
+              { name: resolvedName, createdAt: DateTime.formatIso(yield* DateTime.now) },
+            ];
+        const nextActiveByBot = { ...state.activeByBot, [targetBotId]: resolvedName };
+        const nextHostActive = input.botId === undefined ? resolvedName : state.activeProfile;
+        const changed =
+          !existing || currentActive !== resolvedName || nextHostActive !== state.activeProfile;
+        yield* writeBrowserProfiles(fs, path, filePath, {
+          activeProfile: nextHostActive,
+          activeByBot: nextActiveByBot,
+          profiles: nextProfiles,
+        });
+        return {
+          status: changed ? "changed" : "unchanged",
+          created: !existing,
+          profileName: resolvedName,
+          activeProfile: resolvedName,
+          botId: targetBotId,
+          profiles: nextProfiles,
+        };
+      }
+      const rawName = yield* required(input.profileName, "profileName");
+      if (rawName.toLowerCase() === DEFAULT_BROWSER_PROFILE) {
+        return yield* invalid('Cannot delete the "default" browser profile.');
+      }
+      const existing = state.profiles.find(
+        (entry) => entry.name.toLowerCase() === rawName.toLowerCase(),
+      );
+      if (!existing) {
+        return yield* invalid(`No browser profile named "${rawName}".`);
+      }
+      const nextProfiles = state.profiles.filter((entry) => entry.name !== existing.name);
+      const nextHostActive =
+        state.activeProfile === existing.name ? DEFAULT_BROWSER_PROFILE : state.activeProfile;
+      const nextActiveByBot: Record<string, string> = {};
+      for (const [entryBotId, entryProfile] of Object.entries(state.activeByBot)) {
+        if (entryProfile !== existing.name) {
+          nextActiveByBot[entryBotId] = entryProfile;
+        }
+      }
+      yield* writeBrowserProfiles(fs, path, filePath, {
+        activeProfile: nextHostActive,
+        activeByBot: nextActiveByBot,
+        profiles: nextProfiles,
+      });
+      return {
+        deleted: true,
+        profileName: existing.name,
+        activeProfile: nextActiveByBot[targetBotId] ?? nextHostActive,
+        profiles: nextProfiles,
+      };
+    }),
+  ),
+  library_folders: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      yield* currentBot();
+      const { stateDir, fs, path } = yield* requireStateServices();
+      const filePath = path.join(stateDir, LIBRARY_FOLDERS_FILE);
+      const state = yield* readLibraryFolders(fs, filePath);
+      if (input.action === "list") {
+        return { folders: state.folders };
+      }
+      if (input.action === "add") {
+        const rawPath = yield* required(input.path, "path");
+        if (rawPath.includes("\0")) {
+          return yield* invalid("Invalid library folder path.");
+        }
+        const resolved = path.resolve(rawPath);
+        const existingStat = yield* fs.stat(resolved).pipe(Effect.option);
+        if (Option.isSome(existingStat)) {
+          if (existingStat.value.type !== "Directory") {
+            return yield* invalid(`Path "${resolved}" exists and is not a directory.`);
+          }
+        } else {
+          yield* fs
+            .makeDirectory(resolved, { recursive: true })
+            .pipe(
+              Effect.mapError((error) =>
+                invalid(`Could not create library folder: ${stated(error)}`),
+              ),
+            );
+        }
+        const canonicalPath = Option.getOrElse(
+          yield* fs.realPath(resolved).pipe(Effect.option),
+          () => resolved,
+        );
+        const existing = state.folders.find((entry) => entry.path === canonicalPath);
+        if (existing) {
+          const nextName = input.name?.trim();
+          if (nextName && nextName !== existing.name) {
+            const updated: LibraryFolderEntry = { ...existing, name: nextName };
+            const nextFolders = state.folders.map((entry) =>
+              entry.id === existing.id ? updated : entry,
+            );
+            yield* writeLibraryFolders(fs, path, filePath, { folders: nextFolders });
+            return { folder: updated, created: false, folders: nextFolders };
+          }
+          return { folder: existing, created: false, folders: state.folders };
+        }
+        const id = `lib-${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+        const folder: LibraryFolderEntry = {
+          id,
+          name: input.name?.trim() || path.basename(canonicalPath) || canonicalPath,
+          path: canonicalPath,
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+        };
+        const nextFolders = [...state.folders, folder];
+        yield* writeLibraryFolders(fs, path, filePath, { folders: nextFolders });
+        return { folder, created: true, folders: nextFolders };
+      }
+      if (input.action === "remove") {
+        if (input.folderId === undefined && input.path === undefined) {
+          return yield* invalid("Pass `folderId` or `path` to remove a library folder.");
+        }
+        let target: LibraryFolderEntry | undefined;
+        if (input.folderId !== undefined) {
+          target = state.folders.find((entry) => entry.id === input.folderId);
+        } else if (input.path !== undefined) {
+          const resolved = path.resolve(input.path);
+          const canonical = Option.getOrElse(
+            yield* fs.realPath(resolved).pipe(Effect.option),
+            () => resolved,
+          );
+          target = state.folders.find(
+            (entry) => entry.path === canonical || entry.path === resolved,
+          );
+        }
+        if (!target) {
+          return yield* invalid("Library folder not found.");
+        }
+        const nextFolders = state.folders.filter((entry) => entry.id !== target.id);
+        yield* writeLibraryFolders(fs, path, filePath, { folders: nextFolders });
+        return { removed: true, folder: target, folders: nextFolders };
+      }
+      const folderId = yield* required(input.folderId, "folderId");
+      const folder = state.folders.find((entry) => entry.id === folderId);
+      if (!folder) {
+        return yield* invalid(`No library folder with id "${folderId}".`);
+      }
+      const rootReal = yield* fs
+        .realPath(folder.path)
+        .pipe(
+          Effect.mapError(() =>
+            invalid(`Library folder "${folder.name}" no longer exists on disk.`),
+          ),
+        );
+      const rootStat = yield* fs
+        .stat(rootReal)
+        .pipe(Effect.mapError(() => invalid(`Cannot access library folder "${folder.name}".`)));
+      if (rootStat.type !== "Directory") {
+        return yield* invalid(`Library folder "${folder.name}" is not a directory.`);
+      }
+      const rawSubpath = input.subpath?.trim() ?? "";
+      let targetDir = rootReal;
+      if (rawSubpath.length > 0) {
+        if (rawSubpath.includes("\0") || path.isAbsolute(rawSubpath)) {
+          return yield* invalid("subpath must be a relative path inside the library folder.");
+        }
+        const candidate = path.resolve(rootReal, rawSubpath);
+        if (!isPathWithin(path, rootReal, candidate)) {
+          return yield* invalid("subpath escapes the library folder.");
+        }
+        const candidateReal = yield* fs
+          .realPath(candidate)
+          .pipe(
+            Effect.mapError(() =>
+              invalid(`Subpath "${rawSubpath}" does not exist in "${folder.name}".`),
+            ),
+          );
+        if (!isPathWithin(path, rootReal, candidateReal)) {
+          return yield* invalid("subpath resolves outside the library folder.");
+        }
+        const targetStat = yield* fs
+          .stat(candidateReal)
+          .pipe(Effect.mapError(() => invalid(`Cannot access subpath "${rawSubpath}".`)));
+        if (targetStat.type !== "Directory") {
+          return yield* invalid(`Subpath "${rawSubpath}" is not a directory.`);
+        }
+        targetDir = candidateReal;
+      }
+      const rawNames = yield* fs
+        .readDirectory(targetDir)
+        .pipe(Effect.mapError((error) => invalid(stated(error))));
+      const sortedNames = [...rawNames].sort((a, b) => a.localeCompare(b));
+      const limit = input.limit ?? LIBRARY_FOLDERS_LIST_DEFAULT_LIMIT;
+      const entries: Array<{
+        name: string;
+        relativePath: string;
+        kind: "file" | "directory" | "other";
+        size: number | null;
+      }> = [];
+      let total = 0;
+      for (const entryName of sortedNames) {
+        const fullPath = path.join(targetDir, entryName);
+        const entryReal = yield* fs.realPath(fullPath).pipe(Effect.option);
+        if (Option.isNone(entryReal) || !isPathWithin(path, rootReal, entryReal.value)) {
+          continue;
+        }
+        total += 1;
+        if (entries.length >= limit) continue;
+        const info = yield* fs.stat(entryReal.value).pipe(Effect.option);
+        const kind =
+          Option.isSome(info) && info.value.type === "Directory"
+            ? "directory"
+            : Option.isSome(info) && info.value.type === "File"
+              ? "file"
+              : "other";
+        const size =
+          Option.isSome(info) && info.value.type === "File" ? Number(info.value.size) : null;
+        entries.push({
+          name: entryName,
+          relativePath: path.relative(rootReal, fullPath).split(path.sep).join("/"),
+          kind,
+          size,
+        });
+      }
+      return {
+        folderId: folder.id,
+        name: folder.name,
+        path: folder.path,
+        subpath: path.relative(rootReal, targetDir).split(path.sep).join("/"),
+        entries,
+        total,
+        truncated: total > entries.length,
+      };
+    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
   ),
   openbot_pin_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_react_to_user_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),

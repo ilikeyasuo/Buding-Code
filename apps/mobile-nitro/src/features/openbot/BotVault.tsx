@@ -255,6 +255,22 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
     reportOpenBotFailure(m(msg("1Password")), result, m);
   };
 
+  const installOnePasswordCli = async () => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "onePasswordInstallCli" },
+    });
+    reportOpenBotFailure(m(msg("1Password")), result, m);
+  };
+
+  const installProtonPassCli = async () => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "protonPassInstallCli" },
+    });
+    reportOpenBotFailure(m(msg("Proton Pass")), result, m);
+  };
+
   return (
     <View layout={{ gap: 10 }}>
       {snapshot.pendingSecretRequests.length > 0 ? (
@@ -423,21 +439,50 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
         </View>
       ))}
 
-      {!snapshot.onePassword?.connected && snapshot.onePasswordInstallHint ? (
+      {!snapshot.onePassword?.connected &&
+      (!snapshot.onePassword?.cliAvailable || snapshot.onePasswordInstallHint) ? (
         <View layout={{ gap: 6 }}>
           <Text color={theme.foreground} fontSize={13} fontWeight="medium">
-            {m(msg("1Password CLI"))}
+            {`${m(msg("1Password CLI"))}: ${
+              snapshot.onePassword?.installingCli
+                ? m(msg("Installing CLI…"))
+                : snapshot.onePassword?.cliAvailable
+                  ? m(msg("CLI ready"))
+                  : m(msg("CLI missing"))
+            }`}
           </Text>
-          <Text color={theme.secondary} fontSize={12}>
-            {m(msg("Install 1Password CLI on host:"))} {snapshot.onePasswordInstallHint}
-          </Text>
+          {snapshot.onePassword?.error ? (
+            <Text color={theme.secondary} fontSize={12}>
+              {snapshot.onePassword.error}
+            </Text>
+          ) : snapshot.onePasswordInstallHint ? (
+            <Text color={theme.secondary} fontSize={12}>
+              {m(msg("Install 1Password CLI on host:"))} {snapshot.onePasswordInstallHint}
+            </Text>
+          ) : null}
           {canManage ? (
-            <Button
-              compact
-              tone="secondary"
-              label={m(msg("Check CLI"))}
-              onPress={() => void checkOnePasswordCli()}
-            />
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {snapshot.onePassword?.canInstallCli && !snapshot.onePassword.cliAvailable ? (
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={snapshot.onePassword.installingCli}
+                  label={
+                    snapshot.onePassword.installingCli
+                      ? m(msg("Installing…"))
+                      : m(msg("Install 1Password CLI"))
+                  }
+                  onPress={() => void installOnePasswordCli()}
+                />
+              ) : null}
+              <Button
+                compact
+                tone="secondary"
+                disabled={snapshot.onePassword?.installingCli === true}
+                label={m(msg("Check CLI"))}
+                onPress={() => void checkOnePasswordCli()}
+              />
+            </View>
           ) : null}
         </View>
       ) : null}
@@ -447,9 +492,13 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
           {`${m(msg("Proton Pass"))}: ${
             snapshot.protonPass.connected
               ? m(msg("Connected"))
-              : snapshot.protonPass.cliAvailable
-                ? m(msg("CLI ready"))
-                : m(msg("CLI missing"))
+              : snapshot.protonPass.installingCli
+                ? m(msg("Installing CLI…"))
+                : snapshot.protonPass.signingIn
+                  ? m(msg("Signing in…"))
+                  : snapshot.protonPass.cliAvailable
+                    ? m(msg("CLI ready"))
+                    : m(msg("CLI missing"))
           }`}
         </Text>
         {snapshot.protonPass.error ? (
@@ -470,6 +519,19 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
               layout={{ minHeight: 34 }}
             />
             <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {!snapshot.protonPass.cliAvailable && snapshot.protonPass.canInstallCli ? (
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={snapshot.protonPass.installingCli}
+                  label={
+                    snapshot.protonPass.installingCli
+                      ? m(msg("Installing…"))
+                      : m(msg("Install Proton Pass CLI"))
+                  }
+                  onPress={() => void installProtonPassCli()}
+                />
+              ) : null}
               <Button
                 compact
                 tone="secondary"

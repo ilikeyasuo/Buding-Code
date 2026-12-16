@@ -1,5 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- 1Password and Proton Pass CLI integrations require node:child_process.
-import * as NodeChildProcess from "node:child_process";
 import {
   OpenBotChannelError,
   type OpenBotOnePasswordStatus,
@@ -21,8 +19,23 @@ import {
   decodeVaultSecretRequest,
   passwordVaultRouter,
   websiteMatchesOrigin,
-  type PasswordVault,
 } from "@t3tools/openbot-vendor";
+import {
+  EncryptedRecordStore,
+  OnePasswordConnectorService,
+  OnePasswordConnectorStore,
+  OnePasswordOperationError,
+  PasswordManagerError,
+  PasswordManagersService,
+  ProtonPassDriver,
+  installOnePasswordCli,
+  installedManagedCli,
+  managedProtonPassCli,
+  passwordManagerFailure,
+  protonPassRecordSchema,
+  type ProtonPassRecord,
+  type RuntimeTarget,
+} from "@t3tools/openbot-vendor/password-managers";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -30,15 +43,11 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { routineCipher } from "./routineCipher.ts";
-
-const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const DEFAULT_SECRET_APPROVAL_TIMEOUT_MS = 120_000;
 
@@ -129,12 +138,17 @@ interface PendingSecretEntry {
   readonly deferred: Deferred.Deferred<SecretApprovalDecision, OpenBotChannelError>;
 }
 
-interface ProtonPassConfig {
-  readonly connected: boolean;
-  readonly vaultName: string | null;
-  readonly cliPath: string | null;
-  readonly account: string | null;
-}
+const runtimeTargetFor = (
+  platform: NodeJS.Platform,
+  arch: NodeJS.Architecture,
+): RuntimeTarget | null => {
+  if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
+  if (platform === "darwin" && arch === "x64") return "darwin-x64";
+  if (platform === "linux" && arch === "x64") return "linux-x64";
+  if (platform === "linux" && arch === "arm64") return "linux-arm64";
+  if (platform === "win32" && arch === "x64") return "win32-x64";
+  return null;
+};
 
 const onePasswordInstallHintForPlatform = (platform: NodeJS.Platform): string => {
   switch (platform) {
@@ -147,100 +161,53 @@ const onePasswordInstallHintForPlatform = (platform: NodeJS.Platform): string =>
   }
 };
 
-const checkCliAvailable = (
-  binary: string,
-  args: readonly string[] = ["--version"],
-): Effect.Effect<boolean> =>
-  Effect.callback<boolean>((resume) => {
-    const child = NodeChildProcess.execFile(
-      binary,
-      [...args],
-      {
-        timeout: 5_000,
-        maxBuffer: 512 * 1024,
-        env: {
-          ...process.env,
-          PROTON_PASS_NO_UPDATE_CHECK: "1",
-          PROTON_PASS_DISABLE_TELEMETRY: "1",
-        },
-      },
-      (error) => {
-        resume(Effect.succeed(!error));
-      },
-    );
-    return Effect.sync(() => {
-      child.kill();
-    });
-  });
+const decodeProtonPassRecord = Schema.decodeUnknownSync(protonPassRecordSchema);
 
-const runOpCli = (
-  token: string,
-  args: readonly string[],
-): Effect.Effect<string, PasswordVaultError> =>
-  Effect.callback<string, PasswordVaultError>((resume) => {
-    const child = NodeChildProcess.execFile(
-      "op",
-      [...args],
-      {
-        timeout: 15_000,
-        maxBuffer: 4 * 1024 * 1024,
-        env: { ...process.env, OP_SERVICE_ACCOUNT_TOKEN: token },
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          resume(
-            Effect.fail(
-              new PasswordVaultError({
-                cause: new Error(stderr?.trim() || error.message || "1Password CLI failed."),
-              }),
-            ),
-          );
-          return;
-        }
-        resume(Effect.succeed(stdout ?? ""));
-      },
-    );
-    return Effect.sync(() => {
-      child.kill();
-    });
-  });
-
-const runPassCli = (
+const executableOnPath = Effect.fn("OpenBot.executableOnPath")(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
   executable: string,
-  args: readonly string[],
-): Effect.Effect<string, PasswordVaultError> =>
-  Effect.callback<string, PasswordVaultError>((resume) => {
-    const child = NodeChildProcess.execFile(
-      executable,
-      [...args],
-      {
-        timeout: 20_000,
-        maxBuffer: 8 * 1024 * 1024,
-        env: {
-          ...process.env,
-          PROTON_PASS_NO_UPDATE_CHECK: "1",
-          PROTON_PASS_DISABLE_TELEMETRY: "1",
-        },
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          const message =
-            (error as NodeJS.ErrnoException).code === "ENOENT"
-              ? `Proton Pass CLI (${executable}) was not found.`
-              : stderr?.trim() || error.message || "Proton Pass CLI failed.";
-          resume(Effect.fail(new PasswordVaultError({ cause: new Error(message) })));
-          return;
-        }
-        resume(Effect.succeed(stdout ?? ""));
-      },
-    );
-    return Effect.sync(() => {
-      child.kill();
-    });
-  });
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+) {
+  const trimmed = executable.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes("/") || trimmed.includes("\\")) {
+    return yield* fs.exists(trimmed).pipe(Effect.orElseSucceed(() => false));
+  }
+  const delimiter = platform === "win32" ? ";" : ":";
+  const dirs = new Set([
+    ...(env.PATH ?? "").split(delimiter).filter(Boolean),
+    ...(platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin"]),
+  ]);
+  for (const dir of dirs) {
+    const candidate = path.join(dir, trimmed);
+    if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+      return true;
+    }
+  }
+  return false;
+});
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const findManagedProtonPassCli = Effect.fn("OpenBot.findManagedProtonPassCli")(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  directory: string,
+  platform: NodeJS.Platform,
+) {
+  const binary = platform === "win32" ? "pass-cli.exe" : "pass-cli";
+  const entries = yield* fs
+    .readDirectory(directory)
+    .pipe(Effect.orElseSucceed(() => [] as readonly string[]));
+  for (const entry of entries) {
+    if (entry.startsWith(".")) continue;
+    const candidate = path.join(directory, entry, binary);
+    if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+      return candidate;
+    }
+  }
+  return null;
+});
 
 const normalizeOrigin = (website: string): string => {
   const trimmed = website.trim();
@@ -269,170 +236,20 @@ const normalizeApiKeyName = (raw: string): string => {
 const maskSecret = (secret: string): string =>
   secret.length <= 8 ? "••••" : `${secret.slice(0, 4)}••••${secret.slice(-4)}`;
 
-const extractProtonPassVaults = (raw: string): string[] => {
-  try {
-    const parsed = parseJsonUnknown(raw);
-    const list: unknown[] = Array.isArray(parsed)
-      ? parsed
-      : isRecord(parsed)
-        ? ((Object.values(parsed).find(Array.isArray) as unknown[] | undefined) ?? [])
-        : [];
-    return list.flatMap((entry) => {
-      if (!isRecord(entry)) return [];
-      const name = entry.name ?? entry.title;
-      return typeof name === "string" && name.trim() ? [name.trim()] : [];
-    });
-  } catch {
-    return raw
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0 && !line.startsWith("-") && !/^name\b/iu.test(line));
-  }
-};
-
-interface ParsedProtonLogin {
-  readonly kind: "login";
-  readonly website: string;
-  readonly username: string;
-  readonly password: string;
-  readonly twoStepKey: string | null;
-  readonly notes: string;
-}
-
-interface ParsedProtonApiKey {
-  readonly kind: "apiKey";
-  readonly name: string;
-  readonly key: string;
-  readonly notes: string;
-}
-
-type ParsedProtonItem = ParsedProtonLogin | ParsedProtonApiKey;
-
-const extractNestedProtonFields = (node: unknown) => {
-  let username = "";
-  let email = "";
-  let password = "";
-  let totp: string | null = null;
-  let note = "";
-  let apiKey = "";
-  const urls: string[] = [];
-
-  const visit = (current: unknown, depth: number): void => {
-    if (depth > 8) return;
-    if (Array.isArray(current)) {
-      for (const child of current) visit(child, depth + 1);
-      return;
-    }
-    if (!isRecord(current)) return;
-    for (const [key, value] of Object.entries(current)) {
-      if (key === "urls" && Array.isArray(value)) {
-        for (const item of value) {
-          if (typeof item === "string" && item.trim()) urls.push(item.trim());
-        }
-      } else if (
-        (key === "url" || key === "website") &&
-        typeof value === "string" &&
-        value.trim()
-      ) {
-        urls.push(value.trim());
-      } else if (key === "username" && typeof value === "string" && value && !username) {
-        username = value;
-      } else if (key === "email" && typeof value === "string" && value && !email) {
-        email = value;
-      } else if (key === "password" && typeof value === "string" && value && !password) {
-        password = value;
-      } else if (
-        (key === "totp_uri" || key === "totp" || key === "twoStepKey") &&
-        typeof value === "string" &&
-        value &&
-        !totp
-      ) {
-        totp = value;
-      } else if ((key === "note" || key === "notes") && typeof value === "string" && !note) {
-        note = value;
-      } else if (
-        (key === "api_key" || key === "apiKey" || key === "key") &&
-        typeof value === "string" &&
-        value &&
-        !apiKey
-      ) {
-        apiKey = value;
-      } else {
-        visit(value, depth + 1);
-      }
-    }
-  };
-  visit(node, 0);
-  return {
-    username: username || email,
-    password,
-    totp,
-    note,
-    apiKey,
-    urls,
-  };
-};
-
-const extractProtonPassItems = (raw: string): ParsedProtonItem[] => {
-  let parsed: unknown;
-  try {
-    parsed = parseJsonUnknown(raw);
-  } catch {
-    return [];
-  }
-  const list: unknown[] = Array.isArray(parsed)
-    ? parsed
-    : isRecord(parsed)
-      ? ((Object.values(parsed).find(Array.isArray) as unknown[] | undefined) ?? [])
-      : [];
-  const results: ParsedProtonItem[] = [];
-  for (const entry of list) {
-    if (!isRecord(entry)) continue;
-    const state = entry.state;
-    if (
-      state !== undefined &&
-      state !== null &&
-      state !== 1 &&
-      !(typeof state === "string" && /^active$/iu.test(state))
-    ) {
-      continue;
-    }
-    const title = typeof entry.title === "string" ? entry.title.trim() : "";
-    const fields = extractNestedProtonFields(entry);
-    if (fields.urls.length > 0 && fields.password) {
-      const website = fields.urls[0]!;
-      results.push({
-        kind: "login",
-        website: /^https?:\/\//iu.test(website) ? website : `https://${website}`,
-        username: fields.username,
-        password: fields.password,
-        twoStepKey: fields.totp,
-        notes: fields.note || title,
-      });
-      continue;
-    }
-    if (fields.apiKey && title) {
-      results.push({
-        kind: "apiKey",
-        name: normalizeApiKeyName(title),
-        key: fields.apiKey,
-        notes: fields.note,
-      });
-    }
-  }
-  return results;
-};
-
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const isPasswordVaultError = Schema.is(PasswordVaultError);
-const stated = (cause: unknown) =>
-  isPasswordVaultError(cause)
-    ? cause.cause instanceof Error
-      ? cause.cause.message
-      : String(cause.cause)
-    : cause instanceof Error
-      ? cause.message
-      : String(cause);
+const isOnePasswordOperationError = Schema.is(OnePasswordOperationError);
+const isPasswordManagerError = Schema.is(PasswordManagerError);
+const stated = (cause: unknown): string => {
+  if (
+    isPasswordVaultError(cause) ||
+    isOnePasswordOperationError(cause) ||
+    isPasswordManagerError(cause)
+  ) {
+    return cause.cause instanceof Error ? cause.cause.message : String(cause.cause);
+  }
+  return cause instanceof Error ? cause.message : String(cause);
+};
 
 export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   stateDir: string,
@@ -441,10 +258,14 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
+  const arch = yield* HostProcess.Architecture;
+  const hostname = yield* HostProcess.Hostname;
+  const env = yield* HostProcess.Environment;
   const random = yield* SecureRandom.SecureRandom;
   const secrets = yield* ServerSecretStore;
   const key = yield* secrets.getOrCreateRandom("openbot-vault-key", 32);
   const cipher = routineCipher(key);
+  const target = runtimeTargetFor(platform, arch);
 
   const store = new VaultStore(path.join(stateDir, "openbot-vault.json"), cipher);
   const service = new VaultService({ store, canPersist: () => true });
@@ -469,14 +290,110 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   );
   yield* bitwarden.load();
 
+  const onePasswordCliDir = path.join(stateDir, "openbot-tools", "1password");
+  const onePasswordStore = new OnePasswordConnectorStore(
+    path.join(stateDir, "openbot-1password.json"),
+    cipher,
+  );
+  const onePassword = yield* Effect.acquireRelease(
+    Effect.sync(
+      () =>
+        new OnePasswordConnectorService({
+          store: onePasswordStore,
+          hostName: hostname,
+          appVersion: "1.0.0",
+          cliInstall: target ? { directory: onePasswordCliDir, target } : null,
+          installCli: target
+            ? (signal) => installOnePasswordCli({ directory: onePasswordCliDir, target, signal })
+            : undefined,
+          openExternal: async () => undefined,
+        }),
+    ),
+    (connector) => connector.dispose().pipe(Effect.ignore),
+  );
+  yield* onePassword.load();
+  const opManagedPreinstalled =
+    target !== null && (yield* installedManagedCli(onePasswordCliDir, target)) !== null;
+
+  const protonPassCliDir = path.join(stateDir, "openbot-tools", "protonpass");
+  let protonPassInstallingCli = false;
+  let protonPassCustomCliPath: string | null = null;
+  let protonPassVaultOverride: string | null = null;
+  let protonPassLocalError: string | null = null;
+  const defaultPassBinary = platform === "win32" ? "pass-cli.exe" : "pass-cli";
+  let protonPassCliAvailable =
+    (yield* findManagedProtonPassCli(fs, path, protonPassCliDir, platform)) !== null ||
+    (yield* executableOnPath(fs, path, defaultPassBinary, env, platform));
+
+  const installProtonPassManaged = (
+    signal: AbortSignal,
+  ): Effect.Effect<string, PasswordManagerError> => {
+    if (!target) {
+      return Effect.fail(
+        passwordManagerFailure("Automatic Proton Pass CLI install is not supported on this host."),
+      );
+    }
+    return Effect.gen(function* () {
+      protonPassInstallingCli = true;
+      protonPassLocalError = null;
+      changed();
+      return yield* managedProtonPassCli({
+        directory: protonPassCliDir,
+        target,
+        signal,
+      }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            protonPassCliAvailable = true;
+          }),
+        ),
+        Effect.tapError((cause) =>
+          Effect.sync(() => {
+            if (!signal.aborted) {
+              protonPassLocalError = stated(cause);
+            }
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            protonPassInstallingCli = false;
+            changed();
+          }),
+        ),
+      );
+    });
+  };
+
+  const protonPassStore = new EncryptedRecordStore<ProtonPassRecord>({
+    path: path.join(stateDir, "openbot-protonpass.json"),
+    cipher,
+    decode: decodeProtonPassRecord,
+    unreadable: "The Proton Pass connection file could not be read.",
+  });
+  const protonPass = new ProtonPassDriver({
+    store: protonPassStore,
+    dataDirectory: path.join(stateDir, "openbot-protonpass-host"),
+    hostName: hostname,
+    installCli: target ? (signal) => installProtonPassManaged(signal) : null,
+  });
+  const passwordManagers = yield* Effect.acquireRelease(
+    Effect.sync(() => new PasswordManagersService([protonPass])),
+    (managerService) => managerService.dispose().pipe(Effect.ignore),
+  );
+  yield* passwordManagers.load();
+
   const pendingRequests = new Map<string, PendingSecretEntry>();
 
   const stopVault = service.onChanged(() => changed());
   const stopBitwarden = bitwarden.onChanged(() => changed());
+  const stopOnePassword = onePassword.onChanged(() => changed());
+  const stopPasswordManagers = passwordManagers.onChanged(() => changed());
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       stopVault();
       stopBitwarden();
+      stopOnePassword();
+      stopPasswordManagers();
       for (const entry of pendingRequests.values()) {
         yield* Deferred.fail(entry.deferred, refused("Vault is shutting down.")).pipe(
           Effect.ignore,
@@ -486,203 +403,95 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     }),
   );
 
-  // 1Password CLI status & persisted token
-  let opCliAvailable = yield* checkCliAvailable("op", ["--version"]);
-  const opFilePath = path.join(stateDir, "openbot-onepassword.json");
-  let opRecord: { readonly token: string; readonly accountLabel: string } | null = null;
-  let opError: string | null = null;
-  if (yield* fs.exists(opFilePath).pipe(Effect.orElseSucceed(() => false))) {
-    const raw = yield* fs.readFileString(opFilePath).pipe(Effect.orElseSucceed(() => ""));
-    if (raw) {
-      opRecord = yield* Effect.try({
-        try: () => {
-          const env = parseJsonUnknown(raw) as { version?: number; record?: string };
-          if (env.version !== 1 || typeof env.record !== "string") return null;
-          const plain = cipher.decrypt(Buffer.from(env.record, "base64"));
-          const parsed = parseJsonUnknown(plain) as { token?: unknown; accountLabel?: unknown };
-          if (typeof parsed.token !== "string" || !parsed.token) return null;
-          return {
-            token: parsed.token,
-            accountLabel:
-              typeof parsed.accountLabel === "string" ? parsed.accountLabel : "1Password",
-          };
-        },
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-    }
-  }
-
-  // Proton Pass CLI status & persisted config
-  const ppFilePath = path.join(stateDir, "openbot-protonpass.json");
-  let ppConfig: ProtonPassConfig = {
-    connected: false,
-    vaultName: null,
-    cliPath: null,
-    account: null,
-  };
-  let ppError: string | null = null;
-  if (yield* fs.exists(ppFilePath).pipe(Effect.orElseSucceed(() => false))) {
-    const raw = yield* fs.readFileString(ppFilePath).pipe(Effect.orElseSucceed(() => ""));
-    if (raw) {
-      const loaded = yield* Effect.try({
-        try: () => {
-          const env = parseJsonUnknown(raw) as { version?: number; record?: string };
-          if (env.version !== 1 || typeof env.record !== "string") return null;
-          const plain = cipher.decrypt(Buffer.from(env.record, "base64"));
-          const parsed = parseJsonUnknown(plain) as Record<string, unknown>;
-          return {
-            connected: parsed.connected === true,
-            vaultName: typeof parsed.vaultName === "string" ? parsed.vaultName : null,
-            cliPath: typeof parsed.cliPath === "string" ? parsed.cliPath : null,
-            account: typeof parsed.account === "string" ? parsed.account : null,
-          } satisfies ProtonPassConfig;
-        },
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-      if (loaded) ppConfig = loaded;
-    }
-  }
-  let ppCliAvailable = yield* checkCliAvailable(ppConfig.cliPath || "pass-cli", ["--version"]);
-  if (!ppCliAvailable) {
-    ppConfig = { ...ppConfig, connected: false };
-  }
-
-  const persistProtonPassConfig = Effect.fn("OpenBot.persistProtonPass")(
-    function* () {
-      const encrypted = cipher.encrypt(encodeJsonUnknown(ppConfig)).toString("base64");
-      yield* fs.makeDirectory(path.dirname(ppFilePath), { recursive: true });
-      yield* fs.writeFileString(ppFilePath, encodeJsonUnknown({ version: 1, record: encrypted }));
-    },
-    Effect.mapError(() => refused("Could not save Proton Pass configuration.")),
-  );
-
-  const refreshProtonPassStatus = Effect.fn("OpenBot.refreshProtonPassStatus")(function* () {
-    const executable = ppConfig.cliPath?.trim() || "pass-cli";
-    ppCliAvailable = yield* checkCliAvailable(executable, ["--version"]);
-    if (!ppCliAvailable) {
-      ppConfig = { ...ppConfig, connected: false };
-      ppError = `Proton Pass CLI (${executable}) is not installed or not in PATH.`;
+  const refreshProtonPassCliStatus = Effect.fn("OpenBot.refreshProtonPassCliStatus")(function* () {
+    if (protonPassCustomCliPath) {
+      protonPassCliAvailable = yield* executableOnPath(
+        fs,
+        path,
+        protonPassCustomCliPath,
+        env,
+        platform,
+      );
+      protonPassLocalError = protonPassCliAvailable
+        ? null
+        : `Proton Pass CLI (${protonPassCustomCliPath}) is not installed or not in PATH.`;
       changed();
       return;
     }
-    const vaultRaw = yield* runPassCli(executable, ["vault", "list", "--output", "json"]).pipe(
-      Effect.catch(() => runPassCli(executable, ["vault", "list"])),
-      Effect.result,
-    );
-    if (Result.isFailure(vaultRaw)) {
-      ppConfig = { ...ppConfig, connected: false };
-      ppError = stated(vaultRaw.failure);
-      changed();
-      return;
-    }
-    const vaults = extractProtonPassVaults(vaultRaw.success);
-    const infoRaw = yield* runPassCli(executable, ["info"]).pipe(Effect.orElseSucceed(() => ""));
-    const emailMatch = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/iu.exec(infoRaw);
-    ppConfig = {
-      ...ppConfig,
-      connected: true,
-      account: emailMatch?.[0] ?? ppConfig.account ?? "Proton Pass",
-      vaultName: ppConfig.vaultName || vaults[0] || null,
-    };
-    ppError = null;
-    yield* persistProtonPassConfig().pipe(Effect.ignore);
+    const managed = yield* findManagedProtonPassCli(fs, path, protonPassCliDir, platform);
+    protonPassCliAvailable =
+      managed !== null || (yield* executableOnPath(fs, path, defaultPassBinary, env, platform));
+    protonPassLocalError = protonPassCliAvailable
+      ? null
+      : `Proton Pass CLI (${defaultPassBinary}) is not installed or not in PATH.`;
     changed();
   });
 
-  const onePasswordVault: PasswordVault = {
-    connected: () => opRecord !== null,
-    loginsFor: Effect.fn("OpenBot.onePasswordLoginsFor")(function* (origin: string) {
-      if (!opRecord) return null;
-      const raw = yield* runOpCli(opRecord.token, [
-        "item",
-        "list",
-        "--categories",
-        "Login",
-        "--format",
-        "json",
-      ]);
-      const items = yield* Effect.try({
-        try: () =>
-          parseJsonUnknown(raw) as Array<{
-            id?: string;
-            title?: string;
-            additional_information?: string;
-            urls?: Array<{ href?: string }>;
-          }>,
-        catch: () => [],
-      }).pipe(Effect.orElseSucceed(() => []));
-      return items
-        .filter(
-          (item) =>
-            typeof item.id === "string" &&
-            (item.urls ?? []).some(
-              (u) =>
-                typeof u.href === "string" &&
-                websiteMatchesOrigin({ url: u.href, autofill: "anywhere" }, origin),
-            ),
-        )
-        .map((item) => ({
-          id: String(item.id),
-          title: item.title ?? String(item.id),
-          username: item.additional_information ?? null,
-          hasOneTimePassword: false,
-        }));
-    }),
-    secretFor: Effect.fn("OpenBot.onePasswordSecretFor")(function* (
-      loginId: string,
-      _origin: string,
-      kind: "password" | "totp",
-    ) {
-      if (!opRecord) return null;
-      if (kind === "totp") {
-        const code = yield* runOpCli(opRecord.token, ["item", "get", loginId, "--otp"]).pipe(
-          Effect.orElseSucceed(() => ""),
-        );
-        return code.trim() || null;
-      }
-      const raw = yield* runOpCli(opRecord.token, ["item", "get", loginId, "--format", "json"]);
-      const parsed = yield* Effect.try({
-        try: () =>
-          parseJsonUnknown(raw) as {
-            fields?: Array<{ id?: string; purpose?: string; value?: string }>;
-          },
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-      const password =
-        parsed?.fields?.find((f) => f.purpose === "PASSWORD" || f.id === "password")?.value ?? "";
-      return password || null;
-    }),
+  const onePasswordStatus = (): OpenBotOnePasswordStatus => {
+    const status = onePassword.status();
+    const connected = status.state === "connected";
+    const cliAvailable =
+      status.setup.cli === "ready" || (status.setup.cli === "checking" && opManagedPreinstalled);
+    const accountLabel = connected
+      ? status.vaultNames.length > 0
+        ? status.vaultNames.join(", ")
+        : "1Password"
+      : null;
+    return {
+      connected,
+      connecting: status.state === "connecting",
+      cliAvailable,
+      installingCli: status.setup.cli === "installing",
+      canInstallCli: status.setup.canInstall,
+      cliVersion: status.setup.cliVersion,
+      vaultNames: [...status.vaultNames],
+      loginCount: status.loginCount,
+      accountLabel,
+      error: status.error,
+    };
   };
 
-  const onePasswordStatus = (): OpenBotOnePasswordStatus => ({
-    connected: opRecord !== null,
-    accountLabel: opRecord?.accountLabel ?? null,
-    error: opError,
-  });
+  const protonPassStatus = (): OpenBotProtonPassStatus => {
+    const pmStatus = protonPass.status();
+    const connected = pmStatus.state === "connected";
+    const vaultNames = [...pmStatus.vaultNames];
+    return {
+      connected,
+      signingIn: pmStatus.state === "signing-in",
+      cliAvailable: protonPassCliAvailable || connected,
+      installingCli: protonPassInstallingCli,
+      canInstallCli: target !== null,
+      signInUrl: pmStatus.signInUrl,
+      vaultNames,
+      loginCount: pmStatus.loginCount,
+      account: connected ? (vaultNames[0] ?? "Proton Pass") : null,
+      vaultName: protonPassVaultOverride ?? vaultNames[0] ?? null,
+      error: pmStatus.error ?? protonPassLocalError,
+    };
+  };
 
-  const protonPassStatus = (): OpenBotProtonPassStatus => ({
-    connected: ppConfig.connected,
-    cliAvailable: ppCliAvailable,
-    account: ppConfig.account,
-    vaultName: ppConfig.vaultName,
-    error: ppError,
-  });
-
-  const logins = passwordVaultRouter([
+  const passwordManagerRoutes = passwordManagers.routes();
+  const routerSources = [
     { prefix: "vault:", name: "OpenBot Vault", vault: service.logins },
     { prefix: "bitwarden:", name: "Bitwarden", vault: bitwarden },
-    { prefix: "1password:", name: "1Password", vault: onePasswordVault },
-  ]);
+    { prefix: "1password:", name: "1Password", vault: onePassword },
+    ...passwordManagerRoutes,
+  ] as const;
+  const routerPrefixes = routerSources.map((source) => source.prefix);
+  const logins = passwordVaultRouter(routerSources);
 
   const snapshot = (): OpenBotVaultSnapshot => {
     const state = service.state();
+    const opStatus = onePasswordStatus();
     return {
       status: state.status,
       items: state.items,
       agentScope: state.agentScope ?? true,
       bitwarden: bitwarden.status(),
-      onePassword: onePasswordStatus(),
-      onePasswordInstallHint: opCliAvailable ? null : onePasswordInstallHintForPlatform(platform),
+      onePassword: opStatus,
+      onePasswordInstallHint: opStatus.cliAvailable
+        ? null
+        : onePasswordInstallHintForPlatform(platform),
       protonPass: protonPassStatus(),
       pendingSecretRequests: Array.from(pendingRequests.values(), (entry) => entry.request),
     };
@@ -732,10 +541,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     website: string,
     agentId: string,
   ): Effect.fn.Return<ZeroExposureLoginResolution, OpenBotChannelError> {
-    const isPrefixed =
-      loginId.startsWith("vault:") ||
-      loginId.startsWith("bitwarden:") ||
-      loginId.startsWith("1password:");
+    const isPrefixed = routerPrefixes.some((prefix) => loginId.startsWith(prefix));
     if (isPrefixed) {
       const origin = normalizeOrigin(website);
       const candidates = yield* logins
@@ -1065,137 +871,98 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         return { _tag: "state", snapshot: snapshot() };
       }
       case "onePasswordConnect": {
-        const token = input.serviceAccountToken.trim();
-        const raw = yield* runOpCli(token, ["whoami", "--format", "json"]).pipe(
-          Effect.mapError((cause) => {
-            opError = stated(cause);
-            changed();
-            return refused(opError);
-          }),
-        );
-        const parsed = (yield* Effect.try({
-          try: () => parseJsonUnknown(raw) as { email?: string; url?: string; user_uuid?: string },
-          catch: () => ({}),
-        }).pipe(Effect.orElseSucceed(() => ({})))) as {
-          email?: string;
-          url?: string;
-          user_uuid?: string;
-        };
-        const accountLabel = parsed.email || parsed.url || "1Password Service Account";
-        opCliAvailable = true;
-        opError = null;
-        opRecord = { token, accountLabel };
-        const encrypted = cipher.encrypt(encodeJsonUnknown(opRecord)).toString("base64");
-        yield* fs
-          .makeDirectory(path.dirname(opFilePath), { recursive: true })
-          .pipe(Effect.mapError(() => refused("Could not save 1Password credentials.")));
-        yield* fs
-          .writeFileString(opFilePath, encodeJsonUnknown({ version: 1, record: encrypted }))
-          .pipe(Effect.mapError(() => refused("Could not save 1Password credentials.")));
-        changed();
+        const next = yield* onePassword.connectWithToken(input.serviceAccountToken);
+        if (next.state !== "connected") {
+          return yield* refused(next.error ?? "Unable to connect 1Password.");
+        }
         return { _tag: "state", snapshot: snapshot() };
       }
       case "onePasswordDisconnect": {
-        opRecord = null;
-        opError = null;
-        if (yield* fs.exists(opFilePath).pipe(Effect.orElseSucceed(() => false))) {
-          yield* fs.remove(opFilePath).pipe(Effect.ignore);
-        }
-        changed();
+        yield* onePassword.disconnect().pipe(Effect.mapError((cause) => refused(stated(cause))));
         return { _tag: "state", snapshot: snapshot() };
       }
       case "onePasswordInstallCheck": {
-        opCliAvailable = yield* checkCliAvailable("op", ["--version"]);
+        yield* onePassword.checkSetup();
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }
+      case "onePasswordInstallCli": {
+        const next = yield* onePassword.installCli();
+        changed();
+        if (next.error) {
+          return yield* refused(next.error);
+        }
+        return { _tag: "state", snapshot: snapshot() };
+      }
       case "protonPassStatus": {
-        yield* refreshProtonPassStatus();
+        yield* refreshProtonPassCliStatus();
         return { _tag: "state", snapshot: snapshot() };
       }
       case "protonPassConfigure": {
-        const nextVaultName =
-          input.vaultName !== undefined ? input.vaultName.trim() || null : ppConfig.vaultName;
-        const nextCliPath =
-          input.cliPath !== undefined ? input.cliPath.trim() || null : ppConfig.cliPath;
-        ppConfig = {
-          ...ppConfig,
-          vaultName: nextVaultName,
-          cliPath: nextCliPath,
-        };
-        yield* persistProtonPassConfig();
-        yield* refreshProtonPassStatus();
+        if (input.vaultName !== undefined) {
+          protonPassVaultOverride = input.vaultName.trim() || null;
+        }
+        if (input.cliPath !== undefined) {
+          protonPassCustomCliPath = input.cliPath.trim() || null;
+        }
+        yield* refreshProtonPassCliStatus();
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "protonPassConnect": {
+        const method = input.extraPassword?.trim()
+          ? ({ kind: "extra-password", password: input.extraPassword } as const)
+          : input.key?.trim()
+            ? ({ kind: "key", key: input.key } as const)
+            : ({ kind: "browser" } as const);
+        const next = yield* passwordManagers
+          .connect({ manager: "protonpass", method })
+          .pipe(Effect.mapError((cause) => refused(stated(cause))));
+        if (next.state === "failed" && next.error) {
+          return yield* refused(next.error);
+        }
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "protonPassCancel": {
+        yield* passwordManagers
+          .cancel("protonpass")
+          .pipe(Effect.mapError((cause) => refused(stated(cause))));
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "protonPassInstallCli": {
+        if (protonPassInstallingCli) {
+          return { _tag: "state", snapshot: snapshot() };
+        }
+        yield* Effect.abortSignal.pipe(
+          Effect.flatMap((signal) => installProtonPassManaged(signal)),
+          Effect.scoped,
+          Effect.mapError((cause) => refused(stated(cause))),
+        );
         return { _tag: "state", snapshot: snapshot() };
       }
       case "protonPassSync": {
-        const executable = ppConfig.cliPath?.trim() || "pass-cli";
-        ppCliAvailable = yield* checkCliAvailable(executable, ["--version"]);
-        if (!ppCliAvailable) {
-          ppConfig = { ...ppConfig, connected: false };
-          ppError = `Proton Pass CLI (${executable}) is not installed or not in PATH.`;
-          changed();
-          return yield* refused(ppError);
+        yield* refreshProtonPassCliStatus();
+        if (!protonPassCliAvailable) {
+          return yield* refused(
+            protonPassLocalError ?? "Proton Pass CLI is not installed or not in PATH.",
+          );
         }
-        const args = ["item", "list", "--output", "json"];
-        if (ppConfig.vaultName) {
-          args.push("--vault-name", ppConfig.vaultName);
+        if (!protonPass.connected()) {
+          return yield* refused("Connect Proton Pass before syncing.");
         }
-        const raw = yield* runPassCli(executable, args).pipe(
-          Effect.mapError((cause) => {
-            ppError = stated(cause);
-            changed();
-            return refused(ppError);
-          }),
-        );
-        const parsedItems = extractProtonPassItems(raw);
-        const protonOrigin = { id: "protonpass", name: "protonpass" } as const;
-        for (const item of parsedItems) {
-          if (item.kind === "login") {
-            yield* service.items
-              .addEntered(
-                {
-                  kind: "login",
-                  id: null,
-                  website: item.website,
-                  username: item.username,
-                  password: item.password,
-                  notes: item.notes,
-                  ...(item.twoStepKey ? { twoStepKey: item.twoStepKey } : {}),
-                },
-                protonOrigin,
-              )
-              .pipe(Effect.ignore);
-          } else {
-            yield* service.items
-              .saveApiKey(
-                {
-                  name: item.name,
-                  key: item.key,
-                  notes: item.notes,
-                },
-                protonOrigin,
-                false,
-              )
-              .pipe(Effect.ignore);
-          }
-        }
-        ppConfig = { ...ppConfig, connected: true };
-        ppError = null;
-        yield* persistProtonPassConfig().pipe(Effect.ignore);
+        yield* protonPass.load();
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }
       case "protonPassDisconnect": {
-        ppConfig = {
-          connected: false,
-          vaultName: null,
-          cliPath: null,
-          account: null,
-        };
-        ppError = null;
-        if (yield* fs.exists(ppFilePath).pipe(Effect.orElseSucceed(() => false))) {
-          yield* fs.remove(ppFilePath).pipe(Effect.ignore);
-        }
+        yield* passwordManagers
+          .disconnect("protonpass")
+          .pipe(Effect.mapError((cause) => refused(stated(cause))));
+        protonPassVaultOverride = null;
+        protonPassCustomCliPath = null;
+        protonPassLocalError = null;
+        protonPassCliAvailable =
+          (yield* findManagedProtonPassCli(fs, path, protonPassCliDir, platform)) !== null ||
+          (yield* executableOnPath(fs, path, defaultPassBinary, env, platform));
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }
@@ -1287,6 +1054,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     items: service.items,
     logins,
     bitwarden,
+    onePassword,
+    passwordManagers,
+    protonPass,
     snapshot,
     action,
     requestSecretApproval,

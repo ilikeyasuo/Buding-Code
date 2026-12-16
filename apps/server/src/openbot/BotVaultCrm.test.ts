@@ -1,6 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { handleCrmTool } from "@t3tools/openbot-vendor";
+import {
+  OnePasswordConnectorService,
+  PasswordManagersService,
+  ProtonPassDriver,
+} from "@t3tools/openbot-vendor/password-managers";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -432,6 +437,105 @@ describe("OpenBot Vault and CRM", () => {
               const hint = opCheck.snapshot.onePasswordInstallHint;
               expect(hint === null || typeof hint === "string").toBe(true);
             }
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "wires vendored OnePasswordConnectorService and ProtonPassDriver through PasswordVaultRouter",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-openbot-password-managers-",
+          });
+
+          yield* Effect.gen(function* () {
+            const { vault, bots } = yield* OpenBotChannels;
+            bots.upsert(designBot);
+
+            expect(vault.onePassword).toBeInstanceOf(OnePasswordConnectorService);
+            expect(vault.passwordManagers).toBeInstanceOf(PasswordManagersService);
+            expect(vault.protonPass).toBeInstanceOf(ProtonPassDriver);
+
+            const pmList = vault.passwordManagers.list();
+            expect(pmList.map((entry) => entry.manager)).toEqual(["protonpass"]);
+            const pmRoutes = vault.passwordManagers.routes();
+            expect(pmRoutes.map((route) => route.prefix)).toEqual(["proton:"]);
+
+            const initial = vault.snapshot();
+            expect(initial.onePassword?.connected).toBe(false);
+            expect(initial.onePassword?.installingCli).toBe(false);
+            expect(initial.protonPass.connected).toBe(false);
+            expect(initial.protonPass.installingCli).toBe(false);
+            expect(initial.protonPass.signingIn).toBe(false);
+
+            // Disconnected external sources return null cleanly through PasswordVaultRouter.
+            expect(
+              yield* vault.logins.secretFor(
+                "1password:missing-id",
+                "https://example.com",
+                "password",
+                designBot.id,
+              ),
+            ).toBeNull();
+            expect(
+              yield* vault.logins.secretFor(
+                "proton:share:item",
+                "https://example.com",
+                "password",
+                designBot.id,
+              ),
+            ).toBeNull();
+
+            // Local vault logins route through the same PasswordVaultRouter alongside external managers.
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: null,
+                website: "https://routed.example.com",
+                username: "dana@routed.example.com",
+                password: "routed-secret-password",
+                notes: "",
+                twoStepKey: "JBSWY3DPEHPK3PXP",
+                agents: [designBot.id],
+              },
+            });
+            const routed = yield* vault.logins.loginsFor(
+              "https://routed.example.com",
+              designBot.id,
+            );
+            expect(routed).toHaveLength(1);
+            expect(routed?.[0]?.id.startsWith("vault:")).toBe(true);
+            expect(
+              yield* vault.logins.secretFor(
+                routed![0]!.id,
+                "https://routed.example.com",
+                "password",
+                designBot.id,
+              ),
+            ).toBe("routed-secret-password");
+            const routedTotp = yield* vault.logins.secretFor(
+              routed![0]!.id,
+              "https://routed.example.com",
+              "totp",
+              designBot.id,
+            );
+            expect(routedTotp).toMatch(/^\d{6}$/);
+
+            // ProtonPassDriver rejects malformed access keys through PasswordManagersService.
+            const invalidKey = yield* vault
+              .action({ _tag: "protonPassConnect", key: "not-a-proton-access-key" })
+              .pipe(Effect.result);
+            expect(Result.isFailure(invalidKey)).toBe(true);
+
+            const cancelled = yield* vault.action({ _tag: "protonPassCancel" });
+            expect(cancelled._tag).toBe("state");
+            const opDisconnected = yield* vault.action({ _tag: "onePasswordDisconnect" });
+            expect(opDisconnected._tag).toBe("state");
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
