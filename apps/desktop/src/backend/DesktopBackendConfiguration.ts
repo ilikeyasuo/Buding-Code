@@ -175,6 +175,48 @@ function resourceMonitorBinaryName(platform: NodeJS.Platform): string {
   return platform === "win32" ? "t3-resource-monitor.exe" : "t3-resource-monitor";
 }
 
+function frpcBinaryName(platform: NodeJS.Platform): string {
+  return platform === "win32" ? "frpc.exe" : "frpc";
+}
+
+const BUNDLED_FRPC_VERSION = "0.65.0";
+
+const resolveBundledFrpcPath = Effect.fn("desktop.backendConfiguration.resolveBundledFrpcPath")(
+  function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const hostEnv = yield* HostProcess.Environment;
+    if ((hostEnv.T3CODE_FRPC_PATH ?? "").trim().length > 0) {
+      return Option.none<string>();
+    }
+    const binaryName = frpcBinaryName(environment.platform);
+    const candidates = environment.isDevelopment
+      ? [
+          environment.path.join(environment.rootDir, "apps/desktop/resources/frpc", binaryName),
+          environment.path.join(
+            environment.homeDirectory,
+            ".t3",
+            "tools",
+            "frpc",
+            BUNDLED_FRPC_VERSION,
+            `${environment.platform}-${environment.processArch}`,
+            binaryName,
+          ),
+        ]
+      : environment.isPackaged
+        ? [environment.path.join(environment.resourcesPath, "frpc", binaryName)]
+        : environment.resolveResourcePathCandidates(environment.path.join("frpc", binaryName));
+
+    for (const candidate of candidates) {
+      if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+        return Option.some(candidate);
+      }
+    }
+
+    return Option.none<string>();
+  },
+);
+
 const resolveResourceMonitorPath = Effect.fn(
   "desktop.backendConfiguration.resolveResourceMonitorPath",
 )(function* () {
@@ -528,6 +570,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   function* (
     input: SharedBootstrapInput & {
       readonly resourceMonitorPath: Option.Option<string>;
+      readonly frpcPath: Option.Option<string>;
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
@@ -580,6 +623,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
+        ...(Option.isSome(input.frpcPath) ? { T3CODE_FRPC_PATH: input.frpcPath.value } : {}),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },
       extendEnv: true,
@@ -877,6 +921,10 @@ export const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
+    const frpcPath = yield* resolveBundledFrpcPath().pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+    );
     const cliPath = yield* DesktopCliShim.install.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
@@ -885,6 +933,7 @@ export const make = Effect.gen(function* () {
     return yield* resolvePrimaryStartConfig({
       ...shared,
       resourceMonitorPath,
+      frpcPath,
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),

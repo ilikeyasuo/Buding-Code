@@ -4,6 +4,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 // plist is CommonJS; Node cannot load its named exports from an ES module.
 import Plist from "plist";
 
@@ -1015,6 +1016,8 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/apple-speech",
   "!apps/desktop/prod-resources/apple-speech/**/*",
+  "!apps/desktop/prod-resources/frpc",
+  "!apps/desktop/prod-resources/frpc/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -1145,6 +1148,9 @@ export const LINUX_REQUIRED_RESOURCE_EXECUTABLES = [
 ] as const;
 export const MAC_APPLE_SPEECH_EXTRA_RESOURCES = [
   { from: "apps/desktop/prod-resources/apple-speech", to: "apple-speech" },
+] as const;
+export const FRPC_EXTRA_RESOURCES = [
+  { from: "apps/desktop/prod-resources/frpc", to: "frpc" },
 ] as const;
 
 export interface MacPasskeySigningConfiguration {
@@ -2578,6 +2584,171 @@ export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (inp
   );
 });
 
+const BUNDLED_FRPC_VERSION = "0.65.0";
+const BUNDLED_FRPC_ASSETS: Readonly<
+  Record<string, { readonly name: string; readonly sha256: string }>
+> = {
+  "darwin-arm64": {
+    name: "frp_0.65.0_darwin_arm64",
+    sha256: "bce3badaf40cf5d3811c9eae593f3b24833bf7cb13b8b7c3f9453e94af45ded1",
+  },
+  "darwin-x64": {
+    name: "frp_0.65.0_darwin_amd64",
+    sha256: "83dcf7617c61bef0087cb771e99fd16d749203c16dd6bbf47efb15ce617dc471",
+  },
+  "linux-x64": {
+    name: "frp_0.65.0_linux_amd64",
+    sha256: "52ced8c5fdf772f48a9909da4c10c7568c061861946ac9af7a86eeaf14b7e6d5",
+  },
+  "linux-arm64": {
+    name: "frp_0.65.0_linux_arm64",
+    sha256: "d3e2be696d70b8e8dc475a81b8b5e4089f3a2acde5e42e47d6fc020fe3ddb180",
+  },
+  "win32-x64": {
+    name: "frp_0.65.0_windows_amd64",
+    sha256: "5885bff09604e719e429698f800f89379f3910f07490ca1f7d8a7f7a40970eda",
+  },
+};
+
+export const stageBundledFrpc = Effect.fn("stageBundledFrpc")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly verbose: boolean;
+}) {
+  const repoEnv = loadRepoEnv({ repoRoot: input.repoRoot });
+  if (!(repoEnv.T3CODE_OIDC_ISSUER?.trim() ?? "")) {
+    return false;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostArch = yield* HostProcess.Architecture;
+  const nodePlatform =
+    input.platform === "mac" ? "darwin" : input.platform === "win" ? "win32" : "linux";
+  const binaryName = input.platform === "win" ? "frpc.exe" : "frpc";
+  const targetArchs: ReadonlyArray<"arm64" | "x64"> =
+    input.arch === "universal" ? ["arm64", "x64"] : [input.arch];
+
+  const ensureArchBinary = Effect.fn("stageBundledFrpc.ensureArchBinary")(function* (
+    targetArch: "arm64" | "x64",
+  ) {
+    const key = `${nodePlatform}-${targetArch}`;
+    const asset = BUNDLED_FRPC_ASSETS[key];
+    if (!asset) {
+      return undefined;
+    }
+    const overridePath = repoEnv.T3CODE_FRPC_PATH?.trim();
+    if (
+      overridePath &&
+      hostPlatform === nodePlatform &&
+      hostArch === targetArch &&
+      (yield* fs.exists(overridePath))
+    ) {
+      return overridePath;
+    }
+    const cachePath = path.join(
+      NodeOS.homedir(),
+      ".t3",
+      "tools",
+      "frpc",
+      BUNDLED_FRPC_VERSION,
+      key,
+      binaryName,
+    );
+    if (yield* fs.exists(cachePath)) {
+      return cachePath;
+    }
+    const archiveName = `${asset.name}.${input.platform === "win" ? "zip" : "tar.gz"}`;
+    const relayUrl = repoEnv.T3CODE_RELAY_URL?.trim().replace(/\/+$/u, "");
+    const urls = [
+      ...(relayUrl ? [`${relayUrl}/downloads/frp/${archiveName}`] : []),
+      `https://github.com/fatedier/frp/releases/download/v${BUNDLED_FRPC_VERSION}/${archiveName}`,
+    ];
+    const cacheDir = path.dirname(cachePath);
+    yield* fs.makeDirectory(cacheDir, { recursive: true });
+    const tempDir = yield* fs.makeTempDirectoryScoped({
+      directory: cacheDir,
+      prefix: ".stage-frpc-",
+    });
+    const archivePath = path.join(tempDir, archiveName);
+    let verified = false;
+    for (const url of urls) {
+      const exit = yield* Effect.exit(
+        runCommand(
+          ChildProcess.make("curl", ["-fsSL", "--max-time", "120", url, "-o", archivePath]),
+          {
+            label: `download ${archiveName}`,
+            verbose: input.verbose,
+          },
+        ),
+      );
+      if (Exit.isFailure(exit)) {
+        continue;
+      }
+      const bytes = yield* fs.readFile(archivePath);
+      const actual = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+      if (actual === asset.sha256) {
+        verified = true;
+        break;
+      }
+      yield* Effect.logWarning(
+        `[desktop-artifact] Discarded ${archiveName} from ${url}: SHA-256 mismatch (${actual}).`,
+      );
+    }
+    if (!verified) {
+      yield* Effect.logWarning(`[desktop-artifact] Could not download verified ${archiveName}.`);
+      return undefined;
+    }
+    yield* runCommand(ChildProcess.make("tar", ["-xf", archivePath, "-C", tempDir]), {
+      label: `extract ${archiveName}`,
+      verbose: input.verbose,
+    });
+    const extracted = path.join(tempDir, asset.name, binaryName);
+    if (input.platform !== "win") {
+      yield* fs.chmod(extracted, 0o755);
+    }
+    yield* fs.copy(extracted, cachePath);
+    return cachePath;
+  });
+
+  const resolvedPaths: Array<string> = [];
+  for (const targetArch of targetArchs) {
+    const binaryPath = yield* Effect.scoped(ensureArchBinary(targetArch));
+    if (!binaryPath) {
+      yield* Effect.logWarning(
+        `[desktop-artifact] Skipping bundled frpc: no release asset for ${nodePlatform}-${targetArch}.`,
+      );
+      return false;
+    }
+    resolvedPaths.push(binaryPath);
+  }
+
+  const outputDir = path.join(input.stageResourcesDir, "frpc");
+  const outputPath = path.join(outputDir, binaryName);
+  yield* fs.makeDirectory(outputDir, { recursive: true });
+  if (resolvedPaths.length === 2) {
+    yield* runCommand(
+      ChildProcess.make("lipo", [
+        "-create",
+        resolvedPaths[0]!,
+        resolvedPaths[1]!,
+        "-output",
+        outputPath,
+      ]),
+      { label: "create universal frpc binary", verbose: input.verbose },
+    );
+  } else {
+    yield* fs.copy(resolvedPaths[0]!, outputPath);
+  }
+  if (input.platform !== "win") {
+    yield* fs.chmod(outputPath, 0o755);
+  }
+  yield* Effect.log(`[desktop-artifact] Bundled frpc ${BUNDLED_FRPC_VERSION} at ${outputPath}.`);
+  return true;
+});
+
 export const stageAppleSpeech = Effect.fn("stageAppleSpeech")(function* (input: {
   readonly repoRoot: string;
   readonly stageResourcesDir: string;
@@ -2921,6 +3092,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  frpcBundled = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2965,6 +3137,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
+      ...(frpcBundled ? FRPC_EXTRA_RESOURCES : []),
     ],
   };
   const updateChannel = resolveDesktopUpdateChannel(version);
@@ -4120,6 +4293,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     arch: options.arch,
     verbose: options.verbose,
   });
+  const frpcBundled = yield* stageBundledFrpc({
+    repoRoot,
+    stageResourcesDir,
+    platform: options.platform,
+    arch: options.arch,
+    verbose: options.verbose,
+  });
 
   yield* assertPlatformBuildResources(
     options.platform,
@@ -4223,6 +4403,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      frpcBundled,
     ),
     dependencies: stageDependencies,
     devDependencies: {
