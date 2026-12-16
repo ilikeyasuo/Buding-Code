@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, OpenBotVaultItemSummary } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenBotVaultItemSummary,
+  OpenBotVaultSecretRequest,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
@@ -24,6 +28,29 @@ const titleOf = (item: OpenBotVaultItemSummary): string => {
       return item.label || item.fullName || item.email;
     case "apiKey":
       return item.name;
+  }
+};
+
+interface SecretRequestDraft {
+  readonly itemId: string;
+  readonly manualUsername: string;
+  readonly manualSecret: string;
+  readonly saveToVault: boolean;
+}
+
+const matchingItemsForRequest = (
+  request: OpenBotVaultSecretRequest,
+  items: readonly OpenBotVaultItemSummary[],
+): readonly OpenBotVaultItemSummary[] => {
+  switch (request.kind) {
+    case "login":
+      return items.filter((item) => item.kind === "login");
+    case "card":
+      return items.filter((item) => item.kind === "card");
+    case "apiKey":
+      return items.filter((item) => item.kind === "apiKey");
+    case "vaultItem":
+      return items;
   }
 };
 
@@ -56,6 +83,8 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
   const [keyName, setKeyName] = useState("");
   const [keyValue, setKeyValue] = useState("");
   const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, SecretRequestDraft>>({});
+  const [ppVaultName, setPpVaultName] = useState("");
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return (
@@ -73,6 +102,59 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
   }
 
   const snapshot = snapshotResult.value;
+
+  const secretDraftFor = (req: OpenBotVaultSecretRequest): SecretRequestDraft =>
+    secretDrafts[req.id] ?? {
+      itemId: req.itemId ?? "",
+      manualUsername: "",
+      manualSecret: "",
+      saveToVault: false,
+    };
+
+  const updateSecretDraft = (
+    req: OpenBotVaultSecretRequest,
+    patch: Partial<SecretRequestDraft>,
+  ) => {
+    setSecretDrafts((current) => {
+      const base = current[req.id] ?? {
+        itemId: req.itemId ?? "",
+        manualUsername: "",
+        manualSecret: "",
+        saveToVault: false,
+      };
+      return { ...current, [req.id]: { ...base, ...patch } };
+    });
+  };
+
+  const respondSecretRequest = async (req: OpenBotVaultSecretRequest, approved: boolean) => {
+    const draft = secretDraftFor(req);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: approved
+        ? {
+            _tag: "respondSecretRequest",
+            requestId: req.id,
+            approved: true,
+            ...(draft.itemId ? { itemId: draft.itemId } : {}),
+            ...(!draft.itemId && draft.manualSecret ? { manualSecret: draft.manualSecret } : {}),
+            ...(!draft.itemId && draft.manualUsername
+              ? { manualUsername: draft.manualUsername }
+              : {}),
+            ...(!draft.itemId && draft.saveToVault ? { saveToVault: true } : {}),
+          }
+        : {
+            _tag: "respondSecretRequest",
+            requestId: req.id,
+            approved: false,
+          },
+    });
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Vault")), result, m);
+    setSecretDrafts((current) => {
+      const next = { ...current };
+      delete next[req.id];
+      return next;
+    });
+  };
 
   const saveApiKey = async () => {
     if (!keyName.trim() || !keyValue.trim()) return;
@@ -140,8 +222,141 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
     reportOpenBotFailure(m(msg("Vault")), result, m);
   };
 
+  const configureProtonPass = async () => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "protonPassConfigure", vaultName: ppVaultName.trim() },
+    });
+    reportOpenBotFailure(m(msg("Proton Pass")), result, m);
+  };
+
+  const syncProtonPass = async () => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "protonPassSync" },
+    });
+    reportOpenBotFailure(m(msg("Proton Pass")), result, m);
+  };
+
+  const disconnectProtonPass = async () => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "protonPassDisconnect" },
+    });
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Proton Pass")), result, m);
+    setPpVaultName("");
+  };
+
+  const checkOnePasswordCli = async () => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "onePasswordInstallCheck" },
+    });
+    reportOpenBotFailure(m(msg("1Password")), result, m);
+  };
+
   return (
     <View layout={{ gap: 10 }}>
+      {snapshot.pendingSecretRequests.length > 0 ? (
+        <View layout={{ gap: 8 }}>
+          <Text color={theme.foreground} fontSize={14} fontWeight="semibold">
+            {`${m(msg("Pending Secret Requests"))} (${snapshot.pendingSecretRequests.length})`}
+          </Text>
+          {snapshot.pendingSecretRequests.map((req) => {
+            const reqDraft = secretDraftFor(req);
+            const matching = matchingItemsForRequest(req, snapshot.items);
+            const useManual = req.kind !== "card" && reqDraft.itemId === "";
+            return (
+              <View key={req.id} layout={{ gap: 6 }}>
+                <Text color={theme.foreground} fontSize={13} fontWeight="medium">
+                  {req.label} ({req.kind})
+                </Text>
+                {req.website ? (
+                  <Text color={theme.secondary} fontSize={12}>
+                    {req.website}
+                  </Text>
+                ) : null}
+                <Text color={theme.secondary} fontSize={12}>
+                  {req.reason}
+                </Text>
+
+                {matching.length > 0 ? (
+                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    {req.kind !== "card" ? (
+                      <Button
+                        compact
+                        tone={reqDraft.itemId === "" ? "primary" : "secondary"}
+                        label={m(msg("One-time"))}
+                        onPress={() => updateSecretDraft(req, { itemId: "" })}
+                      />
+                    ) : null}
+                    {matching.map((item) => (
+                      <Button
+                        key={item.id}
+                        compact
+                        tone={reqDraft.itemId === item.id ? "primary" : "secondary"}
+                        label={titleOf(item)}
+                        onPress={() => updateSecretDraft(req, { itemId: item.id })}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {useManual ? (
+                  <View layout={{ gap: 6 }}>
+                    {req.kind === "login" ? (
+                      <TextInput
+                        defaultValue={reqDraft.manualUsername}
+                        onTextChanged={(event) =>
+                          updateSecretDraft(req, { manualUsername: event.text })
+                        }
+                        placeholder={m(msg("Username or email"))}
+                        layout={{ minHeight: 34 }}
+                      />
+                    ) : null}
+                    <TextInput
+                      defaultValue={reqDraft.manualSecret}
+                      onTextChanged={(event) =>
+                        updateSecretDraft(req, { manualSecret: event.text })
+                      }
+                      placeholder={m(msg("One-time secret value"))}
+                      layout={{ minHeight: 34 }}
+                    />
+                    <Button
+                      compact
+                      tone={reqDraft.saveToVault ? "primary" : "secondary"}
+                      label={
+                        reqDraft.saveToVault
+                          ? m(msg("Save to Vault: On"))
+                          : m(msg("Save to Vault: Off"))
+                      }
+                      onPress={() => updateSecretDraft(req, { saveToVault: !reqDraft.saveToVault })}
+                    />
+                  </View>
+                ) : null}
+
+                {canManage ? (
+                  <View layout={{ flexDirection: "row", gap: 8 }}>
+                    <Button
+                      compact
+                      tone="primary"
+                      label={m(msg("Approve"))}
+                      onPress={() => void respondSecretRequest(req, true)}
+                    />
+                    <Button
+                      compact
+                      tone="danger"
+                      label={m(msg("Deny"))}
+                      onPress={() => void respondSecretRequest(req, false)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
       {canManage ? (
         <Button
           compact
@@ -207,6 +422,80 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
           ) : null}
         </View>
       ))}
+
+      {!snapshot.onePassword?.connected && snapshot.onePasswordInstallHint ? (
+        <View layout={{ gap: 6 }}>
+          <Text color={theme.foreground} fontSize={13} fontWeight="medium">
+            {m(msg("1Password CLI"))}
+          </Text>
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("Install 1Password CLI on host:"))} {snapshot.onePasswordInstallHint}
+          </Text>
+          {canManage ? (
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg("Check CLI"))}
+              onPress={() => void checkOnePasswordCli()}
+            />
+          ) : null}
+        </View>
+      ) : null}
+
+      <View layout={{ gap: 6 }}>
+        <Text color={theme.foreground} fontSize={13} fontWeight="medium">
+          {`${m(msg("Proton Pass"))}: ${
+            snapshot.protonPass.connected
+              ? m(msg("Connected"))
+              : snapshot.protonPass.cliAvailable
+                ? m(msg("CLI ready"))
+                : m(msg("CLI missing"))
+          }`}
+        </Text>
+        {snapshot.protonPass.error ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {snapshot.protonPass.error}
+          </Text>
+        ) : snapshot.protonPass.vaultName ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {snapshot.protonPass.vaultName}
+          </Text>
+        ) : null}
+        {canManage ? (
+          <View layout={{ gap: 6 }}>
+            <TextInput
+              defaultValue={ppVaultName}
+              onTextChanged={(event) => setPpVaultName(event.text)}
+              placeholder={snapshot.protonPass.vaultName ?? m(msg("Vault name (optional)"))}
+              layout={{ minHeight: 34 }}
+            />
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Button
+                compact
+                tone="secondary"
+                label={m(msg("Save"))}
+                onPress={() => void configureProtonPass()}
+              />
+              {snapshot.protonPass.cliAvailable ? (
+                <Button
+                  compact
+                  tone="primary"
+                  label={m(msg("Sync"))}
+                  onPress={() => void syncProtonPass()}
+                />
+              ) : null}
+              {snapshot.protonPass.connected || snapshot.protonPass.vaultName ? (
+                <Button
+                  compact
+                  tone="danger"
+                  label={m(msg("Disconnect"))}
+                  onPress={() => void disconnectProtonPass()}
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }

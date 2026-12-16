@@ -69,6 +69,9 @@ import {
   type OpenBotComputerUseAction,
   type OpenBotComputerUseResult,
   type OpenBotComputerUseSnapshot,
+  type OpenBotExtensionsAction,
+  type OpenBotExtensionsResult,
+  type OpenBotExtensionsSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -197,6 +200,10 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly computerUseAction: (
       input: OpenBotComputerUseAction,
     ) => Effect.Effect<OpenBotComputerUseResult, OpenBotChannelError>;
+    readonly extensions: Stream.Stream<OpenBotExtensionsSnapshot, OpenBotChannelError>;
+    readonly extensionsAction: (
+      input: OpenBotExtensionsAction,
+    ) => Effect.Effect<OpenBotExtensionsResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -626,6 +633,13 @@ const make = Effect.gen(function* () {
     ),
     computerUseAction: Effect.fn("OpenBotChannelsApi.computerUseAction")((input) =>
       channels.computerUse.action(input),
+    ),
+    extensions: changes(
+      (event) => event.type == "extensions",
+      Effect.sync(() => channels.extensions.snapshot()),
+    ),
+    extensionsAction: Effect.fn("OpenBotChannelsApi.extensionsAction")((input) =>
+      channels.extensions.action(input),
     ),
     webhooks: (target) =>
       changes(

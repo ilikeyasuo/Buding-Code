@@ -1,13 +1,23 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { TextGenerationError } from "@t3tools/contracts";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { makeBotEmail } from "./BotEmail.ts";
+import { routineCipher } from "./routineCipher.ts";
+
+// Valid 1x1 transparent PNG
+const ONE_PX_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
 const testLayer = (prefix: string) => {
   const infraLayer = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
@@ -17,9 +27,26 @@ const testLayer = (prefix: string) => {
   return ServerSecretStore.layer.pipe(Layer.provideMerge(configLayer));
 };
 
+const makeTestTextGeneration = (onPrompt: (prompt: string) => string) => {
+  const unsupported = (operation: TextGenerationOperations.Operation) =>
+    Effect.fail(new TextGenerationError({ operation, detail: "unused in test" }));
+  return Layer.succeed(
+    TextGeneration,
+    TextGeneration.of({
+      generateCommitMessage: () => unsupported("generateCommitMessage"),
+      generatePrContent: () => unsupported("generatePrContent"),
+      generateBranchName: () => unsupported("generateBranchName"),
+      generateThreadTitle: () => unsupported("generateThreadTitle"),
+      generateReviewGuide: () => unsupported("generateReviewGuide"),
+      generateTranscriptionPostProcessing: ({ prompt }) =>
+        Effect.succeed({ transcription: onPrompt(prompt) }),
+    }),
+  );
+};
+
 describe("OpenBot Email Center", () => {
   it.effect(
-    "toggles Email Center, detects provider presets, and persists tags, templates, and signatures",
+    "toggles Email Center, detects provider presets, and persists tags, templates, pictures, and signature cards",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -35,6 +62,7 @@ describe("OpenBot Email Center", () => {
 
               const initial = yield* email.snapshot();
               expect(initial.enabled).toBe(false);
+              expect(initial.signatureCards).toEqual([]);
 
               const enabled = yield* email.action({ _tag: "setSettings", enabled: true });
               expect(enabled._tag).toBe("snapshot");
@@ -63,6 +91,29 @@ describe("OpenBot Email Center", () => {
               });
               expect(tagCreated._tag).toBe("applied");
 
+              const uploaded = yield* email.action({
+                _tag: "addPicture",
+                type: "image/png",
+                data: ONE_PX_PNG_BASE64,
+              });
+              expect(uploaded._tag).toBe("picture");
+              const picture =
+                uploaded._tag === "picture" && uploaded.ok ? (uploaded.picture ?? null) : null;
+              expect(picture).not.toBeNull();
+              expect(picture?.width).toBe(1);
+              expect(picture?.height).toBe(1);
+
+              const readBack = yield* email.action({
+                _tag: "picture",
+                id: picture!.id,
+              });
+              expect(readBack._tag).toBe("pictureData");
+              if (readBack._tag === "pictureData") {
+                expect(readBack.ok).toBe(true);
+                expect(readBack.type).toBe("image/png");
+                expect(readBack.dataBase64).toBe(ONE_PX_PNG_BASE64);
+              }
+
               const tplSaved = yield* email.action({
                 _tag: "saveTemplate",
                 id: null,
@@ -71,6 +122,8 @@ describe("OpenBot Email Center", () => {
                 text: "Hello {{name}}",
                 design: "card",
                 color: "#7c5cbf",
+                logo: picture,
+                picture,
               });
               expect(tplSaved._tag).toBe("snapshot");
 
@@ -82,8 +135,37 @@ describe("OpenBot Email Center", () => {
               });
               expect(sigSaved._tag).toBe("snapshot");
 
+              const cardSaved = yield* email.action({
+                _tag: "saveSignatureCard",
+                id: null,
+                name: "Alice Card",
+                card: {
+                  color: "#7c5cbf",
+                  logo: picture,
+                  fullName: "Alice Example",
+                  jobTitle: "Staff Engineer",
+                  lines: ["Acme Corp", "+1 555 0100"],
+                  links: [{ label: "Website", url: "https://example.com" }],
+                },
+              });
+              expect(cardSaved._tag).toBe("snapshot");
+
+              const afterCard = yield* email.snapshot();
+              expect(afterCard.signatureCards).toHaveLength(1);
+              expect(afterCard.signatureCards?.[0]?.card.fullName).toBe("Alice Example");
+
+              const cardSigId = afterCard.signatureCards?.[0]?.signatureId ?? "";
+              const removedCard = yield* email.action({ _tag: "removeSignature", id: cardSigId });
+              expect(removedCard._tag).toBe("snapshot");
+
+              // Without TextGeneration, enhance fails gracefully instead of throwing
+              const enhanceExit = yield* Effect.exit(
+                email.action({ _tag: "enhance", text: "um hello there" }),
+              );
+              expect(Exit.isFailure(enhanceExit)).toBe(true);
+
               const finalSnap = yield* email.snapshot();
-              return { finalSnap, changes };
+              return { finalSnap, changes, pictureId: picture!.id };
             }),
           ).pipe(Effect.provide(testLayer("t3-openbot-email-cfg-")));
 
@@ -92,9 +174,204 @@ describe("OpenBot Email Center", () => {
           expect(outcome.finalSnap.overview.tags[0]?.name).toBe("Urgent");
           expect(outcome.finalSnap.templates.templates).toHaveLength(1);
           expect(outcome.finalSnap.templates.templates[0]?.name).toBe("Welcome");
+          expect(outcome.finalSnap.templates.templates[0]?.logo?.id).toBe(outcome.pictureId);
+          expect(outcome.finalSnap.templates.templates[0]?.picture?.id).toBe(outcome.pictureId);
           expect(outcome.finalSnap.templates.signatures).toHaveLength(1);
           expect(outcome.finalSnap.templates.signatures[0]?.name).toBe("Work");
-          expect(outcome.changes).toBeGreaterThanOrEqual(4);
+          expect(outcome.finalSnap.signatureCards).toHaveLength(0);
+          expect(outcome.changes).toBeGreaterThanOrEqual(5);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "wires TextGeneration for enhance and suggest, reads HTML/inline/attachment threads, and updates aliases",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-email-ai-" });
+          const prompts: string[] = [];
+
+          const layer = Layer.mergeAll(
+            testLayer("t3-openbot-email-ai-cfg-"),
+            makeTestTextGeneration((prompt) => {
+              prompts.push(prompt);
+              if (prompt.includes("<dictation>")) {
+                return "Hello team, let's meet tomorrow at 10 AM.";
+              }
+              return JSON.stringify({
+                replies: [
+                  { label: "Confirm", text: "Sounds great, see you tomorrow at 10 AM." },
+                  { label: "Reschedule", text: "Could we move this to 2 PM instead?" },
+                ],
+              });
+            }),
+          );
+
+          const result = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const secrets = yield* ServerSecretStore.ServerSecretStore;
+              const key = yield* secrets.getOrCreateRandom("openbot-email-key", 32);
+              const cipher = routineCipher(key);
+              const emailDir = path.join(baseDir, "openbot-email");
+              yield* fs.makeDirectory(emailDir, { recursive: true });
+
+              yield* fs.writeFileString(
+                path.join(emailDir, "email-preferences.json"),
+                JSON.stringify({ version: 1, enabled: true }),
+              );
+
+              const accountId = "acc-test-1";
+              const accountSecret = cipher.encrypt("secret-pass").toString("base64");
+              yield* fs.writeFileString(
+                path.join(emailDir, "email-accounts.json"),
+                JSON.stringify({
+                  version: 1,
+                  accounts: [
+                    {
+                      id: accountId,
+                      address: "alice@example.com",
+                      name: "Alice",
+                      hue: 155,
+                      username: "alice@example.com",
+                      imap: { host: "127.0.0.1", port: 1, security: "tls" },
+                      smtp: { host: "127.0.0.1", port: 1, security: "tls" },
+                      providerId: null,
+                      savesSent: false,
+                      aliases: [],
+                      aliasesFound: true,
+                      catchAll: false,
+                      secret: accountSecret,
+                    },
+                  ],
+                }),
+              );
+
+              const ref = { folderPath: "INBOX", uid: 42 };
+              const threadKey = JSON.stringify([accountId, false, [["INBOX", 42]]]);
+              const cachedThreadPayload = JSON.stringify({
+                format: 1,
+                threads: [
+                  {
+                    key: threadKey,
+                    accountId,
+                    folders: ["INBOX"],
+                    validity: { INBOX: "100" },
+                    versions: { INBOX: "100:1" },
+                    reads: [
+                      {
+                        messageId: "<msg-42@example.com>",
+                        at: 1797422400000,
+                        message: {
+                          ref,
+                          from: { name: "Bob", address: "bob@example.com" },
+                          to: [{ name: "Alice", address: "alice@example.com" }],
+                          cc: [],
+                          subject: "Launch sync",
+                          at: "2026-12-16T12:00:00.000Z",
+                          text: "Can we sync tomorrow at 10 AM?",
+                          truncated: false,
+                          unread: true,
+                          starred: false,
+                          outgoing: false,
+                          attachments: [
+                            { name: "agenda.pdf", size: 2048, type: "application/pdf", part: "2" },
+                          ],
+                          html: '<p>Can we sync tomorrow?</p><img src="cid:logo@example.com" />',
+                          inline: [{ contentId: "logo@example.com", part: "1.2", size: 128 }],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              });
+              yield* fs.writeFile(
+                path.join(emailDir, "email-threads.bin"),
+                cipher.encrypt(cachedThreadPayload),
+              );
+
+              const email = yield* makeBotEmail(baseDir, () => {});
+              yield* email.action({ _tag: "setSettings", enabled: true });
+
+              const enhanced = yield* email.action({
+                _tag: "enhance",
+                text: "uh hello team lets meet tomorrow at 10am",
+              });
+
+              const loadedThread = yield* email.action({
+                _tag: "thread",
+                accountId,
+                refs: [ref],
+              });
+
+              const suggested = yield* email.action({
+                _tag: "suggest",
+                accountId,
+                refs: [ref],
+                from: "alice@example.com",
+                instruction: "",
+                draft: "",
+                rewrite: null,
+              });
+
+              const updatedAccount = yield* email.action({
+                _tag: "updateAccount",
+                accountId,
+                name: "Alice Cooper",
+                aliases: ["support@example.com", "sales@example.com"],
+                catchAll: true,
+              });
+
+              const defaultSet = yield* email.action({
+                _tag: "apply",
+                change: { kind: "default-account", accountId },
+              });
+
+              const snap = yield* email.snapshot();
+              return { enhanced, loadedThread, suggested, updatedAccount, defaultSet, snap };
+            }),
+          ).pipe(Effect.provide(layer));
+
+          expect(result.enhanced._tag).toBe("enhanced");
+          if (result.enhanced._tag === "enhanced") {
+            expect(result.enhanced.text).toBe("Hello team, let's meet tomorrow at 10 AM.");
+          }
+
+          expect(result.loadedThread._tag).toBe("thread");
+          if (result.loadedThread._tag === "thread") {
+            expect(result.loadedThread.messages).toHaveLength(1);
+            const msg = result.loadedThread.messages[0];
+            expect(msg?.html).toContain("cid:logo@example.com");
+            expect(msg?.inline).toEqual([
+              { contentId: "logo@example.com", part: "1.2", size: 128 },
+            ]);
+            expect(msg?.attachments).toEqual([
+              { name: "agenda.pdf", size: 2048, type: "application/pdf", part: "2" },
+            ]);
+          }
+
+          expect(result.suggested._tag).toBe("suggested");
+          if (result.suggested._tag === "suggested") {
+            expect(result.suggested.replies).toHaveLength(2);
+            expect(result.suggested.replies[0]?.label).toBe("Confirm");
+          }
+
+          expect(result.updatedAccount._tag).toBe("account");
+          if (result.updatedAccount._tag === "account") {
+            expect(result.updatedAccount.ok).toBe(true);
+            expect(result.updatedAccount.account?.name).toBe("Alice Cooper");
+            expect(result.updatedAccount.account?.aliases).toEqual([
+              "support@example.com",
+              "sales@example.com",
+            ]);
+            expect(result.updatedAccount.account?.catchAll).toBe(true);
+          }
+
+          expect(result.defaultSet._tag).toBe("applied");
+          expect(result.snap.overview.defaultAccountId).toBe("acc-test-1");
+          expect(prompts).toHaveLength(2);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

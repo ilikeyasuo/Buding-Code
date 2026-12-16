@@ -13,6 +13,7 @@ import { IslandHeader } from "./DynamicIsland";
 import {
   islandVisible,
   type DockPreference,
+  useBrowserDockPreference,
   useDockPreference,
   useDockSeats,
   useIslandPreference,
@@ -162,6 +163,7 @@ export default function BotPanelSettings({
   const environment = usePanelEnvironments().find((env) => env.environmentId == environmentId);
   const [island, update] = useIslandPreference();
   const [dock, updateDock] = useDockPreference();
+  const [browserDock, updateBrowserDock] = useBrowserDockPreference();
   const notch = displays.find((screen) => screen.internal)?.notch ?? null;
   const options: { value: DockPreference["display"]; label: string }[] = [
     { value: "main", label: gt`Follow main window` },
@@ -364,6 +366,47 @@ export default function BotPanelSettings({
           change={(activeSeats) => updateDock({ activeSeats })}
         />
         {environment && <Shortcuts environment={environment} />}
+      </SettingsSection>
+      <SettingsSection
+        id="browser-dock"
+        title={gt`Browser Dock`}
+        description={gt`Control active bot browser sessions, jump to URLs, teach tasks, and handle takeovers from a floating bar.`}
+      >
+        <Toggle
+          label={gt`Show Browser Dock`}
+          checked={browserDock.browserDockEnabled}
+          change={(browserDockEnabled) => updateBrowserDock({ browserDockEnabled })}
+        />
+        {browserDock.browserDockEnabled && screens && <LinuxOverlay support={screens.support} />}
+        <SettingsRow
+          title={gt`Screen edge`}
+          devicePreference
+          control={
+            <ToggleGroup
+              aria-label={gt`Browser Dock screen edge`}
+              value={[browserDock.browserDockPosition]}
+              onValueChange={([browserDockPosition]) => {
+                if (
+                  browserDockPosition == "bottom" ||
+                  browserDockPosition == "left" ||
+                  browserDockPosition == "right"
+                ) {
+                  updateBrowserDock({ browserDockPosition });
+                }
+              }}
+            >
+              <ToggleGroupItem value="bottom">{gt`Bottom`}</ToggleGroupItem>
+              <ToggleGroupItem value="left">{gt`Left`}</ToggleGroupItem>
+              <ToggleGroupItem value="right">{gt`Right`}</ToggleGroupItem>
+            </ToggleGroup>
+          }
+        />
+        <Toggle
+          label={gt`Auto-show during browser sessions`}
+          description={gt`Automatically appear when a bot browser session or takeover request is active.`}
+          checked={browserDock.browserDockAutoShow}
+          change={(browserDockAutoShow) => updateBrowserDock({ browserDockAutoShow })}
+        />
       </SettingsSection>
     </>
   );

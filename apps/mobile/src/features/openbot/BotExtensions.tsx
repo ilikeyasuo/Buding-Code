@@ -1,0 +1,1233 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentId,
+  OpenBotCatalogPlugin,
+  OpenBotExtensionsAction,
+  OpenBotExtensionsResult,
+  OpenBotExtensionsSnapshot,
+  OpenBotHostedSiteVisibility,
+  OpenBotNearNetwork,
+  OpenBotOrgEdition,
+  OpenBotOrgRole,
+  OpenBotRemoteDesktopProvider,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { msg, useMessages } from "gt-react-native";
+import { useState } from "react";
+import { Switch, TextInput, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { SettingsSection } from "../settings/components/SettingsSection";
+import { reportOpenBotFailure } from "./openbotHelpers";
+
+type ExtensionsTab = "plugins" | "sites" | "near" | "remoteDesktop" | "processes" | "orgs";
+
+const SITE_VISIBILITIES: readonly OpenBotHostedSiteVisibility[] = ["public", "org", "private"];
+const NEAR_NETWORKS: readonly OpenBotNearNetwork[] = ["testnet", "mainnet"];
+const REMOTE_DESKTOP_PROVIDERS: readonly OpenBotRemoteDesktopProvider[] = [
+  "sunshine",
+  "vnc",
+  "screen-gateway",
+];
+const ORG_EDITIONS: readonly OpenBotOrgEdition[] = ["personal", "team", "enterprise"];
+const ORG_ROLES: readonly OpenBotOrgRole[] = ["owner", "admin", "member", "viewer"];
+
+type DispatchAction = (
+  input: OpenBotExtensionsAction,
+) => Promise<AtomCommandResult<OpenBotExtensionsResult, unknown>>;
+
+function parseArgsInput(raw: string): string[] {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+}
+
+function parsePositiveInt(raw: string): number | undefined {
+  const value = Number.parseInt(raw.trim(), 10);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+export function BotExtensions({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const [open, setOpen] = useState(false);
+  const m = useMessages();
+
+  return (
+    <SettingsSection title={m(msg("Extensions & Platform"))}>
+      <View className="gap-3 px-4 py-3">
+        <Button
+          size="compact"
+          tone="secondary"
+          label={open ? m(msg("Collapse")) : m(msg("Open"))}
+          onPress={() => setOpen((prev) => !prev)}
+        />
+        {open ? <ExtensionsContent environmentId={environmentId} /> : null}
+      </View>
+    </SettingsSection>
+  );
+}
+
+function ExtensionsContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const state = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
+  const canManage = useAtomValue(
+    serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction, {
+    reportFailure: false,
+  });
+  const [tab, setTab] = useState<ExtensionsTab>("plugins");
+
+  if (AsyncResult.isFailure(state)) {
+    return (
+      <Text className="text-xs text-danger">
+        {m(msg("Could not load Extensions & Platform state."))}
+      </Text>
+    );
+  }
+  const snapshot = AsyncResult.getOrElse(state, () => null);
+  if (!snapshot) {
+    return <Text className="text-xs text-foreground-muted">{m(msg("Loading…"))}</Text>;
+  }
+
+  const dispatch: DispatchAction = async (input) => {
+    const res = await runAction({ environmentId, input });
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Extensions & Platform")), res);
+    }
+    return res;
+  };
+
+  const pendingSignCount = snapshot.nearWallet.pendingRequests.filter(
+    (req) => req.status === "pending",
+  ).length;
+
+  const tabs: ReadonlyArray<{ readonly id: ExtensionsTab; readonly label: string }> = [
+    { id: "plugins", label: `${m(msg("Plugins"))} (${snapshot.plugins.length})` },
+    { id: "sites", label: `${m(msg("Hosted Sites"))} (${snapshot.sites.length})` },
+    {
+      id: "near",
+      label:
+        pendingSignCount > 0
+          ? `${m(msg("NEAR Wallet"))} (${pendingSignCount})`
+          : m(msg("NEAR Wallet")),
+    },
+    { id: "remoteDesktop", label: m(msg("Remote Desktop")) },
+    { id: "processes", label: `${m(msg("Processes"))} (${snapshot.processes.length})` },
+    { id: "orgs", label: `${m(msg("Organizations"))} (${snapshot.orgs.length})` },
+  ];
+
+  return (
+    <View className="gap-3">
+      <View className="flex-row flex-wrap gap-1.5">
+        {tabs.map((item) => (
+          <Button
+            key={item.id}
+            size="compact"
+            tone={tab === item.id ? "primary" : "secondary"}
+            label={item.label}
+            onPress={() => setTab(item.id)}
+          />
+        ))}
+      </View>
+
+      {tab === "plugins" ? (
+        <PluginsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+      ) : null}
+      {tab === "sites" ? (
+        <HostedSitesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+      ) : null}
+      {tab === "near" ? (
+        <NearWalletSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+      ) : null}
+      {tab === "remoteDesktop" ? (
+        <RemoteDesktopSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+      ) : null}
+      {tab === "processes" ? (
+        <ProcessesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+      ) : null}
+      {tab === "orgs" ? (
+        <OrganizationsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+      ) : null}
+    </View>
+  );
+}
+
+function PluginsSection({
+  snapshot,
+  canManage,
+  dispatch,
+}: {
+  readonly snapshot: OpenBotExtensionsSnapshot;
+  readonly canManage: boolean;
+  readonly dispatch: DispatchAction;
+}) {
+  const m = useMessages();
+  const [busy, setBusy] = useState(false);
+  const [catalog, setCatalog] = useState<readonly OpenBotCatalogPlugin[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [slug, setSlug] = useState("");
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+
+  const browseCatalog = async () => {
+    setBusy(true);
+    const res = await dispatch({ _tag: "listCatalog" });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "catalog") {
+      setCatalog(res.value.plugins);
+    }
+  };
+
+  const installOrPublish = async (mode: "install" | "publish") => {
+    const cleanSlug = slug.trim();
+    const cleanName = name.trim();
+    if (!cleanSlug || !cleanName) return;
+    setBusy(true);
+    const res = await dispatch(
+      mode === "publish"
+        ? {
+            _tag: "publishPlugin",
+            slug: cleanSlug,
+            name: cleanName,
+            description: description.trim(),
+          }
+        : {
+            _tag: "installPlugin",
+            slug: cleanSlug,
+            name: cleanName,
+            description: description.trim(),
+            source: "local",
+          },
+    );
+    setBusy(false);
+    if (res._tag === "Success") {
+      setSlug("");
+      setName("");
+      setDescription("");
+      setAdding(false);
+    }
+  };
+
+  return (
+    <View className="gap-3">
+      <View className="flex-row flex-wrap gap-2">
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={busy || !canManage}
+          label={m(msg("Browse Relay Catalog"))}
+          onPress={() => void browseCatalog()}
+        />
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={!canManage}
+          label={adding ? m(msg("Cancel")) : m(msg("Install Local"))}
+          onPress={() => setAdding((prev) => !prev)}
+        />
+      </View>
+
+      {adding ? (
+        <View className="gap-2 rounded-lg border border-border p-3">
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Plugin slug"))}
+            value={slug}
+            onChangeText={setSlug}
+            autoCapitalize="none"
+          />
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Display name"))}
+            value={name}
+            onChangeText={setName}
+          />
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Short description"))}
+            value={description}
+            onChangeText={setDescription}
+          />
+          <View className="flex-row gap-2">
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy || !canManage || !slug.trim() || !name.trim()}
+              label={m(msg("Install Local"))}
+              onPress={() => void installOrPublish("install")}
+            />
+            <Button
+              size="compact"
+              tone="secondary"
+              disabled={busy || !canManage || !slug.trim() || !name.trim()}
+              label={m(msg("Publish to Relay"))}
+              onPress={() => void installOrPublish("publish")}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {snapshot.plugins.length === 0 ? (
+        <Text className="text-xs text-foreground-muted">{m(msg("No plugins installed yet."))}</Text>
+      ) : (
+        snapshot.plugins.map((plugin) => (
+          <View key={plugin.id} className="gap-2 rounded-lg border border-border/60 p-3">
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text className="text-sm font-medium text-foreground">{plugin.name}</Text>
+                <Text className="text-xs text-foreground-muted">
+                  {`${plugin.slug} · v${plugin.version} · ${plugin.source}`}
+                </Text>
+              </View>
+              <Switch
+                value={plugin.enabled}
+                disabled={busy || !canManage}
+                onValueChange={(enabled) => {
+                  void dispatch({ _tag: "setPluginEnabled", id: plugin.id, enabled });
+                }}
+              />
+            </View>
+            {plugin.description ? (
+              <Text className="text-xs text-foreground-muted">{plugin.description}</Text>
+            ) : null}
+            <View className="flex-row">
+              <Button
+                size="compact"
+                tone="danger"
+                disabled={busy || !canManage}
+                label={m(msg("Uninstall"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "uninstallPlugin", id: plugin.id });
+                  setBusy(false);
+                }}
+              />
+            </View>
+          </View>
+        ))
+      )}
+
+      {catalog !== null ? (
+        <View className="gap-2 border-t border-border/60 pt-2">
+          <Text className="text-xs font-medium text-foreground-muted">
+            {m(msg("Relay Plugin Catalog"))}
+          </Text>
+          {catalog.length === 0 ? (
+            <Text className="text-xs text-foreground-muted">
+              {m(msg("No matching plugins in catalog."))}
+            </Text>
+          ) : (
+            catalog.map((plugin) => (
+              <View
+                key={plugin.id}
+                className="flex-row items-center justify-between gap-2 rounded-lg border border-border/50 p-2.5"
+              >
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text className="text-xs font-medium text-foreground">{plugin.name}</Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {`${plugin.category} · v${plugin.version}`}
+                  </Text>
+                </View>
+                <Button
+                  size="compact"
+                  tone={plugin.installed ? "secondary" : "primary"}
+                  disabled={busy || !canManage || plugin.installed}
+                  label={plugin.installed ? m(msg("Installed")) : m(msg("Install"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    const res = await dispatch({
+                      _tag: "installPlugin",
+                      slug: plugin.slug,
+                      name: plugin.name,
+                      description: plugin.description,
+                      category: plugin.category,
+                      version: plugin.version,
+                      source: plugin.source,
+                      manifestJson: plugin.manifestJson,
+                      orgId: plugin.orgId,
+                    });
+                    setBusy(false);
+                    if (res._tag === "Success") {
+                      setCatalog((prev) =>
+                        prev
+                          ? prev.map((item) =>
+                              item.slug === plugin.slug ? { ...item, installed: true } : item,
+                            )
+                          : prev,
+                      );
+                    }
+                  }}
+                />
+              </View>
+            ))
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function HostedSitesSection({
+  snapshot,
+  canManage,
+  dispatch,
+}: {
+  readonly snapshot: OpenBotExtensionsSnapshot;
+  readonly canManage: boolean;
+  readonly dispatch: DispatchAction;
+}) {
+  const m = useMessages();
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [slug, setSlug] = useState("");
+  const [title, setTitle] = useState("");
+  const [visibility, setVisibility] = useState<OpenBotHostedSiteVisibility>("public");
+  const [htmlContent, setHtmlContent] = useState(
+    "<!doctype html><html><body><h1>Hello from OpenBot</h1></body></html>",
+  );
+
+  const publish = async () => {
+    const cleanSlug = slug.trim();
+    const cleanTitle = title.trim();
+    if (!cleanSlug || !cleanTitle) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "publishSite",
+      slug: cleanSlug,
+      title: cleanTitle,
+      visibility,
+      files: [{ path: "index.html", content: htmlContent, encoding: "utf8" }],
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setSlug("");
+      setTitle("");
+      setAdding(false);
+    }
+  };
+
+  return (
+    <View className="gap-3">
+      <Button
+        size="compact"
+        tone="secondary"
+        disabled={!canManage}
+        label={adding ? m(msg("Cancel")) : m(msg("Publish Site"))}
+        onPress={() => setAdding((prev) => !prev)}
+      />
+
+      {adding ? (
+        <View className="gap-2 rounded-lg border border-border p-3">
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Site slug"))}
+            value={slug}
+            onChangeText={setSlug}
+            autoCapitalize="none"
+          />
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Site title"))}
+            value={title}
+            onChangeText={setTitle}
+          />
+          <View className="flex-row flex-wrap gap-1.5">
+            {SITE_VISIBILITIES.map((option) => (
+              <Button
+                key={option}
+                size="compact"
+                tone={visibility === option ? "primary" : "secondary"}
+                label={option}
+                onPress={() => setVisibility(option)}
+              />
+            ))}
+          </View>
+          <TextInput
+            className="min-h-20 rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("HTML content for index.html"))}
+            value={htmlContent}
+            onChangeText={setHtmlContent}
+            multiline
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !canManage || !slug.trim() || !title.trim()}
+            label={m(msg("Publish"))}
+            onPress={() => void publish()}
+          />
+        </View>
+      ) : null}
+
+      {snapshot.sites.length === 0 ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(msg("No hosted sites published yet."))}
+        </Text>
+      ) : (
+        snapshot.sites.map((site) => (
+          <View key={site.id} className="gap-2 rounded-lg border border-border/60 p-3">
+            <View className="gap-0.5">
+              <Text className="text-sm font-medium text-foreground">{site.title}</Text>
+              <Text className="text-xs text-foreground-muted">
+                {`${site.visibility} · ${site.fileCount} ${m(msg("files"))}`}
+              </Text>
+              {site.url ? (
+                <Text className="text-xs text-primary-text" numberOfLines={1}>
+                  {site.url}
+                </Text>
+              ) : null}
+            </View>
+            <View className="flex-row flex-wrap gap-2">
+              {site.url ? (
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={m(msg("Open"))}
+                  onPress={() => void tryOpenWebLink(site.url)}
+                />
+              ) : null}
+              <Button
+                size="compact"
+                tone="danger"
+                disabled={busy || !canManage}
+                label={m(msg("Delete"))}
+                onPress={async () => {
+                  setBusy(true);
+                  await dispatch({ _tag: "deleteSite", slug: site.slug });
+                  setBusy(false);
+                }}
+              />
+            </View>
+          </View>
+        ))
+      )}
+    </View>
+  );
+}
+
+function NearWalletSection({
+  snapshot,
+  canManage,
+  dispatch,
+}: {
+  readonly snapshot: OpenBotExtensionsSnapshot;
+  readonly canManage: boolean;
+  readonly dispatch: DispatchAction;
+}) {
+  const m = useMessages();
+  const wallet = snapshot.nearWallet;
+  const [busy, setBusy] = useState(false);
+  const [networkDraft, setNetworkDraft] = useState<OpenBotNearNetwork | null>(null);
+  const [accountIdDraft, setAccountIdDraft] = useState<string | null>(null);
+  const [privateKey, setPrivateKey] = useState("");
+
+  const network = networkDraft ?? wallet.network;
+  const accountId = accountIdDraft ?? wallet.accountId ?? "";
+  const pendingRequests = wallet.pendingRequests.filter((req) => req.status === "pending");
+
+  const saveAccount = async () => {
+    const cleanAccount = accountId.trim();
+    if (!cleanAccount) return;
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "configureNearWallet",
+      network,
+      accountId: cleanAccount,
+      ...(privateKey.trim() ? { privateKey: privateKey.trim() } : {}),
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setPrivateKey("");
+      setAccountIdDraft(null);
+      setNetworkDraft(null);
+    }
+  };
+
+  return (
+    <View className="gap-3">
+      <View className="gap-1.5 rounded-lg border border-border/60 p-3">
+        <Text className="text-sm font-medium text-foreground">
+          {wallet.connected
+            ? `${wallet.accountId ?? ""} (${wallet.network})`
+            : m(msg("Disconnected"))}
+        </Text>
+        {wallet.connected ? (
+          <Text className="text-xs text-foreground-muted">
+            {`${m(msg("Balance"))}: ${wallet.balanceNear ? `${wallet.balanceNear} NEAR` : "-"}`}
+          </Text>
+        ) : null}
+        {wallet.connected ? (
+          <View className="flex-row flex-wrap gap-2 pt-1">
+            <Button
+              size="compact"
+              tone="secondary"
+              disabled={busy || !canManage}
+              label={m(msg("Refresh Balance"))}
+              onPress={async () => {
+                setBusy(true);
+                await dispatch({ _tag: "refreshNearBalance" });
+                setBusy(false);
+              }}
+            />
+            <Button
+              size="compact"
+              tone="danger"
+              disabled={busy || !canManage}
+              label={m(msg("Disconnect"))}
+              onPress={async () => {
+                setBusy(true);
+                await dispatch({ _tag: "disconnectNearWallet" });
+                setBusy(false);
+                setAccountIdDraft(null);
+                setNetworkDraft(null);
+              }}
+            />
+          </View>
+        ) : null}
+      </View>
+
+      {pendingRequests.length > 0 ? (
+        <View className="gap-2 rounded-lg border border-danger/40 bg-danger/10 p-3">
+          <Text className="text-xs font-semibold text-foreground">
+            {`${m(msg("Pending Sign Requests"))} (${pendingRequests.length})`}
+          </Text>
+          {pendingRequests.map((req) => (
+            <View key={req.id} className="gap-2 rounded-md border border-border bg-card p-2.5">
+              <Text className="text-xs font-medium text-foreground">
+                {`${req.kind}${req.receiverId ? ` · ${req.receiverId}` : ""}${req.amountNear ? ` · ${req.amountNear} NEAR` : ""}`}
+              </Text>
+              <Text className="text-xs text-foreground-muted">{req.reason}</Text>
+              <View className="flex-row gap-2">
+                <Button
+                  size="compact"
+                  tone="primary"
+                  disabled={busy || !canManage}
+                  label={m(msg("Approve"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    await dispatch({
+                      _tag: "respondNearSignRequest",
+                      requestId: req.id,
+                      approved: true,
+                    });
+                    setBusy(false);
+                  }}
+                />
+                <Button
+                  size="compact"
+                  tone="danger"
+                  disabled={busy || !canManage}
+                  label={m(msg("Reject"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    await dispatch({
+                      _tag: "respondNearSignRequest",
+                      requestId: req.id,
+                      approved: false,
+                    });
+                    setBusy(false);
+                  }}
+                />
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      <View className="gap-2 rounded-lg border border-border p-3">
+        <Text className="text-xs font-medium text-foreground">
+          {wallet.connected ? m(msg("Update NEAR Account")) : m(msg("Connect NEAR Account"))}
+        </Text>
+        <View className="flex-row gap-1.5">
+          {NEAR_NETWORKS.map((net) => (
+            <Button
+              key={net}
+              size="compact"
+              tone={network === net ? "primary" : "secondary"}
+              label={net}
+              onPress={() => setNetworkDraft(net)}
+            />
+          ))}
+        </View>
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Account ID (e.g. alice.testnet)"))}
+          value={accountId}
+          onChangeText={setAccountIdDraft}
+          autoCapitalize="none"
+        />
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Private key (optional)"))}
+          value={privateKey}
+          onChangeText={setPrivateKey}
+          secureTextEntry
+          autoCapitalize="none"
+        />
+        <Button
+          size="compact"
+          tone="primary"
+          disabled={busy || !canManage || !accountId.trim()}
+          label={m(msg("Save NEAR Account"))}
+          onPress={() => void saveAccount()}
+        />
+      </View>
+    </View>
+  );
+}
+
+function RemoteDesktopSection({
+  snapshot,
+  canManage,
+  dispatch,
+}: {
+  readonly snapshot: OpenBotExtensionsSnapshot;
+  readonly canManage: boolean;
+  readonly dispatch: DispatchAction;
+}) {
+  const m = useMessages();
+  const rd = snapshot.remoteDesktop;
+  const [busy, setBusy] = useState(false);
+  const [providerDraft, setProviderDraft] = useState<OpenBotRemoteDesktopProvider | null>(null);
+  const [portDraft, setPortDraft] = useState<string | null>(null);
+  const [fpsDraft, setFpsDraft] = useState<string | null>(null);
+  const [bitrateDraft, setBitrateDraft] = useState<string | null>(null);
+  const [pin, setPin] = useState("");
+  const [clientName, setClientName] = useState("");
+
+  const provider = providerDraft ?? rd.provider;
+  const port = portDraft ?? String(rd.port);
+  const fps = fpsDraft ?? String(rd.fps);
+  const bitrateKbps = bitrateDraft ?? String(rd.bitrateKbps);
+
+  const saveSettings = async () => {
+    const parsedPort = parsePositiveInt(port);
+    const parsedFps = parsePositiveInt(fps);
+    const parsedBitrate = parsePositiveInt(bitrateKbps);
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "configureRemoteDesktop",
+      provider,
+      ...(parsedPort !== undefined ? { port: parsedPort } : {}),
+      ...(parsedFps !== undefined ? { fps: parsedFps } : {}),
+      ...(parsedBitrate !== undefined ? { bitrateKbps: parsedBitrate } : {}),
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setProviderDraft(null);
+      setPortDraft(null);
+      setFpsDraft(null);
+      setBitrateDraft(null);
+    }
+  };
+
+  return (
+    <View className="gap-3">
+      <View className="gap-2 rounded-lg border border-border/60 p-3">
+        <Text className="text-sm font-medium text-foreground">
+          {`${rd.running ? m(msg("Streaming")) : m(msg("Stopped"))} · ${rd.hostAddress}:${rd.port}`}
+        </Text>
+        <Text className="text-xs text-foreground-muted">
+          {rd.sunshineInstalled ? m(msg("Sunshine installed")) : m(msg("Sunshine not installed"))}
+        </Text>
+        {rd.lastError ? <Text className="text-xs text-danger">{rd.lastError}</Text> : null}
+        <Button
+          size="compact"
+          tone={rd.running ? "danger" : "primary"}
+          disabled={busy || !canManage}
+          label={rd.running ? m(msg("Stop Streaming")) : m(msg("Start Streaming"))}
+          onPress={async () => {
+            setBusy(true);
+            await dispatch({
+              _tag: rd.running ? "stopRemoteDesktop" : "startRemoteDesktop",
+            });
+            setBusy(false);
+          }}
+        />
+      </View>
+
+      <View className="gap-2 rounded-lg border border-border p-3">
+        <View className="flex-row flex-wrap gap-1.5">
+          {REMOTE_DESKTOP_PROVIDERS.map((item) => (
+            <Button
+              key={item}
+              size="compact"
+              tone={provider === item ? "primary" : "secondary"}
+              label={item}
+              onPress={() => setProviderDraft(item)}
+            />
+          ))}
+        </View>
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Port"))}
+          value={port}
+          onChangeText={setPortDraft}
+          keyboardType="number-pad"
+        />
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("FPS"))}
+          value={fps}
+          onChangeText={setFpsDraft}
+          keyboardType="number-pad"
+        />
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Bitrate (kbps)"))}
+          value={bitrateKbps}
+          onChangeText={setBitrateDraft}
+          keyboardType="number-pad"
+        />
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={busy || !canManage}
+          label={m(msg("Save Settings"))}
+          onPress={() => void saveSettings()}
+        />
+      </View>
+
+      <View className="gap-2 rounded-lg border border-border p-3">
+        <Text className="text-xs font-medium text-foreground">
+          {m(msg("Pair Moonlight / Remote Client"))}
+        </Text>
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("4-digit pairing PIN"))}
+          value={pin}
+          onChangeText={setPin}
+          keyboardType="number-pad"
+        />
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={m(msg("Client name (optional)"))}
+          value={clientName}
+          onChangeText={setClientName}
+        />
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={busy || !canManage || !pin.trim()}
+          label={m(msg("Pair Client"))}
+          onPress={async () => {
+            setBusy(true);
+            const res = await dispatch({
+              _tag: "pairRemoteDesktop",
+              pin: pin.trim(),
+              ...(clientName.trim() ? { clientName: clientName.trim() } : {}),
+            });
+            setBusy(false);
+            if (res._tag === "Success") {
+              setPin("");
+              setClientName("");
+            }
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+function ProcessesSection({
+  snapshot,
+  canManage,
+  dispatch,
+}: {
+  readonly snapshot: OpenBotExtensionsSnapshot;
+  readonly canManage: boolean;
+  readonly dispatch: DispatchAction;
+}) {
+  const m = useMessages();
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [command, setCommand] = useState("");
+  const [argsText, setArgsText] = useState("");
+  const [cwd, setCwd] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [logsById, setLogsById] = useState<Readonly<Record<string, readonly string[]>>>({});
+
+  const startProc = async () => {
+    const cleanName = name.trim();
+    const cleanCommand = command.trim();
+    if (!cleanName || !cleanCommand) return;
+    setBusy(true);
+    const args = parseArgsInput(argsText);
+    const res = await dispatch({
+      _tag: "startProcess",
+      name: cleanName,
+      command: cleanCommand,
+      ...(args.length > 0 ? { args } : {}),
+      ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setName("");
+      setCommand("");
+      setArgsText("");
+      setCwd("");
+      setAdding(false);
+    }
+  };
+
+  const fetchLogs = async (id: string) => {
+    setBusy(true);
+    const res = await dispatch({ _tag: "readProcessLogs", id, tail: 100 });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "processLogs") {
+      const nextLogs = res.value.logs;
+      setLogsById((prev) => ({ ...prev, [id]: nextLogs }));
+    }
+  };
+
+  return (
+    <View className="gap-3">
+      <Button
+        size="compact"
+        tone="secondary"
+        disabled={!canManage}
+        label={adding ? m(msg("Cancel")) : m(msg("Start Process"))}
+        onPress={() => setAdding((prev) => !prev)}
+      />
+
+      {adding ? (
+        <View className="gap-2 rounded-lg border border-border p-3">
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Process name"))}
+            value={name}
+            onChangeText={setName}
+          />
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Command (e.g. node)"))}
+            value={command}
+            onChangeText={setCommand}
+            autoCapitalize="none"
+          />
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Arguments (space-separated)"))}
+            value={argsText}
+            onChangeText={setArgsText}
+            autoCapitalize="none"
+          />
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Working directory (optional)"))}
+            value={cwd}
+            onChangeText={setCwd}
+            autoCapitalize="none"
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !canManage || !name.trim() || !command.trim()}
+            label={m(msg("Start"))}
+            onPress={() => void startProc()}
+          />
+        </View>
+      ) : null}
+
+      {snapshot.processes.length === 0 ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(msg("No supervised background processes."))}
+        </Text>
+      ) : (
+        snapshot.processes.map((proc) => {
+          const isOpen = expandedId === proc.id;
+          const lines = logsById[proc.id] ?? proc.recentLogs;
+          return (
+            <View key={proc.id} className="gap-2 rounded-lg border border-border/60 p-3">
+              <View className="gap-0.5">
+                <Text className="text-sm font-medium text-foreground">
+                  {`${proc.name} · ${proc.status}${proc.pid !== null ? ` (PID ${proc.pid})` : ""}`}
+                </Text>
+                <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                  {[proc.command, ...proc.args].join(" ")}
+                </Text>
+              </View>
+              <View className="flex-row flex-wrap gap-2">
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={busy}
+                  label={isOpen ? m(msg("Hide Logs")) : m(msg("Logs"))}
+                  onPress={() => {
+                    if (isOpen) {
+                      setExpandedId(null);
+                    } else {
+                      setExpandedId(proc.id);
+                      void fetchLogs(proc.id);
+                    }
+                  }}
+                />
+                {proc.status === "running" ? (
+                  <Button
+                    size="compact"
+                    tone="danger"
+                    disabled={busy || !canManage}
+                    label={m(msg("Stop"))}
+                    onPress={async () => {
+                      setBusy(true);
+                      await dispatch({ _tag: "stopProcess", id: proc.id });
+                      setBusy(false);
+                    }}
+                  />
+                ) : null}
+                <Button
+                  size="compact"
+                  tone="danger"
+                  disabled={busy || !canManage}
+                  label={m(msg("Remove"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    await dispatch({ _tag: "removeProcess", id: proc.id });
+                    setBusy(false);
+                    if (expandedId === proc.id) setExpandedId(null);
+                  }}
+                />
+              </View>
+              {isOpen ? (
+                <View className="gap-1.5 rounded-md bg-subtle p-2">
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    disabled={busy}
+                    label={m(msg("Refresh"))}
+                    onPress={() => void fetchLogs(proc.id)}
+                  />
+                  <Text className="text-xs text-foreground">
+                    {lines.length > 0 ? lines.join("\n") : m(msg("No output yet."))}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          );
+        })
+      )}
+    </View>
+  );
+}
+
+function OrganizationsSection({
+  snapshot,
+  canManage,
+  dispatch,
+}: {
+  readonly snapshot: OpenBotExtensionsSnapshot;
+  readonly canManage: boolean;
+  readonly dispatch: DispatchAction;
+}) {
+  const m = useMessages();
+  const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [slug, setSlug] = useState("");
+  const [edition, setEdition] = useState<OpenBotOrgEdition>("team");
+  const [seatLimit, setSeatLimit] = useState("10");
+
+  const [memberOrgId, setMemberOrgId] = useState<string | null>(null);
+  const [memberEmail, setMemberEmail] = useState("");
+  const [memberRole, setMemberRole] = useState<OpenBotOrgRole>("member");
+
+  const createOrg = async () => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const parsedSeats = parsePositiveInt(seatLimit);
+    setBusy(true);
+    const res = await dispatch({
+      _tag: "createOrg",
+      name: cleanName,
+      ...(slug.trim() ? { slug: slug.trim() } : {}),
+      edition,
+      ...(parsedSeats !== undefined ? { seatLimit: parsedSeats } : {}),
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setName("");
+      setSlug("");
+      setCreating(false);
+    }
+  };
+
+  return (
+    <View className="gap-3">
+      <Text className="text-xs text-foreground-muted">
+        {snapshot.relayUrl ? `${m(msg("Relay"))}: ${snapshot.relayUrl}` : m(msg("Local mode"))}
+      </Text>
+      <View className="flex-row flex-wrap gap-2">
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={busy || !canManage}
+          label={m(msg("Refresh"))}
+          onPress={async () => {
+            setBusy(true);
+            await dispatch({ _tag: "listOrgs" });
+            setBusy(false);
+          }}
+        />
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={!canManage}
+          label={creating ? m(msg("Cancel")) : m(msg("Create Organization"))}
+          onPress={() => setCreating((prev) => !prev)}
+        />
+      </View>
+
+      {creating ? (
+        <View className="gap-2 rounded-lg border border-border p-3">
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Organization name"))}
+            value={name}
+            onChangeText={setName}
+          />
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Slug (optional)"))}
+            value={slug}
+            onChangeText={setSlug}
+            autoCapitalize="none"
+          />
+          <View className="flex-row flex-wrap gap-1.5">
+            {ORG_EDITIONS.map((item) => (
+              <Button
+                key={item}
+                size="compact"
+                tone={edition === item ? "primary" : "secondary"}
+                label={item}
+                onPress={() => setEdition(item)}
+              />
+            ))}
+          </View>
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={m(msg("Seat limit"))}
+            value={seatLimit}
+            onChangeText={setSeatLimit}
+            keyboardType="number-pad"
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !canManage || !name.trim()}
+            label={m(msg("Create"))}
+            onPress={() => void createOrg()}
+          />
+        </View>
+      ) : null}
+
+      {snapshot.orgs.length === 0 ? (
+        <Text className="text-xs text-foreground-muted">
+          {m(msg("No organizations configured yet."))}
+        </Text>
+      ) : (
+        snapshot.orgs.map((org) => (
+          <View key={org.id} className="gap-2 rounded-lg border border-border/60 p-3">
+            <View className="gap-0.5">
+              <Text className="text-sm font-medium text-foreground">{org.name}</Text>
+              <Text className="text-xs text-foreground-muted">
+                {`${org.edition} · ${org.memberCount} / ${org.seatLimit} ${m(msg("seats"))}`}
+              </Text>
+            </View>
+            <Button
+              size="compact"
+              tone="secondary"
+              disabled={!canManage}
+              label={memberOrgId === org.id ? m(msg("Cancel")) : m(msg("Add Member"))}
+              onPress={() => {
+                setMemberOrgId(memberOrgId === org.id ? null : org.id);
+                setMemberEmail("");
+                setMemberRole("member");
+              }}
+            />
+
+            {memberOrgId === org.id ? (
+              <View className="gap-2 rounded-md border border-border p-2.5">
+                <TextInput
+                  className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                  placeholder={m(msg("Email or user ID"))}
+                  value={memberEmail}
+                  onChangeText={setMemberEmail}
+                  autoCapitalize="none"
+                />
+                <View className="flex-row flex-wrap gap-1.5">
+                  {ORG_ROLES.map((item) => (
+                    <Button
+                      key={item}
+                      size="compact"
+                      tone={memberRole === item ? "primary" : "secondary"}
+                      label={item}
+                      onPress={() => setMemberRole(item)}
+                    />
+                  ))}
+                </View>
+                <Button
+                  size="compact"
+                  tone="primary"
+                  disabled={busy || !canManage || !memberEmail.trim()}
+                  label={m(msg("Add"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    const res = await dispatch({
+                      _tag: "addOrgMember",
+                      orgId: org.id,
+                      email: memberEmail.trim(),
+                      role: memberRole,
+                    });
+                    setBusy(false);
+                    if (res._tag === "Success") {
+                      setMemberEmail("");
+                      setMemberOrgId(null);
+                    }
+                  }}
+                />
+              </View>
+            ) : null}
+
+            {org.members.map((member) => (
+              <View
+                key={member.id}
+                className="flex-row items-center justify-between gap-2 border-t border-border/40 pt-2"
+              >
+                <View className="min-w-0 flex-1">
+                  <Text className="text-xs font-medium text-foreground" numberOfLines={1}>
+                    {member.displayName || member.email}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    {`${member.email} · ${member.role}`}
+                  </Text>
+                </View>
+                <Button
+                  size="compact"
+                  tone="danger"
+                  disabled={busy || !canManage}
+                  label={m(msg("Remove"))}
+                  onPress={async () => {
+                    setBusy(true);
+                    await dispatch({
+                      _tag: "removeOrgMember",
+                      orgId: org.id,
+                      memberId: member.id,
+                    });
+                    setBusy(false);
+                  }}
+                />
+              </View>
+            ))}
+          </View>
+        ))
+      )}
+    </View>
+  );
+}

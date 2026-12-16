@@ -40,6 +40,7 @@ import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
 import { BotEmailPanel } from "../sidebar/BotEmail";
 import { BotTransferPanel } from "./BotTransfer";
 import { BotComputerUsePanel } from "./BotComputerUse";
+import { BotExtensionsPanel } from "./BotExtensions";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
@@ -132,6 +133,19 @@ export function BotsSettingsPanel({
           >
             <div className="p-4">
               <BotComputerUsePanel environmentId={environment.environmentId} />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            title={gt`Extensions & Platform`}
+            description={
+              <T>
+                Manage plugins, hosted sites, NEAR wallet signing, remote desktop streaming,
+                background processes, and organizations.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotExtensionsPanel environmentId={environment.environmentId} />
             </div>
           </SettingsSection>
         </>

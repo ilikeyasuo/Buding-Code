@@ -4,6 +4,7 @@ import type {
   OpenBotBot,
   OpenBotVaultItemSummary,
   OpenBotVaultSecretField,
+  OpenBotVaultSecretRequest,
   OpenBotVaultSnapshot,
   OpenBotVaultTwoStepCode,
 } from "@t3tools/contracts";
@@ -21,10 +22,12 @@ import {
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
   Trash2Icon,
   UploadIcon,
   UserRoundIcon,
+  XIcon,
 } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -35,6 +38,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -251,6 +255,29 @@ const itemSubtitle = (item: OpenBotVaultItemSummary): string => {
 const itemSearchText = (item: OpenBotVaultItemSummary): string =>
   `${itemTitle(item)} ${itemSubtitle(item)} ${item.kind}`.toLowerCase();
 
+interface SecretRequestDraft {
+  readonly itemId: string;
+  readonly manualUsername: string;
+  readonly manualSecret: string;
+  readonly saveToVault: boolean;
+}
+
+const matchingItemsForRequest = (
+  request: OpenBotVaultSecretRequest,
+  items: readonly OpenBotVaultItemSummary[],
+): readonly OpenBotVaultItemSummary[] => {
+  switch (request.kind) {
+    case "login":
+      return items.filter((item) => item.kind === "login");
+    case "card":
+      return items.filter((item) => item.kind === "card");
+    case "apiKey":
+      return items.filter((item) => item.kind === "apiKey");
+    case "vaultItem":
+      return items;
+  }
+};
+
 export default function BotVault({
   environments,
   close,
@@ -332,6 +359,10 @@ function VaultEnvironmentPanel({
   const [bwMasterPassword, setBwMasterPassword] = useState("");
   const [opOpen, setOpOpen] = useState(false);
   const [opToken, setOpToken] = useState("");
+  const [ppOpen, setPpOpen] = useState(false);
+  const [ppVaultName, setPpVaultName] = useState("");
+  const [ppCliPath, setPpCliPath] = useState("");
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, SecretRequestDraft>>({});
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const bots: readonly OpenBotBot[] = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
@@ -468,9 +499,242 @@ function VaultEnvironmentPanel({
       .finally(() => setSaving(false));
   };
 
+  const secretDraftFor = (req: OpenBotVaultSecretRequest): SecretRequestDraft =>
+    secretDrafts[req.id] ?? {
+      itemId: req.itemId ?? "",
+      manualUsername: "",
+      manualSecret: "",
+      saveToVault: false,
+    };
+
+  const updateSecretDraft = (
+    req: OpenBotVaultSecretRequest,
+    patch: Partial<SecretRequestDraft>,
+  ) => {
+    setSecretDrafts((current) => {
+      const base = current[req.id] ?? {
+        itemId: req.itemId ?? "",
+        manualUsername: "",
+        manualSecret: "",
+        saveToVault: false,
+      };
+      return { ...current, [req.id]: { ...base, ...patch } };
+    });
+  };
+
+  const handleRespondSecretRequest = (req: OpenBotVaultSecretRequest, approved: boolean) => {
+    const reqDraft = secretDraftFor(req);
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: approved
+        ? {
+            _tag: "respondSecretRequest",
+            requestId: req.id,
+            approved: true,
+            ...(reqDraft.itemId ? { itemId: reqDraft.itemId } : {}),
+            ...(!reqDraft.itemId && reqDraft.manualSecret
+              ? { manualSecret: reqDraft.manualSecret }
+              : {}),
+            ...(!reqDraft.itemId && reqDraft.manualUsername
+              ? { manualUsername: reqDraft.manualUsername }
+              : {}),
+            ...(!reqDraft.itemId && reqDraft.saveToVault ? { saveToVault: true } : {}),
+          }
+        : {
+            _tag: "respondSecretRequest",
+            requestId: req.id,
+            approved: false,
+          },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setSecretDrafts((current) => {
+            const next = { ...current };
+            delete next[req.id];
+            return next;
+          });
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const handleDismissSecretRequest = (requestId: string) => {
+    void runAction({
+      environmentId,
+      input: { _tag: "dismissSecretRequest", requestId },
+    });
+  };
+
+  const handleProtonPassConfigure = () => {
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: {
+        _tag: "protonPassConfigure",
+        vaultName: ppVaultName.trim(),
+        ...(ppCliPath.trim() ? { cliPath: ppCliPath.trim() } : {}),
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setPpOpen(false);
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const handleProtonPassSync = () => {
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: { _tag: "protonPassSync" },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          toastManager.add({ type: "success", title: gt`Synced items from Proton Pass` });
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
   return (
     <div className="space-y-4">
       {label ? <h3 className="text-sm font-semibold">{label}</h3> : null}
+
+      {snapshot.pendingSecretRequests.length > 0 ? (
+        <div className="space-y-3 rounded-lg border border-primary/40 bg-primary/5 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldAlertIcon className="size-4 text-primary" aria-hidden />
+              <h4 className="text-sm font-semibold">
+                <T>Pending Secret Requests</T>
+              </h4>
+              <Badge variant="outline">{snapshot.pendingSecretRequests.length}</Badge>
+            </div>
+          </div>
+          <div className="space-y-2.5">
+            {snapshot.pendingSecretRequests.map((req) => {
+              const reqDraft = secretDraftFor(req);
+              const matchingItems = matchingItemsForRequest(req, snapshot.items);
+              const useManual = req.kind !== "card" && reqDraft.itemId === "";
+              const canApprove =
+                canManage &&
+                !saving &&
+                (reqDraft.itemId !== "" ||
+                  (req.kind !== "card" && reqDraft.manualSecret.trim().length > 0));
+              return (
+                <div key={req.id} className="space-y-2.5 rounded-md border bg-background p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium wrap-anywhere">{req.label}</span>
+                        <Badge variant="secondary">{req.kind}</Badge>
+                        {req.website ? (
+                          <span className="text-xs text-muted-foreground wrap-anywhere">
+                            {req.website}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-muted-foreground wrap-anywhere">{req.reason}</p>
+                      {req.fields.length > 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          <T>
+                            Fields: <Var>{req.fields.join(", ")}</Var>
+                          </T>
+                        </p>
+                      ) : null}
+                    </div>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={!canManage}
+                      aria-label={gt`Dismiss request`}
+                      onClick={() => handleDismissSecretRequest(req.id)}
+                    >
+                      <XIcon className="size-3.5" aria-hidden />
+                    </Button>
+                  </div>
+
+                  {matchingItems.length > 0 ? (
+                    <select
+                      className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                      value={reqDraft.itemId}
+                      onChange={(event) => updateSecretDraft(req, { itemId: event.target.value })}
+                    >
+                      <option value="">
+                        {req.kind === "card"
+                          ? gt`Select a saved card…`
+                          : gt`Enter a one-time value`}
+                      </option>
+                      {matchingItems.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {itemTitle(item)}
+                          {itemSubtitle(item) ? ` (${itemSubtitle(item)})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+
+                  {useManual ? (
+                    <div className="grid gap-2">
+                      {req.kind === "login" ? (
+                        <Input
+                          value={reqDraft.manualUsername}
+                          onChange={(event) =>
+                            updateSecretDraft(req, { manualUsername: event.target.value })
+                          }
+                          placeholder={gt`Username or email (optional)`}
+                        />
+                      ) : null}
+                      <Input
+                        type="password"
+                        value={reqDraft.manualSecret}
+                        onChange={(event) =>
+                          updateSecretDraft(req, { manualSecret: event.target.value })
+                        }
+                        placeholder={
+                          req.kind === "login" ? gt`One-time password` : gt`One-time secret value`
+                        }
+                      />
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <Checkbox
+                          checked={reqDraft.saveToVault}
+                          onCheckedChange={(checked) =>
+                            updateSecretDraft(req, { saveToVault: checked === true })
+                          }
+                        />
+                        <span>
+                          <T>Save to Vault</T>
+                        </span>
+                      </label>
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      size="xs"
+                      variant="destructive"
+                      disabled={!canManage || saving}
+                      onClick={() => handleRespondSecretRequest(req, false)}
+                    >
+                      <T>Deny</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={!canApprove}
+                      onClick={() => handleRespondSecretRequest(req, true)}
+                    >
+                      <T>Approve</T>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {snapshot.status !== "ready" ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
@@ -801,6 +1065,43 @@ function VaultEnvironmentPanel({
             )}
           </div>
         </div>
+        {!snapshot.onePassword?.connected && snapshot.onePasswordInstallHint ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-2">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="text-xs text-muted-foreground">
+                <T>1Password CLI (op) is not installed. Install with:</T>
+              </p>
+              <code className="block font-mono text-xs break-all text-foreground">
+                {snapshot.onePasswordInstallHint}
+              </code>
+            </div>
+            <div className="flex items-center gap-1">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Copy install command`}
+                onClick={() => {
+                  if (!snapshot.onePasswordInstallHint) return;
+                  void navigator.clipboard.writeText(snapshot.onePasswordInstallHint);
+                  toastManager.add({ type: "success", title: gt`Copied install command` });
+                }}
+              >
+                <CopyIcon className="size-3.5" aria-hidden />
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage}
+                onClick={() =>
+                  void runAction({ environmentId, input: { _tag: "onePasswordInstallCheck" } })
+                }
+              >
+                <RefreshCwIcon className="size-3" aria-hidden />
+                <T>Check CLI</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {opOpen && !snapshot.onePassword?.connected ? (
           <div className="mt-3 grid gap-2 border-t pt-3">
             <Input
@@ -832,6 +1133,117 @@ function VaultEnvironmentPanel({
                 }}
               >
                 <T>Connect 1Password</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="rounded-lg border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRoundIcon className="size-4 text-muted-foreground" aria-hidden />
+            <div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-sm font-medium">
+                  <T>Proton Pass</T>
+                </p>
+                <Badge
+                  variant={
+                    snapshot.protonPass.connected
+                      ? "secondary"
+                      : snapshot.protonPass.cliAvailable
+                        ? "outline"
+                        : "destructive"
+                  }
+                >
+                  {snapshot.protonPass.connected ? (
+                    <T>Connected</T>
+                  ) : snapshot.protonPass.cliAvailable ? (
+                    <T>CLI ready</T>
+                  ) : (
+                    <T>CLI missing</T>
+                  )}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {snapshot.protonPass.connected
+                  ? gt`Connected (${{
+                      account:
+                        snapshot.protonPass.vaultName ??
+                        snapshot.protonPass.account ??
+                        "Proton Pass",
+                    }})`
+                  : (snapshot.protonPass.error ??
+                    gt`Sync logins and API keys from Proton Pass CLI (pass-cli).`)}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {snapshot.protonPass.cliAvailable ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving}
+                onClick={handleProtonPassSync}
+              >
+                <RefreshCwIcon className="size-3" aria-hidden />
+                <T>Sync</T>
+              </Button>
+            ) : null}
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canManage}
+              onClick={() => {
+                setPpVaultName(snapshot.protonPass.vaultName ?? "");
+                setPpOpen((open) => !open);
+              }}
+            >
+              <T>Configure</T>
+            </Button>
+            {snapshot.protonPass.connected || snapshot.protonPass.vaultName ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving}
+                onClick={() =>
+                  void runAction({ environmentId, input: { _tag: "protonPassDisconnect" } })
+                }
+              >
+                <T>Disconnect</T>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+        {ppOpen ? (
+          <div className="mt-3 grid gap-2 border-t pt-3">
+            <Input
+              value={ppVaultName}
+              onChange={(event) => setPpVaultName(event.target.value)}
+              placeholder={gt`Proton Pass vault name (optional)`}
+            />
+            <Input
+              value={ppCliPath}
+              onChange={(event) => setPpCliPath(event.target.value)}
+              placeholder={gt`Custom pass-cli path (optional)`}
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage || saving}
+                onClick={() =>
+                  void runAction({ environmentId, input: { _tag: "protonPassStatus" } })
+                }
+              >
+                <T>Check status</T>
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setPpOpen(false)}>
+                <T>Cancel</T>
+              </Button>
+              <Button size="xs" disabled={!canManage || saving} onClick={handleProtonPassConfigure}>
+                <T>Save</T>
               </Button>
             </div>
           </div>

@@ -7,7 +7,7 @@ import {
   type OpenBotTransferPreviewChannel,
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
-import { DownloadIcon, RefreshCwIcon, UploadIcon } from "lucide-react";
+import { DownloadIcon, RefreshCwIcon, SendIcon, UploadIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
@@ -15,6 +15,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
 
 interface PreviewState {
@@ -25,6 +26,20 @@ interface PreviewState {
   readonly channels: readonly OpenBotTransferPreviewChannel[];
   readonly workflowCount: number;
   readonly hasSettings: boolean;
+  readonly channelMessageCount?: number | undefined;
+  readonly historyThreadCount?: number | undefined;
+  readonly hasServerPreferences?: boolean | undefined;
+  readonly warnings: readonly string[];
+}
+
+interface RemoteCopySummary {
+  readonly targetUrl: string;
+  readonly importedAgents: number;
+  readonly importedChannels: number;
+  readonly importedWorkflows: number;
+  readonly importedChannelMessages: number;
+  readonly importedHistoryThreads: number;
+  readonly appliedServerPreferences: boolean;
   readonly warnings: readonly string[];
 }
 
@@ -42,14 +57,24 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
   const [workflowCount, setWorkflowCount] = useState(0);
   const [includeFiles, setIncludeFiles] = useState(true);
   const [includeChannels, setIncludeChannels] = useState(true);
+  const [includeChannelMessages, setIncludeChannelMessages] = useState(true);
+  const [includeHistory, setIncludeHistory] = useState(true);
   const [includeWorkflows, setIncludeWorkflows] = useState(true);
   const [includeSettings, setIncludeSettings] = useState(true);
+  const [includeServerPreferences, setIncludeServerPreferences] = useState(true);
 
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [importAgentKeys, setImportAgentKeys] = useState<readonly string[]>([]);
   const [importChannelKeys, setImportChannelKeys] = useState<readonly string[]>([]);
+  const [importChannelMessages, setImportChannelMessages] = useState(true);
+  const [importHistory, setImportHistory] = useState(true);
   const [importWorkflows, setImportWorkflows] = useState(true);
   const [importSettings, setImportSettings] = useState(true);
+  const [importServerPreferences, setImportServerPreferences] = useState(true);
+
+  const [remoteUrl, setRemoteUrl] = useState("");
+  const [remoteToken, setRemoteToken] = useState("");
+  const [remoteResult, setRemoteResult] = useState<RemoteCopySummary | null>(null);
 
   const loadSummary = async () => {
     setBusy(true);
@@ -73,8 +98,11 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
         agentIds: [...selectedAgentIds],
         includeFiles,
         includeChannels,
+        includeChannelMessages: includeChannels && includeChannelMessages,
+        includeHistory,
         includeWorkflows,
         includeSettings,
+        includeServerPreferences,
       },
     });
     if (exported._tag !== "Success" || exported.value._tag !== "exported") {
@@ -156,8 +184,11 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
       setPreview(prev.value);
       setImportAgentKeys(prev.value.agents.map((a) => a.key));
       setImportChannelKeys(prev.value.channels.map((c) => c.key));
+      setImportChannelMessages((prev.value.channelMessageCount ?? 0) > 0);
+      setImportHistory((prev.value.historyThreadCount ?? 0) > 0);
       setImportWorkflows(prev.value.workflowCount > 0);
       setImportSettings(prev.value.hasSettings);
+      setImportServerPreferences(prev.value.hasServerPreferences === true);
     }
   };
 
@@ -172,8 +203,11 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
         token: preview.token,
         agentKeys: [...importAgentKeys],
         channelKeys: [...importChannelKeys],
+        includeChannelMessages: importChannelMessages,
+        includeHistory: importHistory,
         includeWorkflows: importWorkflows,
         includeSettings: importSettings,
+        includeServerPreferences: importServerPreferences,
         timezone,
       },
     });
@@ -189,16 +223,63 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
     }
   };
 
+  const copyToRemoteServer = async () => {
+    const trimmedUrl = remoteUrl.trim();
+    if (!trimmedUrl) return;
+    setBusy(true);
+    setRemoteResult(null);
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const trimmedToken = remoteToken.trim();
+    const res = await runTransfer({
+      environmentId,
+      input: {
+        _tag: "copyToRemote",
+        targetUrl: trimmedUrl,
+        ...(trimmedToken ? { authToken: trimmedToken } : {}),
+        agentIds: [...selectedAgentIds],
+        includeFiles,
+        includeChannels,
+        includeChannelMessages: includeChannels && includeChannelMessages,
+        includeHistory,
+        includeWorkflows,
+        includeSettings,
+        includeServerPreferences,
+        timezone,
+      },
+    });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "copiedToRemote") {
+      setRemoteResult({
+        targetUrl: res.value.targetUrl,
+        importedAgents: res.value.importedAgents.length,
+        importedChannels: res.value.importedChannels.length,
+        importedWorkflows: res.value.importedWorkflows,
+        importedChannelMessages: res.value.importedChannelMessages ?? 0,
+        importedHistoryThreads: res.value.importedHistoryThreads ?? 0,
+        appliedServerPreferences: res.value.appliedServerPreferences === true,
+        warnings: res.value.warnings,
+      });
+      toastManager.add({
+        type: "success",
+        title: gt`Copied ${res.value.importedAgents.length} bots and ${res.value.importedChannels.length} channels to ${res.value.targetUrl}`,
+      });
+    }
+  };
+
   const toggleId = (list: readonly string[], item: string) =>
     list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
+
+  const previewChannelMessages = preview?.channelMessageCount ?? 0;
+  const previewHistoryThreads = preview?.historyThreadCount ?? 0;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
           <T>
-            Export or restore a complete OpenBot instance archive (bots, files, memories, routines,
-            channels, and workflows). Secrets in Vault and connectors are never exported.
+            Export, restore, or copy a complete OpenBot instance (bots, files, memories, routines,
+            channels, messages, conversation history, workflows, and server preferences). Secrets in
+            Vault and connectors are never exported.
           </T>
         </p>
         <div className="flex items-center gap-1.5">
@@ -257,7 +338,9 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
             <Button
               size="xs"
               disabled={
-                busy || !canTransfer || (selectedAgentIds.length === 0 && !includeWorkflows)
+                busy ||
+                !canTransfer ||
+                (selectedAgentIds.length === 0 && !includeWorkflows && !includeServerPreferences)
               }
               onClick={() => void exportInstance()}
             >
@@ -283,6 +366,21 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
             </label>
             <label className="flex items-center gap-1.5">
               <Checkbox
+                checked={includeChannels && includeChannelMessages}
+                disabled={!includeChannels}
+                onCheckedChange={(v) => setIncludeChannelMessages(Boolean(v))}
+              />
+              <T>Include channel messages</T>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <Checkbox
+                checked={includeHistory}
+                onCheckedChange={(v) => setIncludeHistory(Boolean(v))}
+              />
+              <T>Include conversation history</T>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <Checkbox
                 checked={includeWorkflows}
                 onCheckedChange={(v) => setIncludeWorkflows(Boolean(v))}
               />
@@ -294,6 +392,13 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
                 onCheckedChange={(v) => setIncludeSettings(Boolean(v))}
               />
               <T>Sidebar layout</T>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <Checkbox
+                checked={includeServerPreferences}
+                onCheckedChange={(v) => setIncludeServerPreferences(Boolean(v))}
+              />
+              <T>Include server preferences</T>
             </label>
           </div>
 
@@ -359,6 +464,25 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
             </div>
           </div>
 
+          {previewChannelMessages > 0 || previewHistoryThreads > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {previewChannelMessages > 0 ? (
+                <Badge variant="secondary">
+                  <T>
+                    <Var>{previewChannelMessages}</Var> channel messages
+                  </T>
+                </Badge>
+              ) : null}
+              {previewHistoryThreads > 0 ? (
+                <Badge variant="secondary">
+                  <T>
+                    <Var>{previewHistoryThreads}</Var> history threads
+                  </T>
+                </Badge>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="space-y-1">
             {preview.agents.map((agent) => (
               <label
@@ -401,12 +525,42 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
                   <T>
                     <Var>{ch.memberKeys.length}</Var> members
                   </T>
+                  {(ch.messageCount ?? 0) > 0 ? (
+                    <>
+                      {" · "}
+                      <T>
+                        <Var>{ch.messageCount ?? 0}</Var> messages
+                      </T>
+                    </>
+                  ) : null}
                 </span>
               </label>
             ))}
           </div>
 
           <div className="flex flex-wrap gap-3 text-xs">
+            {previewChannelMessages > 0 ? (
+              <label className="flex items-center gap-1.5">
+                <Checkbox
+                  checked={importChannelMessages}
+                  onCheckedChange={(v) => setImportChannelMessages(Boolean(v))}
+                />
+                <T>
+                  Include channel messages (<Var>{previewChannelMessages}</Var>)
+                </T>
+              </label>
+            ) : null}
+            {previewHistoryThreads > 0 ? (
+              <label className="flex items-center gap-1.5">
+                <Checkbox
+                  checked={importHistory}
+                  onCheckedChange={(v) => setImportHistory(Boolean(v))}
+                />
+                <T>
+                  Include conversation history (<Var>{previewHistoryThreads}</Var>)
+                </T>
+              </label>
+            ) : null}
             {preview.workflowCount > 0 ? (
               <label className="flex items-center gap-1.5">
                 <Checkbox
@@ -427,9 +581,100 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
                 <T>Import sidebar settings</T>
               </label>
             ) : null}
+            {preview.hasServerPreferences ? (
+              <label className="flex items-center gap-1.5">
+                <Checkbox
+                  checked={importServerPreferences}
+                  onCheckedChange={(v) => setImportServerPreferences(Boolean(v))}
+                />
+                <T>Include server preferences</T>
+              </label>
+            ) : null}
           </div>
         </div>
       ) : null}
+
+      <div className="space-y-2.5 rounded-lg border border-border p-3">
+        <div>
+          <div className="text-xs font-semibold">
+            <T>Copy to Another Server</T>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            <T>
+              Send the selected bots, channels, messages, history, and preferences directly to
+              another server over HTTPS (or localhost).
+            </T>
+          </p>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Input
+            size="compact"
+            type="url"
+            value={remoteUrl}
+            onChange={(event) => setRemoteUrl(event.target.value)}
+            placeholder={gt`Target server URL (https://...)`}
+            disabled={busy || !canTransfer}
+          />
+          <Input
+            size="compact"
+            type="password"
+            value={remoteToken}
+            onChange={(event) => setRemoteToken(event.target.value)}
+            placeholder={gt`Auth token (optional)`}
+            disabled={busy || !canTransfer}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-3 text-xs">
+            <label className="flex items-center gap-1.5">
+              <Checkbox
+                checked={includeChannelMessages}
+                disabled={!includeChannels}
+                onCheckedChange={(v) => setIncludeChannelMessages(Boolean(v))}
+              />
+              <T>Channel messages</T>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <Checkbox
+                checked={includeHistory}
+                onCheckedChange={(v) => setIncludeHistory(Boolean(v))}
+              />
+              <T>History</T>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <Checkbox
+                checked={includeServerPreferences}
+                onCheckedChange={(v) => setIncludeServerPreferences(Boolean(v))}
+              />
+              <T>Server preferences</T>
+            </label>
+          </div>
+          <Button
+            size="xs"
+            disabled={busy || !canTransfer || !remoteUrl.trim()}
+            onClick={() => void copyToRemoteServer()}
+          >
+            <SendIcon className="size-3.5" />
+            <T>Copy to server</T>
+          </Button>
+        </div>
+        {remoteResult ? (
+          <div className="space-y-1 rounded border border-border/60 bg-accent/20 px-2.5 py-2 text-xs">
+            <div className="font-medium">
+              <T>
+                Copied to <Var>{remoteResult.targetUrl}</Var>:{" "}
+                <Var>{remoteResult.importedAgents}</Var> bots ·{" "}
+                <Var>{remoteResult.importedChannels}</Var> channels ·{" "}
+                <Var>{remoteResult.importedChannelMessages}</Var> messages ·{" "}
+                <Var>{remoteResult.importedHistoryThreads}</Var> history threads
+              </T>
+            </div>
+            {remoteResult.warnings.length > 0 ? (
+              <div className="text-muted-foreground">{remoteResult.warnings.join(" · ")}</div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -94,12 +94,49 @@ export const OpenBotOnePasswordStatus = Schema.Struct({
 });
 export type OpenBotOnePasswordStatus = typeof OpenBotOnePasswordStatus.Type;
 
+export const OpenBotProtonPassStatus = Schema.Struct({
+  connected: Schema.Boolean,
+  cliAvailable: Schema.Boolean,
+  account: Schema.NullOr(Schema.String),
+  vaultName: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type OpenBotProtonPassStatus = typeof OpenBotProtonPassStatus.Type;
+
+export const OpenBotVaultSecretRequestKind = Schema.Literals([
+  "login",
+  "card",
+  "apiKey",
+  "vaultItem",
+]);
+export type OpenBotVaultSecretRequestKind = typeof OpenBotVaultSecretRequestKind.Type;
+
+export const OpenBotVaultSecretRequestStatus = Schema.Literals(["pending", "approved", "denied"]);
+export type OpenBotVaultSecretRequestStatus = typeof OpenBotVaultSecretRequestStatus.Type;
+
+export const OpenBotVaultSecretRequest = Schema.Struct({
+  id: Id,
+  kind: OpenBotVaultSecretRequestKind,
+  agentId: Schema.String,
+  website: Schema.NullOr(Schema.String),
+  itemId: Schema.NullOr(Schema.String),
+  label: Schema.String,
+  reason: Schema.String,
+  fields: Schema.Array(Schema.String),
+  createdAt: Schema.String,
+  status: OpenBotVaultSecretRequestStatus,
+});
+export type OpenBotVaultSecretRequest = typeof OpenBotVaultSecretRequest.Type;
+
 export const OpenBotVaultSnapshot = Schema.Struct({
   status: OpenBotVaultStatus,
   items: Schema.Array(OpenBotVaultItemSummary),
   agentScope: Schema.Boolean,
   bitwarden: OpenBotBitwardenStatus,
   onePassword: Schema.optionalKey(OpenBotOnePasswordStatus),
+  onePasswordInstallHint: Schema.NullOr(Schema.String),
+  protonPass: OpenBotProtonPassStatus,
+  pendingSecretRequests: Schema.Array(OpenBotVaultSecretRequest),
 });
 export type OpenBotVaultSnapshot = typeof OpenBotVaultSnapshot.Type;
 
@@ -131,6 +168,25 @@ export const OpenBotVaultAction = Schema.Union([
     serviceAccountToken: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
   }),
   Schema.TaggedStruct("onePasswordDisconnect", {}),
+  Schema.TaggedStruct("onePasswordInstallCheck", {}),
+  Schema.TaggedStruct("protonPassStatus", {}),
+  Schema.TaggedStruct("protonPassConfigure", {
+    vaultName: Schema.optionalKey(Schema.String),
+    cliPath: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("protonPassSync", {}),
+  Schema.TaggedStruct("protonPassDisconnect", {}),
+  Schema.TaggedStruct("respondSecretRequest", {
+    requestId: Id,
+    approved: Schema.Boolean,
+    itemId: Schema.optionalKey(Schema.String),
+    manualSecret: Schema.optionalKey(Schema.String),
+    manualUsername: Schema.optionalKey(Schema.String),
+    saveToVault: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.TaggedStruct("dismissSecretRequest", {
+    requestId: Id,
+  }),
 ]);
 export type OpenBotVaultAction = typeof OpenBotVaultAction.Type;
 

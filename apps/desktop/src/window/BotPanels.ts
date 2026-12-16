@@ -54,6 +54,15 @@ export function botPanelBounds(
       width,
       height,
     };
+  if (layout.edge == "bottom") {
+    const travel = Math.max(0, area.width - width);
+    return {
+      x: area.x + Math.round(travel * layout.offset),
+      y: area.y + area.height - height,
+      width,
+      height,
+    };
+  }
   const travel = Math.max(0, area.height - height);
   return {
     x: layout.edge == "left" ? area.x : area.x + area.width - width,
@@ -130,7 +139,8 @@ export function installBotPanels(
       window.setBounds(bounds, false);
     }
     if (!window.isVisible()) window.showInactive();
-    if (platform == "linux" && request.surface == "dock") window.setShape([...layout.regions]);
+    if (platform == "linux" && (request.surface == "dock" || request.surface == "browserDock"))
+      window.setShape([...layout.regions]);
     if (layout.keyboard != panel.layout?.keyboard) {
       if (layout.keyboard) panel.returnFocus = Electron.BrowserWindow.getFocusedWindow();
       const restore = panel.returnFocus;
@@ -221,7 +231,11 @@ export function installBotPanels(
     }
     if (!panel || panel.window.isDestroyed()) return;
     if (command.type == "layout") position(panel, command);
-    if (command.type == "pointer" && platform != "linux" && panel.request.surface == "dock") {
+    if (
+      command.type == "pointer" &&
+      platform != "linux" &&
+      (panel.request.surface == "dock" || panel.request.surface == "browserDock")
+    ) {
       panel.window.setIgnoreMouseEvents(command.through, { forward: command.through });
     }
     if (command.type == "haptic" && panel.request.surface == "island") haptic();

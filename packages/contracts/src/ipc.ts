@@ -1165,7 +1165,7 @@ export const DesktopBotPanelCommand = Schema.Union([
     /** One-use name for the empty child window. */
     name: botPanelName,
     /** The surface determines the permitted screen edge. */
-    surface: Schema.Literals(["island", "dock"]),
+    surface: Schema.Literals(["island", "dock", "browserDock"]),
     /** Destination screen, resolved by the desktop process. */
     displayId: Schema.Int,
   }),
@@ -1176,8 +1176,8 @@ export const DesktopBotPanelCommand = Schema.Union([
     width: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 })),
     height: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1200 })),
     /** Side the dock is attached to. */
-    edge: Schema.Literals(["left", "right"]),
-    /** Fraction of available vertical travel. */
+    edge: Schema.Literals(["left", "right", "bottom"]),
+    /** Fraction of available vertical or horizontal travel. */
     offset: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
     /** Only an open chat or text input should take focus. */
     keyboard: Schema.Boolean,

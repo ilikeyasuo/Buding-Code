@@ -49,6 +49,7 @@ import { makeBotGitHub } from "./BotGitHub.ts";
 import { makeBotMessaging } from "./BotMessaging.ts";
 import { makeBotEmail } from "./BotEmail.ts";
 import { makeBotComputerUse } from "./BotComputerUse.ts";
+import { makeBotExtensions } from "./BotExtensions.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -76,6 +77,7 @@ export class OpenBotChannels extends Context.Service<
     readonly messaging: Effect.Success<ReturnType<typeof makeBotMessaging>>;
     readonly email: Effect.Success<ReturnType<typeof makeBotEmail>>;
     readonly computerUse: Effect.Success<ReturnType<typeof makeBotComputerUse>>;
+    readonly extensions: Effect.Success<ReturnType<typeof makeBotExtensions>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -355,6 +357,10 @@ const make = Effect.gen(function* () {
       workflowsHandle
         ? workflowsHandle.runtime.receiveTelegram(mention).pipe(Effect.asVoid, Effect.ignore)
         : Effect.void,
+    onDiscordMention: (mention) =>
+      workflowsHandle
+        ? workflowsHandle.runtime.receiveDiscord(mention).pipe(Effect.asVoid, Effect.ignore)
+        : Effect.void,
     onInboundMessage: Effect.fn("OpenBot.messagingInbound")(function* (msg) {
       if (msg.channelId && service.store.exists(msg.channelId)) {
         const opId = yield* random.uuidV4();
@@ -410,6 +416,9 @@ const make = Effect.gen(function* () {
   );
   const computerUse = yield* makeBotComputerUse(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "computerUse" })),
+  );
+  const extensions = yield* makeBotExtensions(config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "extensions" })),
   );
   const webhooks = yield* makeBotWebhooks(
     database,
@@ -526,6 +535,7 @@ const make = Effect.gen(function* () {
     messaging,
     email,
     computerUse,
+    extensions,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,

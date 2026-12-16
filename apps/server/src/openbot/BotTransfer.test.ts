@@ -1,18 +1,70 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Local HTTP listener for copyToRemote integration test.
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { OPENBOT_LOCAL_MEMBER_ID, OpenBotBotError } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import { makeBotTransfer } from "./BotTransfer.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
 
+const makeTestActions = (
+  channels: OpenBotChannels["Service"],
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  baseDir: string,
+) => {
+  const instructionsByBot = new Map<string, string>();
+  let nextBotSeq = 1;
+  return {
+    instructionsByBot,
+    actions: {
+      create: Effect.fn("Test.createBot")(function* (input: {
+        readonly name: string;
+        readonly title?: string | undefined;
+      }) {
+        const id = `bot-imported-${nextBotSeq++}`;
+        const workspacePath = path.join(baseDir, "bots", id);
+        yield* fs.makeDirectory(workspacePath, { recursive: true }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OpenBotBotError({
+                reason: "failed",
+                message: `mkdir failed: ${String(cause)}`,
+              }),
+          ),
+        );
+        channels.bots.upsert({
+          ...designBot,
+          id,
+          name: input.name,
+          title: input.title ?? "",
+          projectId: `proj-${id}`,
+          workspacePath,
+        });
+        return { id, name: input.name, workspacePath };
+      }),
+      readInstructions: (botId: string) =>
+        Effect.succeed({ text: instructionsByBot.get(botId) ?? "" }),
+      saveInstructions: (input: { readonly botId: string; readonly text: string }) =>
+        Effect.sync(() => {
+          instructionsByBot.set(input.botId, input.text);
+        }),
+    },
+  };
+};
+
 describe("OpenBot Full Instance Transfer", () => {
   it.effect(
-    "exports a full instance ZIP (bots, files, memories, routines, channels) and restores it cleanly with session isolation",
+    "round-trips bots, files, channel messages, DM history, and server preferences with session isolation",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -22,48 +74,19 @@ describe("OpenBot Full Instance Transfer", () => {
 
           const outcome = yield* Effect.gen(function* () {
             const channels = yield* OpenBotChannels;
-            const instructionsByBot = new Map<string, string>();
-            let nextBotSeq = 1;
-
-            const fakeActions = {
-              create: Effect.fn("Test.createBot")(function* (input: {
-                readonly name: string;
-                readonly title?: string | undefined;
-              }) {
-                const id = `bot-imported-${nextBotSeq++}`;
-                const workspacePath = path.join(baseDir, "bots", id);
-                yield* fs.makeDirectory(workspacePath, { recursive: true }).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new OpenBotBotError({
-                        reason: "failed",
-                        message: `mkdir failed: ${String(cause)}`,
-                      }),
-                  ),
-                );
-                channels.bots.upsert({
-                  ...designBot,
-                  id,
-                  name: input.name,
-                  title: input.title ?? "",
-                  projectId: `proj-${id}`,
-                  workspacePath,
-                });
-                return { id, name: input.name, workspacePath };
-              }),
-              readInstructions: (botId: string) =>
-                Effect.succeed({ text: instructionsByBot.get(botId) ?? "" }),
-              saveInstructions: (input: { readonly botId: string; readonly text: string }) =>
-                Effect.sync(() => {
-                  instructionsByBot.set(input.botId, input.text);
-                }),
-            };
+            const settingsService = yield* ServerSettingsService;
+            const { instructionsByBot, actions: fakeActions } = makeTestActions(
+              channels,
+              fs,
+              path,
+              baseDir,
+            );
 
             const transfer = yield* makeBotTransfer(channels, fakeActions).pipe(
               Effect.provide(SecureRandom.layerWebCrypto),
             );
 
-            // Seed a bot with workspace file, instructions, memory, routine, and channel
+            // Seed bot with workspace file, instructions, memory, routine, DM history, channel + messages, and preferences
             const botDir = path.join(baseDir, "bots", designBot.id);
             yield* fs.makeDirectory(path.join(botDir, "notes"), { recursive: true });
             yield* fs.writeFileString(path.join(botDir, "notes", "spec.txt"), "Design spec v1");
@@ -82,6 +105,56 @@ describe("OpenBot Full Instance Transfer", () => {
               timezone: "UTC",
               active: true,
             });
+
+            // Seed a DM conversation history thread in projection_threads + projection_thread_messages
+            const db = channels.database.connection;
+            const dmThreadId = "dm-thread-seed-1";
+            db.prepare(
+              "INSERT INTO projection_threads (thread_id, agent_id, title, active_turn_id, created_at, updated_at, last_event_sequence) VALUES (?, ?, ?, NULL, ?, ?, 0)",
+            ).run(
+              dmThreadId,
+              designBot.id,
+              "Design Review DM",
+              "2026-12-10T10:00:00.000Z",
+              "2026-12-10T10:01:00.000Z",
+            );
+            db.prepare(
+              "INSERT INTO projection_thread_messages (thread_id, message_id, turn_id, author, status, item_type, created_at, ordinal, message_json, last_event_sequence) VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?, 0)",
+            ).run(
+              dmThreadId,
+              "dm-msg-1",
+              "user",
+              "completed",
+              "2026-12-10T10:00:00.000Z",
+              1,
+              JSON.stringify({
+                id: "dm-msg-1",
+                author: "user",
+                text: "Can you audit the sidebar spacing?",
+                createdAt: "2026-12-10T10:00:00.000Z",
+                status: "completed",
+              }),
+            );
+            db.prepare(
+              "INSERT INTO projection_thread_messages (thread_id, message_id, turn_id, author, status, item_type, created_at, ordinal, message_json, last_event_sequence) VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?, 0)",
+            ).run(
+              dmThreadId,
+              "dm-msg-2",
+              "assistant",
+              "completed",
+              "2026-12-10T10:01:00.000Z",
+              2,
+              JSON.stringify({
+                id: "dm-msg-2",
+                author: "assistant",
+                text: "Sure, I recommend 12px horizontal padding.",
+                createdAt: "2026-12-10T10:01:00.000Z",
+                status: "completed",
+                replyToMessageId: "dm-msg-1",
+              }),
+            );
+
+            // Seed channel with two messages (member request + bot reply with replyToMessageId & reaction)
             yield* channels.service.command(
               {
                 type: "save",
@@ -97,6 +170,58 @@ describe("OpenBot Full Instance Transfer", () => {
               },
               { id: OPENBOT_LOCAL_MEMBER_ID, name: "You" },
             );
+            channels.service.store.update(channels.service.store.get("channel-seed-1"), {
+              messages: [
+                {
+                  id: "ch-msg-1",
+                  channelId: "channel-seed-1",
+                  sequence: 0,
+                  author: { kind: "member", id: OPENBOT_LOCAL_MEMBER_ID, name: "You" },
+                  taskId: null,
+                  superseded: false,
+                  message: {
+                    id: "ch-msg-1",
+                    author: "user",
+                    text: "Kick off the design refresh",
+                    createdAt: "2026-12-10T11:00:00.000Z",
+                    status: "completed",
+                  },
+                },
+                {
+                  id: "ch-msg-2",
+                  channelId: "channel-seed-1",
+                  sequence: 0,
+                  author: { kind: "agent", id: designBot.id, name: designBot.name },
+                  taskId: null,
+                  superseded: false,
+                  message: {
+                    id: "ch-msg-2",
+                    author: "assistant",
+                    text: "On it! Drafting wireframes now.",
+                    createdAt: "2026-12-10T11:02:00.000Z",
+                    status: "completed",
+                    replyToMessageId: "ch-msg-1",
+                    reaction: "👍",
+                    reactions: [{ emoji: "🎉", actor: { kind: "agent", agentId: designBot.id } }],
+                  },
+                },
+              ],
+            });
+
+            // Seed sidebar folder + OpenBot server preferences
+            const layoutAfterCreate = yield* channels.sidebar.mutate(
+              { type: "create", name: "Design Ops" },
+              channels.sidebarChatIds(),
+            );
+            const designFolderId = layoutAfterCreate.sections[0]!.id;
+            yield* channels.sidebar.mutate(
+              { type: "assign", agentId: designBot.id, sectionId: designFolderId },
+              channels.sidebarChatIds(),
+            );
+            yield* settingsService.updateSettings({
+              openbotSkillLearning: "ask",
+              openbotMemoryReviewInterval: 40,
+            });
 
             const viewer = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You", admin: true };
             const summary = yield* transfer({ _tag: "summary" }, "session-a", viewer);
@@ -115,8 +240,11 @@ describe("OpenBot Full Instance Transfer", () => {
                 agentIds: [designBot.id],
                 includeFiles: true,
                 includeChannels: true,
+                includeChannelMessages: true,
+                includeHistory: true,
                 includeWorkflows: true,
                 includeSettings: true,
+                includeServerPreferences: true,
               },
               "session-a",
               viewer,
@@ -152,6 +280,12 @@ describe("OpenBot Full Instance Transfer", () => {
               }
             }
 
+            // Mutate server preferences before applying so restore is verified
+            yield* settingsService.updateSettings({
+              openbotSkillLearning: "off",
+              openbotMemoryReviewInterval: 0,
+            });
+
             // Re-upload the exported ZIP into a fresh session
             const opened = yield* transfer(
               { _tag: "uploadOpen", size: exportSize },
@@ -178,6 +312,10 @@ describe("OpenBot Full Instance Transfer", () => {
             expect(preview.agents).toHaveLength(1);
             expect(preview.agents[0]?.nameExists).toBe(true);
             expect(preview.channels).toHaveLength(1);
+            expect(preview.channels[0]?.messageCount).toBe(2);
+            expect(preview.channelMessageCount).toBe(2);
+            expect(preview.historyThreadCount).toBe(1);
+            expect(preview.hasServerPreferences).toBe(true);
 
             const applied = yield* transfer(
               {
@@ -185,8 +323,11 @@ describe("OpenBot Full Instance Transfer", () => {
                 token: preview.token,
                 agentKeys: preview.agents.map((a) => a.key),
                 channelKeys: preview.channels.map((c) => c.key),
+                includeChannelMessages: true,
+                includeHistory: true,
                 includeWorkflows: true,
                 includeSettings: true,
+                includeServerPreferences: true,
                 timezone: "UTC",
               },
               "session-b",
@@ -196,20 +337,45 @@ describe("OpenBot Full Instance Transfer", () => {
             if (applied._tag !== "applied") return null;
             expect(applied.importedAgents).toHaveLength(1);
             expect(applied.importedChannels).toHaveLength(1);
+            expect(applied.importedChannelMessages).toBe(2);
+            expect(applied.importedHistoryThreads).toBe(1);
+            expect(applied.appliedServerPreferences).toBe(true);
 
             const newBotId = applied.importedAgents[0]!.id;
+            const newChannelId = applied.importedChannels[0]!.id;
             const restoredFile = yield* fs.readFileString(
               path.join(baseDir, "bots", newBotId, "notes", "spec.txt"),
             );
             const restoredInstructions = instructionsByBot.get(newBotId);
             const restoredMemories = channels.botMemories.list(newBotId);
             const restoredRoutines = channels.agentRoutines.list(newBotId);
+            const restoredChannelMessages = channels.service.store.messages(newChannelId);
+            const restoredSettings = yield* settingsService.getSettings;
+            const restoredSidebar = channels.sidebar.getSnapshot();
+            const restoredDmThreads = db
+              .prepare("SELECT thread_id, title FROM projection_threads WHERE agent_id = ?")
+              .all(newBotId);
+            const restoredDmMessages =
+              restoredDmThreads.length > 0
+                ? db
+                    .prepare(
+                      "SELECT message_json FROM projection_thread_messages WHERE thread_id = ? ORDER BY ordinal ASC",
+                    )
+                    .all(String(restoredDmThreads[0]!.thread_id))
+                : [];
 
             return {
+              newBotId,
               restoredFile,
               restoredInstructions,
               restoredMemoriesCount: restoredMemories.length,
               restoredRoutinesCount: restoredRoutines.length,
+              restoredChannelMessages,
+              restoredSettings,
+              restoredSidebar,
+              designFolderId,
+              restoredDmThreads,
+              restoredDmMessages,
             };
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
 
@@ -218,6 +384,257 @@ describe("OpenBot Full Instance Transfer", () => {
           expect(outcome?.restoredInstructions).toBe("Always respond with structured bullets.");
           expect(outcome?.restoredMemoriesCount).toBe(1);
           expect(outcome?.restoredRoutinesCount).toBe(1);
+
+          // Verify channel messages survived with remapped agent author, reply link, and reactions
+          expect(outcome?.restoredChannelMessages).toHaveLength(2);
+          const firstMsg = outcome!.restoredChannelMessages[0]!;
+          const secondMsg = outcome!.restoredChannelMessages[1]!;
+          expect(firstMsg.message.text).toBe("Kick off the design refresh");
+          expect(secondMsg.message.text).toBe("On it! Drafting wireframes now.");
+          expect(secondMsg.author.kind).toBe("agent");
+          expect(secondMsg.author.id).toBe(outcome!.newBotId);
+          expect(secondMsg.message.replyToMessageId).toBe(firstMsg.id);
+          expect(secondMsg.message.reaction).toBe("👍");
+          expect(secondMsg.message.reactions?.[0]).toEqual({
+            emoji: "🎉",
+            actor: { kind: "agent", agentId: outcome!.newBotId },
+          });
+
+          // Verify DM history survived
+          expect(outcome?.restoredDmThreads).toHaveLength(1);
+          expect(outcome?.restoredDmThreads[0]?.title).toBe("Design Review DM");
+          expect(outcome?.restoredDmMessages).toHaveLength(2);
+
+          // Verify server preferences and sidebar folder survived
+          expect(outcome?.restoredSettings.openbotSkillLearning).toBe("ask");
+          expect(outcome?.restoredSettings.openbotMemoryReviewInterval).toBe(40);
+          expect(outcome?.restoredSidebar.agentAssignments[outcome!.newBotId]).toBe(
+            outcome?.designFolderId,
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "copies an instance directly to a remote server via copyToRemote and importZipBuffer",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sourceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-src-" });
+          const targetDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-dst-" });
+
+          // Prepare target server state + HTTP endpoint (keep scope alive for the whole test)
+          const targetEnv = yield* Layer.build(channelsAt(targetDir));
+          const target = yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const settingsService = yield* ServerSettingsService;
+            const { actions } = makeTestActions(channels, fs, path, targetDir);
+            const transfer = yield* makeBotTransfer(channels, actions).pipe(
+              Effect.provide(SecureRandom.layerWebCrypto),
+            );
+            return { channels, settingsService, transfer };
+          }).pipe(Effect.provide(targetEnv));
+
+          let seenAuthHeader: string | undefined;
+          const incoming = yield* Queue.unbounded<{
+            readonly bytes: Uint8Array;
+            readonly options: {
+              readonly includeChannelMessages: boolean;
+              readonly includeHistory: boolean;
+              readonly includeWorkflows: boolean;
+              readonly includeSettings: boolean;
+              readonly includeServerPreferences: boolean;
+              readonly timezone: string;
+            };
+            readonly res: NodeHttp.ServerResponse;
+          }>();
+          yield* Effect.forever(
+            Queue.take(incoming).pipe(
+              Effect.flatMap(({ bytes, options, res }) =>
+                target.transfer.importZipBuffer(bytes, options).pipe(
+                  Effect.match({
+                    onSuccess: (applied) => {
+                      res.statusCode = 200;
+                      res.setHeader("content-type", "application/json");
+                      res.end(JSON.stringify(applied));
+                    },
+                    onFailure: (error) => {
+                      res.statusCode = 500;
+                      res.end(error.message);
+                    },
+                  }),
+                ),
+              ),
+            ),
+          ).pipe(Effect.forkScoped);
+
+          const server = yield* Effect.acquireRelease(
+            Effect.tryPromise({
+              try: () =>
+                new Promise<NodeHttp.Server>((resolve, reject) => {
+                  const srv = NodeHttp.createServer((req, res) => {
+                    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+                    if (req.method !== "POST" || url.pathname !== "/api/openbot/transfer/import") {
+                      res.statusCode = 404;
+                      res.end("Not found");
+                      return;
+                    }
+                    seenAuthHeader = req.headers.authorization;
+                    const chunks: Buffer[] = [];
+                    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+                    req.on("end", () => {
+                      Queue.offerUnsafe(incoming, {
+                        bytes: new Uint8Array(Buffer.concat(chunks)),
+                        options: {
+                          includeChannelMessages:
+                            url.searchParams.get("includeChannelMessages") !== "false",
+                          includeHistory: url.searchParams.get("includeHistory") === "true",
+                          includeWorkflows: url.searchParams.get("includeWorkflows") !== "false",
+                          includeSettings: url.searchParams.get("includeSettings") !== "false",
+                          includeServerPreferences:
+                            url.searchParams.get("includeServerPreferences") === "true",
+                          timezone: url.searchParams.get("timezone") ?? "UTC",
+                        },
+                        res,
+                      });
+                    });
+                  });
+                  srv.once("error", reject);
+                  srv.listen(0, "127.0.0.1", () => resolve(srv));
+                }),
+              catch: (cause) =>
+                new OpenBotBotError({
+                  reason: "failed",
+                  message: `Could not start local test server: ${String(cause)}`,
+                }),
+            }),
+            (srv) =>
+              Effect.promise(
+                () =>
+                  new Promise<void>((resolve) => {
+                    srv.close(() => resolve());
+                  }),
+              ),
+          );
+
+          const port = (server.address() as NodeNet.AddressInfo).port;
+          const targetUrl = `http://127.0.0.1:${port}`;
+
+          // Run source server copyToRemote
+          const copyResult = yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            const settingsService = yield* ServerSettingsService;
+            const { actions } = makeTestActions(channels, fs, path, sourceDir);
+            const transfer = yield* makeBotTransfer(channels, actions).pipe(
+              Effect.provide(SecureRandom.layerWebCrypto),
+            );
+
+            const botDir = path.join(sourceDir, "bots", designBot.id);
+            yield* fs.makeDirectory(botDir, { recursive: true });
+            yield* fs.writeFileString(path.join(botDir, "brief.md"), "Remote brief");
+            channels.bots.upsert({ ...designBot, workspacePath: botDir });
+            yield* settingsService.updateSettings({
+              openbotSkillLearning: "ask",
+              openbotMemoryReviewInterval: 10,
+            });
+            yield* channels.service.command(
+              {
+                type: "save",
+                operationId: "op-src-ch",
+                channelId: "channel-src-1",
+                draft: {
+                  name: "ops",
+                  title: "Ops",
+                  instructions: "Ship it",
+                  members: [{ agentId: designBot.id }],
+                  leadAgentId: designBot.id,
+                },
+              },
+              { id: OPENBOT_LOCAL_MEMBER_ID, name: "You" },
+            );
+            channels.service.store.update(channels.service.store.get("channel-src-1"), {
+              messages: [
+                {
+                  id: "src-msg-1",
+                  channelId: "channel-src-1",
+                  sequence: 0,
+                  author: { kind: "member", id: OPENBOT_LOCAL_MEMBER_ID, name: "You" },
+                  taskId: null,
+                  superseded: false,
+                  message: {
+                    id: "src-msg-1",
+                    author: "user",
+                    text: "Hello target server",
+                    createdAt: "2026-12-10T12:00:00.000Z",
+                    status: "completed",
+                  },
+                },
+              ],
+            });
+
+            const viewer = { id: OPENBOT_LOCAL_MEMBER_ID, name: "You", admin: true };
+
+            // Insecure remote HTTP URL (non-localhost) must be rejected
+            const rejected = yield* transfer(
+              {
+                _tag: "copyToRemote",
+                targetUrl: "http://example.com",
+                agentIds: [designBot.id],
+                includeFiles: true,
+                includeChannels: true,
+                includeWorkflows: false,
+                includeSettings: false,
+                timezone: "UTC",
+              },
+              "session-src",
+              viewer,
+            ).pipe(Effect.exit);
+            expect(rejected._tag).toBe("Failure");
+
+            return yield* transfer(
+              {
+                _tag: "copyToRemote",
+                targetUrl,
+                authToken: "remote-secret-token",
+                agentIds: [designBot.id],
+                includeFiles: true,
+                includeChannels: true,
+                includeChannelMessages: true,
+                includeHistory: true,
+                includeWorkflows: false,
+                includeSettings: true,
+                includeServerPreferences: true,
+                timezone: "UTC",
+              },
+              "session-src",
+              viewer,
+            );
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(sourceDir)));
+
+          expect(seenAuthHeader).toBe("Bearer remote-secret-token");
+          expect(copyResult._tag).toBe("copiedToRemote");
+          if (copyResult._tag !== "copiedToRemote") return;
+          expect(copyResult.targetUrl).toBe(targetUrl);
+          expect(copyResult.importedAgents).toHaveLength(1);
+          expect(copyResult.importedChannels).toHaveLength(1);
+          expect(copyResult.importedChannelMessages).toBe(1);
+          expect(copyResult.appliedServerPreferences).toBe(true);
+
+          // Confirm target instance actually persisted everything
+          const targetBotId = copyResult.importedAgents[0]!.id;
+          const targetChannelId = copyResult.importedChannels[0]!.id;
+          const copiedBrief = yield* fs.readFileString(
+            path.join(targetDir, "bots", targetBotId, "brief.md"),
+          );
+          expect(copiedBrief).toBe("Remote brief");
+          const targetMessages = target.channels.service.store.messages(targetChannelId);
+          expect(targetMessages).toHaveLength(1);
+          expect(targetMessages[0]?.message.text).toBe("Hello target server");
+          const targetSettings = yield* target.settingsService.getSettings;
+          expect(targetSettings.openbotSkillLearning).toBe("ask");
+          expect(targetSettings.openbotMemoryReviewInterval).toBe(10);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

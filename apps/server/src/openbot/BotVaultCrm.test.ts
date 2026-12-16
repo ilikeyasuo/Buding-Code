@@ -2,7 +2,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { handleCrmTool } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Result from "effect/Result";
 
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { channelsAt, designBot } from "./OpenBotChannels.testkit.ts";
@@ -178,5 +180,260 @@ describe("OpenBot Vault and CRM", () => {
         }
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "coordinates zero-exposure secret approval queue for existing items, manual secrets with saveToVault, and denials",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-secret-queue-" });
+
+          yield* Effect.gen(function* () {
+            const { vault, bots } = yield* OpenBotChannels;
+            bots.upsert(designBot);
+
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: null,
+                website: "https://dashboard.example.com",
+                username: "owner@example.com",
+                password: "vault-password-99",
+                notes: "",
+                agents: [designBot.id],
+              },
+            });
+            const existingLogin = vault.snapshot().items.find((item) => item.kind === "login");
+            expect(existingLogin).toBeDefined();
+
+            // 1. Approve with existing vault item
+            const existingWaiter = yield* Effect.forkChild(
+              vault.requestSecretApproval({
+                kind: "login",
+                agentId: designBot.id,
+                website: "https://dashboard.example.com",
+                label: "dashboard.example.com",
+                reason: "Sign in to dashboard",
+                fields: ["username", "password"],
+              }),
+            );
+            yield* Effect.yieldNow;
+
+            const pending1 = vault.snapshot().pendingSecretRequests;
+            expect(pending1).toHaveLength(1);
+            expect(pending1[0]?.status).toBe("pending");
+            expect(pending1[0]?.label).toBe("dashboard.example.com");
+
+            yield* vault.action({
+              _tag: "respondSecretRequest",
+              requestId: pending1[0]!.id,
+              approved: true,
+              itemId: existingLogin!.id,
+            });
+            const approvedExisting = yield* Fiber.join(existingWaiter);
+            expect(approvedExisting.approved).toBe(true);
+            expect(approvedExisting.itemId).toBe(existingLogin!.id);
+            expect(vault.snapshot().pendingSecretRequests).toHaveLength(0);
+
+            // 2. Approve manual API key with saveToVault: true via resolveApprovedApiKey
+            const apiKeyWaiter = yield* Effect.forkChild(
+              vault.resolveApprovedApiKey({
+                name: "LINEAR_API_KEY",
+                reason: "Sync Linear issues",
+                agentId: designBot.id,
+              }),
+            );
+            yield* Effect.yieldNow;
+
+            const pending2 = vault.snapshot().pendingSecretRequests;
+            expect(pending2).toHaveLength(1);
+            expect(pending2[0]?.kind).toBe("apiKey");
+
+            yield* vault.action({
+              _tag: "respondSecretRequest",
+              requestId: pending2[0]!.id,
+              approved: true,
+              manualSecret: "lin_api_secret_value_1234",
+              saveToVault: true,
+            });
+            const resolvedKey = yield* Fiber.join(apiKeyWaiter);
+            expect(resolvedKey.name).toBe("LINEAR_API_KEY");
+            expect(resolvedKey.value).toBe("lin_api_secret_value_1234");
+            expect(resolvedKey.masked).toBe("lin_••••1234");
+            expect(resolvedKey.source).toBe("vault");
+            expect(resolvedKey.itemId).not.toBeNull();
+            expect(
+              vault
+                .snapshot()
+                .items.some((item) => item.kind === "apiKey" && item.name === "LINEAR_API_KEY"),
+            ).toBe(true);
+
+            // 3. Denied request rejects cleanly
+            const deniedWaiter = yield* Effect.forkChild(
+              vault
+                .requestSecretApproval({
+                  kind: "login",
+                  agentId: designBot.id,
+                  website: "https://bank.example.com",
+                  label: "bank.example.com",
+                  reason: "Sign in to bank",
+                })
+                .pipe(Effect.result),
+            );
+            yield* Effect.yieldNow;
+
+            const pending3 = vault.snapshot().pendingSecretRequests;
+            expect(pending3).toHaveLength(1);
+
+            yield* vault.action({
+              _tag: "respondSecretRequest",
+              requestId: pending3[0]!.id,
+              approved: false,
+            });
+            const deniedOutcome = yield* Fiber.join(deniedWaiter);
+            expect(Result.isFailure(deniedOutcome)).toBe(true);
+            expect(vault.snapshot().pendingSecretRequests).toHaveLength(0);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "gates resolveZeroExposureCard behind fillSites approval and returns masked last4 summary",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-card-fill-" });
+
+          yield* Effect.gen(function* () {
+            const { vault, bots } = yield* OpenBotChannels;
+            bots.upsert(designBot);
+
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "card",
+                id: null,
+                label: "Company Visa",
+                nameOnCard: "Ada Lovelace",
+                number: "4242424242424242",
+                expMonth: 12,
+                expYear: 2030,
+                securityCode: "987",
+                billingContactId: null,
+                agents: [designBot.id],
+              },
+            });
+            const cardItem = vault.snapshot().items.find((item) => item.kind === "card");
+            expect(cardItem?.kind).toBe("card");
+
+            // Unapproved site blocks and enqueues approval request
+            const cardWaiter = yield* Effect.forkChild(
+              vault.resolveZeroExposureCard({
+                itemId: cardItem!.id,
+                website: "https://checkout.acme.test/pay",
+                agentId: designBot.id,
+              }),
+            );
+            yield* Effect.yieldNow;
+
+            const pending = vault.snapshot().pendingSecretRequests;
+            expect(pending).toHaveLength(1);
+            expect(pending[0]?.kind).toBe("card");
+            expect(pending[0]?.website).toBe("https://checkout.acme.test");
+
+            // Approving allows fill and adds site to fillSites
+            yield* vault.action({
+              _tag: "respondSecretRequest",
+              requestId: pending[0]!.id,
+              approved: true,
+              itemId: cardItem!.id,
+            });
+
+            const filled = yield* Fiber.join(cardWaiter);
+            const { injectValues, ...safeSummary } = filled;
+            expect(safeSummary.brand).toBe("visa");
+            expect(safeSummary.last4).toBe("4242");
+            expect(JSON.stringify(safeSummary)).not.toContain("4242424242424242");
+            expect(JSON.stringify(safeSummary)).not.toContain("987");
+            expect(injectValues.number).toBe("4242424242424242");
+            expect(injectValues.securityCode).toBe("987");
+
+            // Card fillSites now includes the approved origin; subsequent call resolves immediately
+            const updatedCard = vault.snapshot().items.find((item) => item.id === cardItem!.id);
+            expect(updatedCard?.kind).toBe("card");
+            if (updatedCard?.kind === "card") {
+              expect(updatedCard.fillSites).toContain("https://checkout.acme.test");
+            }
+
+            const secondFill = yield* vault.resolveZeroExposureCard({
+              itemId: cardItem!.id,
+              website: "https://checkout.acme.test/confirm",
+              agentId: designBot.id,
+            });
+            expect(secondFill.last4).toBe("4242");
+            expect(vault.snapshot().pendingSecretRequests).toHaveLength(0);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "handles Proton Pass status, configure, and disconnect gracefully when pass-cli is absent",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-protonpass-" });
+
+          yield* Effect.gen(function* () {
+            const { vault } = yield* OpenBotChannels;
+
+            const configured = yield* vault.action({
+              _tag: "protonPassConfigure",
+              vaultName: "Work Vault",
+              cliPath: "nonexistent-pass-cli-binary-xyz",
+            });
+            expect(configured._tag).toBe("state");
+            if (configured._tag === "state") {
+              expect(configured.snapshot.protonPass.cliAvailable).toBe(false);
+              expect(configured.snapshot.protonPass.connected).toBe(false);
+              expect(configured.snapshot.protonPass.vaultName).toBe("Work Vault");
+              expect(configured.snapshot.protonPass.error).toContain(
+                "nonexistent-pass-cli-binary-xyz",
+              );
+            }
+
+            const statusResult = yield* vault.action({ _tag: "protonPassStatus" });
+            expect(statusResult._tag).toBe("state");
+            if (statusResult._tag === "state") {
+              expect(statusResult.snapshot.protonPass.cliAvailable).toBe(false);
+              expect(statusResult.snapshot.protonPass.connected).toBe(false);
+            }
+
+            const syncResult = yield* vault.action({ _tag: "protonPassSync" }).pipe(Effect.result);
+            expect(Result.isFailure(syncResult)).toBe(true);
+
+            const disconnected = yield* vault.action({ _tag: "protonPassDisconnect" });
+            expect(disconnected._tag).toBe("state");
+            if (disconnected._tag === "state") {
+              expect(disconnected.snapshot.protonPass.connected).toBe(false);
+              expect(disconnected.snapshot.protonPass.vaultName).toBeNull();
+              expect(disconnected.snapshot.protonPass.error).toBeNull();
+            }
+
+            const opCheck = yield* vault.action({ _tag: "onePasswordInstallCheck" });
+            expect(opCheck._tag).toBe("state");
+            if (opCheck._tag === "state") {
+              const hint = opCheck.snapshot.onePasswordInstallHint;
+              expect(hint === null || typeof hint === "string").toBe(true);
+            }
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

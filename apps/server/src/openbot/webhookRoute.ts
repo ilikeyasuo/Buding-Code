@@ -1,3 +1,4 @@
+import { AuthAccessWriteScope } from "@t3tools/contracts";
 import {
   WEBHOOK_DELIVERY_BODY_BYTES_LIMIT as maxBytes,
   WebhookProtocol as protocol,
@@ -11,7 +12,9 @@ import * as Schema from "effect/Schema";
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 import { HttpIncomingMessage, HttpRouter, HttpServerResponse } from "effect/http";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { OPENBOT_GITHUB_WEBHOOK_PATH } from "./BotGitHub.ts";
+import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const sets = [
@@ -58,8 +61,90 @@ const answer = (status: number) =>
 
 export const layerBotWebhookRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    const { webhooks, github, messaging, workflows } = yield* OpenBotChannels;
+    const { webhooks, github, messaging, workflows, extensions } = yield* OpenBotChannels;
+    const maybeBots = yield* Effect.serviceOption(OpenBotBots);
+    const maybeAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
     const windows = new Map<string, { since: number; count: number }>();
+
+    const serveSiteFile = (slug: string, filePath: string) =>
+      extensions.readSiteFile(slug, filePath).pipe(
+        Effect.map((file) =>
+          file
+            ? HttpServerResponse.uint8Array(file.bytes, {
+                status: 200,
+                contentType: file.contentType,
+                headers: {
+                  "cache-control": "public, max-age=60",
+                  "x-content-type-options": "nosniff",
+                  "content-security-policy":
+                    "default-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https:; sandbox allow-scripts allow-forms allow-popups",
+                },
+              })
+            : answer(404),
+        ),
+        Effect.catchCause(() => Effect.succeed(answer(500))),
+      );
+
+    yield* router.add("GET", "/api/openbot/sites/:slug", () =>
+      Effect.gen(function* () {
+        const { slug } = yield* HttpRouter.params;
+        if (!slug) return answer(404);
+        return yield* serveSiteFile(slug, "index.html");
+      }),
+    );
+
+    yield* router.add("GET", "/api/openbot/sites/:slug/*", (request) =>
+      Effect.gen(function* () {
+        const { slug } = yield* HttpRouter.params;
+        if (!slug) return answer(404);
+        const url = new URL(request.url, "http://localhost");
+        const prefix = `/api/openbot/sites/${encodeURIComponent(slug)}/`;
+        const rawPrefix = `/api/openbot/sites/${slug}/`;
+        const relative = url.pathname.startsWith(prefix)
+          ? url.pathname.slice(prefix.length)
+          : url.pathname.startsWith(rawPrefix)
+            ? url.pathname.slice(rawPrefix.length)
+            : "index.html";
+        return yield* serveSiteFile(slug, relative || "index.html");
+      }),
+    );
+
+    yield* router.add("POST", "/api/openbot/transfer/import", (request) =>
+      Effect.gen(function* () {
+        if (Option.isNone(maybeBots) || Option.isNone(maybeAuth)) return answer(503);
+        const session = yield* maybeAuth.value.authenticateHttpRequest(request).pipe(Effect.option);
+        if (Option.isNone(session)) return answer(401);
+        if (!session.value.scopes.includes(AuthAccessWriteScope)) return answer(403);
+        const transferMaxBytes = 200 * 1024 * 1024;
+        const body = yield* request.arrayBuffer.pipe(
+          Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(transferMaxBytes)),
+          Effect.option,
+        );
+        if (Option.isNone(body) || body.value.byteLength === 0) return answer(400);
+        const url = new URL(request.url, "http://localhost");
+        const flag = (name: string, fallback: boolean) => {
+          const raw = url.searchParams.get(name);
+          if (raw === "true" || raw === "1") return true;
+          if (raw === "false" || raw === "0") return false;
+          return fallback;
+        };
+        const applied = yield* maybeBots.value.transfer.importZipBuffer(
+          new Uint8Array(body.value),
+          {
+            includeWorkflows: flag("includeWorkflows", true),
+            includeSettings: flag("includeSettings", true),
+            includeChannelMessages: flag("includeChannelMessages", true),
+            includeHistory: flag("includeHistory", false),
+            includeServerPreferences: flag("includeServerPreferences", false),
+            timezone: url.searchParams.get("timezone") ?? "UTC",
+          },
+        );
+        return HttpServerResponse.jsonUnsafe(applied, {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(500)))),
+    );
 
     yield* router.add("POST", OPENBOT_GITHUB_WEBHOOK_PATH, (request) =>
       Effect.gen(function* () {

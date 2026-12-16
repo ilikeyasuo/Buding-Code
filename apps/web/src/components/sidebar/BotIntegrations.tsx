@@ -1,7 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
+  OpenBotMessagingAttachment,
   OpenBotMessagingConnection,
+  OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -10,12 +12,15 @@ import {
   CopyIcon,
   GitBranchIcon,
   MessageCircleIcon,
+  PaperclipIcon,
+  PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   SendIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
@@ -43,6 +48,41 @@ const PLATFORMS = [
   { value: "slack", label: msg("Slack") },
   { value: "whatsapp", label: msg("WhatsApp") },
 ] as const;
+
+const LIVE_STATUS_LABELS = {
+  idle: msg("idle"),
+  connecting: msg("connecting"),
+  connected: msg("connected"),
+  reconnecting: msg("reconnecting"),
+  disconnected: msg("disconnected"),
+  error: msg("error"),
+} as const satisfies Record<OpenBotMessagingLiveStatus, string>;
+
+interface PickedAttachment {
+  readonly id: string;
+  readonly attachment: OpenBotMessagingAttachment;
+}
+
+let nextAttachmentSeq = 0;
+
+async function fileToAttachment(file: File): Promise<PickedAttachment> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  nextAttachmentSeq += 1;
+  return {
+    id: `${file.name}-${file.size}-${file.lastModified}-${nextAttachmentSeq}`,
+    attachment: {
+      name: file.name || "attachment",
+      mimeType: file.type || "application/octet-stream",
+      dataBase64: btoa(binary),
+      sizeBytes: file.size,
+    },
+  };
+}
 
 export default function BotIntegrations({
   environments,
@@ -121,15 +161,30 @@ export function BotIntegrationsPanel({
   const [platform, setPlatform] = useState<OpenBotMessagingPlatform>("telegram");
   const [connName, setConnName] = useState("");
   const [connToken, setConnToken] = useState("");
+  const [connAppToken, setConnAppToken] = useState("");
+  const [connGatewayEnabled, setConnGatewayEnabled] = useState(true);
   const [connSecret, setConnSecret] = useState("");
   const [connPhoneId, setConnPhoneId] = useState("");
   const [connVerifyToken, setConnVerifyToken] = useState("");
   const [connDefaultChat, setConnDefaultChat] = useState("");
   const [connChannelId, setConnChannelId] = useState("");
   const [connBotId, setConnBotId] = useState("");
+
+  const [editing, setEditing] = useState<OpenBotMessagingConnection | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editToken, setEditToken] = useState("");
+  const [editAppToken, setEditAppToken] = useState("");
+  const [editClearAppToken, setEditClearAppToken] = useState(false);
+  const [editGatewayEnabled, setEditGatewayEnabled] = useState(true);
+  const [editDefaultChat, setEditDefaultChat] = useState("");
+  const [editChannelId, setEditChannelId] = useState("");
+  const [editBotId, setEditBotId] = useState("");
+
   const [testTarget, setTestTarget] = useState<OpenBotMessagingConnection | null>(null);
   const [testPlaceId, setTestPlaceId] = useState("");
   const [testText, setTestText] = useState("");
+  const [testAttachments, setTestAttachments] = useState<PickedAttachment[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const channels = (AsyncResult.getOrElse(channelsResult, () => null)?.channels ?? []).filter(
@@ -172,6 +227,8 @@ export function BotIntegrationsPanel({
         platform,
         name: connName.trim(),
         token: connToken.trim(),
+        ...(platform === "slack" && connAppToken.trim() ? { appToken: connAppToken.trim() } : {}),
+        ...(platform === "discord" ? { gatewayEnabled: connGatewayEnabled } : {}),
         ...(connSecret.trim() ? { signingSecret: connSecret.trim() } : {}),
         ...(connPhoneId.trim() ? { phoneNumberId: connPhoneId.trim() } : {}),
         ...(connVerifyToken.trim() ? { verifyToken: connVerifyToken.trim() } : {}),
@@ -185,11 +242,57 @@ export function BotIntegrationsPanel({
           setAdding(false);
           setConnName("");
           setConnToken("");
+          setConnAppToken("");
+          setConnGatewayEnabled(true);
           setConnSecret("");
           setConnPhoneId("");
           setConnVerifyToken("");
           setConnDefaultChat("");
           toastManager.add({ type: "success", title: gt`Channel connected` });
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const openEditDialog = (conn: OpenBotMessagingConnection) => {
+    setEditing(conn);
+    setEditName(conn.name);
+    setEditToken("");
+    setEditAppToken("");
+    setEditClearAppToken(false);
+    setEditGatewayEnabled(conn.gatewayEnabled !== false);
+    setEditDefaultChat(conn.defaultChatId ?? "");
+    setEditChannelId(conn.channelId ?? "");
+    setEditBotId(conn.botId ?? "");
+  };
+
+  const handleSaveEdit = () => {
+    if (!editing || !editName.trim()) return;
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "update",
+        id: editing.id,
+        name: editName.trim(),
+        ...(editToken.trim() ? { token: editToken.trim() } : {}),
+        ...(editing.platform === "discord" ? { gatewayEnabled: editGatewayEnabled } : {}),
+        ...(editing.platform === "slack"
+          ? editClearAppToken
+            ? { appToken: null }
+            : editAppToken.trim()
+              ? { appToken: editAppToken.trim() }
+              : {}
+          : {}),
+        defaultChatId: editDefaultChat.trim() || null,
+        channelId: editChannelId || null,
+        botId: editBotId || null,
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setEditing(null);
+          toastManager.add({ type: "success", title: gt`Channel updated` });
         }
       })
       .finally(() => setBusy(false));
@@ -206,19 +309,36 @@ export function BotIntegrationsPanel({
     });
   };
 
+  const handlePickFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const list = Array.from(files).slice(0, 10 - testAttachments.length);
+    void Promise.all(list.map(fileToAttachment)).then((encoded) => {
+      setTestAttachments((prev) => [...prev, ...encoded].slice(0, 10));
+    });
+  };
+
   const handleTestSend = () => {
-    if (!testTarget || !testText.trim()) return;
+    if (!testTarget || (!testText.trim() && testAttachments.length === 0)) return;
     const placeId = testPlaceId.trim() || testTarget.defaultChatId || "";
     if (!placeId) return;
     setBusy(true);
     void runMessaging({
       environmentId,
-      input: { _tag: "send", connectionId: testTarget.id, placeId, text: testText.trim() },
+      input: {
+        _tag: "send",
+        connectionId: testTarget.id,
+        placeId,
+        text: testText.trim(),
+        ...(testAttachments.length > 0
+          ? { attachments: testAttachments.map((entry) => entry.attachment) }
+          : {}),
+      },
     })
       .then((res) => {
         if (res._tag === "Success") {
           setTestTarget(null);
           setTestText("");
+          setTestAttachments([]);
           toastManager.add({ type: "success", title: gt`Message sent` });
         }
       })
@@ -408,12 +528,53 @@ export function BotIntegrationsPanel({
                           <Badge variant={conn.enabled ? "secondary" : "outline"}>
                             {conn.state}
                           </Badge>
+                          {conn.platform === "discord" && conn.gatewayStatus ? (
+                            <Badge
+                              variant={conn.gatewayStatus === "connected" ? "secondary" : "outline"}
+                            >
+                              <T>
+                                Gateway:{" "}
+                                <Var>{messages(LIVE_STATUS_LABELS[conn.gatewayStatus])}</Var>
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {conn.platform === "slack" &&
+                          conn.socketModeEnabled &&
+                          conn.socketModeStatus ? (
+                            <Badge
+                              variant={
+                                conn.socketModeStatus === "connected" ? "secondary" : "outline"
+                              }
+                            >
+                              <T>
+                                Socket Mode:{" "}
+                                <Var>{messages(LIVE_STATUS_LABELS[conn.socketModeStatus])}</Var>
+                              </T>
+                            </Badge>
+                          ) : null}
                         </div>
                         <p className="text-xs text-muted-foreground">
                           {[conn.accountLabel, conn.defaultChatId].filter(Boolean).join(" · ")}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        {conn.platform === "discord" ? (
+                          <div className="flex items-center gap-1.5 pr-1 text-xs text-muted-foreground">
+                            <span>
+                              <T>Gateway</T>
+                            </span>
+                            <Switch
+                              checked={conn.gatewayEnabled !== false}
+                              disabled={!canManageMessaging}
+                              onCheckedChange={(gatewayEnabled) =>
+                                void runMessaging({
+                                  environmentId,
+                                  input: { _tag: "update", id: conn.id, gatewayEnabled },
+                                })
+                              }
+                            />
+                          </div>
+                        ) : null}
                         <Switch
                           checked={conn.enabled}
                           disabled={!canManageMessaging}
@@ -428,10 +589,20 @@ export function BotIntegrationsPanel({
                           size="icon-xs"
                           variant="ghost"
                           disabled={!canManageMessaging}
+                          aria-label={gt`Edit channel`}
+                          onClick={() => openEditDialog(conn)}
+                        >
+                          <PencilIcon className="size-3.5" aria-hidden />
+                        </Button>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={!canManageMessaging}
                           aria-label={gt`Send test message`}
                           onClick={() => {
                             setTestTarget(conn);
                             setTestPlaceId(conn.defaultChatId ?? "");
+                            setTestAttachments([]);
                           }}
                         >
                           <SendIcon className="size-3.5" aria-hidden />
@@ -507,6 +678,27 @@ export function BotIntegrationsPanel({
                     platform === "whatsapp" ? gt`WhatsApp Cloud API access token` : gt`Bot token`
                   }
                 />
+                {platform === "discord" ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
+                    <div>
+                      <p className="text-sm font-medium">
+                        <T>Discord Gateway (WebSocket)</T>
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        <T>Listen for inbound messages and mentions in real time.</T>
+                      </p>
+                    </div>
+                    <Switch checked={connGatewayEnabled} onCheckedChange={setConnGatewayEnabled} />
+                  </div>
+                ) : null}
+                {platform === "slack" ? (
+                  <Input
+                    type="password"
+                    value={connAppToken}
+                    onChange={(event) => setConnAppToken(event.target.value)}
+                    placeholder={gt`Socket Mode App-Level Token (xapp-…, optional)`}
+                  />
+                ) : null}
                 {platform === "whatsapp" ? (
                   <>
                     <Input
@@ -579,11 +771,125 @@ export function BotIntegrationsPanel({
         </Dialog>
       ) : null}
 
+      {editing ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditing(null);
+          }}
+        >
+          <DialogPopup className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                <T>
+                  Edit <Var>{editing.name}</Var>
+                </T>
+              </DialogTitle>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="space-y-2.5">
+                <Input
+                  value={editName}
+                  onChange={(event) => setEditName(event.target.value)}
+                  placeholder={gt`Connection name`}
+                />
+                <Input
+                  type="password"
+                  value={editToken}
+                  onChange={(event) => setEditToken(event.target.value)}
+                  placeholder={gt`Rotate bot / access token (leave blank to keep current)`}
+                />
+                {editing.platform === "discord" ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
+                    <span className="text-sm">
+                      <T>Discord Gateway (WebSocket)</T>
+                    </span>
+                    <Switch checked={editGatewayEnabled} onCheckedChange={setEditGatewayEnabled} />
+                  </div>
+                ) : null}
+                {editing.platform === "slack" ? (
+                  <div className="space-y-2">
+                    <Input
+                      type="password"
+                      value={editAppToken}
+                      onChange={(event) => {
+                        setEditAppToken(event.target.value);
+                        if (event.target.value) setEditClearAppToken(false);
+                      }}
+                      placeholder={
+                        editing.socketModeEnabled
+                          ? gt`Update Socket Mode App-Level Token (xapp-…)`
+                          : gt`Set Socket Mode App-Level Token (xapp-…, optional)`
+                      }
+                    />
+                    {editing.socketModeEnabled ? (
+                      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span>
+                          <T>Disable Socket Mode (clear App-Level Token)</T>
+                        </span>
+                        <Switch
+                          checked={editClearAppToken}
+                          onCheckedChange={setEditClearAppToken}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                <Input
+                  value={editDefaultChat}
+                  onChange={(event) => setEditDefaultChat(event.target.value)}
+                  placeholder={gt`Default chat / channel ID (optional)`}
+                />
+                {channels.length > 0 ? (
+                  <select
+                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                    value={editChannelId}
+                    onChange={(event) => setEditChannelId(event.target.value)}
+                  >
+                    <option value="">{gt`Route inbound messages to OpenBot channel (optional)`}</option>
+                    {channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        #{ch.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+                {bots.length > 0 ? (
+                  <select
+                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                    value={editBotId}
+                    onChange={(event) => setEditBotId(event.target.value)}
+                  >
+                    <option value="">{gt`Default recipient bot (optional)`}</option>
+                    {bots.map((bot) => (
+                      <option key={bot.id} value={bot.id}>
+                        {bot.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setEditing(null)}>
+                <T>Cancel</T>
+              </Button>
+              <Button disabled={busy || !editName.trim()} onClick={handleSaveEdit}>
+                <T>Save</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+
       {testTarget ? (
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) setTestTarget(null);
+            if (!open) {
+              setTestTarget(null);
+              setTestAttachments([]);
+            }
           }}
         >
           <DialogPopup className="sm:max-w-md">
@@ -606,13 +912,59 @@ export function BotIntegrationsPanel({
                   onChange={(event) => setTestText(event.target.value)}
                   placeholder={gt`Message text`}
                 />
+                <div className="space-y-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(event) => {
+                      handlePickFiles(event.target.files);
+                      event.target.value = "";
+                    }}
+                  />
+                  <Button size="xs" variant="outline" onClick={() => fileInputRef.current?.click()}>
+                    <PaperclipIcon className="size-3" aria-hidden />
+                    <T>Attach files</T>
+                  </Button>
+                  {testAttachments.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {testAttachments.map((entry) => (
+                        <Badge key={entry.id} variant="secondary">
+                          <span className="max-w-44 truncate">{entry.attachment.name}</span>
+                          <button
+                            type="button"
+                            aria-label={gt`Remove attachment`}
+                            className="ml-1 inline-flex items-center"
+                            onClick={() =>
+                              setTestAttachments((prev) =>
+                                prev.filter((item) => item.id !== entry.id),
+                              )
+                            }
+                          >
+                            <XIcon className="size-3" aria-hidden />
+                          </button>
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </DialogPanel>
             <DialogFooter>
-              <Button variant="ghost" onClick={() => setTestTarget(null)}>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setTestTarget(null);
+                  setTestAttachments([]);
+                }}
+              >
                 <T>Cancel</T>
               </Button>
-              <Button disabled={busy || !testText.trim()} onClick={handleTestSend}>
+              <Button
+                disabled={busy || (!testText.trim() && testAttachments.length === 0)}
+                onClick={handleTestSend}
+              >
                 <T>Send</T>
               </Button>
             </DialogFooter>

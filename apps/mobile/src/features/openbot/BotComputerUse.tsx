@@ -1,13 +1,29 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenBotComputerUseAction,
+  OpenBotMacAutomationApp,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
+import { useState } from "react";
 import { Switch, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
+
+function formatIdleDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  if (mins < 60) return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+}
 
 export function BotComputerUse({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
@@ -18,38 +34,238 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
   const runAction = useAtomCommand(serverEnvironment.openbotComputerUseAction, {
     reportFailure: false,
   });
+  const [busy, setBusy] = useState(false);
+  const [apps, setApps] = useState<readonly string[]>([]);
   const snapshot = AsyncResult.getOrElse(state, () => null);
+  const isMac = snapshot?.platform === "darwin";
+
+  const dispatch = async (input: OpenBotComputerUseAction) => {
+    setBusy(true);
+    const res = await runAction({ environmentId, input });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Host Computer Use")), res);
+    }
+    return res;
+  };
+
+  const macAppLabel = (app: OpenBotMacAutomationApp): string => {
+    switch (app) {
+      case "calendar":
+        return m(msg("Calendar"));
+      case "reminders":
+        return m(msg("Reminders"));
+      case "notes":
+        return m(msg("Notes"));
+      case "contacts":
+        return m(msg("Contacts"));
+      case "mail":
+        return m(msg("Mail.app"));
+    }
+  };
 
   return (
     <SettingsSection title={m(msg("Host Computer Use"))}>
-      <View className="gap-2 px-4 py-3">
+      <View className="gap-3 px-4 py-3">
         <View className="flex-row items-center justify-between">
           <Text className="text-sm font-medium">{m(msg("Enable Host Computer Use"))}</Text>
           <Switch
             value={Boolean(snapshot?.enabled)}
             disabled={!canManage || !snapshot?.supported}
             onValueChange={(enabled) => {
-              void runAction({
-                environmentId,
-                input: {
-                  _tag: "setSettings",
-                  enabled,
-                  allowScreenCapture: enabled ? snapshot?.allowScreenCapture : false,
-                  allowInputControl: enabled ? snapshot?.allowInputControl : false,
-                },
-              }).then((res) => {
-                if (res._tag !== "Success") reportOpenBotFailure(m(msg("Host Computer Use")), res);
+              void dispatch({
+                _tag: "setSettings",
+                enabled,
+                allowScreenCapture: enabled ? snapshot?.allowScreenCapture : false,
+                allowInputControl: enabled ? snapshot?.allowInputControl : false,
               });
             }}
           />
         </View>
-        <Text className="text-xs text-foreground-muted">
-          {m(
-            msg(
-              "Allow bots to inspect host windows, capture screenshots, or automate desktop apps.",
-            ),
-          )}
-        </Text>
+
+        {snapshot?.emergencyStopped ? (
+          <View className="gap-2 rounded-lg border border-danger/50 bg-danger/10 p-3">
+            <Text className="text-sm font-semibold text-danger">
+              {m(msg("Emergency Stop active"))}
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              {m(
+                msg(
+                  "All input control, screen capture, keep-awake, target lock, and macOS automation commands are blocked until resumed.",
+                ),
+              )}
+            </Text>
+            <Button
+              size="compact"
+              tone="primary"
+              disabled={busy || !canManage}
+              label={m(msg("Resume"))}
+              onPress={() => {
+                void dispatch({ _tag: "emergencyStop", stopped: false });
+              }}
+            />
+          </View>
+        ) : null}
+
+        {snapshot?.enabled ? (
+          <View className="gap-3">
+            {!snapshot.emergencyStopped ? (
+              <Button
+                size="compact"
+                tone="danger"
+                fullWidth
+                disabled={busy || !canManage}
+                label={m(msg("Emergency Stop"))}
+                onPress={() => {
+                  void dispatch({ _tag: "emergencyStop", stopped: true });
+                }}
+              />
+            ) : null}
+
+            <View className="flex-row items-center justify-between">
+              <Text className="text-xs">{m(msg("Allow screen capture (screenshots)"))}</Text>
+              <Switch
+                value={snapshot.allowScreenCapture}
+                disabled={!canManage}
+                onValueChange={(allowScreenCapture) => {
+                  void dispatch({
+                    _tag: "setSettings",
+                    enabled: true,
+                    allowScreenCapture,
+                    allowInputControl: snapshot.allowInputControl,
+                  });
+                }}
+              />
+            </View>
+
+            <View className="flex-row items-center justify-between">
+              <Text className="text-xs">{m(msg("Allow desktop input control"))}</Text>
+              <Switch
+                value={snapshot.allowInputControl}
+                disabled={!canManage}
+                onValueChange={(allowInputControl) => {
+                  void dispatch({
+                    _tag: "setSettings",
+                    enabled: true,
+                    allowScreenCapture: snapshot.allowScreenCapture,
+                    allowInputControl,
+                  });
+                }}
+              />
+            </View>
+
+            <View className="flex-row items-center justify-between">
+              <Text className="text-xs">{m(msg("Keep display awake"))}</Text>
+              <Switch
+                value={snapshot.keepAwake}
+                disabled={!canManage || !isMac || snapshot.emergencyStopped}
+                onValueChange={(enabled) => {
+                  void dispatch({ _tag: "setKeepAwake", enabled });
+                }}
+              />
+            </View>
+
+            <View className="flex-row items-center justify-between">
+              <Text className="text-xs text-foreground-muted">
+                {`${m(msg("Host idle time"))}: ${formatIdleDuration(snapshot.idleSeconds)}`}
+              </Text>
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Refresh"))}
+                onPress={() => {
+                  void dispatch({ _tag: "getIdleTime" });
+                }}
+              />
+            </View>
+
+            <View className="gap-2 border-t border-border/50 pt-2">
+              <View className="flex-row items-center justify-between">
+                <Text className="text-xs font-medium">
+                  {snapshot.targetApp
+                    ? `${m(msg("Target Window Lock"))}: ${snapshot.targetApp}`
+                    : `${m(msg("Target Window Lock"))}: ${m(msg("Unlocked"))}`}
+                </Text>
+                {snapshot.targetApp ? (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    disabled={busy || !canManage}
+                    label={m(msg("Unlock"))}
+                    onPress={() => {
+                      void dispatch({ _tag: "setTargetApp", app: null });
+                    }}
+                  />
+                ) : null}
+              </View>
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={busy || !canManage || snapshot.emergencyStopped}
+                label={m(msg("List open apps"))}
+                onPress={() => {
+                  void dispatch({ _tag: "listWindows" }).then((res) => {
+                    if (res._tag === "Success" && res.value._tag === "windows") {
+                      setApps(res.value.apps);
+                    }
+                  });
+                }}
+              />
+              {apps.length > 0 ? (
+                <View className="flex-row flex-wrap gap-2">
+                  {apps.slice(0, 12).map((app) => (
+                    <Button
+                      key={app}
+                      size="compact"
+                      tone={snapshot.targetApp === app ? "primary" : "secondary"}
+                      disabled={busy || !canManage || snapshot.emergencyStopped}
+                      label={app}
+                      onPress={() => {
+                        void dispatch({ _tag: "setTargetApp", app });
+                      }}
+                    />
+                  ))}
+                </View>
+              ) : null}
+            </View>
+
+            <View className="gap-2 border-t border-border/50 pt-2">
+              <Text className="text-xs font-medium">
+                {m(msg("macOS Native App Automation Rules"))}
+              </Text>
+              {snapshot.macAutomationRules.map((rule) => (
+                <View key={rule.app} className="flex-row items-center justify-between">
+                  <View className="gap-0.5">
+                    <Text className="text-xs font-medium">{macAppLabel(rule.app)}</Text>
+                    <Text className="text-xs text-foreground-muted">
+                      {rule.allowed ? m(msg("Allowed")) : m(msg("Denied"))}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={rule.allowed}
+                    disabled={!canManage}
+                    onValueChange={(allowed) => {
+                      void dispatch({
+                        _tag: "setMacAutomationRule",
+                        app: rule.app,
+                        allowed,
+                      });
+                    }}
+                  />
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : (
+          <Text className="text-xs text-foreground-muted">
+            {m(
+              msg(
+                "Allow bots to inspect host windows, capture screenshots, or automate desktop apps.",
+              ),
+            )}
+          </Text>
+        )}
       </View>
     </SettingsSection>
   );

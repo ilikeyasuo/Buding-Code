@@ -1,8 +1,13 @@
 import {
+  CommandId,
+  McpServerName,
+  type McpServerConfig,
   type OpenBotBot,
   OrchestratorMcpFailure,
+  ProjectId,
   ProviderInstanceId,
   RunId,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
   type Channel,
@@ -36,8 +41,11 @@ import * as PubSub from "effect/PubSub";
 import { OpenBotChannelsApi } from "../../../openbot/OpenBotChannelsApi.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { currentBotChannel, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
+import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { assertNotLinked } from "../../linkOrigin.ts";
 import { assertFullAccess, loadCaller } from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -898,6 +906,272 @@ const vaultSaveChange = (input: Record<string, unknown>): VaultAgentChange => {
   };
 };
 
+const decodeMcpServerName = Schema.decodeUnknownEffect(McpServerName);
+
+const serverSettings = Effect.serviceOption(ServerSettingsService).pipe(
+  Effect.flatMap(Effect.fromOption),
+  Effect.mapError(() => invalid("Server settings are not available on this server.")),
+);
+
+const buildLoginAutofillScript = (input: {
+  readonly username: string;
+  readonly password: string;
+  readonly totp: string | null;
+  readonly usernameSelector?: string | undefined;
+  readonly passwordSelector?: string | undefined;
+  readonly totpSelector?: string | undefined;
+  readonly submit?: boolean | undefined;
+}): string => `(() => {
+  const payload = ${JSON.stringify(input)};
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    return el.offsetParent !== null || el.getClientRects().length > 0;
+  };
+  const pick = (explicit, defaults) => {
+    const selectors = explicit ? [explicit] : defaults;
+    let fallback = null;
+    for (const sel of selectors) {
+      let list;
+      try { list = document.querySelectorAll(sel); } catch { continue; }
+      for (const el of list) {
+        if (!(el instanceof HTMLInputElement)) continue;
+        if (!fallback) fallback = el;
+        if (isVisible(el)) return el;
+      }
+    }
+    return fallback;
+  };
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  const fill = (el, val) => {
+    if (!el) return false;
+    el.focus();
+    if (setter) setter.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+  const filled = [];
+  const userEl = payload.username
+    ? pick(payload.usernameSelector, [
+        'input[type="email"]',
+        'input[autocomplete="username"]',
+        'input[name*="user" i]',
+        'input[name*="email" i]',
+        'input[id*="user" i]',
+        'input[id*="email" i]',
+        'input[type="text"]',
+      ])
+    : null;
+  if (userEl && fill(userEl, payload.username)) filled.push("username");
+  const passEl = payload.password
+    ? pick(payload.passwordSelector, ['input[type="password"]'])
+    : null;
+  if (passEl && fill(passEl, payload.password)) filled.push("password");
+  const totpEl = payload.totp
+    ? pick(payload.totpSelector, [
+        'input[autocomplete="one-time-code"]',
+        'input[name*="totp" i]',
+        'input[name*="otp" i]',
+        'input[name*="2fa" i]',
+        'input[name*="code" i]',
+      ])
+    : null;
+  if (totpEl && fill(totpEl, payload.totp)) filled.push("totp");
+  if (payload.submit) {
+    const anchor = passEl || totpEl || userEl;
+    const form = anchor?.form || document.querySelector("form");
+    if (form && typeof form.requestSubmit === "function") form.requestSubmit();
+    else if (form && typeof form.submit === "function") form.submit();
+    else {
+      const btn = document.querySelector('button[type="submit"], input[type="submit"]');
+      if (btn instanceof HTMLElement) btn.click();
+    }
+  }
+  return { filled };
+})()`;
+
+const buildCardAutofillScript = (input: {
+  readonly number: string;
+  readonly nameOnCard: string;
+  readonly expMonth: number;
+  readonly expYear: number;
+  readonly securityCode: string;
+}): string => `(() => {
+  const payload = ${JSON.stringify(input)};
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    return el.offsetParent !== null || el.getClientRects().length > 0;
+  };
+  const pick = (selectors) => {
+    let fallback = null;
+    for (const sel of selectors) {
+      let list;
+      try { list = document.querySelectorAll(sel); } catch { continue; }
+      for (const el of list) {
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) continue;
+        if (!fallback) fallback = el;
+        if (isVisible(el)) return el;
+      }
+    }
+    return fallback;
+  };
+  const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  const selectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  const fill = (el, val) => {
+    if (!el) return false;
+    el.focus();
+    if (el instanceof HTMLSelectElement) {
+      const str = String(val);
+      const match = Array.from(el.options).find(
+        (opt) => opt.value === str || opt.value === str.padStart(2, "0") || opt.text.trim() === str,
+      );
+      const next = match ? match.value : str;
+      if (selectSetter) selectSetter.call(el, next);
+      else el.value = next;
+    } else if (inputSetter) {
+      inputSetter.call(el, String(val));
+    } else {
+      el.value = String(val);
+    }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+  const filled = [];
+  const numberEl = pick([
+    'input[autocomplete="cc-number"]',
+    'input[name*="cardnumber" i]',
+    'input[name*="card_number" i]',
+    'input[name*="cc-number" i]',
+    'input[id*="cardnumber" i]',
+    'input[id*="card-number" i]',
+  ]);
+  if (payload.number && fill(numberEl, payload.number)) filled.push("number");
+  const nameEl = pick([
+    'input[autocomplete="cc-name"]',
+    'input[name*="cardholder" i]',
+    'input[name*="cc-name" i]',
+    'input[name*="name_on_card" i]',
+  ]);
+  if (payload.nameOnCard && fill(nameEl, payload.nameOnCard)) filled.push("nameOnCard");
+  const mm = String(payload.expMonth).padStart(2, "0");
+  const yy = String(payload.expYear).slice(-2);
+  const expEl = pick([
+    'input[autocomplete="cc-exp"]',
+    'input[name*="expir" i]',
+    'input[name*="cc-exp" i]',
+    'input[id*="expir" i]',
+  ]);
+  if (expEl && fill(expEl, mm + "/" + yy)) {
+    filled.push("expiry");
+  } else {
+    const monthEl = pick([
+      'input[autocomplete="cc-exp-month"]',
+      'select[autocomplete="cc-exp-month"]',
+      'input[name*="exp_month" i]',
+      'select[name*="exp_month" i]',
+    ]);
+    const yearEl = pick([
+      'input[autocomplete="cc-exp-year"]',
+      'select[autocomplete="cc-exp-year"]',
+      'input[name*="exp_year" i]',
+      'select[name*="exp_year" i]',
+    ]);
+    if (monthEl && fill(monthEl, mm)) filled.push("expMonth");
+    if (yearEl && fill(yearEl, String(payload.expYear))) filled.push("expYear");
+  }
+  const cvvEl = pick([
+    'input[autocomplete="cc-csc"]',
+    'input[name*="cvv" i]',
+    'input[name*="cvc" i]',
+    'input[name*="csc" i]',
+    'input[name*="security_code" i]',
+    'input[id*="cvv" i]',
+    'input[id*="cvc" i]',
+  ]);
+  if (payload.securityCode && fill(cvvEl, payload.securityCode)) filled.push("securityCode");
+  return { filled };
+})()`;
+
+const runZeroExposureBrowserScript = Effect.fn("OpenBotTools.runZeroExposureBrowserScript")(
+  function* (expression: string) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const broker = yield* Effect.serviceOption(PreviewAutomationBroker.PreviewAutomationBroker);
+    if (Option.isNone(broker) || scope.thread === undefined) {
+      return [] as string[];
+    }
+    const result = yield* broker.value
+      .invoke<unknown>({
+        scope: { ...scope, thread: scope.thread },
+        operation: "evaluate",
+        input: { expression, awaitPromise: false },
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      "filled" in result &&
+      Array.isArray(result.filled)
+    ) {
+      return result.filled.filter((entry): entry is string => typeof entry === "string");
+    }
+    return [] as string[];
+  },
+);
+
+const SEARCH_TERMS_PATTERN = /"([^"]+)"|(\S+)/gu;
+
+const parseSearchTerms = (query: string): string[] =>
+  [...query.toLowerCase().matchAll(SEARCH_TERMS_PATTERN)].flatMap((match) => {
+    const term = (match[1] ?? match[2]?.replace(/^"+|"+$/gu, "") ?? "").trim();
+    return term ? [term] : [];
+  });
+
+const findSearchIndex = (text: string, terms: readonly string[]): number => {
+  const lower = text.toLowerCase();
+  let first = terms.length > 0 ? lower.length : 0;
+  for (const term of terms) {
+    const idx = lower.indexOf(term);
+    if (idx < 0) return -1;
+    first = Math.min(first, idx);
+  }
+  return first;
+};
+
+const makeSearchSnippet = (text: string, matchIndex: number, maxLength = 240): string => {
+  if (text.length <= maxLength) return text;
+  const half = Math.floor(maxLength / 2);
+  const start = Math.max(0, Math.min(matchIndex - half, text.length - maxLength));
+  const end = Math.min(text.length, start + maxLength);
+  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+};
+
+const formatFoldersSnapshot = (
+  layout: ReturnType<OpenBotChannels["Service"]["sidebar"]["getSnapshot"]>,
+) => ({
+  folders: layout.sections.map((section) => ({
+    id: section.id,
+    name: section.name,
+    parentId: section.parentId ?? null,
+    botIds: Object.entries(layout.agentAssignments)
+      .filter(([, assignedSectionId]) => assignedSectionId === section.id)
+      .map(([assignedBotId]) => assignedBotId),
+  })),
+  assignments: layout.agentAssignments,
+});
+
+const slugifyBotName = (name: string, fallbackId: string): string =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "") || fallbackId;
+
 export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   list_routines: McpToolAccess.readsAsCaller((input) => routineTool("list_routines", input)),
   list_api_keys: McpToolAccess.readsAsCaller(() =>
@@ -1181,6 +1455,105 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return { code };
     }),
   ),
+  submit_secret: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const resolved = yield* channels.vault
+        .resolveZeroExposureLogin({
+          website: input.website,
+          ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
+          agentId: botId,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      const filled = yield* runZeroExposureBrowserScript(
+        buildLoginAutofillScript({
+          username: resolved.injectValues.username,
+          password: resolved.injectValues.password,
+          totp: resolved.injectValues.totp,
+          usernameSelector: input.usernameSelector,
+          passwordSelector: input.passwordSelector,
+          totpSelector: input.totpSelector,
+          submit: input.submit,
+        }),
+      );
+      return {
+        ok: true,
+        filled,
+        website: resolved.website,
+        itemId: resolved.itemId,
+        username: resolved.username,
+      };
+    }),
+  ),
+  fill_card: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const resolved = yield* channels.vault
+        .resolveZeroExposureCard({
+          website: input.website,
+          ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          agentId: botId,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      const filled = yield* runZeroExposureBrowserScript(
+        buildCardAutofillScript(resolved.injectValues),
+      );
+      return {
+        ok: true,
+        filled,
+        website: resolved.website,
+        itemId: resolved.itemId,
+        brand: resolved.brand,
+        last4: resolved.last4,
+      };
+    }),
+  ),
+  request_api_key: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const resolved = yield* channels.vault
+        .resolveApprovedApiKey({
+          name: input.name,
+          reason: input.reason,
+          agentId: botId,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      if (resolved.source === "vault") {
+        yield* channels.webhooks.keys.syncVault().pipe(Effect.ignore);
+      }
+      return {
+        itemId: resolved.itemId,
+        name: resolved.name,
+        masked: resolved.masked,
+        value: resolved.value,
+        source: resolved.source,
+      };
+    }),
+  ),
+  request_vault_item: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const decision = yield* channels.vault
+        .requestSecretApproval({
+          kind: input.kind,
+          agentId: botId,
+          label: input.label,
+          reason: input.reason,
+          ...(input.website !== undefined ? { website: input.website } : {}),
+          ...(input.fields !== undefined ? { fields: input.fields } : {}),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return {
+        approved: decision.approved,
+        requestId: decision.requestId,
+        itemId: decision.itemId,
+        saveToVault: decision.saveToVault,
+        ...(decision.manualUsername !== null ? { username: decision.manualUsername } : {}),
+        hasSecret: decision.manualSecret !== null,
+      };
+    }),
+  ),
   openbot_screen_capture: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
       const { channels } = yield* currentBot();
@@ -1221,6 +1594,629 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           ...(input.modifiers ? { modifiers: input.modifiers } : {}),
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  computer_mouse_click: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.computerUse
+        .mouseClick({
+          x: input.x,
+          y: input.y,
+          ...(input.button !== undefined ? { button: input.button } : {}),
+          ...(input.clicks !== undefined ? { clicks: input.clicks } : {}),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  computer_mouse_move: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.computerUse
+        .mouseMove({ x: input.x, y: input.y })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  computer_mouse_drag: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.computerUse
+        .mouseDrag({
+          fromX: input.fromX,
+          fromY: input.fromY,
+          toX: input.toX,
+          toY: input.toY,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  computer_mouse_scroll: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.computerUse
+        .mouseScroll({
+          x: input.x,
+          y: input.y,
+          deltaX: input.deltaX,
+          deltaY: input.deltaY,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  computer_set_target_app: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const snap = yield* channels.computerUse
+        .setTargetApp(input.app)
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { targetApp: snap.targetApp };
+    }),
+  ),
+  computer_keep_awake: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const snap = yield* channels.computerUse
+        .setKeepAwake(input.enabled)
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { keepAwake: snap.keepAwake };
+    }),
+  ),
+  computer_idle_time: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.computerUse.getIdleTime();
+    }),
+  ),
+  mac_automation: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.computerUse
+        .runMacAutomation({
+          app: input.app,
+          operation: input.operation,
+          ...(input.query !== undefined ? { query: input.query } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.body !== undefined ? { body: input.body } : {}),
+          ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  history_search: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const terms = parseSearchTerms(input.query);
+      if (terms.length === 0) return yield* invalid("Search query must include at least one term.");
+      const { store } = channels.service;
+      const channelIds =
+        input.channelId !== undefined
+          ? [yield* knownChannel(channels, input.channelId)]
+          : store.ids();
+      const limit = input.limit ?? 20;
+      const allMatches: Array<{
+        channelId: string;
+        channelName: string;
+        messageId: string;
+        sequence: number;
+        authorId: string;
+        authorName: string;
+        createdAt: string;
+        snippet: string;
+      }> = [];
+      for (const channelId of channelIds) {
+        const channel = store.get(channelId);
+        for (const entry of store.messages(channelId)) {
+          const text = entry.message.text ?? "";
+          const haystack = `${entry.author.name} ${text}`;
+          const matchIdx = findSearchIndex(haystack, terms);
+          if (matchIdx < 0) continue;
+          const textIdx = findSearchIndex(text, terms);
+          allMatches.push({
+            channelId,
+            channelName: channel.name,
+            messageId: entry.id,
+            sequence: entry.sequence,
+            authorId: entry.author.id,
+            authorName: entry.author.name,
+            createdAt: entry.message.createdAt,
+            snippet: makeSearchSnippet(text, textIdx >= 0 ? textIdx : 0),
+          });
+        }
+      }
+      allMatches.sort(
+        (left, right) =>
+          right.createdAt.localeCompare(left.createdAt) || right.sequence - left.sequence,
+      );
+      return {
+        query: input.query,
+        total: allMatches.length,
+        matches: allMatches.slice(0, limit),
+      };
+    }),
+  ),
+  history_read: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const channelId = yield* knownChannel(channels, input.channelId);
+      const channel = channels.service.store.get(channelId);
+      const limit = input.limit ?? 30;
+      const raw = channels.service.store.messages(channelId, input.beforeSequence, limit + 1);
+      const hasMore = raw.length > limit;
+      const page = hasMore ? raw.slice(raw.length - limit) : raw;
+      return {
+        channelId,
+        channelName: channel.name,
+        messages: page.map((entry) => ({
+          messageId: entry.id,
+          sequence: entry.sequence,
+          authorId: entry.author.id,
+          authorName: entry.author.name,
+          text: entry.message.text,
+          status: entry.message.status,
+          createdAt: entry.message.createdAt,
+        })),
+        hasMore,
+        nextBeforeSequence: hasMore ? (page[0]?.sequence ?? null) : null,
+      };
+    }),
+  ),
+  list_mcp_servers: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      yield* currentBot();
+      const settings = yield* serverSettings;
+      const current = yield* settings.getSettings.pipe(
+        Effect.mapError((error) => invalid(stated(error))),
+      );
+      const servers = Object.entries(current.mcpServers).map(([id, config]) => ({
+        id,
+        name: id,
+        enabled: config.enabled,
+        transport: config.transport.type,
+        ...(config.transport.type === "stdio"
+          ? { command: config.transport.command, args: config.transport.args }
+          : { url: config.transport.url }),
+      }));
+      return { servers };
+    }),
+  ),
+  save_mcp_server: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      yield* currentBot();
+      const settings = yield* serverSettings;
+      const serverName = yield* decodeMcpServerName(input.id).pipe(
+        Effect.mapError(() =>
+          invalid(
+            `Invalid MCP server id "${input.id}". Use lowercase letters, digits, '-' or '_' starting with a letter.`,
+          ),
+        ),
+      );
+      const current = yield* settings.getSettings.pipe(
+        Effect.mapError((error) => invalid(stated(error))),
+      );
+      const existing = current.mcpServers[serverName];
+      let transport: McpServerConfig["transport"];
+      if (input.transport === "stdio") {
+        if (!input.command) return yield* invalid("`command` is required for stdio MCP servers.");
+        transport = {
+          type: "stdio",
+          command: input.command,
+          args: [...(input.args ?? [])],
+          env: existing?.transport.type === "stdio" ? existing.transport.env : [],
+          ...(existing?.transport.type === "stdio" && existing.transport.cwd !== undefined
+            ? { cwd: existing.transport.cwd }
+            : {}),
+        };
+      } else {
+        if (!input.url) return yield* invalid("`url` is required for http MCP servers.");
+        transport = {
+          type: "http",
+          url: input.url,
+          headers: existing?.transport.type === "http" ? existing.transport.headers : [],
+          ...(existing?.transport.type === "http" && existing.transport.oauth !== undefined
+            ? { oauth: existing.transport.oauth }
+            : {}),
+        };
+      }
+      const config: McpServerConfig = {
+        enabled: input.enabled ?? existing?.enabled ?? true,
+        transport,
+      };
+      yield* settings
+        .updateSettings({ mcpServers: { [serverName]: config } })
+        .pipe(Effect.mapError((error) => invalid(stated(error))));
+      return {
+        server: {
+          id: serverName,
+          name: input.name,
+          enabled: config.enabled,
+          transport: config.transport.type,
+          ...(config.transport.type === "stdio"
+            ? { command: config.transport.command, args: config.transport.args }
+            : { url: config.transport.url }),
+        },
+      };
+    }),
+  ),
+  set_mcp_server_enabled: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      yield* currentBot();
+      const settings = yield* serverSettings;
+      const serverName = yield* decodeMcpServerName(input.id).pipe(
+        Effect.mapError(() => invalid(`Invalid MCP server id "${input.id}".`)),
+      );
+      const current = yield* settings.getSettings.pipe(
+        Effect.mapError((error) => invalid(stated(error))),
+      );
+      const existing = current.mcpServers[serverName];
+      if (!existing) return yield* invalid(`No MCP server named "${serverName}".`);
+      yield* settings
+        .updateSettings({
+          mcpServers: { [serverName]: { ...existing, enabled: input.enabled } },
+        })
+        .pipe(Effect.mapError((error) => invalid(stated(error))));
+      return { id: serverName, enabled: input.enabled };
+    }),
+  ),
+  remove_mcp_server: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      yield* currentBot();
+      const settings = yield* serverSettings;
+      const serverName = yield* decodeMcpServerName(input.id).pipe(
+        Effect.mapError(() => invalid(`Invalid MCP server id "${input.id}".`)),
+      );
+      const current = yield* settings.getSettings.pipe(
+        Effect.mapError((error) => invalid(stated(error))),
+      );
+      const existed = Object.hasOwn(current.mcpServers, serverName);
+      if (existed) {
+        yield* settings
+          .updateSettings({ mcpServers: { [serverName]: null } })
+          .pipe(Effect.mapError((error) => invalid(stated(error))));
+      }
+      return { removed: existed, id: serverName };
+    }),
+  ),
+  agent_folders: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const chatIds = channels.sidebarChatIds();
+      if (input.action === "list") {
+        return formatFoldersSnapshot(channels.sidebar.getSnapshot());
+      }
+      if (input.action === "create") {
+        const name = yield* required(input.name, "name");
+        const beforeIds = new Set(channels.sidebar.getSnapshot().sections.map((s) => s.id));
+        const layout = yield* channels.sidebar
+          .mutate(
+            {
+              type: "create",
+              name,
+              ...(input.botId !== undefined ? { agentId: input.botId } : {}),
+            },
+            chatIds,
+          )
+          .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+        const created = layout.sections.find((s) => !beforeIds.has(s.id));
+        return {
+          ...formatFoldersSnapshot(layout),
+          ...(created ? { folderId: created.id } : {}),
+        };
+      }
+      if (input.action === "rename") {
+        const folderId = yield* required(input.folderId, "folderId");
+        const name = yield* required(input.name, "name");
+        const layout = yield* channels.sidebar
+          .mutate({ type: "rename", sectionId: folderId, name }, chatIds)
+          .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+        return formatFoldersSnapshot(layout);
+      }
+      if (input.action === "delete") {
+        const folderId = yield* required(input.folderId, "folderId");
+        const layout = yield* channels.sidebar
+          .mutate({ type: "delete", sectionId: folderId }, chatIds)
+          .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+        return formatFoldersSnapshot(layout);
+      }
+      const targetBotId = input.botId ?? botId;
+      const layout = yield* channels.sidebar
+        .mutate(
+          { type: "assign", agentId: targetBotId, sectionId: input.folderId ?? null },
+          chatIds,
+        )
+        .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+      return formatFoldersSnapshot(layout);
+    }),
+  ),
+  update_bot_profile: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const botsService = yield* Effect.serviceOption(OpenBotBots);
+      if (Option.isSome(botsService)) {
+        const updated = yield* botsService.value
+          .update({
+            botId: input.botId,
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.title !== undefined ? { title: input.title } : {}),
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        if (input.duties !== undefined) {
+          const currentRules = yield* botsService.value
+            .readInstructions(input.botId)
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+          yield* botsService.value
+            .saveInstructions({
+              botId: input.botId,
+              expected: currentRules.text,
+              text: input.duties,
+            })
+            .pipe(Effect.mapError((error) => invalid(error.message)));
+        }
+        return { bot: botView(updated), updatedDuties: input.duties !== undefined };
+      }
+      const existing = channels.bots.get(input.botId);
+      if (!existing) return yield* invalid(`No bot ${input.botId}.`);
+      const next = {
+        ...existing,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+      };
+      channels.bots.upsert(next);
+      yield* PubSub.publish(channels.events, { type: "bots" });
+      return {
+        bot: {
+          id: next.id,
+          name: next.name,
+          title: next.title,
+          projectId: next.projectId,
+          workspacePath: next.workspacePath,
+        },
+        updatedDuties: false,
+      };
+    }),
+  ),
+  delete_bot: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      if (input.botId === botId) {
+        return yield* invalid("You cannot delete yourself.");
+      }
+      const botsService = yield* Effect.serviceOption(OpenBotBots);
+      if (Option.isSome(botsService)) {
+        yield* botsService.value
+          .remove(input.botId)
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+        return { deleted: true, botId: input.botId };
+      }
+      if (!channels.bots.get(input.botId)) return yield* invalid(`No bot ${input.botId}.`);
+      yield* channels.dashboard.service
+        .removeAgent(input.botId)
+        .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+      channels.bots.remove(input.botId, DateTime.formatIso(yield* DateTime.now));
+      yield* PubSub.publish(channels.events, { type: "bots" });
+      return { deleted: true, botId: input.botId };
+    }),
+  ),
+  interrupt_bot: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const target = channels.bots.get(input.botId);
+      if (!target) return yield* invalid(`No bot ${input.botId}.`);
+      const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+      const random = yield* SecureRandom.SecureRandom;
+      let stoppedDeliveries = 0;
+      const unfinished = channels.mailbox
+        .unfinished()
+        .filter((entry) => entry.delivery.recipientAgentId === input.botId);
+      for (const entry of unfinished) {
+        if (entry.delivery.sender.kind === "routine") {
+          yield* channels.flows
+            .stopDelivery(input.botId, entry.delivery.id)
+            .pipe(Effect.ignoreCause);
+          stoppedDeliveries += 1;
+        } else if (entry.delivery.status === "queued") {
+          channels.mailbox.cancelNow(input.botId, entry.delivery.id);
+          stoppedDeliveries += 1;
+        } else if (entry.delivery.status === "running" && entry.taskId && Option.isSome(threads)) {
+          const commandId = CommandId.make(`openbot-interrupt:${yield* random.uuidV4()}`);
+          yield* Effect.suspend(() =>
+            threads.value.interruptThread({
+              projectId: ProjectId.make(target.projectId),
+              commandId,
+              threadId: ThreadId.make(entry.taskId!),
+              ...(entry.delivery.turnId ? { runId: RunId.make(entry.delivery.turnId) } : {}),
+            }),
+          ).pipe(Effect.ignoreCause);
+          stoppedDeliveries += 1;
+        }
+      }
+      for (const routine of channels.agentRoutines.list(input.botId)) {
+        for (const activeRun of channels.agentRoutines.activeRuns(input.botId, routine.id)) {
+          channels.agentRoutines.updateRunStatus(activeRun.id, "cancelled");
+          if (activeRun.deliveryId) {
+            yield* channels.flows
+              .stopDelivery(input.botId, activeRun.deliveryId)
+              .pipe(Effect.ignoreCause);
+          }
+        }
+      }
+      return { interrupted: true, botId: input.botId, stoppedDeliveries };
+    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  ),
+  sidebar_layout: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const snapshot = channels.sidebar.getSnapshot();
+      if (input.action === "get") {
+        return { layout: snapshot };
+      }
+      const targetId = yield* required(input.targetId, "targetId");
+      const chatIds = channels.sidebarChatIds();
+      const isSection =
+        input.kind === "folder" || snapshot.sections.some((section) => section.id === targetId);
+      if (isSection) {
+        const index = snapshot.order.indexOf(targetId);
+        if (index < 0) return yield* invalid(`Unknown sidebar folder "${targetId}".`);
+        const steps = input.action === "pin" ? index : snapshot.order.length - 1 - index;
+        if (steps <= 0) return { layout: snapshot };
+        const layout = yield* channels.sidebar
+          .mutate(
+            {
+              type: "move",
+              sectionId: targetId,
+              direction: input.action === "pin" ? "up" : "down",
+              steps,
+            },
+            chatIds,
+          )
+          .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+        return { layout };
+      }
+      if (!chatIds.has(targetId)) {
+        return yield* invalid(`Unknown sidebar target "${targetId}".`);
+      }
+      const sectionId = snapshot.agentAssignments[targetId] ?? null;
+      const orderedInSection: string[] = [];
+      const seen = new Set<string>();
+      for (const id of [...snapshot.agentOrder, ...chatIds]) {
+        if (!chatIds.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        if ((snapshot.agentAssignments[id] ?? null) === sectionId) {
+          orderedInSection.push(id);
+        }
+      }
+      if (input.action === "pin") {
+        const firstOther = orderedInSection.find((id) => id !== targetId);
+        if (!firstOther || orderedInSection[0] === targetId) {
+          return { layout: snapshot };
+        }
+        const layout = yield* channels.sidebar
+          .mutate(
+            { type: "move-agent", agentId: targetId, sectionId, beforeAgentId: firstOther },
+            chatIds,
+          )
+          .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+        return { layout };
+      }
+      const layout = yield* channels.sidebar
+        .mutate({ type: "move-agent", agentId: targetId, sectionId, beforeAgentId: null }, chatIds)
+        .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+      return { layout };
+    }),
+  ),
+  commit_co_author: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const targetId = input.botId ?? botId;
+      const bot = channels.bots.get(targetId);
+      if (!bot) return yield* invalid(`No bot ${targetId}.`);
+      const slug = slugifyBotName(bot.name, bot.id);
+      return {
+        botId: bot.id,
+        name: bot.name,
+        trailer: `Co-Authored-By: ${bot.name} <${slug}@openbot.local>`,
+      };
+    }),
+  ),
+  background_process_start: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const process = yield* channels.extensions
+        .startProcess({
+          name: input.name,
+          command: input.command,
+          ...(input.args !== undefined ? { args: input.args } : {}),
+          ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+          botId,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { process };
+    }),
+  ),
+  background_process_stop: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const process = yield* channels.extensions
+        .stopProcess(input.processId)
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { process };
+    }),
+  ),
+  background_process_list: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return { processes: channels.extensions.listProcesses() };
+    }),
+  ),
+  background_process_logs: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.extensions
+        .readProcessLogs(input.processId, input.tail)
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  hosted_site_publish: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const site = yield* channels.extensions
+        .publishSite({
+          slug: input.slug,
+          title: input.title,
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
+          botId,
+          files: input.files.map((file) => ({
+            path: file.path,
+            content: Buffer.from(file.content, "utf8").toString("base64"),
+            encoding: "base64" as const,
+          })),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { site };
+    }),
+  ),
+  plugin_catalog_list: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.extensions.listCatalog();
+    }),
+  ),
+  plugin_install: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const plugin = yield* channels.extensions
+        .installPlugin({
+          slug: input.slug,
+          name: input.name,
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.version !== undefined ? { version: input.version } : {}),
+          ...(input.category !== undefined ? { category: input.category } : {}),
+          ...(input.manifestJson !== undefined ? { manifestJson: input.manifestJson } : {}),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { plugin };
+    }),
+  ),
+  near_wallet_status: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return { nearWallet: channels.extensions.snapshot().nearWallet };
+    }),
+  ),
+  near_wallet_request_sign: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const request = yield* channels.extensions
+        .requestNearSign({
+          kind: input.kind,
+          reason: input.reason,
+          ...(input.receiverId !== undefined ? { receiverId: input.receiverId } : {}),
+          ...(input.amountNear !== undefined ? { amountNear: input.amountNear } : {}),
+          ...(input.methodName !== undefined ? { methodName: input.methodName } : {}),
+          botId,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { request };
     }),
   ),
   openbot_pin_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),

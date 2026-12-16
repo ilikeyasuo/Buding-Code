@@ -4100,6 +4100,12 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotComputerUseAction]: (input) =>
             withChannels((api) => api.computerUseAction(input)),
+          [WS_METHODS.openbotExtensions]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.extensions
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotExtensionsAction]: (input) =>
+            withChannels((api) => api.extensionsAction(input)),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.webhooks(target)

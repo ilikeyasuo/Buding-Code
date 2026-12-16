@@ -1,9 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenBotComputerUseAction,
+  OpenBotMacAutomationApp,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
+import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -12,6 +17,16 @@ import { GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
+function formatIdleDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  if (mins < 60) return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+}
+
 export function BotComputerUse({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   const theme = useTheme();
@@ -19,11 +34,42 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
   const canManage = useAtomValue(
     serverEnvironment.openbotComputerUseAction.permissionAtom(environmentId),
   );
+  const [busy, setBusy] = useState(false);
+  const [apps, setApps] = useState<readonly string[]>([]);
   const snapshot = AsyncResult.getOrElse(state, () => null);
+  const isMac = snapshot?.platform === "darwin";
+
+  const dispatch = async (input: OpenBotComputerUseAction) => {
+    setBusy(true);
+    const res = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotComputerUseAction, {
+      environmentId,
+      input,
+    });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Host Computer Use")), res, m);
+    }
+    return res;
+  };
+
+  const macAppLabel = (app: OpenBotMacAutomationApp): string => {
+    switch (app) {
+      case "calendar":
+        return m(msg("Calendar"));
+      case "reminders":
+        return m(msg("Reminders"));
+      case "notes":
+        return m(msg("Notes"));
+      case "contacts":
+        return m(msg("Contacts"));
+      case "mail":
+        return m(msg("Mail.app"));
+    }
+  };
 
   return (
     <GroupedSection title={m(msg("Host Computer Use"))}>
-      <View layout={{ gap: 8, padding: 16 }}>
+      <View layout={{ gap: 10, padding: 16 }}>
         <View
           layout={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
         >
@@ -34,31 +80,258 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
             compact
             tone={snapshot?.enabled ? "primary" : "secondary"}
             label={snapshot?.enabled ? m(msg("On")) : m(msg("Off"))}
-            disabled={!canManage || !snapshot?.supported}
+            disabled={busy || !canManage || !snapshot?.supported}
             onPress={() => {
               const enabled = !snapshot?.enabled;
-              void runAtomCommand(appAtomRegistry, serverEnvironment.openbotComputerUseAction, {
-                environmentId,
-                input: {
-                  _tag: "setSettings",
-                  enabled,
-                  allowScreenCapture: enabled ? snapshot?.allowScreenCapture : false,
-                  allowInputControl: enabled ? snapshot?.allowInputControl : false,
-                },
-              }).then((res) => {
-                if (res._tag !== "Success")
-                  reportOpenBotFailure(m(msg("Host Computer Use")), res, m);
+              void dispatch({
+                _tag: "setSettings",
+                enabled,
+                allowScreenCapture: enabled ? snapshot?.allowScreenCapture : false,
+                allowInputControl: enabled ? snapshot?.allowInputControl : false,
               });
             }}
           />
         </View>
-        <Text color={theme.secondary} fontSize={12}>
-          {m(
-            msg(
-              "Allow bots to inspect host windows, capture screenshots, or automate desktop apps.",
-            ),
-          )}
-        </Text>
+
+        {snapshot?.emergencyStopped ? (
+          <View
+            layout={{ gap: 8, padding: 12 }}
+            style={{ background: theme.dangerBackground, cornerRadius: 12 }}
+          >
+            <Text color={theme.danger} fontSize={13} fontWeight="semibold">
+              {m(msg("Emergency Stop active"))}
+            </Text>
+            <Text color={theme.secondary} fontSize={12}>
+              {m(
+                msg(
+                  "All input control, screen capture, keep-awake, target lock, and macOS automation commands are blocked until resumed.",
+                ),
+              )}
+            </Text>
+            <Button
+              compact
+              tone="primary"
+              disabled={busy || !canManage}
+              label={m(msg("Resume"))}
+              onPress={() => {
+                void dispatch({ _tag: "emergencyStop", stopped: false });
+              }}
+            />
+          </View>
+        ) : null}
+
+        {snapshot?.enabled ? (
+          <View layout={{ gap: 10 }}>
+            {!snapshot.emergencyStopped ? (
+              <Button
+                compact
+                fullWidth
+                tone="danger"
+                disabled={busy || !canManage}
+                label={m(msg("Emergency Stop"))}
+                onPress={() => {
+                  void dispatch({ _tag: "emergencyStop", stopped: true });
+                }}
+              />
+            ) : null}
+
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text color={theme.foreground} fontSize={13}>
+                {m(msg("Allow screen capture (screenshots)"))}
+              </Text>
+              <Button
+                compact
+                tone={snapshot.allowScreenCapture ? "primary" : "secondary"}
+                label={snapshot.allowScreenCapture ? m(msg("On")) : m(msg("Off"))}
+                disabled={busy || !canManage}
+                onPress={() => {
+                  void dispatch({
+                    _tag: "setSettings",
+                    enabled: true,
+                    allowScreenCapture: !snapshot.allowScreenCapture,
+                    allowInputControl: snapshot.allowInputControl,
+                  });
+                }}
+              />
+            </View>
+
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text color={theme.foreground} fontSize={13}>
+                {m(msg("Allow desktop input control"))}
+              </Text>
+              <Button
+                compact
+                tone={snapshot.allowInputControl ? "primary" : "secondary"}
+                label={snapshot.allowInputControl ? m(msg("On")) : m(msg("Off"))}
+                disabled={busy || !canManage}
+                onPress={() => {
+                  void dispatch({
+                    _tag: "setSettings",
+                    enabled: true,
+                    allowScreenCapture: snapshot.allowScreenCapture,
+                    allowInputControl: !snapshot.allowInputControl,
+                  });
+                }}
+              />
+            </View>
+
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text color={theme.foreground} fontSize={13}>
+                {m(msg("Keep display awake"))}
+              </Text>
+              <Button
+                compact
+                tone={snapshot.keepAwake ? "primary" : "secondary"}
+                label={snapshot.keepAwake ? m(msg("On")) : m(msg("Off"))}
+                disabled={busy || !canManage || !isMac || snapshot.emergencyStopped}
+                onPress={() => {
+                  void dispatch({ _tag: "setKeepAwake", enabled: !snapshot.keepAwake });
+                }}
+              />
+            </View>
+
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text color={theme.secondary} fontSize={12}>
+                {`${m(msg("Host idle time"))}: ${formatIdleDuration(snapshot.idleSeconds)}`}
+              </Text>
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage}
+                label={m(msg("Refresh"))}
+                onPress={() => {
+                  void dispatch({ _tag: "getIdleTime" });
+                }}
+              />
+            </View>
+
+            <View layout={{ gap: 8 }}>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <Text color={theme.foreground} fontSize={13}>
+                  {snapshot.targetApp
+                    ? `${m(msg("Target Window Lock"))}: ${snapshot.targetApp}`
+                    : `${m(msg("Target Window Lock"))}: ${m(msg("Unlocked"))}`}
+                </Text>
+                {snapshot.targetApp ? (
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={busy || !canManage}
+                    label={m(msg("Unlock"))}
+                    onPress={() => {
+                      void dispatch({ _tag: "setTargetApp", app: null });
+                    }}
+                  />
+                ) : null}
+              </View>
+              <Button
+                compact
+                tone="secondary"
+                disabled={busy || !canManage || snapshot.emergencyStopped}
+                label={m(msg("List open apps"))}
+                onPress={() => {
+                  void dispatch({ _tag: "listWindows" }).then((res) => {
+                    if (res._tag === "Success" && res.value._tag === "windows") {
+                      setApps(res.value.apps);
+                    }
+                  });
+                }}
+              />
+              {apps.length > 0 ? (
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {apps.slice(0, 12).map((app) => (
+                    <Button
+                      key={app}
+                      compact
+                      tone={snapshot.targetApp === app ? "primary" : "secondary"}
+                      disabled={busy || !canManage || snapshot.emergencyStopped}
+                      label={app}
+                      onPress={() => {
+                        void dispatch({ _tag: "setTargetApp", app });
+                      }}
+                    />
+                  ))}
+                </View>
+              ) : null}
+            </View>
+
+            <View layout={{ gap: 8 }}>
+              <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                {m(msg("macOS Native App Automation Rules"))}
+              </Text>
+              {snapshot.macAutomationRules.map((rule) => (
+                <View
+                  key={rule.app}
+                  layout={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <View layout={{ gap: 2 }}>
+                    <Text color={theme.foreground} fontSize={13}>
+                      {macAppLabel(rule.app)}
+                    </Text>
+                    <Text color={theme.secondary} fontSize={12}>
+                      {rule.allowed ? m(msg("Allowed")) : m(msg("Denied"))}
+                    </Text>
+                  </View>
+                  <Button
+                    compact
+                    tone={rule.allowed ? "primary" : "secondary"}
+                    label={rule.allowed ? m(msg("Allowed")) : m(msg("Denied"))}
+                    disabled={busy || !canManage}
+                    onPress={() => {
+                      void dispatch({
+                        _tag: "setMacAutomationRule",
+                        app: rule.app,
+                        allowed: !rule.allowed,
+                      });
+                    }}
+                  />
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : (
+          <Text color={theme.secondary} fontSize={12}>
+            {m(
+              msg(
+                "Allow bots to inspect host windows, capture screenshots, or automate desktop apps.",
+              ),
+            )}
+          </Text>
+        )}
       </View>
     </GroupedSection>
   );

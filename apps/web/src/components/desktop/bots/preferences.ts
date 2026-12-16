@@ -39,6 +39,16 @@ const DockPreference = Schema.Struct({
 });
 export type DockPreference = typeof DockPreference.Type;
 
+export const BrowserDockPosition = Schema.Literals(["bottom", "right", "left"]);
+export type BrowserDockPosition = typeof BrowserDockPosition.Type;
+
+const BrowserDockPreference = Schema.Struct({
+  browserDockEnabled: Schema.Boolean,
+  browserDockPosition: BrowserDockPosition,
+  browserDockAutoShow: Schema.Boolean,
+});
+export type BrowserDockPreference = typeof BrowserDockPreference.Type;
+
 const DEFAULT_ISLAND: IslandPreference = {
   enabled: !import.meta.env.DEV,
   idle: true,
@@ -60,6 +70,11 @@ const DEFAULT_DOCK: DockPreference = {
   results: true,
   activeSeats: false,
   offsets: [],
+};
+const DEFAULT_BROWSER_DOCK: BrowserDockPreference = {
+  browserDockEnabled: false,
+  browserDockPosition: "bottom",
+  browserDockAutoShow: true,
 };
 
 export function useIslandPreference() {
@@ -83,6 +98,18 @@ export function useDockPreference() {
   return [
     preference,
     (patch: Partial<DockPreference>) => set((current) => ({ ...current, ...patch })),
+  ] as const;
+}
+
+export function useBrowserDockPreference() {
+  const [preference, set] = useLocalStorage<BrowserDockPreference, BrowserDockPreference>(
+    "t3code:openbot-browser-dock:v1",
+    DEFAULT_BROWSER_DOCK,
+    BrowserDockPreference,
+  );
+  return [
+    preference,
+    (patch: Partial<BrowserDockPreference>) => set((current) => ({ ...current, ...patch })),
   ] as const;
 }
 

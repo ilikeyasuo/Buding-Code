@@ -686,6 +686,680 @@ const DesktopActionTool = Tool.make("openbot_desktop_action", {
   .annotate(Tool.Title, "Control desktop application")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
+const SubmitSecretTool = Tool.make("submit_secret", {
+  description:
+    "Autofill a Vault login directly into the active browser page without exposing password or TOTP values.",
+  parameters: Schema.Struct({
+    website: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+    itemId: Schema.optional(TrimmedNonEmptyString),
+    usernameSelector: Schema.optional(TrimmedNonEmptyString),
+    passwordSelector: Schema.optional(TrimmedNonEmptyString),
+    totpSelector: Schema.optional(TrimmedNonEmptyString),
+    submit: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    ok: Schema.Boolean,
+    filled: Schema.Array(Schema.String),
+    website: Schema.String,
+    itemId: Schema.NullOr(Schema.String),
+    username: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Submit Vault login")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const FillCardTool = Tool.make("fill_card", {
+  description:
+    "Autofill an approved Vault payment card directly into the active browser page without exposing card number or CVV.",
+  parameters: Schema.Struct({
+    website: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+    itemId: Schema.optional(TrimmedNonEmptyString),
+    reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),
+  }),
+  success: Schema.Struct({
+    ok: Schema.Boolean,
+    filled: Schema.Array(Schema.String),
+    website: Schema.String,
+    itemId: Schema.String,
+    brand: Schema.NullOr(Schema.String),
+    last4: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Fill Vault payment card")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const RequestApiKeyTool = Tool.make("request_api_key", {
+  description:
+    "Fetch an accessible Vault API key by name or request interactive user approval to supply one.",
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  }),
+  success: Schema.Struct({
+    itemId: Schema.NullOr(Schema.String),
+    name: Schema.String,
+    masked: Schema.String,
+    value: Schema.String,
+    source: Schema.Literals(["vault", "manual"]),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Request Vault API key")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const RequestVaultItemTool = Tool.make("request_vault_item", {
+  description:
+    "Ask the user to approve or supply a Vault credential via an interactive Vault card.",
+  parameters: Schema.Struct({
+    kind: Schema.Literals(["login", "card", "apiKey", "vaultItem"]),
+    label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+    website: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
+    fields: Schema.optional(Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64)))),
+  }),
+  success: Schema.Struct({
+    approved: Schema.Boolean,
+    requestId: Schema.String,
+    itemId: Schema.NullOr(Schema.String),
+    saveToVault: Schema.Boolean,
+    username: Schema.optional(Schema.String),
+    hasSecret: Schema.Boolean,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Request Vault item")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ComputerMouseClickTool = Tool.make("computer_mouse_click", {
+  description:
+    "Click the host mouse at screen coordinates when Computer Use input control is enabled.",
+  parameters: Schema.Struct({
+    x: Schema.Finite,
+    y: Schema.Finite,
+    button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
+    clicks: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 }))),
+  }),
+  success: Schema.Struct({ ok: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Computer mouse click")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ComputerMouseMoveTool = Tool.make("computer_mouse_move", {
+  description: "Move the host mouse cursor to screen coordinates.",
+  parameters: Schema.Struct({
+    x: Schema.Finite,
+    y: Schema.Finite,
+  }),
+  success: Schema.Struct({ ok: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Computer mouse move")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ComputerMouseDragTool = Tool.make("computer_mouse_drag", {
+  description: "Drag the host mouse from one screen coordinate to another.",
+  parameters: Schema.Struct({
+    fromX: Schema.Finite,
+    fromY: Schema.Finite,
+    toX: Schema.Finite,
+    toY: Schema.Finite,
+  }),
+  success: Schema.Struct({ ok: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Computer mouse drag")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ComputerMouseScrollTool = Tool.make("computer_mouse_scroll", {
+  description: "Scroll at screen coordinates on the host desktop.",
+  parameters: Schema.Struct({
+    x: Schema.Finite,
+    y: Schema.Finite,
+    deltaX: Schema.Finite,
+    deltaY: Schema.Finite,
+  }),
+  success: Schema.Struct({ ok: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Computer mouse scroll")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ComputerSetTargetAppTool = Tool.make("computer_set_target_app", {
+  description:
+    "Lock Computer Use actions and screen captures to a single macOS app, or null to unlock.",
+  parameters: Schema.Struct({
+    app: Schema.NullOr(Schema.String),
+  }),
+  success: Schema.Struct({ targetApp: Schema.NullOr(Schema.String) }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Set Computer Use target app")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ComputerKeepAwakeTool = Tool.make("computer_keep_awake", {
+  description: "Toggle host display keep-awake (caffeinate) while Computer Use is enabled.",
+  parameters: Schema.Struct({
+    enabled: Schema.Boolean,
+  }),
+  success: Schema.Struct({ keepAwake: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Toggle display keep-awake")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ComputerIdleTimeTool = Tool.make("computer_idle_time", {
+  description: "Return seconds since the last local keyboard or mouse input on the host.",
+  parameters: NoUpdateInput,
+  success: Schema.Struct({ idleSeconds: Schema.Number }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read host idle time")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const MacAutomationTool = Tool.make("mac_automation", {
+  description:
+    "List, search, or create items in macOS Calendar, Reminders, Notes, Contacts, or Mail when allowed in Settings → Bots.",
+  parameters: Schema.Struct({
+    app: Schema.Literals(["calendar", "reminders", "notes", "contacts", "mail"]),
+    operation: Schema.Literals(["list", "search", "create"]),
+    query: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+    title: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+    body: Schema.optional(Schema.String.check(Schema.isMaxLength(10_000))),
+    dueDate: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Run macOS app automation")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const HistorySearchTool = Tool.make("history_search", {
+  description: "Search OpenBot channel message history by keywords and return matching snippets.",
+  parameters: Schema.Struct({
+    query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+    channelId: Schema.optional(TrimmedNonEmptyString),
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+  }),
+  success: Schema.Struct({
+    query: Schema.String,
+    total: Schema.Number,
+    matches: Schema.Array(
+      Schema.Struct({
+        channelId: Schema.String,
+        channelName: Schema.String,
+        messageId: Schema.String,
+        sequence: Schema.Number,
+        authorId: Schema.String,
+        authorName: Schema.String,
+        createdAt: Schema.String,
+        snippet: Schema.String,
+      }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Search channel history")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const HistoryReadTool = Tool.make("history_read", {
+  description:
+    "Read historical messages from an OpenBot channel, optionally before a sequence number.",
+  parameters: Schema.Struct({
+    channelId: TrimmedNonEmptyString,
+    beforeSequence: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  }),
+  success: Schema.Struct({
+    channelId: Schema.String,
+    channelName: Schema.String,
+    messages: Schema.Array(
+      Schema.Struct({
+        messageId: Schema.String,
+        sequence: Schema.Number,
+        authorId: Schema.String,
+        authorName: Schema.String,
+        text: Schema.String,
+        status: Schema.String,
+        createdAt: Schema.String,
+      }),
+    ),
+    hasMore: Schema.Boolean,
+    nextBeforeSequence: Schema.NullOr(Schema.Number),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read channel history")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ListMcpServersTool = Tool.make("list_mcp_servers", {
+  description: "List configured MCP servers on this T3 Code server.",
+  parameters: NoUpdateInput,
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List MCP servers")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const SaveMcpServerTool = Tool.make("save_mcp_server", {
+  description: "Add or update an MCP server configuration (stdio or http) in server settings.",
+  parameters: Schema.Struct({
+    id: TrimmedNonEmptyString,
+    name: TrimmedNonEmptyString,
+    transport: Schema.Literals(["stdio", "http"]),
+    command: Schema.optional(TrimmedNonEmptyString),
+    args: Schema.optional(Schema.Array(Schema.String)),
+    url: Schema.optional(TrimmedNonEmptyString),
+    enabled: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Save MCP server")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const SetMcpServerEnabledTool = Tool.make("set_mcp_server_enabled", {
+  description: "Enable or disable a configured MCP server.",
+  parameters: Schema.Struct({
+    id: TrimmedNonEmptyString,
+    enabled: Schema.Boolean,
+  }),
+  success: Schema.Struct({ id: Schema.String, enabled: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Set MCP server enabled")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const RemoveMcpServerTool = Tool.make("remove_mcp_server", {
+  description: "Remove a configured MCP server from server settings.",
+  parameters: Schema.Struct({
+    id: TrimmedNonEmptyString,
+  }),
+  success: Schema.Struct({ removed: Schema.Boolean, id: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Remove MCP server")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const AgentFoldersTool = Tool.make("agent_folders", {
+  description: "List, create, rename, delete sidebar bot folders, or move a bot into a folder.",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["list", "create", "rename", "delete", "move"]),
+    folderId: Schema.optional(TrimmedNonEmptyString),
+    name: Schema.optional(TrimmedNonEmptyString),
+    botId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Manage bot folders")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const UpdateBotProfileTool = Tool.make("update_bot_profile", {
+  description: "Update a bot's name, title, or duties instructions.",
+  parameters: Schema.Struct({
+    botId: TrimmedNonEmptyString,
+    name: Schema.optional(TrimmedNonEmptyString),
+    title: Schema.optional(Schema.String),
+    duties: Schema.optional(Schema.String),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Update bot profile")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const DeleteBotTool = Tool.make("delete_bot", {
+  description: "Remove another OpenBot bot (cannot delete yourself).",
+  parameters: Schema.Struct({
+    botId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Struct({ deleted: Schema.Boolean, botId: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Delete bot")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const InterruptBotTool = Tool.make("interrupt_bot", {
+  description: "Cancel queued work and interrupt active runs for a bot.",
+  parameters: Schema.Struct({
+    botId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Struct({
+    interrupted: Schema.Boolean,
+    botId: Schema.String,
+    stoppedDeliveries: Schema.Number,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Interrupt bot")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const SidebarLayoutTool = Tool.make("sidebar_layout", {
+  description: "Read the OpenBot sidebar layout or pin/unpin a bot, channel, or folder.",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["get", "pin", "unpin"]),
+    kind: Schema.optional(Schema.Literals(["bot", "channel", "folder"])),
+    targetId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Manage sidebar layout")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const CommitCoAuthorTool = Tool.make("commit_co_author", {
+  description: "Return the formatted git Co-Authored-By trailer for a bot (defaults to yourself).",
+  parameters: Schema.Struct({
+    botId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({
+    botId: Schema.String,
+    name: Schema.String,
+    trailer: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Format git co-author trailer")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const BackgroundProcessStartTool = Tool.make("background_process_start", {
+  description: "Start a supervised background process managed by OpenBot Extensions.",
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString,
+    command: TrimmedNonEmptyString,
+    args: Schema.optional(Schema.Array(Schema.String)),
+    cwd: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Start background process")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const BackgroundProcessStopTool = Tool.make("background_process_stop", {
+  description: "Stop a running OpenBot background process by processId.",
+  parameters: Schema.Struct({
+    processId: TrimmedNonEmptyString,
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Stop background process")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const BackgroundProcessListTool = Tool.make("background_process_list", {
+  description: "List managed OpenBot background processes and their statuses.",
+  parameters: NoUpdateInput,
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List background processes")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const BackgroundProcessLogsTool = Tool.make("background_process_logs", {
+  description: "Read recent stdout/stderr log lines from an OpenBot background process.",
+  parameters: Schema.Struct({
+    processId: TrimmedNonEmptyString,
+    tail: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 500 }))),
+  }),
+  success: Schema.Struct({
+    id: Schema.String,
+    status: Schema.String,
+    logs: Schema.Array(Schema.String),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read background process logs")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const HostedSitePublishTool = Tool.make("hosted_site_publish", {
+  description: "Publish static files to an OpenBot hosted site under a URL slug.",
+  parameters: Schema.Struct({
+    slug: TrimmedNonEmptyString,
+    title: TrimmedNonEmptyString,
+    description: Schema.optional(Schema.String),
+    visibility: Schema.optional(Schema.Literals(["public", "org", "private"])),
+    files: Schema.Array(
+      Schema.Struct({
+        path: TrimmedNonEmptyString,
+        content: Schema.String,
+        contentType: Schema.optional(Schema.String),
+      }),
+    ).check(Schema.isMinLength(1)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Publish hosted site")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const PluginCatalogListTool = Tool.make("plugin_catalog_list", {
+  description: "List installed and catalog OpenBot plugins.",
+  parameters: NoUpdateInput,
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List plugin catalog")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const PluginInstallTool = Tool.make("plugin_install", {
+  description: "Install or update an OpenBot plugin by slug and name.",
+  parameters: Schema.Struct({
+    slug: TrimmedNonEmptyString,
+    name: TrimmedNonEmptyString,
+    description: Schema.optional(Schema.String),
+    version: Schema.optional(Schema.String),
+    category: Schema.optional(Schema.String),
+    manifestJson: Schema.optional(Schema.String),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Install plugin")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const NearWalletStatusTool = Tool.make("near_wallet_status", {
+  description: "Read the connected NEAR Wallet status, balance, and pending signing requests.",
+  parameters: NoUpdateInput,
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read NEAR wallet status")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const NearWalletRequestSignTool = Tool.make("near_wallet_request_sign", {
+  description: "Queue a NEAR Wallet message sign, transfer, or function call for user approval.",
+  parameters: Schema.Struct({
+    kind: Schema.Literals(["signMessage", "transfer", "functionCall"]),
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+    receiverId: Schema.optional(TrimmedNonEmptyString),
+    amountNear: Schema.optional(TrimmedNonEmptyString),
+    methodName: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Request NEAR wallet signature")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
 export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("list_routines").annotate(Tool.Readonly, true),
   openBotTool("list_api_keys").annotate(Tool.Readonly, true),
@@ -752,7 +1426,40 @@ export const OpenBotBotToolkit = Toolkit.make(
   EmailSendTool,
   VaultLookupLoginTool,
   VaultTwoStepCodeTool,
+  SubmitSecretTool,
+  FillCardTool,
+  RequestApiKeyTool,
+  RequestVaultItemTool,
   ScreenCaptureTool,
   DesktopWindowsTool,
   DesktopActionTool,
+  ComputerMouseClickTool,
+  ComputerMouseMoveTool,
+  ComputerMouseDragTool,
+  ComputerMouseScrollTool,
+  ComputerSetTargetAppTool,
+  ComputerKeepAwakeTool,
+  ComputerIdleTimeTool,
+  MacAutomationTool,
+  HistorySearchTool,
+  HistoryReadTool,
+  ListMcpServersTool,
+  SaveMcpServerTool,
+  SetMcpServerEnabledTool,
+  RemoveMcpServerTool,
+  AgentFoldersTool,
+  UpdateBotProfileTool,
+  DeleteBotTool,
+  InterruptBotTool,
+  SidebarLayoutTool,
+  CommitCoAuthorTool,
+  BackgroundProcessStartTool,
+  BackgroundProcessStopTool,
+  BackgroundProcessListTool,
+  BackgroundProcessLogsTool,
+  HostedSitePublishTool,
+  PluginCatalogListTool,
+  PluginInstallTool,
+  NearWalletStatusTool,
+  NearWalletRequestSignTool,
 );

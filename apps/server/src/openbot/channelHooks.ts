@@ -41,6 +41,7 @@ export type ChannelEvent =
   | { readonly type: "messaging" }
   | { readonly type: "email" }
   | { readonly type: "computerUse" }
+  | { readonly type: "extensions" }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }

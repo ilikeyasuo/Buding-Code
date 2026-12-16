@@ -1,6 +1,8 @@
 import {
+  DEFAULT_SERVER_SETTINGS,
   OpenBotChannelError,
   type OpenBotEmailAction,
+  type OpenBotEmailAttachmentUpload,
   type OpenBotEmailResult,
   type OpenBotEmailSnapshot,
 } from "@t3tools/contracts";
@@ -11,14 +13,19 @@ import {
   type EmailListInput,
   type EmailSendInput,
   type EmailService,
+  type EmailServiceOptions,
   createEmailService,
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { ANSWER_FRAME } from "./channelHooks.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 const isEmailError = Schema.is(EmailError);
@@ -34,6 +41,13 @@ const emailFailure = (error: unknown): OpenBotChannelError => {
   });
 };
 
+interface StagedDraftFile {
+  readonly path: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly size: number;
+}
+
 export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
   stateDir: string,
   changed: () => void,
@@ -41,6 +55,8 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const secrets = yield* ServerSecretStore;
+  const textGenerationOpt = yield* Effect.serviceOption(TextGeneration);
+  const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   const key = yield* secrets.getOrCreateRandom("openbot-email-key", 32);
   const baseCipher = routineCipher(key);
   const cipher = {
@@ -49,7 +65,80 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     decrypt: baseCipher.decrypt,
   };
   const emailDir = path.join(stateDir, "openbot-email");
-  yield* fs.makeDirectory(emailDir, { recursive: true });
+  const draftFilesDir = path.join(emailDir, "draft-files");
+  yield* fs.makeDirectory(draftFilesDir, { recursive: true });
+
+  const draftFiles = new Map<string, StagedDraftFile>();
+  let nextDraftSeq = 0;
+
+  const discardDraftFiles = (ids: readonly string[]): Effect.Effect<void> =>
+    Effect.forEach(
+      ids,
+      (id) => {
+        const entry = draftFiles.get(id);
+        draftFiles.delete(id);
+        return entry ? fs.remove(entry.path, { force: true }).pipe(Effect.ignore) : Effect.void;
+      },
+      { discard: true },
+    );
+
+  const stageAttachments = Effect.fn("OpenBot.emailStageAttachments")(function* (
+    uploads: readonly OpenBotEmailAttachmentUpload[],
+  ) {
+    const ids: string[] = [];
+    for (const upload of uploads) {
+      nextDraftSeq += 1;
+      const id = `draft-${nextDraftSeq}`;
+      const filePath = path.join(draftFilesDir, id);
+      const bytes = Buffer.from(upload.dataBase64, "base64");
+      yield* fs.writeFile(filePath, bytes).pipe(Effect.mapError(emailFailure));
+      draftFiles.set(id, {
+        path: filePath,
+        name: upload.name,
+        mimeType: upload.type,
+        size: bytes.byteLength,
+      });
+      ids.push(id);
+    }
+    return ids;
+  });
+
+  const resolveModelSelection = Effect.gen(function* () {
+    if (Option.isSome(serverSettingsOpt)) {
+      const settings = yield* serverSettingsOpt.value.getSettings.pipe(
+        Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
+      );
+      return settings.textGenerationModelSelection;
+    }
+    return DEFAULT_SERVER_SETTINGS.textGenerationModelSelection;
+  });
+
+  const runTextGeneration = Effect.fn("OpenBot.emailGenerateText")(function* (
+    textGeneration: TextGeneration["Service"],
+    prompt: string,
+  ) {
+    const modelSelection = yield* resolveModelSelection;
+    const generated = yield* textGeneration
+      .generateTranscriptionPostProcessing({
+        cwd: emailDir,
+        prompt: ANSWER_FRAME + prompt,
+        modelSelection,
+      })
+      .pipe(Effect.mapError((error) => ({ message: error.message })));
+    return generated.transcription;
+  });
+
+  const generateText: EmailServiceOptions["generateText"] = (request) =>
+    Option.match(textGenerationOpt, {
+      onNone: () =>
+        Effect.fail(
+          new EmailError({
+            code: "server",
+            message: "AI text generation is not configured for Email Center.",
+          }),
+        ),
+      onSome: (textGeneration) => runTextGeneration(textGeneration, request.prompt),
+    });
 
   const service: EmailService = yield* Effect.acquireRelease(
     Effect.sync(() => {
@@ -59,22 +148,20 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         onChanged: changed,
         onTemplatesChanged: changed,
         onSyncChanged: () => changed(),
-        generateText: () =>
-          Effect.fail(
-            new EmailError({
-              code: "server",
-              message: "AI text generation is not configured for Email Center.",
-            }),
-          ),
+        generateText,
         drafts: {
-          read: () => Effect.succeed(null),
-          discard: () => Effect.void,
+          read: (id) => Effect.sync(() => draftFiles.get(id) ?? null),
+          discard: discardDraftFiles,
         },
       });
       instance.start();
       return instance;
     }),
-    (instance) => Effect.promise(() => instance.dispose()).pipe(Effect.ignore),
+    (instance) =>
+      Effect.promise(() => instance.dispose()).pipe(
+        Effect.andThen(discardDraftFiles([...draftFiles.keys()])),
+        Effect.ignore,
+      ),
   );
 
   const snapshot = Effect.fn("OpenBot.emailSnapshot")(function* (): Effect.fn.Return<
@@ -95,11 +182,13 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           sync: [],
         },
         templates: { templates: [], signatures: [], defaults: [] },
+        signatureCards: [],
       };
     }
     const overview = yield* service.overview();
     const templates = yield* service.templates();
-    return { enabled: true, overview, templates };
+    const cards = yield* service.signatureCards();
+    return { enabled: true, overview, templates, signatureCards: cards.cards };
   }, Effect.mapError(emailFailure));
 
   const action = Effect.fn("OpenBot.emailAction")(function* (
@@ -192,6 +281,9 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           : { _tag: "applied" as const, ok: false, error: result.error };
       }
       case "send": {
+        const stagedIds = input.attachments?.length
+          ? yield* stageAttachments(input.attachments)
+          : [];
         const payload: EmailSendInput = {
           accountId: input.accountId,
           from: input.from,
@@ -200,10 +292,17 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           subject: input.subject,
           text: input.text,
           replyTo: input.replyTo,
+          ...(input.template !== undefined ? { template: input.template } : {}),
           ...(input.signature !== undefined ? { signature: input.signature } : {}),
+          ...(stagedIds.length > 0 ? { attachments: stagedIds } : {}),
           ...(input.draft !== undefined ? { draft: input.draft } : {}),
         };
-        const result = yield* service.send(payload).pipe(Effect.mapError(emailFailure));
+        const result = yield* service
+          .send(payload)
+          .pipe(
+            Effect.mapError(emailFailure),
+            Effect.ensuring(stagedIds.length > 0 ? discardDraftFiles(stagedIds) : Effect.void),
+          );
         changed();
         return result.ok
           ? { _tag: "sent" as const, ok: true }
@@ -245,8 +344,8 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
             text: input.text,
             design: input.design,
             color: input.color,
-            logo: null,
-            picture: null,
+            logo: input.logo ?? null,
+            picture: input.picture ?? null,
           })
           .pipe(Effect.mapError(emailFailure));
         changed();
@@ -276,6 +375,26 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           ? { _tag: "snapshot" as const, snapshot: yield* snapshot() }
           : { _tag: "applied" as const, ok: false, error: result.error };
       }
+      case "saveSignatureCard": {
+        const result = yield* service
+          .saveSignatureCard({
+            id: input.id,
+            name: input.name,
+            card: {
+              color: input.card.color,
+              logo: input.card.logo,
+              fullName: input.card.fullName,
+              jobTitle: input.card.jobTitle,
+              lines: [...input.card.lines],
+              links: input.card.links.map((link) => ({ label: link.label, url: link.url })),
+            },
+          })
+          .pipe(Effect.mapError(emailFailure));
+        changed();
+        return result.ok
+          ? { _tag: "snapshot" as const, snapshot: yield* snapshot() }
+          : { _tag: "applied" as const, ok: false, error: result.error };
+      }
       case "removeSignature": {
         const result = yield* service
           .removeSignature({ id: input.id })
@@ -296,6 +415,46 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         return result.ok
           ? { _tag: "snapshot" as const, snapshot: yield* snapshot() }
           : { _tag: "applied" as const, ok: false, error: result.error };
+      }
+      case "addPicture": {
+        const result = yield* service
+          .addPicture({ type: input.type, data: input.data })
+          .pipe(Effect.mapError(emailFailure));
+        return result.ok
+          ? { _tag: "picture" as const, ok: true, picture: result.picture }
+          : { _tag: "picture" as const, ok: false, error: result.error };
+      }
+      case "picture": {
+        const result = yield* service.picture({ id: input.id }).pipe(Effect.mapError(emailFailure));
+        return result.ok
+          ? {
+              _tag: "pictureData" as const,
+              ok: true,
+              type: result.type,
+              dataBase64: result.data,
+            }
+          : { _tag: "pictureData" as const, ok: false, error: result.error };
+      }
+      case "enhance": {
+        const result = yield* service
+          .enhance({ text: input.text, provider: null, model: null })
+          .pipe(Effect.mapError(emailFailure));
+        return { _tag: "enhanced" as const, text: result.text };
+      }
+      case "suggest": {
+        const result = yield* service
+          .suggest({
+            accountId: input.accountId,
+            refs: [...input.refs],
+            from: input.from,
+            instruction: input.instruction,
+            draft: input.draft,
+            rewrite: input.rewrite,
+            provider: null,
+            model: null,
+          })
+          .pipe(Effect.mapError(emailFailure));
+        return { _tag: "suggested" as const, replies: result.replies };
       }
       case "attachment": {
         const file = yield* service

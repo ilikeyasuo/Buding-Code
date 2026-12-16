@@ -25,6 +25,8 @@ import {
 } from "../../../openbot/OpenBotChannels.testkit.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import { botLayer, callBotRoutineOutcome, callChannelTool } from "./handlers.ts";
 import { OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
 
@@ -943,5 +945,348 @@ echo '{"wakeAgent": false}'
         expect(store.count(designBot.id)).toBe(0);
       }),
     ),
+  );
+
+  it.effect("history_search and history_read search and paginate OpenBot channel messages", () =>
+    withChannels(
+      Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        channels.bots.upsert(designBot);
+        yield* openChannel("channel-hist", { quiet: true });
+        for (const [i, text] of [
+          "Kickoff notes for release alpha",
+          "Updated palette contrast tokens",
+          "Final release checklist verified",
+        ].entries()) {
+          yield* channels.service.command(
+            {
+              type: "send",
+              operationId: `hist-msg-${i}`,
+              channelId: "channel-hist",
+              text,
+              recipientAgentId: null,
+              replyToMessageId: null,
+              attachmentDraftIds: [],
+            },
+            actor,
+          );
+        }
+
+        const runTool = yield* botToolRunner();
+        const found = yield* runTool("history_search", { query: "release" });
+        expect(found.isFailure).toBe(false);
+        if (found.isFailure || !("matches" in found.result)) throw new Error("Expected matches");
+        expect(found.result.total).toBe(2);
+        expect(found.result.matches.map((m) => m.channelId)).toEqual([
+          "channel-hist",
+          "channel-hist",
+        ]);
+        expect(found.result.matches[0]!.snippet).toContain("release");
+
+        const page1 = yield* runTool("history_read", { channelId: "channel-hist", limit: 2 });
+        expect(page1.isFailure).toBe(false);
+        if (page1.isFailure || !("messages" in page1.result)) throw new Error("Expected page1");
+        expect(page1.result.messages).toHaveLength(2);
+        expect(page1.result.hasMore).toBe(true);
+        expect(page1.result.nextBeforeSequence).not.toBeNull();
+
+        const page2 = yield* runTool("history_read", {
+          channelId: "channel-hist",
+          beforeSequence: page1.result.nextBeforeSequence!,
+          limit: 2,
+        });
+        expect(page2.isFailure).toBe(false);
+        if (page2.isFailure || !("messages" in page2.result)) throw new Error("Expected page2");
+        expect(page2.result.messages).toHaveLength(1);
+        expect(page2.result.hasMore).toBe(false);
+        expect(page2.result.messages[0]!.text).toContain("Kickoff notes");
+      }),
+    ),
+  );
+
+  it.effect(
+    "agent_folders, sidebar_layout, commit_co_author, bot lifecycle, and MCP server tools work cleanly",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          channels.bots.upsert(frontendBot);
+
+          const runTool = yield* botToolRunner();
+
+          const trailer = yield* runTool("commit_co_author", {});
+          expect(trailer).toMatchObject({
+            isFailure: false,
+            result: {
+              botId: designBot.id,
+              name: designBot.name,
+              trailer: "Co-Authored-By: Dana <dana@openbot.local>",
+            },
+          });
+
+          const created = yield* runTool("agent_folders", {
+            action: "create",
+            name: "Product",
+            botId: designBot.id,
+          });
+          expect(created.isFailure).toBe(false);
+          const folderId = (created.result as { folderId?: string }).folderId!;
+          expect(folderId).toBeTruthy();
+
+          const renamed = yield* runTool("agent_folders", {
+            action: "rename",
+            folderId,
+            name: "Design Team",
+          });
+          expect(renamed.isFailure).toBe(false);
+          expect((renamed.result as { folders: Array<{ name: string }> }).folders).toMatchObject([
+            { name: "Design Team" },
+          ]);
+
+          const moved = yield* runTool("agent_folders", {
+            action: "move",
+            folderId,
+            botId: frontendBot.id,
+          });
+          expect(moved.isFailure).toBe(false);
+          expect(
+            (moved.result as { assignments: Record<string, string> }).assignments[frontendBot.id],
+          ).toBe(folderId);
+
+          const pinned = yield* runTool("sidebar_layout", {
+            action: "pin",
+            kind: "bot",
+            targetId: frontendBot.id,
+          });
+          expect(pinned.isFailure).toBe(false);
+
+          const deletedFolder = yield* runTool("agent_folders", {
+            action: "delete",
+            folderId,
+          });
+          expect(deletedFolder.isFailure).toBe(false);
+          expect((deletedFolder.result as { folders: unknown[] }).folders).toEqual([]);
+
+          const updated = yield* runTool("update_bot_profile", {
+            botId: frontendBot.id,
+            title: "Staff Engineer",
+          });
+          expect(updated.isFailure).toBe(false);
+          expect(channels.bots.get(frontendBot.id)?.title).toBe("Staff Engineer");
+
+          expect((yield* runTool("delete_bot", { botId: designBot.id })).isFailure).toBe(true);
+          expect((yield* runTool("interrupt_bot", { botId: frontendBot.id })).isFailure).toBe(
+            false,
+          );
+          expect((yield* runTool("delete_bot", { botId: frontendBot.id })).isFailure).toBe(false);
+          expect(channels.bots.get(frontendBot.id)).toBeUndefined();
+
+          const savedMcp = yield* runTool("save_mcp_server", {
+            id: "my_tools",
+            name: "My Tools",
+            transport: "http",
+            url: "https://example.com/mcp",
+            enabled: true,
+          });
+          expect(savedMcp.isFailure).toBe(false);
+          const listedMcp = yield* runTool("list_mcp_servers", {});
+          expect(listedMcp).toMatchObject({
+            isFailure: false,
+            result: {
+              servers: [{ id: "my_tools", enabled: true, transport: "http" }],
+            },
+          });
+          expect(
+            (yield* runTool("set_mcp_server_enabled", { id: "my_tools", enabled: false }))
+              .isFailure,
+          ).toBe(false);
+          expect((yield* runTool("remove_mcp_server", { id: "my_tools" })).result).toMatchObject({
+            removed: true,
+            id: "my_tools",
+          });
+        }).pipe(Effect.provide(ServerSettingsService.layerTest())),
+      ),
+  );
+
+  it.effect(
+    "extensions tools manage background processes, hosted sites, plugins, and NEAR status",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          const runTool = yield* botToolRunner();
+
+          const started = yield* runTool("background_process_start", {
+            name: "echo-worker",
+            command: process.execPath,
+            args: ["-e", "console.log('hello-bg'); setTimeout(() => {}, 30000);"],
+          });
+          expect(started.isFailure).toBe(false);
+          const processId = (started.result as { process: { id: string } }).process.id;
+
+          const listed = yield* runTool("background_process_list", {});
+          expect(listed.isFailure).toBe(false);
+          expect(
+            (listed.result as { processes: Array<{ id: string }> }).processes.some(
+              (proc) => proc.id === processId,
+            ),
+          ).toBe(true);
+
+          const logs = yield* runTool("background_process_logs", { processId, tail: 10 });
+          expect(logs.isFailure).toBe(false);
+
+          const stopped = yield* runTool("background_process_stop", { processId });
+          expect(stopped.isFailure).toBe(false);
+          expect((stopped.result as { process: { status: string } }).process.status).toBe(
+            "stopped",
+          );
+
+          const published = yield* runTool("hosted_site_publish", {
+            slug: "demo-site",
+            title: "Demo Site",
+            visibility: "public",
+            files: [
+              { path: "index.html", content: "<h1>Hello OpenBot</h1>", contentType: "text/html" },
+            ],
+          });
+          expect(published.isFailure).toBe(false);
+          const served = yield* channels.extensions.readSiteFile("demo-site", "index.html");
+          expect(Buffer.from(served.bytes).toString("utf8")).toBe("<h1>Hello OpenBot</h1>");
+
+          const installed = yield* runTool("plugin_install", {
+            slug: "acme-plugin",
+            name: "Acme Plugin",
+            version: "1.2.0",
+          });
+          expect(installed.isFailure).toBe(false);
+          const catalog = yield* runTool("plugin_catalog_list", {});
+          expect(catalog.isFailure).toBe(false);
+          expect(
+            (catalog.result as { plugins: Array<{ slug: string }> }).plugins.some(
+              (p) => p.slug === "acme-plugin",
+            ),
+          ).toBe(true);
+
+          const wallet = yield* runTool("near_wallet_status", {});
+          expect(wallet).toMatchObject({
+            isFailure: false,
+            result: { nearWallet: { connected: false } },
+          });
+        }),
+      ),
+  );
+
+  it.effect("mac_automation is denied by default per app even when Computer Use is enabled", () =>
+    withChannels(
+      Effect.gen(function* () {
+        const channels = yield* OpenBotChannels;
+        channels.bots.upsert(designBot);
+        yield* channels.computerUse.action({
+          _tag: "setSettings",
+          enabled: true,
+          allowScreenCapture: true,
+          allowInputControl: true,
+        });
+        const runTool = yield* botToolRunner();
+        const res = yield* runTool("mac_automation", {
+          app: "notes",
+          operation: "list",
+        });
+        expect(res.isFailure).toBe(true);
+        expect(JSON.stringify(res.result)).toMatch(/denied|only supported on macOS/i);
+      }),
+    ),
+  );
+
+  it.effect(
+    "submit_secret and fill_card inject into browser without ever returning raw secrets",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+
+          const savedLogin = yield* channels.vault.items.saveLogin(
+            {
+              origin: "https://example.com",
+              username: "dana@example.com",
+              password: "SuperSecretPassword!99",
+            },
+            { id: designBot.id, name: designBot.name },
+          );
+
+          yield* channels.vault.action({
+            _tag: "save",
+            item: {
+              kind: "card",
+              id: null,
+              label: "Corp Visa",
+              nameOnCard: "Dana Designer",
+              number: "4242424242424242",
+              expMonth: 12,
+              expYear: 2030,
+              securityCode: "987",
+              billingContactId: null,
+              agents: [designBot.id],
+            },
+          });
+          const cardItem = channels.vault.items.listForAgent(designBot.id).cards[0]!;
+          yield* channels.vault.items.approveCardFill(cardItem.id, "https://shop.example.com", [
+            "https://shop.example.com",
+          ]);
+
+          const evaluatedExpressions: string[] = [];
+          const mockBroker = Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
+            invoke: ((req: PreviewAutomationBroker.PreviewAutomationInvokeInput) => {
+              if (req.operation === "evaluate") {
+                const expr = (req.input as { expression: string }).expression;
+                evaluatedExpressions.push(expr);
+                return Effect.succeed(
+                  expr.includes("securityCode")
+                    ? { filled: ["number", "nameOnCard", "expiry", "securityCode"] }
+                    : { filled: ["username", "password"] },
+                );
+              }
+              return Effect.succeed(null);
+            }) as PreviewAutomationBroker.PreviewAutomationBroker["Service"]["invoke"],
+          });
+
+          const runTool = yield* botToolRunner();
+
+          const loginRes = yield* runTool("submit_secret", {
+            website: "https://example.com",
+            itemId: savedLogin.id,
+          }).pipe(Effect.provide(mockBroker));
+          expect(loginRes.isFailure).toBe(false);
+          expect(loginRes.result).toEqual({
+            ok: true,
+            filled: ["username", "password"],
+            website: "example.com",
+            itemId: savedLogin.id,
+            username: "dana@example.com",
+          });
+          expect(JSON.stringify(loginRes)).not.toContain("SuperSecretPassword!99");
+          expect(evaluatedExpressions[0]).toContain("SuperSecretPassword!99");
+
+          const cardRes = yield* runTool("fill_card", {
+            website: "https://shop.example.com",
+            itemId: cardItem.id,
+          }).pipe(Effect.provide(mockBroker));
+          expect(cardRes.isFailure).toBe(false);
+          expect(cardRes.result).toMatchObject({
+            ok: true,
+            filled: ["number", "nameOnCard", "expiry", "securityCode"],
+            website: "https://shop.example.com",
+            itemId: cardItem.id,
+            last4: "4242",
+          });
+          expect(JSON.stringify(cardRes)).not.toContain("4242424242424242");
+          expect(JSON.stringify(cardRes)).not.toContain("987");
+          expect(evaluatedExpressions[1]).toContain("4242424242424242");
+          expect(evaluatedExpressions).toHaveLength(2);
+        }),
+      ),
   );
 });

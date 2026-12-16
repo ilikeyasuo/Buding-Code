@@ -103,6 +103,18 @@ export const OpenBotEmailSyncStatus = Schema.Struct({
 });
 export type OpenBotEmailSyncStatus = typeof OpenBotEmailSyncStatus.Type;
 
+export const OpenBotEmailFolderPlace = Schema.Struct({
+  accountId: Id,
+  path: Schema.String,
+});
+export type OpenBotEmailFolderPlace = typeof OpenBotEmailFolderPlace.Type;
+
+export const OpenBotEmailOrder = Schema.Struct({
+  tags: Schema.Array(Schema.String),
+  folders: Schema.Array(OpenBotEmailFolderPlace),
+});
+export type OpenBotEmailOrder = typeof OpenBotEmailOrder.Type;
+
 export const OpenBotEmailOverview = Schema.Struct({
   accounts: Schema.Array(OpenBotEmailAccount),
   defaultAccountId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -110,6 +122,7 @@ export const OpenBotEmailOverview = Schema.Struct({
   tags: Schema.Array(OpenBotEmailTag),
   rules: Schema.Array(OpenBotEmailRule),
   domainRules: Schema.optionalKey(Schema.Array(OpenBotEmailDomainRule)),
+  order: Schema.optionalKey(OpenBotEmailOrder),
   sync: Schema.optionalKey(Schema.Array(OpenBotEmailSyncStatus)),
 });
 export type OpenBotEmailOverview = typeof OpenBotEmailOverview.Type;
@@ -150,6 +163,40 @@ export const OpenBotEmailAttachment = Schema.Struct({
   type: Schema.String,
   part: Schema.optionalKey(Schema.String),
 });
+export type OpenBotEmailAttachment = typeof OpenBotEmailAttachment.Type;
+
+export const OpenBotEmailInlinePart = Schema.Struct({
+  contentId: Schema.String,
+  part: Schema.String,
+  size: Schema.Int,
+});
+export type OpenBotEmailInlinePart = typeof OpenBotEmailInlinePart.Type;
+
+export const OpenBotEmailTemplateDesign = Schema.Literals([
+  "banner",
+  "card",
+  "letter",
+  "editorial",
+]);
+export type OpenBotEmailTemplateDesign = typeof OpenBotEmailTemplateDesign.Type;
+
+export const OpenBotEmailPictureType = Schema.Literals(["image/png", "image/jpeg", "image/gif"]);
+export type OpenBotEmailPictureType = typeof OpenBotEmailPictureType.Type;
+
+export const OpenBotEmailTemplatePicture = Schema.Struct({
+  id: Id,
+  width: Schema.Int,
+  height: Schema.Int,
+});
+export type OpenBotEmailTemplatePicture = typeof OpenBotEmailTemplatePicture.Type;
+
+export const OpenBotEmailTemplateStyle = Schema.Struct({
+  design: OpenBotEmailTemplateDesign,
+  color: Schema.String,
+  logo: Schema.NullOr(OpenBotEmailTemplatePicture),
+  picture: Schema.NullOr(OpenBotEmailTemplatePicture),
+});
+export type OpenBotEmailTemplateStyle = typeof OpenBotEmailTemplateStyle.Type;
 
 export const OpenBotEmailMessage = Schema.Struct({
   ref: OpenBotEmailMessageRef,
@@ -165,22 +212,11 @@ export const OpenBotEmailMessage = Schema.Struct({
   outgoing: Schema.Boolean,
   attachments: Schema.Array(OpenBotEmailAttachment),
   html: Schema.optionalKey(Schema.String),
+  inline: Schema.optionalKey(Schema.Array(OpenBotEmailInlinePart)),
+  template: Schema.optionalKey(OpenBotEmailTemplateStyle),
   draft: Schema.optionalKey(Schema.Boolean),
 });
 export type OpenBotEmailMessage = typeof OpenBotEmailMessage.Type;
-
-export const OpenBotEmailTemplateDesign = Schema.Literals([
-  "banner",
-  "card",
-  "letter",
-  "editorial",
-]);
-
-export const OpenBotEmailTemplatePicture = Schema.Struct({
-  id: Id,
-  width: Schema.Int,
-  height: Schema.Int,
-});
 
 export const OpenBotEmailTemplate = Schema.Struct({
   id: Id,
@@ -203,6 +239,28 @@ export const OpenBotEmailSignature = Schema.Struct({
 });
 export type OpenBotEmailSignature = typeof OpenBotEmailSignature.Type;
 
+export const OpenBotEmailSignatureLink = Schema.Struct({
+  label: Schema.String,
+  url: Schema.String,
+});
+export type OpenBotEmailSignatureLink = typeof OpenBotEmailSignatureLink.Type;
+
+export const OpenBotEmailSignatureCard = Schema.Struct({
+  color: Schema.String,
+  logo: Schema.NullOr(OpenBotEmailTemplatePicture),
+  fullName: Schema.String,
+  jobTitle: Schema.String,
+  lines: Schema.Array(Schema.String),
+  links: Schema.Array(OpenBotEmailSignatureLink),
+});
+export type OpenBotEmailSignatureCard = typeof OpenBotEmailSignatureCard.Type;
+
+export const OpenBotEmailSignatureCardEntry = Schema.Struct({
+  signatureId: Id,
+  card: OpenBotEmailSignatureCard,
+});
+export type OpenBotEmailSignatureCardEntry = typeof OpenBotEmailSignatureCardEntry.Type;
+
 export const OpenBotEmailSignatureDefault = Schema.Struct({
   accountId: Id,
   signatureId: Schema.NullOr(Schema.String),
@@ -219,8 +277,31 @@ export const OpenBotEmailSnapshot = Schema.Struct({
   enabled: Schema.Boolean,
   overview: OpenBotEmailOverview,
   templates: OpenBotEmailTemplateLibrary,
+  signatureCards: Schema.optionalKey(Schema.Array(OpenBotEmailSignatureCardEntry)),
 });
 export type OpenBotEmailSnapshot = typeof OpenBotEmailSnapshot.Type;
+
+export const OpenBotEmailRewrite = Schema.Literals([
+  "improve",
+  "shorter",
+  "friendlier",
+  "formal",
+  "custom",
+]);
+export type OpenBotEmailRewrite = typeof OpenBotEmailRewrite.Type;
+
+export const OpenBotEmailSuggestedReply = Schema.Struct({
+  label: Schema.String,
+  text: Schema.String,
+});
+export type OpenBotEmailSuggestedReply = typeof OpenBotEmailSuggestedReply.Type;
+
+export const OpenBotEmailAttachmentUpload = Schema.Struct({
+  name: Schema.NonEmptyString.check(Schema.isMaxLength(255)),
+  type: Schema.NonEmptyString.check(Schema.isMaxLength(255)),
+  dataBase64: Schema.NonEmptyString,
+});
+export type OpenBotEmailAttachmentUpload = typeof OpenBotEmailAttachmentUpload.Type;
 
 export const OpenBotEmailAction = Schema.Union([
   Schema.TaggedStruct("setSettings", {
@@ -275,7 +356,9 @@ export const OpenBotEmailAction = Schema.Union([
     subject: Schema.String.check(Schema.isMaxLength(1000)),
     text: Schema.String.check(Schema.isMaxLength(200_000)),
     replyTo: Schema.NullOr(OpenBotEmailMessageRef),
+    template: Schema.optionalKey(OpenBotEmailTemplateStyle),
     signature: Schema.optionalKey(Schema.String),
+    attachments: Schema.optionalKey(Schema.Array(OpenBotEmailAttachmentUpload)),
     draft: Schema.optionalKey(OpenBotEmailMessageRef),
   }),
   Schema.TaggedStruct("saveDraft", {
@@ -299,6 +382,8 @@ export const OpenBotEmailAction = Schema.Union([
     text: Schema.String.check(Schema.isMaxLength(200_000)),
     design: OpenBotEmailTemplateDesign,
     color: Schema.String,
+    logo: Schema.optionalKey(Schema.NullOr(OpenBotEmailTemplatePicture)),
+    picture: Schema.optionalKey(Schema.NullOr(OpenBotEmailTemplatePicture)),
   }),
   Schema.TaggedStruct("removeTemplate", {
     id: Id,
@@ -308,12 +393,35 @@ export const OpenBotEmailAction = Schema.Union([
     name: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
     text: Schema.String.check(Schema.isMaxLength(2000)),
   }),
+  Schema.TaggedStruct("saveSignatureCard", {
+    id: Schema.NullOr(Schema.String),
+    name: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
+    card: OpenBotEmailSignatureCard,
+  }),
   Schema.TaggedStruct("removeSignature", {
     id: Id,
   }),
   Schema.TaggedStruct("setDefaultSignature", {
     accountId: Id,
     signatureId: Schema.NullOr(Schema.String),
+  }),
+  Schema.TaggedStruct("addPicture", {
+    type: OpenBotEmailPictureType,
+    data: Schema.NonEmptyString,
+  }),
+  Schema.TaggedStruct("picture", {
+    id: Id,
+  }),
+  Schema.TaggedStruct("enhance", {
+    text: Schema.NonEmptyString.check(Schema.isMaxLength(20_000)),
+  }),
+  Schema.TaggedStruct("suggest", {
+    accountId: Id,
+    refs: Schema.Array(OpenBotEmailMessageRef),
+    from: Schema.String,
+    instruction: Schema.String.check(Schema.isMaxLength(2_000)),
+    draft: Schema.String.check(Schema.isMaxLength(20_000)),
+    rewrite: Schema.NullOr(OpenBotEmailRewrite),
   }),
   Schema.TaggedStruct("attachment", {
     accountId: Id,
@@ -360,6 +468,23 @@ export const OpenBotEmailResult = Schema.Union([
     ok: Schema.Boolean,
     ref: Schema.optionalKey(OpenBotEmailMessageRef),
     error: Schema.optionalKey(OpenBotEmailErrorCode),
+  }),
+  Schema.TaggedStruct("picture", {
+    ok: Schema.Boolean,
+    picture: Schema.optionalKey(OpenBotEmailTemplatePicture),
+    error: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("pictureData", {
+    ok: Schema.Boolean,
+    type: Schema.optionalKey(OpenBotEmailPictureType),
+    dataBase64: Schema.optionalKey(Schema.String),
+    error: Schema.optionalKey(OpenBotEmailErrorCode),
+  }),
+  Schema.TaggedStruct("enhanced", {
+    text: Schema.String,
+  }),
+  Schema.TaggedStruct("suggested", {
+    replies: Schema.Array(OpenBotEmailSuggestedReply),
   }),
   Schema.TaggedStruct("attachment", {
     name: Schema.String,

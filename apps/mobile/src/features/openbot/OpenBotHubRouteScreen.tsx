@@ -7,6 +7,7 @@ import { BotIntegrations } from "./BotIntegrations";
 import { BotEmail } from "./BotEmail";
 import { BotTransfer } from "./BotTransfer";
 import { BotComputerUse } from "./BotComputerUse";
+import { BotExtensions } from "./BotExtensions";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -520,6 +521,7 @@ function EnvironmentOpenBotSection({
       <BotEmail environmentId={environmentId} />
       <BotTransfer environmentId={environmentId} />
       <BotComputerUse environmentId={environmentId} />
+      <BotExtensions environmentId={environmentId} />
       {groups.folders.length > 0 || (layout && canEdit) ? (
         <SettingsSection title={gt`Folders`}>
           {groups.groups.map(({ folder, rows }) => {

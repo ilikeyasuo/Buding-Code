@@ -2,29 +2,52 @@ import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   OpenBotEmailAccount,
+  OpenBotEmailAttachmentUpload,
+  OpenBotEmailFolder,
   OpenBotEmailMessage,
   OpenBotEmailMessageRef,
+  OpenBotEmailPictureType,
+  OpenBotEmailRewrite,
   OpenBotEmailSecurity,
+  OpenBotEmailSignatureCard,
+  OpenBotEmailSuggestedReply,
+  OpenBotEmailTemplate,
+  OpenBotEmailTemplatePicture,
+  OpenBotEmailTemplateStyle,
   OpenBotEmailThreadSummary,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
+  AtSignIcon,
+  BotIcon,
+  CheckIcon,
+  CodeIcon,
   FileTextIcon,
   FolderPlusIcon,
+  ImageIcon,
   MailIcon,
+  MailOpenIcon,
   PaperclipIcon,
+  PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  ReplyAllIcon,
   ReplyIcon,
   SearchIcon,
   SendIcon,
+  SmileIcon,
   StarIcon,
   TagIcon,
   Trash2Icon,
+  Undo2Icon,
+  Wand2Icon,
+  XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
@@ -58,6 +81,298 @@ const TEMPLATE_DESIGNS = [
   { value: "letter", label: msg("Letter") },
   { value: "editorial", label: msg("Editorial") },
 ] as const;
+
+const REWRITE_STYLES = [
+  { id: "improve", label: msg("Improve") },
+  { id: "shorter", label: msg("Shorter") },
+  { id: "friendlier", label: msg("Friendlier") },
+  { id: "formal", label: msg("Formal") },
+] as const;
+
+let nextLocalId = 0;
+function nextClientId(): string {
+  nextLocalId += 1;
+  return `email-local-${nextLocalId}`;
+}
+
+const FOLDER_ICON_PRESETS = ["📁", "💼", "🧾", "📬", "⭐", "🚀", "🔔", "📌"] as const;
+
+const MAX_SEND_FILES = 10;
+const MAX_SEND_BYTES = 25 * 1024 * 1024;
+const MAX_PICTURE_BYTES = 700_000;
+const ADDRESS_PATTERN = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/u;
+const URL_SCHEME = /^(?:(?:mailto|tel):|[a-z][a-z0-9+.-]*:\/\/)/iu;
+const SIMPLE_EMAIL = /^[^\s@]+@[^\s@]+$/u;
+const SIMPLE_PHONE = /^\+?\(?[0-9][0-9 ().-]*$/u;
+
+// Sanitized HTML email pipeline ported 1:1 from OpenBot's email-html.ts
+const DROPPED_ELEMENTS = [
+  "script",
+  "noscript",
+  "template",
+  "iframe",
+  "frame",
+  "frameset",
+  "object",
+  "embed",
+  "applet",
+  "portal",
+  "form",
+  "input",
+  "button",
+  "textarea",
+  "select",
+  "link",
+  "meta",
+  "base",
+  "title",
+  "svg",
+  "math",
+  "video",
+  "audio",
+  "source",
+  "track",
+  "dialog",
+].join(",");
+
+const DROPPED_ATTRIBUTES = new Set([
+  "srcdoc",
+  "srcset",
+  "ping",
+  "action",
+  "formaction",
+  "target",
+  "download",
+  "xmlns:xlink",
+  "xlink:href",
+  "http-equiv",
+  "autofocus",
+  "tabindex",
+  "contenteditable",
+  "popover",
+  "popovertarget",
+]);
+
+const REMOTE_URL = /^\s*(?:https?:)?\/\//iu;
+const CSS_REMOTE_URL = /(?:url\(|@import)\s*['"]?\s*(?:https?:)?\/\//iu;
+const SAFE_LINK = /^\s*(?:https?|mailto):/iu;
+const DATA_PICTURE = /^\s*data:image\/(?:png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/=\s]+$/iu;
+const CID_URL = /^\s*cid:/iu;
+
+const BASE_HTML_STYLE = [
+  ":root{color-scheme:light only}",
+  "html{overflow:auto hidden}",
+  "body{display:flow-root;margin:0;padding:12px 14px;background:#ffffff;color:#1f2328;font:13px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;overflow-wrap:break-word}",
+  ":root:root,:root:root>body{height:auto!important;min-height:0!important;max-height:none!important}",
+  "img{max-width:100%;height:auto}",
+  "a{color:#2563eb;word-break:break-word}",
+].join("");
+
+function emailContentIdKey(value: string): string {
+  let decoded = value;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    decoded = value;
+  }
+  return decoded.trim().replace(/^<|>$/gu, "").trim().toLowerCase();
+}
+
+function remoteSource(value: string): string {
+  const trimmed = value.trim();
+  return trimmed.startsWith("//") ? `https:${trimmed}` : trimmed.replace(/^http:/iu, "https:");
+}
+
+function cleanEmailHtml(
+  source: string,
+  showRemote: boolean,
+  cidDataUrls: ReadonlyMap<string, string>,
+): { readonly html: string; readonly remote: boolean } {
+  const parsed = new DOMParser().parseFromString(source, "text/html");
+  for (const node of parsed.querySelectorAll(DROPPED_ELEMENTS)) {
+    node.remove();
+  }
+  let remote = false;
+  for (const element of parsed.querySelectorAll("*")) {
+    const tag = element.tagName.toLowerCase();
+    for (const attribute of Array.from(element.attributes)) {
+      const name = attribute.name.toLowerCase();
+      if (name.startsWith("on") || DROPPED_ATTRIBUTES.has(name)) {
+        element.removeAttribute(attribute.name);
+      } else if (name === "style" && CSS_REMOTE_URL.test(attribute.value)) {
+        remote = true;
+      } else if (name === "background" && REMOTE_URL.test(attribute.value)) {
+        remote = true;
+      } else if (
+        (name === "href" || (name === "src" && tag !== "img")) &&
+        !SAFE_LINK.test(attribute.value)
+      ) {
+        element.removeAttribute(attribute.name);
+      }
+    }
+    if (tag === "img") {
+      const imgSource = element.getAttribute("src") ?? "";
+      element.removeAttribute("src");
+      if (CID_URL.test(imgSource)) {
+        const key = emailContentIdKey(imgSource.replace(CID_URL, ""));
+        const resolved = cidDataUrls.get(key);
+        if (resolved && DATA_PICTURE.test(resolved)) {
+          element.setAttribute("src", resolved);
+        }
+      } else if (DATA_PICTURE.test(imgSource)) {
+        element.setAttribute("src", imgSource.trim());
+      } else if (REMOTE_URL.test(imgSource)) {
+        if (showRemote) element.setAttribute("src", remoteSource(imgSource));
+        remote = true;
+      }
+    }
+    if (tag === "style" && CSS_REMOTE_URL.test(element.textContent ?? "")) {
+      remote = true;
+    }
+  }
+  const styles = [...parsed.head.querySelectorAll("style")]
+    .map((style) => style.outerHTML)
+    .join("");
+  return { html: styles + parsed.body.innerHTML, remote };
+}
+
+function emailHtmlDocument(html: string, showRemote: boolean): string {
+  const policy = [
+    "default-src 'none'",
+    `img-src data:${showRemote ? " https:" : ""}`,
+    "style-src 'unsafe-inline'",
+    "font-src data:",
+    "form-action 'none'",
+    "base-uri 'none'",
+    ...(showRemote ? ["upgrade-insecure-requests"] : []),
+  ].join("; ");
+  return [
+    "<!doctype html><html><head>",
+    '<meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="${policy}">`,
+    '<meta name="referrer" content="no-referrer">',
+    `<style>${BASE_HTML_STYLE}</style>`,
+    "</head><body>",
+    html,
+    "</body></html>",
+  ].join("");
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function emailDomainOf(address: string): string {
+  const at = address.lastIndexOf("@");
+  return at >= 0 ? address.slice(at + 1).toLowerCase() : "";
+}
+
+function normalizeSignatureLinkUrl(raw: string): string {
+  const value = raw.trim();
+  if (value === "" || URL_SCHEME.test(value)) return value;
+  if (SIMPLE_EMAIL.test(value)) return `mailto:${value}`;
+  if (SIMPLE_PHONE.test(value)) return `tel:${value}`;
+  return `https://${value}`;
+}
+
+function readFileAsBase64(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        resolve(null);
+        return;
+      }
+      const comma = reader.result.indexOf(",");
+      resolve(comma >= 0 ? reader.result.slice(comma + 1) : reader.result);
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+function acceptedPictureType(mime: string): OpenBotEmailPictureType | null {
+  if (mime === "image/png" || mime === "image/jpeg" || mime === "image/gif") return mime;
+  return null;
+}
+
+function sortFoldersForAccount(
+  folders: readonly OpenBotEmailFolder[],
+  accountId: string,
+  order: readonly { readonly accountId: string; readonly path: string }[] | undefined,
+): OpenBotEmailFolder[] {
+  const own = folders.filter((f) => f.accountId === accountId && f.selectable);
+  if (!order || order.length === 0) return own;
+  const rank = new Map<string, number>();
+  let idx = 0;
+  for (const place of order) {
+    if (place.accountId === accountId) {
+      rank.set(place.path, idx);
+      idx += 1;
+    }
+  }
+  return [...own].sort((a, b) => {
+    const ra = rank.get(a.path);
+    const rb = rank.get(b.path);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+interface ComposeAttachmentItem extends OpenBotEmailAttachmentUpload {
+  readonly id: string;
+  readonly size: number;
+}
+
+interface EditableSignatureLink {
+  readonly id: string;
+  readonly label: string;
+  readonly url: string;
+}
+
+function messageKey(ref: OpenBotEmailMessageRef): string {
+  return `${ref.folderPath}:${ref.uid}`;
+}
+
+function EmailHtmlBodyView({
+  html,
+  cidDataUrls,
+}: {
+  readonly html: string;
+  readonly cidDataUrls: ReadonlyMap<string, string>;
+}) {
+  const gt = useGT();
+  const [showRemote, setShowRemote] = useState(false);
+  const cleaned = cleanEmailHtml(html, showRemote, cidDataUrls);
+  const srcDoc = emailHtmlDocument(cleaned.html, showRemote);
+
+  return (
+    <div className="space-y-1.5">
+      {cleaned.remote && !showRemote ? (
+        <div className="flex items-center justify-between gap-2 rounded border border-border/60 bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+          <span>
+            <T>Remote images are hidden for privacy.</T>
+          </span>
+          <Button size="xs" variant="outline" onClick={() => setShowRemote(true)}>
+            <ImageIcon className="size-3" />
+            <T>Show remote images</T>
+          </Button>
+        </div>
+      ) : null}
+      <iframe
+        title={gt`Email message content`}
+        sandbox=""
+        referrerPolicy="no-referrer"
+        srcDoc={srcDoc}
+        className="h-72 w-full rounded border border-border/60 bg-white"
+      />
+    </div>
+  );
+}
 
 export default function BotEmail({
   environments,
@@ -131,7 +446,16 @@ export function BotEmailPanel({
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [selectedThread, setSelectedThread] = useState<OpenBotEmailThreadSummary | null>(null);
   const [threadMessages, setThreadMessages] = useState<readonly OpenBotEmailMessage[]>([]);
+  const [inlineDataUrls, setInlineDataUrls] = useState<
+    Readonly<Record<string, Readonly<Record<string, string>>>>
+  >({});
+  const [plainModeKeys, setPlainModeKeys] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
+
+  // Smart reply suggestions state (reading view)
+  const [suggestions, setSuggestions] = useState<readonly OpenBotEmailSuggestedReply[]>([]);
+  const [suggestInstruction, setSuggestInstruction] = useState("");
+  const [suggesting, setSuggesting] = useState(false);
 
   // Add account modal state
   const [addingAccount, setAddingAccount] = useState(false);
@@ -147,6 +471,21 @@ export function BotEmailPanel({
   const [smtpSec, setSmtpSec] = useState<OpenBotEmailSecurity>("tls");
   const [detectHint, setDetectHint] = useState<string | null>(null);
 
+  // Rename account modal state
+  const [renamingAccount, setRenamingAccount] = useState<OpenBotEmailAccount | null>(null);
+  const [renameAccountValue, setRenameAccountValue] = useState("");
+
+  // Aliases & catch-all modal state
+  const [aliasesAccount, setAliasesAccount] = useState<OpenBotEmailAccount | null>(null);
+  const [aliasesList, setAliasesList] = useState<readonly string[]>([]);
+  const [aliasDraft, setAliasDraft] = useState("");
+  const [aliasesCatchAll, setAliasesCatchAll] = useState(false);
+
+  // Folder management dialog state
+  const [editingFolder, setEditingFolder] = useState<OpenBotEmailFolder | null>(null);
+  const [folderRenameValue, setFolderRenameValue] = useState("");
+  const [folderIconValue, setFolderIconValue] = useState("");
+
   // Compose modal state
   const [composing, setComposing] = useState(false);
   const [composeFrom, setComposeFrom] = useState("");
@@ -154,8 +493,18 @@ export function BotEmailPanel({
   const [composeCc, setComposeCc] = useState("");
   const [composeSubject, setComposeSubject] = useState("");
   const [composeText, setComposeText] = useState("");
+  const [composeUndoText, setComposeUndoText] = useState<string | null>(null);
   const [composeReplyTo, setComposeReplyTo] = useState<OpenBotEmailMessageRef | null>(null);
+  const [composeReplyRefs, setComposeReplyRefs] = useState<readonly OpenBotEmailMessageRef[]>([]);
   const [composeSignature, setComposeSignature] = useState("");
+  const [composeTemplate, setComposeTemplate] = useState<OpenBotEmailTemplateStyle | undefined>(
+    undefined,
+  );
+  const [composeAttachments, setComposeAttachments] = useState<readonly ComposeAttachmentItem[]>(
+    [],
+  );
+  const [aiPolishing, setAiPolishing] = useState(false);
+  const composeFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Rules & Tags form state
   const [newTagName, setNewTagName] = useState("");
@@ -163,14 +512,31 @@ export function BotEmailPanel({
   const [newRuleFolder, setNewRuleFolder] = useState("");
   const [newFolderName, setNewFolderName] = useState("");
 
-  // Templates & Signatures form state
+  // Templates & Picture previews state
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [tplName, setTplName] = useState("");
   const [tplSubject, setTplSubject] = useState("");
   const [tplText, setTplText] = useState("");
   const [tplDesign, setTplDesign] = useState<"banner" | "card" | "letter" | "editorial">("letter");
   const [tplColor, setTplColor] = useState("#7c5cbf");
+  const [tplLogo, setTplLogo] = useState<OpenBotEmailTemplatePicture | null>(null);
+  const [tplPicture, setTplPicture] = useState<OpenBotEmailTemplatePicture | null>(null);
+  const [pictureDataUrls, setPictureDataUrls] = useState<Readonly<Record<string, string>>>({});
+  const tplLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const tplPictureInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Plain signature & signature card form state
+  const [sigMode, setSigMode] = useState<"plain" | "card">("plain");
+  const [editingSigId, setEditingSigId] = useState<string | null>(null);
   const [sigName, setSigName] = useState("");
   const [sigText, setSigText] = useState("");
+  const [cardFullName, setCardFullName] = useState("");
+  const [cardJobTitle, setCardJobTitle] = useState("");
+  const [cardLinesText, setCardLinesText] = useState("");
+  const [cardColor, setCardColor] = useState("#7c5cbf");
+  const [cardLogo, setCardLogo] = useState<OpenBotEmailTemplatePicture | null>(null);
+  const [cardLinks, setCardLinks] = useState<readonly EditableSignatureLink[]>([]);
+  const cardLogoInputRef = useRef<HTMLInputElement | null>(null);
 
   const snapshot = AsyncResult.getOrElse(emailResult, () => null);
   const accounts = snapshot?.overview.accounts ?? [];
@@ -180,9 +546,73 @@ export function BotEmailPanel({
     accounts[0] ??
     null;
 
-  const accountFolders = (snapshot?.overview.folders ?? []).filter(
-    (f) => activeAccount && f.accountId === activeAccount.id && f.selectable,
+  const accountFolders = activeAccount
+    ? sortFoldersForAccount(
+        snapshot?.overview.folders ?? [],
+        activeAccount.id,
+        snapshot?.overview.order?.folders,
+      )
+    : [];
+
+  const signatureCardsById = new Map(
+    (snapshot?.signatureCards ?? []).map((entry) => [entry.signatureId, entry.card]),
   );
+
+  const ensurePicturePreview = async (pictureId: string) => {
+    if (pictureDataUrls[pictureId]) return;
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "picture", id: pictureId },
+    });
+    if (
+      res._tag === "Success" &&
+      res.value._tag === "pictureData" &&
+      res.value.ok &&
+      res.value.type &&
+      res.value.dataBase64
+    ) {
+      const dataUrl = `data:${res.value.type};base64,${res.value.dataBase64}`;
+      setPictureDataUrls((prev) => ({ ...prev, [pictureId]: dataUrl }));
+    }
+  };
+
+  const uploadPictureFile = async (file: File): Promise<OpenBotEmailTemplatePicture | null> => {
+    const mime = acceptedPictureType(file.type);
+    if (!mime) {
+      toastManager.add({
+        type: "error",
+        title: gt`Only PNG, JPEG, and GIF images are supported.`,
+      });
+      return null;
+    }
+    if (file.size > MAX_PICTURE_BYTES) {
+      toastManager.add({
+        type: "error",
+        title: gt`Image must be smaller than 700 KB.`,
+      });
+      return null;
+    }
+    const data = await readFileAsBase64(file);
+    if (!data) return null;
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "addPicture", type: mime, data },
+    });
+    setBusy(false);
+    if (
+      res._tag === "Success" &&
+      res.value._tag === "picture" &&
+      res.value.ok &&
+      res.value.picture
+    ) {
+      const pic = res.value.picture;
+      setPictureDataUrls((prev) => ({ ...prev, [pic.id]: `data:${mime};base64,${data}` }));
+      return pic;
+    }
+    toastManager.add({ type: "error", title: gt`Could not upload picture.` });
+    return null;
+  };
 
   const loadFolder = async (
     accountId: string,
@@ -215,8 +645,37 @@ export function BotEmailPanel({
     }
   };
 
+  const fetchInlineImages = async (accountId: string, loaded: readonly OpenBotEmailMessage[]) => {
+    for (const entry of loaded) {
+      const parts = entry.inline ?? [];
+      if (parts.length === 0) continue;
+      const key = messageKey(entry.ref);
+      const resolved: Record<string, string> = {};
+      for (const inlinePart of parts) {
+        const res = await runAction({
+          environmentId,
+          input: {
+            _tag: "attachment",
+            accountId,
+            ref: entry.ref,
+            part: inlinePart.part,
+          },
+        });
+        if (res._tag === "Success" && res.value._tag === "attachment") {
+          const cidKey = emailContentIdKey(inlinePart.contentId);
+          resolved[cidKey] = `data:${res.value.type};base64,${res.value.dataBase64}`;
+        }
+      }
+      if (Object.keys(resolved).length > 0) {
+        setInlineDataUrls((prev) => ({ ...prev, [key]: resolved }));
+      }
+    }
+  };
+
   const openThread = async (thread: OpenBotEmailThreadSummary) => {
     setSelectedThread(thread);
+    setSuggestions([]);
+    setSuggestInstruction("");
     setBusy(true);
     const res = await runAction({
       environmentId,
@@ -225,6 +684,7 @@ export function BotEmailPanel({
     setBusy(false);
     if (res._tag === "Success" && res.value._tag === "thread") {
       setThreadMessages(res.value.messages);
+      void fetchInlineImages(thread.accountId, res.value.messages);
       if (thread.unread) {
         await runAction({
           environmentId,
@@ -239,6 +699,29 @@ export function BotEmailPanel({
           },
         });
       }
+    }
+  };
+
+  const loadReplySuggestions = async (instruction = "") => {
+    if (!selectedThread || !activeAccount) return;
+    setSuggesting(true);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "suggest",
+        accountId: selectedThread.accountId,
+        refs: [...selectedThread.refs],
+        from: activeAccount.address,
+        instruction: instruction.trim(),
+        draft: "",
+        rewrite: null,
+      },
+    });
+    setSuggesting(false);
+    if (res._tag === "Success" && res.value._tag === "suggested") {
+      setSuggestions(res.value.replies);
+    } else if (res._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not generate reply suggestions.` });
     }
   };
 
@@ -335,31 +818,133 @@ export function BotEmailPanel({
     setThreadMessages([]);
   };
 
-  const openComposer = (replyTo?: OpenBotEmailMessage) => {
+  const openComposer = (opts?: {
+    readonly replyTo?: OpenBotEmailMessage;
+    readonly replyAll?: boolean;
+    readonly prefillText?: string;
+    readonly threadRefs?: readonly OpenBotEmailMessageRef[];
+  }) => {
     if (!activeAccount) return;
+    const replyTo = opts?.replyTo;
     setComposeFrom(activeAccount.address);
     if (replyTo) {
-      setComposeTo(replyTo.from.address);
-      setComposeCc("");
+      const ownAddresses = new Set(
+        [activeAccount.address, ...activeAccount.aliases].map((addr) => addr.toLowerCase()),
+      );
+      if (opts?.replyAll) {
+        const toList = [replyTo.from, ...replyTo.to]
+          .map((p) => p.address)
+          .filter((addr) => !ownAddresses.has(addr.toLowerCase()));
+        const uniqueTo = [...new Set(toList)];
+        const ccList = replyTo.cc
+          .map((p) => p.address)
+          .filter(
+            (addr) =>
+              !ownAddresses.has(addr.toLowerCase()) &&
+              !uniqueTo.some((existing) => existing.toLowerCase() === addr.toLowerCase()),
+          );
+        setComposeTo(uniqueTo.join(", ") || replyTo.from.address);
+        setComposeCc([...new Set(ccList)].join(", "));
+      } else {
+        setComposeTo(replyTo.from.address);
+        setComposeCc("");
+      }
       setComposeSubject(
         replyTo.subject.toLowerCase().startsWith("re:")
           ? replyTo.subject
           : `Re: ${replyTo.subject}`,
       );
       setComposeReplyTo(replyTo.ref);
+      setComposeReplyRefs(opts?.threadRefs ? [...opts.threadRefs] : [replyTo.ref]);
     } else {
       setComposeTo("");
       setComposeCc("");
       setComposeSubject("");
       setComposeReplyTo(null);
+      setComposeReplyRefs([]);
     }
-    setComposeText("");
+    setComposeText(opts?.prefillText ?? "");
+    setComposeUndoText(null);
+    setComposeTemplate(undefined);
+    setComposeAttachments([]);
     const defSigId = snapshot?.templates.defaults.find(
       (d) => d.accountId === activeAccount.id,
     )?.signatureId;
-    const defSig = snapshot?.templates.signatures.find((s) => s.id === defSigId);
-    setComposeSignature(defSig?.text ?? "");
+    setComposeSignature(defSigId ?? "");
     setComposing(true);
+  };
+
+  const attachComposeFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const incoming = [...files];
+    const currentBytes = composeAttachments.reduce((sum, item) => sum + item.size, 0);
+    const addedBytes = incoming.reduce((sum, file) => sum + file.size, 0);
+    if (
+      composeAttachments.length + incoming.length > MAX_SEND_FILES ||
+      currentBytes + addedBytes > MAX_SEND_BYTES
+    ) {
+      toastManager.add({
+        type: "error",
+        title: gt`Attachments exceed the limit (max 10 files, 25 MB total).`,
+      });
+      return;
+    }
+    const next: ComposeAttachmentItem[] = [];
+    for (const file of incoming) {
+      const dataBase64 = await readFileAsBase64(file);
+      if (!dataBase64) continue;
+      next.push({
+        id: nextClientId(),
+        name: file.name,
+        type: file.type || "application/octet-stream",
+        size: file.size,
+        dataBase64,
+      });
+    }
+    if (next.length > 0) {
+      setComposeAttachments((prev) => [...prev, ...next]);
+    }
+  };
+
+  const polishComposeWithAi = async () => {
+    if (!composeText.trim()) return;
+    setAiPolishing(true);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "enhance", text: composeText },
+    });
+    setAiPolishing(false);
+    if (res._tag === "Success" && res.value._tag === "enhanced") {
+      setComposeUndoText(composeText);
+      setComposeText(res.value.text);
+      toastManager.add({ type: "success", title: gt`Draft polished with AI` });
+    } else if (res._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not polish draft with AI.` });
+    }
+  };
+
+  const rewriteComposeWithAi = async (style: Exclude<OpenBotEmailRewrite, "custom">) => {
+    if (!activeAccount || composeReplyRefs.length === 0 || !composeText.trim()) return;
+    setAiPolishing(true);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "suggest",
+        accountId: activeAccount.id,
+        refs: [...composeReplyRefs],
+        from: composeFrom || activeAccount.address,
+        instruction: "",
+        draft: composeText,
+        rewrite: style,
+      },
+    });
+    setAiPolishing(false);
+    if (res._tag === "Success" && res.value._tag === "suggested" && res.value.replies[0]) {
+      setComposeUndoText(composeText);
+      setComposeText(res.value.replies[0].text);
+    } else if (res._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not rewrite draft with AI.` });
+    }
   };
 
   const sendOrDraft = async (asDraft: boolean) => {
@@ -372,6 +957,11 @@ export function BotEmailPanel({
       .split(/[,;\s]+/u)
       .map((s) => s.trim())
       .filter(Boolean);
+    const selectedSig = snapshot?.templates.signatures.find((s) => s.id === composeSignature);
+    const textWithSignature =
+      !asDraft && selectedSig && !composeText.includes(selectedSig.text)
+        ? `${composeText.trimEnd()}\n\n--\n${selectedSig.text}`
+        : composeText;
     setBusy(true);
     const res = await runAction({
       environmentId,
@@ -394,15 +984,26 @@ export function BotEmailPanel({
             to,
             cc,
             subject: composeSubject,
-            text: composeText,
+            text: textWithSignature,
             replyTo: composeReplyTo,
+            ...(composeTemplate ? { template: composeTemplate } : {}),
             ...(composeSignature ? { signature: composeSignature } : {}),
+            ...(composeAttachments.length > 0
+              ? {
+                  attachments: composeAttachments.map((att) => ({
+                    name: att.name,
+                    type: att.type,
+                    dataBase64: att.dataBase64,
+                  })),
+                }
+              : {}),
           },
     });
     setBusy(false);
     if (res._tag === "Success") {
       if ((res.value._tag === "sent" || res.value._tag === "draft") && res.value.ok) {
         setComposing(false);
+        setComposeAttachments([]);
         toastManager.add({
           type: "success",
           title: asDraft ? gt`Draft saved` : gt`Email sent`,
@@ -420,6 +1021,7 @@ export function BotEmailPanel({
     accountId: string,
     ref: OpenBotEmailMessageRef,
     part: string,
+    fallbackName?: string,
   ) => {
     const res = await runAction({
       environmentId,
@@ -435,10 +1037,138 @@ export function BotEmailPanel({
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = res.value.name;
+      anchor.download = res.value.name || fallbackName || "attachment";
       anchor.click();
       URL.revokeObjectURL(url);
     }
+  };
+
+  const reorderFolder = async (folderPath: string, direction: -1 | 1) => {
+    if (!activeAccount) return;
+    const paths = accountFolders.map((f) => f.path);
+    const index = paths.indexOf(folderPath);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= paths.length) return;
+    const next = [...paths];
+    const moved = next[index];
+    const swapped = next[target];
+    if (!moved || !swapped) return;
+    next[index] = swapped;
+    next[target] = moved;
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: { kind: "folder-order", accountId: activeAccount.id, paths: next },
+      },
+    });
+  };
+
+  const resetTemplateForm = () => {
+    setEditingTemplateId(null);
+    setTplName("");
+    setTplSubject("");
+    setTplText("");
+    setTplDesign("letter");
+    setTplColor("#7c5cbf");
+    setTplLogo(null);
+    setTplPicture(null);
+  };
+
+  const startEditTemplate = (tpl: OpenBotEmailTemplate) => {
+    setEditingTemplateId(tpl.id);
+    setTplName(tpl.name);
+    setTplSubject(tpl.subject);
+    setTplText(tpl.text);
+    setTplDesign(tpl.design);
+    setTplColor(tpl.color);
+    setTplLogo(tpl.logo);
+    setTplPicture(tpl.picture);
+    if (tpl.logo) void ensurePicturePreview(tpl.logo.id);
+    if (tpl.picture) void ensurePicturePreview(tpl.picture.id);
+  };
+
+  const resetSignatureForm = () => {
+    setEditingSigId(null);
+    setSigName("");
+    setSigText("");
+    setCardFullName("");
+    setCardJobTitle("");
+    setCardLinesText("");
+    setCardColor("#7c5cbf");
+    setCardLogo(null);
+    setCardLinks([]);
+  };
+
+  const startEditSignature = (sigId: string, name: string, text: string) => {
+    const existingCard = signatureCardsById.get(sigId);
+    setEditingSigId(sigId);
+    setSigName(name);
+    if (existingCard) {
+      setSigMode("card");
+      setCardFullName(existingCard.fullName);
+      setCardJobTitle(existingCard.jobTitle);
+      setCardLinesText(existingCard.lines.join("\n"));
+      setCardColor(existingCard.color);
+      setCardLogo(existingCard.logo);
+      setCardLinks(
+        existingCard.links.map((link) => ({
+          id: nextClientId(),
+          label: link.label,
+          url: link.url,
+        })),
+      );
+      if (existingCard.logo) void ensurePicturePreview(existingCard.logo.id);
+    } else {
+      setSigMode("plain");
+      setSigText(text);
+    }
+  };
+
+  const saveCurrentSignature = async () => {
+    if (!sigName.trim()) return;
+    if (sigMode === "card") {
+      if (!cardFullName.trim()) return;
+      const card: OpenBotEmailSignatureCard = {
+        color: cardColor.trim() || "#7c5cbf",
+        logo: cardLogo,
+        fullName: cardFullName.trim(),
+        jobTitle: cardJobTitle.trim(),
+        lines: cardLinesText
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, 6),
+        links: cardLinks
+          .filter((link) => link.label.trim() && link.url.trim())
+          .map((link) => ({
+            label: link.label.trim(),
+            url: normalizeSignatureLinkUrl(link.url),
+          }))
+          .slice(0, 4),
+      };
+      await runAction({
+        environmentId,
+        input: {
+          _tag: "saveSignatureCard",
+          id: editingSigId,
+          name: sigName.trim(),
+          card,
+        },
+      });
+      resetSignatureForm();
+      return;
+    }
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "saveSignature",
+        id: editingSigId,
+        name: sigName.trim(),
+        text: sigText,
+      },
+    });
+    resetSignatureForm();
   };
 
   if (AsyncResult.isFailure(emailResult)) {
@@ -457,6 +1187,17 @@ export function BotEmailPanel({
       </p>
     );
   }
+
+  const defaultAccountId = snapshot.overview.defaultAccountId ?? null;
+  const activeAccountDefaultSigId = activeAccount
+    ? (snapshot.templates.defaults.find((d) => d.accountId === activeAccount.id)?.signatureId ??
+      null)
+    : null;
+  const previewCardLines = cardLinesText
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 6);
 
   return (
     <div className="space-y-4">
@@ -536,9 +1277,15 @@ export function BotEmailPanel({
                       setThreads([]);
                       setSelectedThread(null);
                       setThreadMessages([]);
+                      setSuggestions([]);
                     }}
                   >
-                    {acc.address}
+                    <span>{acc.name ? `${acc.name} (${acc.address})` : acc.address}</span>
+                    {defaultAccountId === acc.id ? (
+                      <Badge variant="outline">
+                        <T>Default</T>
+                      </Badge>
+                    ) : null}
                   </Button>
                 ))}
                 {activeAccount && canManage ? (
@@ -546,6 +1293,48 @@ export function BotEmailPanel({
                     <Button size="xs" onClick={() => openComposer()}>
                       <SendIcon className="size-3.5" />
                       <T>Compose</T>
+                    </Button>
+                    {defaultAccountId !== activeAccount.id ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() =>
+                          void runAction({
+                            environmentId,
+                            input: {
+                              _tag: "apply",
+                              change: { kind: "default-account", accountId: activeAccount.id },
+                            },
+                          })
+                        }
+                      >
+                        <CheckIcon className="size-3.5" />
+                        <T>Set default</T>
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={gt`Rename mailbox`}
+                      onClick={() => {
+                        setRenamingAccount(activeAccount);
+                        setRenameAccountValue(activeAccount.name);
+                      }}
+                    >
+                      <PencilIcon className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={gt`Manage aliases`}
+                      onClick={() => {
+                        setAliasesAccount(activeAccount);
+                        setAliasesList([...activeAccount.aliases]);
+                        setAliasDraft("");
+                        setAliasesCatchAll(activeAccount.catchAll);
+                      }}
+                    >
+                      <AtSignIcon className="size-3.5" />
                     </Button>
                     <Button
                       size="icon-xs"
@@ -567,7 +1356,7 @@ export function BotEmailPanel({
                 <T>No mailboxes connected yet. Add an IMAP/SMTP account to begin syncing.</T>
               </p>
             ) : (
-              <div className="grid gap-3 md:grid-cols-[180px_260px_1fr]">
+              <div className="grid gap-3 md:grid-cols-[200px_250px_1fr]">
                 {/* Folders & Tags */}
                 <div className="space-y-2 rounded-lg border border-border p-2">
                   <div className="space-y-0.5">
@@ -615,27 +1404,64 @@ export function BotEmailPanel({
                     {accountFolders
                       .filter((f) => f.path !== "INBOX")
                       .map((folder) => (
-                        <Button
-                          key={folder.path}
-                          size="xs"
-                          variant={
-                            !filterFlag && !filterTagId && selectedFolder === folder.path
-                              ? "secondary"
-                              : "ghost"
-                          }
-                          className="w-full justify-between"
-                          onClick={() => {
-                            setFilterFlag(undefined);
-                            setFilterTagId(undefined);
-                            setSelectedFolder(folder.path);
-                            void loadFolder(activeAccount.id, folder.path);
-                          }}
-                        >
-                          <span className="truncate">{folder.name}</span>
-                          {folder.unread > 0 ? (
-                            <span className="text-3xs text-muted-foreground">{folder.unread}</span>
+                        <div key={folder.path} className="group flex items-center gap-0.5">
+                          <Button
+                            size="xs"
+                            variant={
+                              !filterFlag && !filterTagId && selectedFolder === folder.path
+                                ? "secondary"
+                                : "ghost"
+                            }
+                            className="min-w-0 flex-1 justify-between"
+                            onClick={() => {
+                              setFilterFlag(undefined);
+                              setFilterTagId(undefined);
+                              setSelectedFolder(folder.path);
+                              void loadFolder(activeAccount.id, folder.path);
+                            }}
+                          >
+                            <span className="truncate">
+                              {folder.icon ? `${folder.icon} ${folder.name}` : folder.name}
+                            </span>
+                            {folder.unread > 0 ? (
+                              <span className="text-3xs text-muted-foreground">
+                                {folder.unread}
+                              </span>
+                            ) : null}
+                          </Button>
+                          {canManage ? (
+                            <div className="flex shrink-0 items-center">
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Move folder up`}
+                                onClick={() => void reorderFolder(folder.path, -1)}
+                              >
+                                <ArrowUpIcon className="size-3" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Move folder down`}
+                                onClick={() => void reorderFolder(folder.path, 1)}
+                              >
+                                <ArrowDownIcon className="size-3" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Edit folder`}
+                                onClick={() => {
+                                  setEditingFolder(folder);
+                                  setFolderRenameValue(folder.name);
+                                  setFolderIconValue(folder.icon ?? "");
+                                }}
+                              >
+                                <SmileIcon className="size-3" />
+                              </Button>
+                            </div>
                           ) : null}
-                        </Button>
+                        </div>
                       ))}
                   </div>
                   {snapshot.overview.tags.length > 0 ? (
@@ -752,7 +1578,10 @@ export function BotEmailPanel({
                             <span className={`truncate ${thread.unread ? "font-semibold" : ""}`}>
                               {thread.from.name || thread.from.address}
                             </span>
-                            {thread.starred ? <StarIcon className="size-3 shrink-0" /> : null}
+                            <div className="flex shrink-0 items-center gap-1">
+                              {thread.attachments ? <PaperclipIcon className="size-3" /> : null}
+                              {thread.starred ? <StarIcon className="size-3" /> : null}
+                            </div>
                           </div>
                           <div className={`truncate ${thread.unread ? "font-medium" : ""}`}>
                             {thread.subject || gt`(No subject)`}
@@ -797,17 +1626,60 @@ export function BotEmailPanel({
                           {selectedThread.subject || gt`(No subject)`}
                         </h4>
                         {canManage ? (
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
                             <Button
                               size="xs"
                               variant="outline"
                               onClick={() => {
                                 const last = threadMessages[threadMessages.length - 1];
-                                if (last) openComposer(last);
+                                if (last) {
+                                  openComposer({
+                                    replyTo: last,
+                                    threadRefs: selectedThread.refs,
+                                  });
+                                }
                               }}
                             >
                               <ReplyIcon className="size-3.5" />
                               <T>Reply</T>
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                const last = threadMessages[threadMessages.length - 1];
+                                if (last) {
+                                  openComposer({
+                                    replyTo: last,
+                                    replyAll: true,
+                                    threadRefs: selectedThread.refs,
+                                  });
+                                }
+                              }}
+                            >
+                              <ReplyAllIcon className="size-3.5" />
+                              <T>Reply all</T>
+                            </Button>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Mark unread`}
+                              onClick={() =>
+                                void runAction({
+                                  environmentId,
+                                  input: {
+                                    _tag: "apply",
+                                    change: {
+                                      kind: "flags",
+                                      accountId: selectedThread.accountId,
+                                      refs: [...selectedThread.refs],
+                                      seen: false,
+                                    },
+                                  },
+                                })
+                              }
+                            >
+                              <MailOpenIcon className="size-3.5" />
                             </Button>
                             <Button
                               size="icon-xs"
@@ -873,49 +1745,171 @@ export function BotEmailPanel({
                           </div>
                         ) : null}
                       </div>
-                      <div className="max-h-80 space-y-3 overflow-y-auto">
-                        {threadMessages.map((entry) => (
-                          <div
-                            key={`${entry.ref.folderPath}:${entry.ref.uid}`}
-                            className="space-y-1.5 rounded-md border border-border/60 p-2.5 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
-                              <span className="font-medium text-foreground">
-                                {entry.from.name
-                                  ? `${entry.from.name} <${entry.from.address}>`
-                                  : entry.from.address}
-                              </span>
-                              <span>{entry.at}</span>
+
+                      {/* Smart Reply Suggestions */}
+                      {canManage && threadMessages.length > 0 ? (
+                        <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={suggesting}
+                              onClick={() => void loadReplySuggestions(suggestInstruction)}
+                            >
+                              <BotIcon className="size-3.5" />
+                              {suggesting ? <T>Generating…</T> : <T>Smart replies</T>}
+                            </Button>
+                            <div className="min-w-0 flex-1">
+                              <Input
+                                value={suggestInstruction}
+                                onChange={(e) => setSuggestInstruction(e.target.value)}
+                                placeholder={gt`Optional instruction (e.g. politely decline)…`}
+                                className="h-7"
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    void loadReplySuggestions(suggestInstruction);
+                                  }
+                                }}
+                              />
                             </div>
-                            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed">
-                              {entry.text}
-                            </pre>
-                            {entry.attachments.length > 0 ? (
-                              <div className="flex flex-wrap gap-1 pt-1">
-                                {entry.attachments.map((att) => (
-                                  <Button
-                                    key={`${att.part ?? att.name}-${att.size}`}
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={!att.part}
-                                    onClick={() => {
-                                      if (att.part) {
+                          </div>
+                          {suggestions.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {suggestions.map((reply) => (
+                                <Button
+                                  key={`${reply.label}:${reply.text}`}
+                                  size="xs"
+                                  variant="secondary"
+                                  onClick={() => {
+                                    const last = threadMessages[threadMessages.length - 1];
+                                    if (last) {
+                                      openComposer({
+                                        replyTo: last,
+                                        prefillText: reply.text,
+                                        threadRefs: selectedThread.refs,
+                                      });
+                                    }
+                                  }}
+                                >
+                                  {reply.label || gt`Suggested reply`}
+                                </Button>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      <div className="max-h-96 space-y-3 overflow-y-auto">
+                        {threadMessages.map((entry) => {
+                          const key = messageKey(entry.ref);
+                          const showPlain = plainModeKeys.includes(key) || !entry.html;
+                          const cidMap = new Map(Object.entries(inlineDataUrls[key] ?? {}));
+                          return (
+                            <div
+                              key={key}
+                              className="space-y-2 rounded-md border border-border/60 p-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
+                                <div className="min-w-0">
+                                  <div className="font-medium text-foreground">
+                                    {entry.from.name
+                                      ? `${entry.from.name} <${entry.from.address}>`
+                                      : entry.from.address}
+                                  </div>
+                                  {entry.to.length > 0 ? (
+                                    <div className="truncate text-2xs">
+                                      <T>
+                                        To: <Var>{entry.to.map((p) => p.address).join(", ")}</Var>
+                                      </T>
+                                    </div>
+                                  ) : null}
+                                  {entry.cc.length > 0 ? (
+                                    <div className="truncate text-2xs">
+                                      <T>
+                                        Cc: <Var>{entry.cc.map((p) => p.address).join(", ")}</Var>
+                                      </T>
+                                    </div>
+                                  ) : null}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span>{entry.at}</span>
+                                  {entry.html ? (
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={() =>
+                                        setPlainModeKeys((prev) =>
+                                          prev.includes(key)
+                                            ? prev.filter((item) => item !== key)
+                                            : [...prev, key],
+                                        )
+                                      }
+                                    >
+                                      <CodeIcon className="size-3" />
+                                      {showPlain ? <T>HTML</T> : <T>Plain text</T>}
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </div>
+
+                              {showPlain || !entry.html ? (
+                                <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed">
+                                  {entry.text}
+                                </pre>
+                              ) : (
+                                <EmailHtmlBodyView html={entry.html} cidDataUrls={cidMap} />
+                              )}
+
+                              {entry.attachments.length > 0 || (entry.inline?.length ?? 0) > 0 ? (
+                                <div className="flex flex-wrap gap-1 pt-1">
+                                  {entry.attachments.map((att) => (
+                                    <Button
+                                      key={`${att.part ?? att.name}-${att.size}`}
+                                      size="xs"
+                                      variant="outline"
+                                      disabled={!att.part}
+                                      onClick={() => {
+                                        if (att.part) {
+                                          void downloadAttachment(
+                                            selectedThread.accountId,
+                                            entry.ref,
+                                            att.part,
+                                            att.name,
+                                          );
+                                        }
+                                      }}
+                                    >
+                                      <PaperclipIcon className="size-3" />
+                                      <span>
+                                        {att.name} ({formatBytes(att.size)})
+                                      </span>
+                                    </Button>
+                                  ))}
+                                  {(entry.inline ?? []).map((inlineItem) => (
+                                    <Button
+                                      key={`${inlineItem.part}:${inlineItem.contentId}`}
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={() =>
                                         void downloadAttachment(
                                           selectedThread.accountId,
                                           entry.ref,
-                                          att.part,
-                                        );
+                                          inlineItem.part,
+                                          inlineItem.contentId,
+                                        )
                                       }
-                                    }}
-                                  >
-                                    <PaperclipIcon className="size-3" />
-                                    {att.name}
-                                  </Button>
-                                ))}
-                              </div>
-                            ) : null}
-                          </div>
-                        ))}
+                                    >
+                                      <ImageIcon className="size-3" />
+                                      <span>
+                                        {inlineItem.contentId} ({formatBytes(inlineItem.size)})
+                                      </span>
+                                    </Button>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })}
                       </div>
                     </>
                   )}
@@ -1098,10 +2092,18 @@ export function BotEmailPanel({
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-2">
+              {/* Templates */}
               <div className="space-y-2 rounded-lg border border-border p-3">
-                <h4 className="text-xs font-medium uppercase text-muted-foreground">
-                  <T>Templates</T>
-                </h4>
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-medium uppercase text-muted-foreground">
+                    <T>Templates</T>
+                  </h4>
+                  {editingTemplateId ? (
+                    <Button size="xs" variant="ghost" onClick={resetTemplateForm}>
+                      <T>New template</T>
+                    </Button>
+                  ) : null}
+                </div>
                 {canManage ? (
                   <div className="space-y-1.5">
                     <Input
@@ -1137,28 +2139,112 @@ export function BotEmailPanel({
                         className="h-7 w-24"
                       />
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        ref={tplLogoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/gif"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          const uploaded = await uploadPictureFile(file);
+                          if (uploaded) setTplLogo(uploaded);
+                        }}
+                      />
+                      <input
+                        ref={tplPictureInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/gif"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          const uploaded = await uploadPictureFile(file);
+                          if (uploaded) setTplPicture(uploaded);
+                        }}
+                      />
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => tplLogoInputRef.current?.click()}
+                      >
+                        <ImageIcon className="size-3.5" />
+                        {tplLogo ? <T>Change logo</T> : <T>Add logo</T>}
+                      </Button>
+                      {tplLogo ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Remove logo`}
+                          onClick={() => setTplLogo(null)}
+                        >
+                          <XIcon className="size-3" />
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => tplPictureInputRef.current?.click()}
+                      >
+                        <ImageIcon className="size-3.5" />
+                        {tplPicture ? <T>Change picture</T> : <T>Add picture</T>}
+                      </Button>
+                      {tplPicture ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Remove picture`}
+                          onClick={() => setTplPicture(null)}
+                        >
+                          <XIcon className="size-3" />
+                        </Button>
+                      ) : null}
+                    </div>
+                    {tplLogo || tplPicture ? (
+                      <div className="flex flex-wrap items-center gap-2 rounded border border-border/60 p-2">
+                        {tplLogo && pictureDataUrls[tplLogo.id] ? (
+                          <img
+                            src={pictureDataUrls[tplLogo.id]}
+                            alt={gt`Template logo`}
+                            className="h-8 w-auto rounded object-contain"
+                          />
+                        ) : null}
+                        {tplPicture && pictureDataUrls[tplPicture.id] ? (
+                          <img
+                            src={pictureDataUrls[tplPicture.id]}
+                            alt={gt`Template picture`}
+                            className="h-12 w-auto rounded object-cover"
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
                     <Button
                       size="xs"
-                      disabled={!tplName.trim()}
+                      disabled={!tplName.trim() || busy}
                       onClick={async () => {
                         await runAction({
                           environmentId,
                           input: {
                             _tag: "saveTemplate",
-                            id: null,
+                            id: editingTemplateId,
                             name: tplName.trim(),
                             subject: tplSubject,
                             text: tplText,
                             design: tplDesign,
                             color: tplColor.trim() || "#7c5cbf",
+                            logo: tplLogo,
+                            picture: tplPicture,
                           },
                         });
-                        setTplName("");
-                        setTplSubject("");
-                        setTplText("");
+                        resetTemplateForm();
                       }}
                     >
-                      <T>Save template</T>
+                      {editingTemplateId ? <T>Update template</T> : <T>Save template</T>}
                     </Button>
                   </div>
                 ) : null}
@@ -1167,33 +2253,73 @@ export function BotEmailPanel({
                     key={tpl.id}
                     className="flex items-center justify-between rounded border border-border/60 px-2.5 py-1.5 text-xs"
                   >
-                    <div>
-                      <div className="font-medium">{tpl.name}</div>
-                      <div className="text-muted-foreground">{tpl.subject}</div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-medium">
+                        <span className="truncate">{tpl.name}</span>
+                        <Badge variant="outline">{tpl.design}</Badge>
+                        {tpl.picture || tpl.logo ? <ImageIcon className="size-3" /> : null}
+                      </div>
+                      <div className="truncate text-muted-foreground">{tpl.subject}</div>
                     </div>
                     {canManage ? (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={gt`Delete template`}
-                        onClick={() =>
-                          void runAction({
-                            environmentId,
-                            input: { _tag: "removeTemplate", id: tpl.id },
-                          })
-                        }
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Edit template`}
+                          onClick={() => startEditTemplate(tpl)}
+                        >
+                          <PencilIcon className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Delete template`}
+                          onClick={() =>
+                            void runAction({
+                              environmentId,
+                              input: { _tag: "removeTemplate", id: tpl.id },
+                            })
+                          }
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      </div>
                     ) : null}
                   </div>
                 ))}
               </div>
 
+              {/* Signatures & Signature Cards */}
               <div className="space-y-2 rounded-lg border border-border p-3">
-                <h4 className="text-xs font-medium uppercase text-muted-foreground">
-                  <T>Signatures</T>
-                </h4>
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-medium uppercase text-muted-foreground">
+                    <T>Signatures & Cards</T>
+                  </h4>
+                  {canManage ? (
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant={sigMode === "plain" ? "secondary" : "outline"}
+                        onClick={() => setSigMode("plain")}
+                      >
+                        <T>Plain</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={sigMode === "card" ? "secondary" : "outline"}
+                        onClick={() => setSigMode("card")}
+                      >
+                        <T>Card</T>
+                      </Button>
+                      {editingSigId ? (
+                        <Button size="xs" variant="ghost" onClick={resetSignatureForm}>
+                          <T>Cancel</T>
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
                 {canManage ? (
                   <div className="space-y-1.5">
                     <Input
@@ -1201,79 +2327,256 @@ export function BotEmailPanel({
                       onChange={(e) => setSigName(e.target.value)}
                       placeholder={gt`Signature name`}
                     />
-                    <Textarea
-                      value={sigText}
-                      onChange={(e) => setSigText(e.target.value)}
-                      placeholder={gt`Signature text`}
-                      rows={3}
-                    />
+                    {sigMode === "plain" ? (
+                      <Textarea
+                        value={sigText}
+                        onChange={(e) => setSigText(e.target.value)}
+                        placeholder={gt`Signature text`}
+                        rows={3}
+                      />
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <Input
+                            value={cardFullName}
+                            onChange={(e) => setCardFullName(e.target.value)}
+                            placeholder={gt`Full name`}
+                          />
+                          <Input
+                            value={cardJobTitle}
+                            onChange={(e) => setCardJobTitle(e.target.value)}
+                            placeholder={gt`Role / job title`}
+                          />
+                        </div>
+                        <Textarea
+                          value={cardLinesText}
+                          onChange={(e) => setCardLinesText(e.target.value)}
+                          placeholder={gt`Company, phone, email, address (one per line)`}
+                          rows={3}
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Input
+                            value={cardColor}
+                            onChange={(e) => setCardColor(e.target.value)}
+                            placeholder={gt`Accent color`}
+                            className="h-7 w-24"
+                          />
+                          <input
+                            ref={cardLogoInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/gif"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!file) return;
+                              const uploaded = await uploadPictureFile(file);
+                              if (uploaded) setCardLogo(uploaded);
+                            }}
+                          />
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => cardLogoInputRef.current?.click()}
+                          >
+                            <ImageIcon className="size-3.5" />
+                            {cardLogo ? <T>Change logo</T> : <T>Card logo</T>}
+                          </Button>
+                          {cardLogo ? (
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Remove card logo`}
+                              onClick={() => setCardLogo(null)}
+                            >
+                              <XIcon className="size-3" />
+                            </Button>
+                          ) : null}
+                        </div>
+                        <div className="space-y-1">
+                          {cardLinks.map((link) => (
+                            <div key={link.id} className="flex items-center gap-1">
+                              <Input
+                                value={link.label}
+                                onChange={(e) =>
+                                  setCardLinks((prev) =>
+                                    prev.map((item) =>
+                                      item.id === link.id
+                                        ? { ...item, label: e.target.value }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                placeholder={gt`Label (e.g. Website)`}
+                              />
+                              <Input
+                                value={link.url}
+                                onChange={(e) =>
+                                  setCardLinks((prev) =>
+                                    prev.map((item) =>
+                                      item.id === link.id ? { ...item, url: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder={gt`URL, email, or phone`}
+                              />
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Remove link`}
+                                onClick={() =>
+                                  setCardLinks((prev) => prev.filter((item) => item.id !== link.id))
+                                }
+                              >
+                                <XIcon className="size-3" />
+                              </Button>
+                            </div>
+                          ))}
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={cardLinks.length >= 4}
+                            onClick={() =>
+                              setCardLinks((prev) => [
+                                ...prev,
+                                { id: nextClientId(), label: "", url: "" },
+                              ])
+                            }
+                          >
+                            <PlusIcon className="size-3" />
+                            <T>Add link</T>
+                          </Button>
+                        </div>
+                        {cardFullName.trim() ? (
+                          <div
+                            className="space-y-1 rounded border border-border/60 bg-background p-2.5 text-xs"
+                            style={{ borderLeftWidth: 3, borderLeftColor: cardColor || "#7c5cbf" }}
+                          >
+                            {cardLogo && pictureDataUrls[cardLogo.id] ? (
+                              <img
+                                src={pictureDataUrls[cardLogo.id]}
+                                alt={gt`Signature card logo`}
+                                className="mb-1 h-7 w-auto object-contain"
+                              />
+                            ) : null}
+                            <div className="font-semibold">{cardFullName.trim()}</div>
+                            {cardJobTitle.trim() ? (
+                              <div className="text-muted-foreground">{cardJobTitle.trim()}</div>
+                            ) : null}
+                            {previewCardLines.map((line) => (
+                              <div key={line} className="text-muted-foreground">
+                                {line}
+                              </div>
+                            ))}
+                            {cardLinks.some((l) => l.label.trim() && l.url.trim()) ? (
+                              <div className="flex flex-wrap gap-2 pt-0.5">
+                                {cardLinks
+                                  .filter((l) => l.label.trim() && l.url.trim())
+                                  .map((link) => (
+                                    <span
+                                      key={link.id}
+                                      className="underline"
+                                      style={{ color: cardColor || "#7c5cbf" }}
+                                    >
+                                      {link.label.trim()}
+                                    </span>
+                                  ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
                     <Button
                       size="xs"
-                      disabled={!sigName.trim()}
-                      onClick={async () => {
-                        await runAction({
-                          environmentId,
-                          input: {
-                            _tag: "saveSignature",
-                            id: null,
-                            name: sigName.trim(),
-                            text: sigText,
-                          },
-                        });
-                        setSigName("");
-                        setSigText("");
-                      }}
+                      disabled={
+                        busy || !sigName.trim() || (sigMode === "card" && !cardFullName.trim())
+                      }
+                      onClick={() => void saveCurrentSignature()}
                     >
-                      <T>Save signature</T>
+                      {editingSigId ? (
+                        <T>Update signature</T>
+                      ) : sigMode === "card" ? (
+                        <T>Save signature card</T>
+                      ) : (
+                        <T>Save signature</T>
+                      )}
                     </Button>
                   </div>
                 ) : null}
-                {snapshot.templates.signatures.map((sig) => (
-                  <div
-                    key={sig.id}
-                    className="flex items-center justify-between rounded border border-border/60 px-2.5 py-1.5 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium">{sig.name}</div>
-                      <div className="truncate text-muted-foreground">{sig.text}</div>
+                {snapshot.templates.signatures.map((sig) => {
+                  const isCard = signatureCardsById.has(sig.id);
+                  const isDefault = activeAccountDefaultSigId === sig.id;
+                  return (
+                    <div
+                      key={sig.id}
+                      className="flex items-center justify-between rounded border border-border/60 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <span className="truncate">{sig.name}</span>
+                          {isCard ? (
+                            <Badge variant="outline">
+                              <T>Card</T>
+                            </Badge>
+                          ) : null}
+                          {isDefault ? (
+                            <Badge variant="secondary">
+                              <T>Default</T>
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <div className="truncate text-muted-foreground">{sig.text}</div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {activeAccount && canManage ? (
+                          <Button
+                            size="xs"
+                            variant={isDefault ? "secondary" : "outline"}
+                            onClick={() =>
+                              void runAction({
+                                environmentId,
+                                input: {
+                                  _tag: "setDefaultSignature",
+                                  accountId: activeAccount.id,
+                                  signatureId: isDefault ? null : sig.id,
+                                },
+                              })
+                            }
+                          >
+                            {isDefault ? <T>Clear default</T> : <T>Default</T>}
+                          </Button>
+                        ) : null}
+                        {canManage ? (
+                          <>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Edit signature`}
+                              onClick={() => startEditSignature(sig.id, sig.name, sig.text)}
+                            >
+                              <PencilIcon className="size-3.5" />
+                            </Button>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Delete signature`}
+                              onClick={() =>
+                                void runAction({
+                                  environmentId,
+                                  input: { _tag: "removeSignature", id: sig.id },
+                                })
+                              }
+                            >
+                              <Trash2Icon className="size-3.5" />
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1">
-                      {activeAccount && canManage ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() =>
-                            void runAction({
-                              environmentId,
-                              input: {
-                                _tag: "setDefaultSignature",
-                                accountId: activeAccount.id,
-                                signatureId: sig.id,
-                              },
-                            })
-                          }
-                        >
-                          <T>Default</T>
-                        </Button>
-                      ) : null}
-                      {canManage ? (
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={gt`Delete signature`}
-                          onClick={() =>
-                            void runAction({
-                              environmentId,
-                              input: { _tag: "removeSignature", id: sig.id },
-                            })
-                          }
-                        >
-                          <Trash2Icon className="size-3.5" />
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1396,10 +2699,321 @@ export function BotEmailPanel({
         </Dialog>
       ) : null}
 
+      {/* Rename account dialog */}
+      {renamingAccount ? (
+        <Dialog open onOpenChange={(open) => !open && setRenamingAccount(null)}>
+          <DialogPopup className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                <T>Rename mailbox</T>
+              </DialogTitle>
+              <DialogDescription>{renamingAccount.address}</DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <Input
+                value={renameAccountValue}
+                onChange={(e) => setRenameAccountValue(e.target.value)}
+                placeholder={gt`Display name`}
+              />
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRenamingAccount(null)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  const res = await runAction({
+                    environmentId,
+                    input: {
+                      _tag: "updateAccount",
+                      accountId: renamingAccount.id,
+                      name: renameAccountValue.trim(),
+                    },
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success" && res.value._tag === "account" && res.value.ok) {
+                    setRenamingAccount(null);
+                    toastManager.add({ type: "success", title: gt`Mailbox renamed` });
+                  }
+                }}
+              >
+                <T>Save</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+
+      {/* Aliases & Catch-all dialog */}
+      {aliasesAccount ? (
+        <Dialog open onOpenChange={(open) => !open && setAliasesAccount(null)}>
+          <DialogPopup className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                <T>Aliases & Catch-all</T>
+              </DialogTitle>
+              <DialogDescription>{aliasesAccount.address}</DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="space-y-3">
+                {aliasesList.length > 0 ? (
+                  <div className="space-y-1">
+                    {aliasesList.map((alias) => (
+                      <div
+                        key={alias}
+                        className="flex items-center justify-between rounded border border-border/60 px-2.5 py-1.5 text-xs"
+                      >
+                        <span>{alias}</span>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Remove alias`}
+                          onClick={() =>
+                            setAliasesList((prev) => prev.filter((item) => item !== alias))
+                          }
+                        >
+                          <XIcon className="size-3.5" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="flex gap-1.5">
+                  <Input
+                    value={aliasDraft}
+                    onChange={(e) => setAliasDraft(e.target.value)}
+                    placeholder={gt`alias@example.com`}
+                  />
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={
+                      !ADDRESS_PATTERN.test(aliasDraft.trim()) ||
+                      [aliasesAccount.address, ...aliasesList].some(
+                        (item) => item.toLowerCase() === aliasDraft.trim().toLowerCase(),
+                      )
+                    }
+                    onClick={() => {
+                      const next = aliasDraft.trim();
+                      if (!ADDRESS_PATTERN.test(next)) return;
+                      setAliasesList((prev) => [...prev, next]);
+                      setAliasDraft("");
+                    }}
+                  >
+                    <T>Add</T>
+                  </Button>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded border border-border/60 px-3 py-2 text-xs">
+                  <span>
+                    <T>
+                      Allow sending from any address @
+                      <Var>{emailDomainOf(aliasesAccount.address)}</Var> (catch-all)
+                    </T>
+                  </span>
+                  <Switch checked={aliasesCatchAll} onCheckedChange={setAliasesCatchAll} />
+                </div>
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setAliasesAccount(null)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={async () => {
+                  const pending = aliasDraft.trim();
+                  const finalAliases =
+                    ADDRESS_PATTERN.test(pending) &&
+                    ![aliasesAccount.address, ...aliasesList].some(
+                      (item) => item.toLowerCase() === pending.toLowerCase(),
+                    )
+                      ? [...aliasesList, pending]
+                      : [...aliasesList];
+                  setBusy(true);
+                  const res = await runAction({
+                    environmentId,
+                    input: {
+                      _tag: "updateAccount",
+                      accountId: aliasesAccount.id,
+                      aliases: finalAliases,
+                      catchAll: aliasesCatchAll,
+                    },
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success" && res.value._tag === "account" && res.value.ok) {
+                    setAliasesAccount(null);
+                    toastManager.add({ type: "success", title: gt`Aliases updated` });
+                  }
+                }}
+              >
+                <T>Save</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+
+      {/* Edit folder dialog (rename / icon / mark read / delete) */}
+      {editingFolder && activeAccount ? (
+        <Dialog open onOpenChange={(open) => !open && setEditingFolder(null)}>
+          <DialogPopup className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                <T>Edit folder</T>
+              </DialogTitle>
+              <DialogDescription>{editingFolder.path}</DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="space-y-3">
+                {editingFolder.role === null ? (
+                  <div className="space-y-1">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      <T>Folder name</T>
+                    </span>
+                    <Input
+                      value={folderRenameValue}
+                      onChange={(e) => setFolderRenameValue(e.target.value)}
+                      placeholder={gt`Folder name`}
+                    />
+                  </div>
+                ) : null}
+                <div className="space-y-1.5">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    <T>Folder icon (emoji)</T>
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {FOLDER_ICON_PRESETS.map((emoji) => (
+                      <Button
+                        key={emoji}
+                        size="xs"
+                        variant={folderIconValue === emoji ? "secondary" : "outline"}
+                        onClick={() => setFolderIconValue(emoji)}
+                      >
+                        {emoji}
+                      </Button>
+                    ))}
+                    <Button size="xs" variant="ghost" onClick={() => setFolderIconValue("")}>
+                      <T>Clear</T>
+                    </Button>
+                  </div>
+                  <Input
+                    value={folderIconValue}
+                    onChange={(e) => setFolderIconValue(e.target.value)}
+                    placeholder={gt`Emoji icon (optional)`}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5 border-t border-border pt-2">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={async () => {
+                      await runAction({
+                        environmentId,
+                        input: {
+                          _tag: "apply",
+                          change: {
+                            kind: "folder-read",
+                            accountId: activeAccount.id,
+                            path: editingFolder.path,
+                          },
+                        },
+                      });
+                      setEditingFolder(null);
+                    }}
+                  >
+                    <T>Mark all read</T>
+                  </Button>
+                  {editingFolder.role === null ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={async () => {
+                        const confirmed = await Promise.resolve(
+                          requestConfirmDialog(
+                            gt`Delete folder "${editingFolder.name}" and its contents?`,
+                          ),
+                        );
+                        if (!confirmed) return;
+                        await runAction({
+                          environmentId,
+                          input: {
+                            _tag: "apply",
+                            change: {
+                              kind: "folder-delete",
+                              accountId: activeAccount.id,
+                              path: editingFolder.path,
+                            },
+                          },
+                        });
+                        setEditingFolder(null);
+                      }}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                      <T>Delete folder</T>
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setEditingFolder(null)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  const targetPath = editingFolder.path;
+                  if (
+                    editingFolder.role === null &&
+                    folderRenameValue.trim() &&
+                    folderRenameValue.trim() !== editingFolder.name
+                  ) {
+                    await runAction({
+                      environmentId,
+                      input: {
+                        _tag: "apply",
+                        change: {
+                          kind: "folder-rename",
+                          accountId: activeAccount.id,
+                          path: targetPath,
+                          name: folderRenameValue.trim(),
+                        },
+                      },
+                    });
+                  }
+                  const nextIcon = folderIconValue.trim() || null;
+                  if (nextIcon !== editingFolder.icon) {
+                    await runAction({
+                      environmentId,
+                      input: {
+                        _tag: "apply",
+                        change: {
+                          kind: "folder-icon",
+                          accountId: activeAccount.id,
+                          path: targetPath,
+                          icon: nextIcon,
+                        },
+                      },
+                    });
+                  }
+                  setBusy(false);
+                  setEditingFolder(null);
+                }}
+              >
+                <T>Save</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+
       {/* Compose dialog */}
       {composing && activeAccount ? (
         <Dialog open onOpenChange={(open) => !open && setComposing(false)}>
-          <DialogPopup className="sm:max-w-lg">
+          <DialogPopup className="sm:max-w-xl">
             <DialogHeader>
               <DialogTitle>
                 <T>Compose email</T>
@@ -1412,6 +3026,20 @@ export function BotEmailPanel({
                   onChange={(e) => setComposeFrom(e.target.value)}
                   placeholder={gt`From`}
                 />
+                {activeAccount.aliases.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[activeAccount.address, ...activeAccount.aliases].map((address) => (
+                      <Button
+                        key={address}
+                        size="xs"
+                        variant={composeFrom === address ? "secondary" : "outline"}
+                        onClick={() => setComposeFrom(address)}
+                      >
+                        {address}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
                 <Input
                   value={composeTo}
                   onChange={(e) => setComposeTo(e.target.value)}
@@ -1433,8 +3061,120 @@ export function BotEmailPanel({
                   placeholder={gt`Write your message…`}
                   rows={6}
                 />
+
+                {/* AI Polish & Rewrite toolbar */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={aiPolishing || !composeText.trim()}
+                    onClick={() => void polishComposeWithAi()}
+                  >
+                    <Wand2Icon className="size-3.5" />
+                    {aiPolishing ? <T>Polishing…</T> : <T>Polish with AI</T>}
+                  </Button>
+                  {composeReplyRefs.length > 0 && composeText.trim()
+                    ? REWRITE_STYLES.map((style) => (
+                        <Button
+                          key={style.id}
+                          size="xs"
+                          variant="ghost"
+                          disabled={aiPolishing}
+                          onClick={() => void rewriteComposeWithAi(style.id)}
+                        >
+                          {messages(style.label)}
+                        </Button>
+                      ))
+                    : null}
+                  {composeUndoText !== null ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => {
+                        setComposeText(composeUndoText);
+                        setComposeUndoText(null);
+                      }}
+                    >
+                      <Undo2Icon className="size-3.5" />
+                      <T>Undo AI</T>
+                    </Button>
+                  ) : null}
+                </div>
+
+                {/* Attachments picker */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      ref={composeFileInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        void attachComposeFiles(e.target.files);
+                        e.target.value = "";
+                      }}
+                    />
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => composeFileInputRef.current?.click()}
+                    >
+                      <PaperclipIcon className="size-3.5" />
+                      <T>Attach files</T>
+                    </Button>
+                    {snapshot.templates.signatures.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Button
+                          size="xs"
+                          variant={composeSignature === "" ? "secondary" : "ghost"}
+                          onClick={() => setComposeSignature("")}
+                        >
+                          <T>No signature</T>
+                        </Button>
+                        {snapshot.templates.signatures.map((sig) => (
+                          <Button
+                            key={sig.id}
+                            size="xs"
+                            variant={composeSignature === sig.id ? "secondary" : "outline"}
+                            onClick={() => setComposeSignature(sig.id)}
+                          >
+                            {sig.name}
+                          </Button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  {composeAttachments.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {composeAttachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="flex items-center gap-1 rounded border border-border/60 px-2 py-1 text-xs"
+                        >
+                          <PaperclipIcon className="size-3 text-muted-foreground" />
+                          <span>
+                            {att.name} ({formatBytes(att.size)})
+                          </span>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Remove attachment`}
+                            onClick={() =>
+                              setComposeAttachments((prev) =>
+                                prev.filter((item) => item.id !== att.id),
+                              )
+                            }
+                          >
+                            <XIcon className="size-3" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
                 {snapshot.templates.templates.length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {snapshot.templates.templates.map((tpl) => (
                       <Button
                         key={tpl.id}
@@ -1443,6 +3183,12 @@ export function BotEmailPanel({
                         onClick={() => {
                           if (!composeSubject) setComposeSubject(tpl.subject);
                           setComposeText(tpl.text);
+                          setComposeTemplate({
+                            design: tpl.design,
+                            color: tpl.color,
+                            logo: tpl.logo,
+                            picture: tpl.picture,
+                          });
                         }}
                       >
                         {tpl.name}
