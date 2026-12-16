@@ -46,6 +46,7 @@ import { makeBotVault } from "./BotVault.ts";
 import { makeBotCrm } from "./BotCrm.ts";
 import { makeBotGitHub } from "./BotGitHub.ts";
 import { makeBotMessaging } from "./BotMessaging.ts";
+import { makeBotEmail } from "./BotEmail.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -71,6 +72,7 @@ export class OpenBotChannels extends Context.Service<
     readonly crm: Effect.Success<ReturnType<typeof makeBotCrm>>;
     readonly github: Effect.Success<ReturnType<typeof makeBotGitHub>>;
     readonly messaging: Effect.Success<ReturnType<typeof makeBotMessaging>>;
+    readonly email: Effect.Success<ReturnType<typeof makeBotEmail>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -397,6 +399,9 @@ const make = Effect.gen(function* () {
   const crm = yield* makeBotCrm(database, config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "crm" })),
   );
+  const email = yield* makeBotEmail(config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "email" })),
+  );
   const webhooks = yield* makeBotWebhooks(
     database,
     config.stateDir,
@@ -510,6 +515,7 @@ const make = Effect.gen(function* () {
     crm,
     github,
     messaging,
+    email,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,

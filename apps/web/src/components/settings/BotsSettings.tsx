@@ -37,6 +37,7 @@ import { BotMarketplace } from "./BotMarketplace";
 import { BotVaultPanel } from "../sidebar/BotVault";
 import { BotCrmPanel } from "../sidebar/BotCrm";
 import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
+import { BotEmailPanel } from "../sidebar/BotEmail";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
@@ -90,6 +91,19 @@ export function BotsSettingsPanel({
           >
             <div className="p-4">
               <BotIntegrationsPanel environmentId={environment.environmentId} />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            title={gt`Email Center`}
+            description={
+              <T>
+                Connect IMAP/SMTP mailboxes, sync folders, organize tags and rules, and manage
+                templates.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotEmailPanel environmentId={environment.environmentId} />
             </div>
           </SettingsSection>
         </>

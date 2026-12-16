@@ -29,6 +29,7 @@ import {
   HashIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
+  MailIcon,
   PlugIcon,
   UsersIcon,
   WorkflowIcon,
@@ -216,6 +217,7 @@ const BotDashboard = lazy(() => import("./BotDashboard.tsx"));
 const BotVault = lazy(() => import("./BotVault.tsx"));
 const BotCrm = lazy(() => import("./BotCrm.tsx"));
 const BotIntegrations = lazy(() => import("./BotIntegrations.tsx"));
+const BotEmail = lazy(() => import("./BotEmail.tsx"));
 
 export function BotsSidebar() {
   const gt = useGT();
@@ -229,6 +231,7 @@ export function BotsSidebar() {
   const [vault, setVault] = useState(false);
   const [crm, setCrm] = useState(false);
   const [integrations, setIntegrations] = useState(false);
+  const [email, setEmail] = useState(false);
   const [botsExpanded, setBotsExpanded] = useState(true);
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const [folderDialog, setFolderDialog] = useState<SidebarFolderDialogRequest | null>(null);
@@ -739,6 +742,11 @@ export function BotsSidebar() {
           <BotIntegrations environments={shown} close={() => setIntegrations(false)} />
         </Suspense>
       ) : null}
+      {email ? (
+        <Suspense fallback={null}>
+          <BotEmail environments={shown} close={() => setEmail(false)} />
+        </Suspense>
+      ) : null}
       {environments.map(({ environmentId }) => (
         <SidebarPinSync key={environmentId} environmentId={environmentId} />
       ))}
@@ -940,6 +948,10 @@ export function BotsSidebar() {
             <Button variant="ghost" size="sm" onClick={() => setIntegrations(true)}>
               <PlugIcon aria-hidden />
               <T>Connectors</T>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setEmail(true)}>
+              <MailIcon aria-hidden />
+              <T>Email</T>
             </Button>
           </div>
         ) : null}

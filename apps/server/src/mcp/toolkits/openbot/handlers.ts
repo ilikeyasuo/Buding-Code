@@ -1082,6 +1082,80 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return { posted: true };
     }),
   ),
+  openbot_email_list: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const snap = yield* channels.email
+        .snapshot()
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      if (!snap.enabled) return yield* invalid("Email Center is disabled.");
+      const accountId =
+        input.accountId ?? snap.overview.defaultAccountId ?? snap.overview.accounts[0]?.id;
+      if (!accountId) return yield* invalid("No email accounts connected.");
+      const folderPath =
+        input.folderPath ??
+        snap.overview.folders.find((f) => f.accountId === accountId && f.role === "inbox")?.path ??
+        "INBOX";
+      return yield* channels.email
+        .action({
+          _tag: "list",
+          accountId,
+          folderPath,
+          ...(input.query !== undefined ? { query: input.query } : {}),
+          ...(input.flag !== undefined ? { flag: input.flag } : {}),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  openbot_email_read: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.email
+        .action({ _tag: "thread", accountId: input.accountId, refs: input.refs })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  openbot_email_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const snap = yield* channels.email
+        .snapshot()
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      if (!snap.enabled) return yield* invalid("Email Center is disabled.");
+      const account =
+        snap.overview.accounts.find((a) => a.id === input.accountId) ??
+        snap.overview.accounts.find((a) => a.id === snap.overview.defaultAccountId) ??
+        snap.overview.accounts[0];
+      if (!account) return yield* invalid("No email accounts connected.");
+      if (input.draftOnly) {
+        return yield* channels.email
+          .action({
+            _tag: "saveDraft",
+            accountId: account.id,
+            from: account.address,
+            to: input.to,
+            cc: input.cc ?? [],
+            subject: input.subject,
+            text: input.text,
+            replyTo: null,
+            replaces: null,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
+      return yield* channels.email
+        .action({
+          _tag: "send",
+          accountId: account.id,
+          from: account.address,
+          to: input.to,
+          cc: input.cc ?? [],
+          subject: input.subject,
+          text: input.text,
+          replyTo: null,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
   openbot_pin_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_react_to_user_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_list_agents: McpToolAccess.readsAsCaller(({ query }) =>

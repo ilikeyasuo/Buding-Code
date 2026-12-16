@@ -2306,6 +2306,16 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotEmail: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-email",
+      tag: WS_METHODS.openbotEmail,
+    }),
+    openbotEmailAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-email.action",
+      tag: WS_METHODS.openbotEmailAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotWebhooks: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-webhooks",
       tag: WS_METHODS.openbotWebhooks,

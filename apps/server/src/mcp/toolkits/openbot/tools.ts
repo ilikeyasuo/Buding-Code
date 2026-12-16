@@ -528,6 +528,67 @@ const SendExternalMessageTool = Tool.make("openbot_send_external_message", {
   .annotate(Tool.Title, "Send external message")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
+const EmailListTool = Tool.make("openbot_email_list", {
+  description:
+    "List email threads in a connected OpenBot Email Center mailbox. Omit accountId to use the default mailbox and folderPath to read INBOX.",
+  parameters: Schema.Struct({
+    accountId: Schema.optional(TrimmedNonEmptyString),
+    folderPath: Schema.optional(TrimmedNonEmptyString),
+    query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+    flag: Schema.optional(Schema.Literals(["starred", "unread"])),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List emails")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const EmailReadTool = Tool.make("openbot_email_read", {
+  description: "Read the full messages in an email thread returned by openbot_email_list.",
+  parameters: Schema.Struct({
+    accountId: TrimmedNonEmptyString,
+    refs: Schema.Array(Schema.Struct({ folderPath: Schema.String, uid: Schema.Int })),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read email thread")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const EmailSendTool = Tool.make("openbot_email_send", {
+  description:
+    "Send an email (or save a draft when draftOnly is true) through a connected OpenBot Email Center mailbox.",
+  parameters: Schema.Struct({
+    accountId: Schema.optional(TrimmedNonEmptyString),
+    to: Schema.Array(TrimmedNonEmptyString),
+    cc: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    subject: Schema.String.check(Schema.isMaxLength(1000)),
+    text: Schema.String.check(Schema.isMaxLength(50_000)),
+    draftOnly: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Send or draft email")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
 export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("list_routines").annotate(Tool.Readonly, true),
   openBotTool("list_api_keys").annotate(Tool.Readonly, true),
@@ -589,4 +650,7 @@ export const OpenBotBotToolkit = Toolkit.make(
   SetMemoryInclusionTool,
   ListExternalConnectionsTool,
   SendExternalMessageTool,
+  EmailListTool,
+  EmailReadTool,
+  EmailSendTool,
 );

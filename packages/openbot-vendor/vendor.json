@@ -80,7 +80,8 @@
     "src/backend/crm/crm-stripe.ts",
     "src/backend/agent/crm-tool.ts",
     "src/main/crm-preference-store.ts",
-    "src/main/github-rest.ts"
+    "src/main/github-rest.ts",
+    "src/main/email/email-service.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",

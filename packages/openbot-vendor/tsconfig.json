@@ -18,6 +18,7 @@
     "types": ["node"],
     "paths": {
       "@openbot/contracts/*": ["./packages/contracts/src/*"],
+      "@openbot/brand/*": ["./packages/brand/src/*"],
       "@openbot/i18n": ["./routine-feed.ts"],
       "@openbot/i18n/mobile": ["./packages/i18n/src/mobile.ts"],
       "@openbot/i18n/source": ["./packages/i18n/src/source-text.ts"],
@@ -34,6 +35,9 @@
     "index.ts",
     "dashboard.ts",
     "workflow.ts",
+    "vault.ts",
+    "crm.ts",
+    "email.ts",
     "database-host.ts",
     "tool-schemas.ts"
   ]

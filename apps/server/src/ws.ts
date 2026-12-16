@@ -3331,6 +3331,11 @@ export const layerWsRpc = (
             : Stream.fail(channelsUnavailable()),
         [WS_METHODS.openbotMessagingAction]: (input) =>
           withChannels((api) => api.messagingAction(input)),
+        [WS_METHODS.openbotEmail]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.email
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotEmailAction]: (input) => withChannels((api) => api.emailAction(input)),
         [WS_METHODS.openbotWebhooks]: ({ target }) =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.webhooks(target)

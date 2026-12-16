@@ -63,6 +63,9 @@ import {
   type OpenBotMessagingAction,
   type OpenBotMessagingResult,
   type OpenBotMessagingSnapshot,
+  type OpenBotEmailAction,
+  type OpenBotEmailResult,
+  type OpenBotEmailSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -183,6 +186,10 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly messagingAction: (
       input: OpenBotMessagingAction,
     ) => Effect.Effect<OpenBotMessagingResult, OpenBotChannelError>;
+    readonly email: Stream.Stream<OpenBotEmailSnapshot, OpenBotChannelError>;
+    readonly emailAction: (
+      input: OpenBotEmailAction,
+    ) => Effect.Effect<OpenBotEmailResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -601,6 +608,10 @@ const make = Effect.gen(function* () {
     ),
     messagingAction: Effect.fn("OpenBotChannelsApi.messagingAction")((input) =>
       channels.messaging.action(input),
+    ),
+    email: changes((event) => event.type == "email", channels.email.snapshot()),
+    emailAction: Effect.fn("OpenBotChannelsApi.emailAction")((input) =>
+      channels.email.action(input),
     ),
     webhooks: (target) =>
       changes(

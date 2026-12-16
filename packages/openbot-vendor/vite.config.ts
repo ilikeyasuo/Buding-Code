@@ -6,6 +6,9 @@ const EXTERNAL = [
   "effect",
   "marked",
   "emoji-regex",
+  "imapflow",
+  "nodemailer",
+  "postal-mime",
   "tldts",
   "ts-log",
 ];
@@ -17,6 +20,7 @@ export default defineConfig({
     alias: [
       { find: /^(.*\/SKILL\.md)$/u, replacement: "$1?raw" },
       { find: /^@openbot\/contracts\/(.*)$/, replacement: here("./packages/contracts/src/$1") },
+      { find: /^@openbot\/brand\/(.*)$/, replacement: here("./packages/brand/src/$1") },
       { find: "@openbot/i18n/source", replacement: here("./packages/i18n/src/source-text.ts") },
       { find: "@openbot/logging", replacement: here("./packages/logging/src/index.ts") },
       { find: "@openbot/telemetry", replacement: here("./packages/telemetry/src/index.ts") },
@@ -32,6 +36,7 @@ export default defineConfig({
       "workflow-media.ts",
       "vault.ts",
       "crm.ts",
+      "email.ts",
       "database-host.ts",
       "packages/contracts/src/event-filter-value.ts",
     ],
