@@ -348,6 +348,7 @@ export type {
   MessagingTelegramSend,
 } from "./src/backend/messaging/messaging-threads";
 
+export { unzipSync, zipSync } from "fflate";
 export { createEmailService } from "./src/main/email/email-service";
 export {
   EmailError,

@@ -38,6 +38,7 @@ import { BotVaultPanel } from "../sidebar/BotVault";
 import { BotCrmPanel } from "../sidebar/BotCrm";
 import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
 import { BotEmailPanel } from "../sidebar/BotEmail";
+import { BotTransferPanel } from "./BotTransfer";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
@@ -104,6 +105,19 @@ export function BotsSettingsPanel({
           >
             <div className="p-4">
               <BotEmailPanel environmentId={environment.environmentId} />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            title={gt`Instance Transfer`}
+            description={
+              <T>
+                Export or restore a complete OpenBot instance archive including bots, workspace
+                files, memories, routines, channels, and workflows.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotTransferPanel environmentId={environment.environmentId} />
             </div>
           </SettingsSection>
         </>

@@ -3260,6 +3260,8 @@ export const layerWsRpc = (
           withBots((bots) => bots.saveInstructions(input)),
         [WS_METHODS.openbotImport]: (input) =>
           withBots((bots) => bots.importArchive(input, currentSessionId, channelViewer)),
+        [WS_METHODS.openbotTransfer]: (input) =>
+          withBots((bots) => bots.transfer(input, currentSessionId, channelViewer)),
         [WS_METHODS.openbotMarketplace]: (input) => withBots((bots) => bots.marketplace(input)),
         [WS_METHODS.openbotGithubSkills]: ({ link }) =>
           withBots((bots) => bots.skills.github(link)),

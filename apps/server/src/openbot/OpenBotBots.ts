@@ -46,6 +46,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import type { makeBotImport } from "./BotImport.ts";
+import { makeBotTransfer } from "./BotTransfer.ts";
 import { makeBotInstallers } from "./BotMarketplace.ts";
 import * as ServerConfig from "../config.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
@@ -159,6 +160,7 @@ export class OpenBotBots extends Context.Service<
   OpenBotBots,
   {
     readonly importArchive: Effect.Success<ReturnType<typeof makeBotImport>>;
+    readonly transfer: Effect.Success<ReturnType<typeof makeBotTransfer>>;
     readonly marketplace: (
       input: OpenBotMarketplaceInput,
     ) => Effect.Effect<OpenBotMarketplaceResult, OpenBotBotError>;
@@ -443,7 +445,7 @@ const make = Effect.gen(function* () {
             ),
           );
 
-  const actions: Omit<OpenBotBots["Service"], "marketplace" | "importArchive"> = {
+  const actions: Omit<OpenBotBots["Service"], "marketplace" | "importArchive" | "transfer"> = {
     skills: channels.skills,
     generateProfile: channels.generateProfile,
     list,
@@ -803,10 +805,14 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(failed("Could not remove the imported workspace")));
     yield* changed;
   });
+  const transfer = yield* makeBotTransfer(channels, actions);
   return OpenBotBots.of({
     ...actions,
     ...(yield* makeBotInstallers(channels, actions, config.attachmentsDir, discard, fs)),
+    transfer,
   });
 });
 
-export const layer = Layer.effect(OpenBotBots, make);
+export const layer = Layer.effect(OpenBotBots, make).pipe(
+  Layer.provide(SecureRandom.layerWebCrypto),
+);

@@ -576,6 +576,7 @@ import {
   OpenBotMessagingSnapshot,
 } from "./openbotIntegrations.ts";
 import { OpenBotEmailAction, OpenBotEmailResult, OpenBotEmailSnapshot } from "./openbotEmail.ts";
+import { OpenBotTransferAction, OpenBotTransferResult } from "./openbotTransfer.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -828,6 +829,7 @@ export const WS_METHODS = {
   openbotMessagingAction: "openbot.messaging.action",
   openbotEmail: "openbot.email",
   openbotEmailAction: "openbot.email.action",
+  openbotTransfer: "openbot.transfer",
   openbotWebhooks: "openbot.webhooks",
   openbotWebhookChange: "openbot.webhooks.change",
   openbotRoutineFeed: "openbot.routineFeed",
@@ -3065,6 +3067,11 @@ const WsOpenBotEmailActionRpc = Rpc.make(WS_METHODS.openbotEmailAction, {
   success: OpenBotEmailResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotTransferRpc = Rpc.make(WS_METHODS.openbotTransfer, {
+  payload: OpenBotTransferAction,
+  success: OpenBotTransferResult,
+  error: OpenBotBotRpcError,
+});
 const WsOpenBotWebhooksRpc = Rpc.make(WS_METHODS.openbotWebhooks, {
   payload: Schema.Struct({ target: OpenBotRoutineTarget }),
   success: OpenBotWebhooks,
@@ -3440,6 +3447,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotMessagingActionRpc,
   WsOpenBotEmailRpc,
   WsOpenBotEmailActionRpc,
+  WsOpenBotTransferRpc,
   WsOpenBotWebhooksRpc,
   WsOpenBotWebhookChangeRpc,
   WsOpenBotRoutineFeedRpc,

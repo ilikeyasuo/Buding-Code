@@ -17023,10 +17023,87 @@
   "57cc4cd019f680e1": "Habilidades locales",
   "f542b03573fb0a55": "Guardar habilidad",
   "188008e0210539e9": "Nueva habilidad",
+  "2824eea2faacc6cd": "Instance archive downloaded",
+  "cd3d1f67aa9ae08e": [
+    "Imported ",
+    ["_gt_1"],
+    " bots, ",
+    ["_gt_2"],
+    " channels, ",
+    ["_gt_3"],
+    " workflows"
+  ],
+  "9d0828c368e963a3": "Export or restore a complete OpenBot instance archive (bots, files, memories, routines, channels, and workflows). Secrets in Vault and connectors are never exported.",
+  "078e59ae78359890": "Inspect instance",
+  "ad820796c818cf75": "Import instance ZIP",
+  "246363f3883c2fd7": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " bots"
+  ],
+  "a343d8d2490df4d4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " channels"
+  ],
+  "e1cd0f6e9786f1a5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " workflows"
+  ],
+  "bbfed60dc7885ff9": "Export instance ZIP",
+  "9f54c48b845bc07e": "Workspace files",
+  "0e0f4e8e9e031451": "Channels",
+  "2d6107cb78382d08": "Flujos de trabajo",
+  "565eb5026014ae1b": "Sidebar layout",
+  "11c520511e0610a5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " memories · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "routines · ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " files"
+  ],
+  "ad856c03892e0509": "Instance archive ready to import",
+  "01dab9b199939b59": "Restore selected",
+  "136511f01a6d2eff": "Creates new copy",
+  "6c96cd407ea9d4bd": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " members"
+  ],
+  "e3bae33bf3cc8a08": [
+    "Import ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " workflows"
+  ],
+  "0590a269eac939ff": "Import sidebar settings",
   "042b498c58dc4402": "Vault",
   "11b009626dd61c34": "CRM",
   "747b07759c31ddd0": "Connectors & External Channels",
   "8bb40683535da077": "Email Center",
+  "a5e157234052e7e7": "Instance Transfer",
   "6d0a71d103db9a55": "Grupo de cuentas",
   "30744965b7824336": "Desactivado",
   "efa56c6fe49b267f": "Llenar primero",
@@ -17046,6 +17123,7 @@
   "b39b9c9c4514f387": "Customers, plans, payments, Stripe sync, and bot proposals.",
   "e813a7b63ae723c0": "GitHub workflow integration and Telegram, Discord, Slack, and WhatsApp bots.",
   "2909e1b63fc703a7": "Connect IMAP/SMTP mailboxes, sync folders, organize tags and rules, and manage templates.",
+  "2e3ce6afa23262fb": "Export or restore a complete OpenBot instance archive including bots, workspace files, memories, routines, channels, and workflows.",
   "e3aeae730e635104": "Connect an environment to manage its bots.",
   "15803be23a4fc975": "New bot",
   "605df65894530311": "Restore",
@@ -22759,13 +22837,6 @@
   "2a26534610b7d58f": "Add item",
   "b9fc11d2d51b0bc3": "No Vault items match your search.",
   "703f6389e5fd49d1": "No items saved in the Vault yet.",
-  "246363f3883c2fd7": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " bots"
-  ],
   "d5b1363fe2637879": "All bots",
   "8d1913010b570f2c": "Bitwarden",
   "4b1caa1d9dbdb3c7": "Connect Bitwarden",
@@ -22784,7 +22855,6 @@
   "3c15373298072f90": "Workflow name",
   "24a2ef7d319697f4": "No matching workflows.",
   "91f27225e1db9728": "Create or import a workflow to get started.",
-  "2d6107cb78382d08": "Flujos de trabajo",
   "d898024bb0918574": "Environment disconnected.",
   "690398b3b50f7f79": "You need permission to manage workflows on this environment.",
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
@@ -22831,7 +22901,6 @@
   "6056316fed180230": "New bot",
   "31edf9c889f50068": "All chats",
   "b6363a52eb8619d8": "Bots",
-  "0e0f4e8e9e031451": "Channels",
   "d27f13e1e62caffb": "Unassigned",
   "3fe9728594a7340c": "Clear filters",
   "d078c1ffc2f0e313": "Connectors",

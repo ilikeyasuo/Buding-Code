@@ -5,6 +5,7 @@ import { BotVault } from "./BotVault.tsx";
 import { BotCrm } from "./BotCrm.tsx";
 import { BotIntegrations } from "./BotIntegrations.tsx";
 import { BotEmail } from "./BotEmail.tsx";
+import { BotTransfer } from "./BotTransfer.tsx";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -559,6 +560,7 @@ function EnvironmentOpenBotSection({
       <BotCrm environmentId={environmentId} />
       <BotIntegrations environmentId={environmentId} />
       <BotEmail environmentId={environmentId} />
+      <BotTransfer environmentId={environmentId} />
       {groups.folders.length > 0 || (layout && canEdit) ? (
         <GroupedSection title={m(msg("Folders"))}>
           {groups.groups.map(({ folder, rows }) => {
