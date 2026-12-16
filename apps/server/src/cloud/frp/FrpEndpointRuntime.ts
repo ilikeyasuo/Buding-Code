@@ -301,7 +301,7 @@ export const make = Effect.gen(function* () {
       readyConnections: (yield* Ref.get(active.connected)) ? 1 : 0,
       hostname: active.token.hostname,
       origin: `http://${formatHostForUrl(active.token.localHost)}:${active.token.localPort}`,
-      protocol: "frp",
+      protocol: null,
     } satisfies ConnectorFacts;
   });
 

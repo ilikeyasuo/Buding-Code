@@ -466,7 +466,9 @@ const reportCloudDisconnectResults = Effect.fn("cloud.cli.report_disconnect_resu
       // A killed server cannot stop the connector it started, and nothing adopts it on restart.
       if (input.liveResult.status === "server-gone") {
         yield* Console.warn(
-          "The server that ran T3 Connect is gone, but its cloudflared process may still be running.\nStop that process if it is.",
+          usesSelfHostedRelay
+            ? "The server that ran T3 Connect is gone, but its remote connection process may still be running.\nStop that process if it is."
+            : "The server that ran T3 Connect is gone, but its cloudflared process may still be running.\nStop that process if it is.",
         );
       }
     }
@@ -588,7 +590,9 @@ export const requireConnectAllowed = Effect.gen(function* () {
 const connectedAs = (identity: string | null): string => (identity ? ` as ${identity}` : "");
 
 function formatRelayClientReady(version: string): string {
-  return `✓ Relay client ready · ${usesSelfHostedRelay ? "frpc" : "cloudflared"} ${version}`;
+  return usesSelfHostedRelay
+    ? "✓ Remote connection ready"
+    : `✓ Relay client ready · cloudflared ${version}`;
 }
 
 const linkEnvironmentForConnect = Effect.fn("cloud.cli.link_environment")(function* (options: {

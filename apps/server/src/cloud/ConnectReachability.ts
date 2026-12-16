@@ -29,6 +29,7 @@ import { RuntimeConnectTunnel } from "../serverRuntimeState.ts";
 import { saveUptime } from "./alwaysOn.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
+import { usesSelfHostedRelay } from "./publicConfig.ts";
 
 // cloudflared finds the edge through the SRV record `_v2-origintunneld._tcp.argotunnel.com`,
 // which names these two hosts on port 7844. QUIC and HTTP/2 both use that port.
@@ -68,14 +69,17 @@ export interface ReachabilityFacts {
   readonly endpoint: EndpointProbe | null;
   readonly edgeReachable: boolean | null;
   readonly exitNode: TailscaleExitNode | null;
+  readonly selfHosted?: boolean;
 }
 
 type Unreachable = Extract<EnvironmentConnectReachability, { status: "unreachable" }>;
 
-function exitNodeHint(exitNode: TailscaleExitNode | null): string | null {
+function exitNodeHint(exitNode: TailscaleExitNode | null, selfHosted: boolean): string | null {
   if (!exitNode) return null;
   const name = exitNode.name ? ` "${exitNode.name}"` : "";
-  return `Tailscale exit node${name} is on. Traffic to Cloudflare goes through it.`;
+  return selfHosted
+    ? `Tailscale exit node${name} is on. Remote connection traffic goes through it.`
+    : `Tailscale exit node${name} is on. Traffic to Cloudflare goes through it.`;
 }
 
 /** Turns what one check learned into the answer every surface shows. */
@@ -84,6 +88,7 @@ export function classifyReachability(
   checkedAt: string,
 ): EnvironmentConnectReachability {
   const { connector, endpoint, exitNode } = facts;
+  const selfHosted = facts.selfHosted ?? usesSelfHostedRelay;
   const fail = (
     cause: Unreachable["cause"],
     reason: string,
@@ -103,8 +108,12 @@ export function classifyReachability(
   if (connector === null) {
     return fail(
       "connector_not_running",
-      "The tunnel client (cloudflared) is not running.",
-      "Restart T3 Code. If it stays down, check the server log for relay client errors.",
+      selfHosted
+        ? "The remote connection service is not running."
+        : "The tunnel client (cloudflared) is not running.",
+      selfHosted
+        ? "Restart T3 Code. If it stays down, check the server log."
+        : "Restart T3 Code. If it stays down, check the server log for relay client errors.",
     );
   }
   const status = endpoint?.kind === "status" ? endpoint.status : null;
@@ -137,7 +146,7 @@ export function classifyReachability(
       exitNode
         ? `tailscale set --exit-node=   (or allow outbound ${TUNNEL_EDGE_PORT} on that network)`
         : `Allow outbound TCP and UDP port ${TUNNEL_EDGE_PORT}, or turn off the VPN or firewall that blocks it.`,
-      exitNodeHint(exitNode) ?? "A VPN, proxy, or firewall may block it.",
+      exitNodeHint(exitNode, selfHosted) ?? "A VPN, proxy, or firewall may block it.",
     );
   }
   if (status === 502) {
@@ -150,7 +159,9 @@ export function classifyReachability(
   if (endpoint === null || connector.readyConnections === 0) {
     return fail(
       "connector_not_ready",
-      "cloudflared has not connected to Cloudflare yet.",
+      selfHosted
+        ? "Cannot reach the remote service yet."
+        : "cloudflared has not connected to Cloudflare yet.",
       "Wait a minute. If it stays, check the network and the server log.",
     );
   }
@@ -160,7 +171,9 @@ export function classifyReachability(
   if (status === 530 && (cloudflareError === undefined || cloudflareError === "1033")) {
     return fail(
       "no_connector",
-      "Cloudflare has no live connection from this machine for the tunnel.",
+      selfHosted
+        ? "The remote service has no live connection from this machine."
+        : "Cloudflare has no live connection from this machine for the tunnel.",
       restart,
     );
   }
@@ -187,13 +200,15 @@ export function classifyReachability(
         "dns_failed",
         "The T3 Connect address resolves in public DNS, but this network's DNS still has an old cached answer that it does not exist.",
         "Wait. The cached answer usually clears within about 30 minutes.",
-        exitNodeHint(exitNode),
+        exitNodeHint(exitNode, selfHosted),
       );
     }
     if (endpoint.existsPublicly === false) {
       return fail(
         "dns_failed",
-        "The T3 Connect address is missing from public DNS. The relay did not publish it.",
+        selfHosted
+          ? "The remote address is missing from public DNS."
+          : "The T3 Connect address is missing from public DNS. The relay did not publish it.",
         restart,
       );
     }
@@ -201,14 +216,14 @@ export function classifyReachability(
       "dns_failed",
       "The T3 Connect address does not resolve from this machine.",
       "Check the DNS settings on this machine or its VPN.",
-      exitNodeHint(exitNode),
+      exitNodeHint(exitNode, selfHosted),
     );
   }
   return fail(
     "timeout",
     "The T3 Connect address did not answer from this machine.",
     "Check the network, VPN, or proxy on this machine.",
-    exitNodeHint(exitNode),
+    exitNodeHint(exitNode, selfHosted),
   );
 }
 
@@ -429,6 +444,7 @@ const make = Effect.gen(function* () {
       endpoint,
       edgeReachable: null,
       exitNode: null,
+      selfHosted: usesSelfHostedRelay,
     };
     if (
       connector === null ||
@@ -440,7 +456,10 @@ const make = Effect.gen(function* () {
     // Run only the probes classifyReachability can use for this endpoint result.
     const status = endpoint?.kind === "status" ? endpoint.status : null;
     const needsEdgeProbe =
-      status !== 502 && (connector.readyConnections ?? 0) === 0 && endpoint?.kind !== "dns_failed";
+      !usesSelfHostedRelay &&
+      status !== 502 &&
+      (connector.readyConnections ?? 0) === 0 &&
+      endpoint?.kind !== "dns_failed";
     const endpointUsesExitNode =
       endpoint?.kind === "timeout" ||
       endpoint?.kind === "network_error" ||
