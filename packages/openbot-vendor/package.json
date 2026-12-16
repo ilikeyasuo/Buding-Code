@@ -30,6 +30,14 @@
     "./workflow": {
       "types": "./dist/workflow.d.mts",
       "import": "./dist/workflow.mjs"
+    },
+    "./vault": {
+      "types": "./dist/vault.d.mts",
+      "import": "./dist/vault.mjs"
+    },
+    "./crm": {
+      "types": "./dist/crm.d.mts",
+      "import": "./dist/crm.mjs"
     }
   },
   "scripts": {
@@ -44,6 +52,7 @@
     "emoji-regex": "10.6.0",
     "fflate": "0.8.3",
     "marked": "18.1.1",
+    "tldts": "catalog:",
     "ts-log": "3.0.3",
     "yaml": "catalog:",
     "zod": "^4.6.5"

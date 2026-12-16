@@ -10,9 +10,13 @@ import {
   dashboardToolSchema,
   runDashboardTool,
   handleDataTool,
+  handleCrmTool,
   handleRoutineFlowTool,
   handleWorkflowTool,
   handleWorkflowAnswerTool,
+  PasswordVaultError,
+  redactSecrets,
+  type VaultAgentChange,
   WORKFLOW_CHANGE_TOOL_NAMES,
   quietRoutineRun,
   agentWebhookRoutineWriter,
@@ -824,6 +828,69 @@ const skillTool = Effect.fn("OpenBotTools.skill")(function* (name: string, input
     .pipe(Effect.mapError((error) => invalid(error.message)));
 });
 
+const crmTool = Effect.fn("OpenBotTools.crm")(function* (name: string, input: unknown) {
+  const { channels, botId, scope } = yield* currentBot();
+  const result = yield* handleCrmTool(
+    name,
+    input,
+    channels.crm.handle,
+    botId,
+    scope.thread.threadId,
+    redactSecrets,
+  ).pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+  return yield* readToolResult(result);
+});
+
+const vaultFailure = (error: unknown) =>
+  invalid(error instanceof PasswordVaultError ? stated(error.cause) : stated(error));
+
+const vaultSaveChange = (input: Record<string, unknown>): VaultAgentChange => {
+  const kind = input.kind;
+  const str = (key: string) => (typeof input[key] === "string" ? input[key] : undefined);
+  const num = (key: string) => (typeof input[key] === "number" ? input[key] : undefined);
+  if (kind === "contact") {
+    return {
+      kind: "contact",
+      ...(typeof input.id === "string" ? { id: input.id } : {}),
+      fields: {
+        label: str("label"),
+        fullName: str("fullName"),
+        address: str("address"),
+        address2: str("address2"),
+        city: str("city"),
+        region: str("region"),
+        postalCode: str("postalCode"),
+        country: str("country"),
+        phone: str("phone"),
+        email: str("email"),
+      },
+    };
+  }
+  if (kind === "login") {
+    return {
+      kind: "login",
+      id: typeof input.id === "string" ? input.id : "",
+      username: str("username"),
+      password: str("password"),
+      twoStepKey: str("twoStepKey"),
+    };
+  }
+  return {
+    kind: "card",
+    id: typeof input.id === "string" ? input.id : "",
+    label: str("label"),
+    nameOnCard: str("nameOnCard"),
+    expMonth: num("expMonth"),
+    expYear: num("expYear"),
+    billingContactId:
+      input.billingContactId === null
+        ? null
+        : typeof input.billingContactId === "string"
+          ? input.billingContactId
+          : undefined,
+  };
+};
+
 export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   list_routines: McpToolAccess.readsAsCaller((input) => routineTool("list_routines", input)),
   list_api_keys: McpToolAccess.readsAsCaller(() =>
@@ -835,6 +902,99 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return { keys };
     }),
   ),
+  save_api_key: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const bot = channels.bots.get(botId);
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      const key = typeof input.key === "string" ? input.key.trim() : "";
+      const notes = typeof input.notes === "string" ? input.notes : undefined;
+      if (!name || !key) return yield* invalid("API key name and value are required.");
+      const saved = yield* channels.vault.items
+        .saveApiKey({ name, key, notes }, { id: botId, name: bot?.name }, false)
+        .pipe(Effect.mapError(vaultFailure));
+      yield* channels.webhooks.keys.remove(botId, name).pipe(Effect.ignore);
+      yield* channels.webhooks.keys.syncVault().pipe(Effect.ignore);
+      const listed = yield* channels.webhooks.keys
+        .list(botId)
+        .pipe(Effect.mapError(() => invalid("Could not read saved API key path.")));
+      const match = listed.find((entry) => entry.name === name);
+      return {
+        status: saved.created ? "added" : "updated",
+        name,
+        path: match?.path ?? "",
+      };
+    }),
+  ),
+  remove_api_key: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (!name) return yield* invalid("API key name is required.");
+      const removed = yield* channels.webhooks.keys
+        .remove(botId, name)
+        .pipe(Effect.mapError(() => invalid("Could not remove the saved key.")));
+      const removedVault = yield* channels.vault.items
+        .removeAgentApiKey(botId, name)
+        .pipe(Effect.mapError(vaultFailure));
+      yield* channels.webhooks.keys.syncVault().pipe(Effect.ignore);
+      return { removed: removed || removedVault, name };
+    }),
+  ),
+  list_vault_items: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      if (!channels.vault.items.ready()) {
+        return yield* invalid("The Vault is currently unavailable.");
+      }
+      return channels.vault.items.listForAgent(botId);
+    }),
+  ),
+  save_vault_item: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const bot = channels.bots.get(botId);
+      if (input.kind === "login" && typeof input.id !== "string") {
+        const website = typeof input.website === "string" ? input.website : "";
+        const username = typeof input.username === "string" ? input.username : "";
+        const password = typeof input.password === "string" ? input.password : "";
+        const saved = yield* channels.vault.items
+          .saveLogin({ origin: website, username, password }, { id: botId, name: bot?.name })
+          .pipe(Effect.mapError(vaultFailure));
+        return {
+          status: saved.created ? "added" : saved.changed ? "updated" : "unchanged",
+          id: saved.id,
+          kind: saved.kind,
+          name: saved.name,
+        };
+      }
+      const saved = yield* channels.vault.items
+        .save(vaultSaveChange(input), { id: botId, name: bot?.name })
+        .pipe(Effect.mapError(vaultFailure));
+      return {
+        status: saved.created ? "added" : "updated",
+        id: saved.id,
+        kind: saved.kind,
+        name: saved.name,
+      };
+    }),
+  ),
+  delete_vault_item: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const id = typeof input.id === "string" ? input.id : "";
+      if (!id) return yield* invalid("Vault item id is required.");
+      const deleted = yield* channels.vault.items
+        .delete(id, botId)
+        .pipe(Effect.mapError(vaultFailure));
+      if (!deleted) return yield* invalid("Vault item not found.");
+      return { deleted: true, ...deleted };
+    }),
+  ),
+  crm_find: McpToolAccess.readsAsCaller((input) => crmTool("crm_find", input)),
+  crm_customer: McpToolAccess.readsAsCaller((input) => crmTool("crm_customer", input)),
+  crm_payments: McpToolAccess.readsAsCaller((input) => crmTool("crm_payments", input)),
+  crm_propose: McpToolAccess.actsAsCaller((input) => crmTool("crm_propose", input)),
   create_webhook_routine: McpToolAccess.actsAsCaller((input) =>
     routineTool("create_webhook_routine", input),
   ),

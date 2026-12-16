@@ -157,6 +157,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.openbotWorkflows]: AuthAccessWriteScope,
   [WS_METHODS.openbotWorkflowDetail]: AuthAccessWriteScope,
   [WS_METHODS.openbotWorkflowRuns]: AuthAccessWriteScope,
+  [WS_METHODS.openbotVault]: AuthAccessWriteScope,
+  [WS_METHODS.openbotCrm]: AuthAccessWriteScope,
   [WS_METHODS.openbotWebhooks]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineFeed]: AuthAccessWriteScope,
   [WS_METHODS.openbotSharedTables]: AuthOrchestrationReadScope,

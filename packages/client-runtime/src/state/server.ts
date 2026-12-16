@@ -2266,6 +2266,26 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotVault: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-vault",
+      tag: WS_METHODS.openbotVault,
+    }),
+    openbotVaultAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-vault.action",
+      tag: WS_METHODS.openbotVaultAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotCrm: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-crm",
+      tag: WS_METHODS.openbotCrm,
+    }),
+    openbotCrmAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-crm.action",
+      tag: WS_METHODS.openbotCrmAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotWebhooks: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-webhooks",
       tag: WS_METHODS.openbotWebhooks,

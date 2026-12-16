@@ -67,7 +67,19 @@
     "src/backend/workflows/media-catalog.ts",
     "src/backend/workflows/flat-background.ts",
     "src/backend/agent/image-generation.ts",
-    "src/backend/grok-media.ts"
+    "src/backend/grok-media.ts",
+    "src/backend/password-vault.ts",
+    "src/backend/password-vault-router.ts",
+    "src/main/vault-service.ts",
+    "src/main/vault-store.ts",
+    "src/main/vault-inputs.ts",
+    "src/main/vault-csv.ts",
+    "src/main/bitwarden-connector-service.ts",
+    "src/main/bitwarden-connector-store.ts",
+    "src/backend/crm/crm.ts",
+    "src/backend/crm/crm-stripe.ts",
+    "src/backend/agent/crm-tool.ts",
+    "src/main/crm-preference-store.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
@@ -85,7 +97,6 @@
     "src/main/signal-ingress.ts",
     "src/backend/agent/routine-scheduler.ts",
     "src/backend/channel-routine-scheduler.ts",
-    "src/backend/password-vault.ts",
     "src/backend/storage-usage.ts",
     "src/main/instance-transfer-service.ts",
     "packages/contracts/src/ipc-workflow-file.ts",
@@ -760,6 +771,9 @@
     "packages/contracts/src/team-protocol/workflow-presence-v1.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/two-step-code.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/ui-blocks.ts": {
       "status": "verbatim"
     },
@@ -991,6 +1005,9 @@
     "src/backend/agent/conversation-runtime.ts": {
       "status": "shim"
     },
+    "src/backend/agent/crm-tool.ts": {
+      "status": "verbatim"
+    },
     "src/backend/agent/dashboard-tools.ts": {
       "status": "verbatim"
     },
@@ -1112,6 +1129,27 @@
       "status": "verbatim"
     },
     "src/backend/coalesced-passes.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/crm/crm-agent-view.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/crm/crm-handle.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/crm/crm-source-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/crm/crm-source.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/crm/crm-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/crm/crm-stripe.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/crm/crm.ts": {
       "status": "verbatim"
     },
     "src/backend/dashboard-refresher.ts": {
@@ -1414,8 +1452,11 @@
     "src/backend/openbot-database.ts": {
       "status": "shim"
     },
+    "src/backend/password-vault-router.ts": {
+      "status": "verbatim"
+    },
     "src/backend/password-vault.ts": {
-      "status": "shim"
+      "status": "verbatim"
     },
     "src/backend/path-containment.ts": {
       "status": "verbatim"
@@ -1609,11 +1650,20 @@
     "src/main/automation-server.ts": {
       "status": "shim"
     },
+    "src/main/bitwarden-connector-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/bitwarden-connector-store.ts": {
+      "status": "verbatim"
+    },
     "src/main/central-auth-effects.ts": {
       "status": "verbatim"
     },
     "src/main/central-auth-manager.ts": {
       "status": "shim"
+    },
+    "src/main/crm-preference-store.ts": {
+      "status": "verbatim"
     },
     "src/main/dashboard-service.ts": {
       "status": "verbatim"
@@ -1697,6 +1747,18 @@
       "status": "verbatim"
     },
     "src/main/team-api/http-error.ts": {
+      "status": "verbatim"
+    },
+    "src/main/vault-csv.ts": {
+      "status": "verbatim"
+    },
+    "src/main/vault-inputs.ts": {
+      "status": "verbatim"
+    },
+    "src/main/vault-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/vault-store.ts": {
       "status": "verbatim"
     },
     "src/main/webhook-domain.ts": {

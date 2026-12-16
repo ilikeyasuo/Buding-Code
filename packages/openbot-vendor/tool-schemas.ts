@@ -18,6 +18,15 @@ import {
 import { DATA_TOOL_DEFINITIONS } from "./src/backend/agent/data-tools";
 import { dashboardToolSchema } from "./src/backend/agent/dashboard-tools";
 import { CHANNEL_TOOL_DEFINITIONS } from "./src/backend/channel-tools";
+import { CRM_TOOL_DEFINITIONS } from "./src/backend/agent/crm-tool";
+import {
+  API_KEY_NAME_PATTERN,
+  VAULT_API_KEY_LIMIT,
+  VAULT_NOTES_LIMIT,
+  VAULT_PASSWORD_LIMIT,
+  VAULT_TEXT_LIMIT,
+} from "./packages/contracts/src/ipc-vault";
+import { TWO_STEP_KEY_LIMIT } from "./packages/contracts/src/two-step-code";
 
 export interface ChannelToolSchema {
   readonly name: string;
@@ -73,6 +82,102 @@ const botTools = [
       'List the API keys you can use, from request_api_key or the Vault ("source":"vault"): the name and the file path of each. Values are never shown.',
     shape: {},
   },
+  {
+    name: "save_api_key",
+    description: [
+      "Save a key, token or password that you have, such as one the user pasted, in the OpenBot Vault for every agent; list_api_keys gives its path.",
+      "It replaces a Vault key with this name and deletes your own key with this name.",
+      'Returns {"status":"added"|"updated","name","path"}, never the key. Do not repeat the key. Only for a request of a person in your OpenBot chat.',
+    ].join(" "),
+    shape: {
+      name: z
+        .string()
+        .trim()
+        .regex(API_KEY_NAME_PATTERN)
+        .describe("Environment-variable style name, such as OPENAI_API_KEY."),
+      key: z.string().trim().min(1).max(VAULT_API_KEY_LIMIT).describe("The value, as you got it."),
+      notes: z
+        .string()
+        .max(VAULT_NOTES_LIMIT)
+        .optional()
+        .describe("What the key is for. Never a secret. Omit it to keep the saved notes."),
+    },
+  },
+  {
+    name: "remove_api_key",
+    description:
+      "Delete one API key that the user saved for you. Use it only when the user asks, or when the user replaced the key with a new one in another way.",
+    shape: {
+      name: z.string().trim().regex(API_KEY_NAME_PATTERN),
+    },
+  },
+  {
+    name: "list_vault_items",
+    description:
+      "List what the user saved in the OpenBot Vault, not a password manager. A login shows id, website, username and hasTwoStepKey; its secrets and notes are never returned. A card shows id, label, nameOnCard, brand, last4, expiry and hasSecurityCode; its number and security code are never returned. A contact shows every field. addedBy, when present, names the agent that added the item.",
+    shape: {},
+  },
+  {
+    name: "save_vault_item",
+    description:
+      "Add contact info or a login to the OpenBot Vault, or change a saved item. Without id, the item is new; a login needs website, username and password, and a saved login for that site and username gets it. With an id from list_vault_items, a login changes its username, password and twoStepKey, and a card only fields that are not secret. An omitted field keeps its value. Returns status, id, kind and name. Do not repeat a secret.",
+    shape: {
+      kind: z.enum(["contact", "login", "card"]),
+      id: z
+        .string()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe("The item to change. Omit it to add a contact or a login."),
+      label: z
+        .string()
+        .max(VAULT_TEXT_LIMIT)
+        .optional()
+        .describe("Contact or card: a short name, such as Home or Work card."),
+      fullName: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      address: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      address2: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      city: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      region: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      postalCode: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      country: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      phone: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      email: z.string().max(VAULT_TEXT_LIMIT).optional(),
+      website: z.string().max(VAULT_TEXT_LIMIT).optional().describe("New login: the website URL."),
+      username: z
+        .string()
+        .max(VAULT_TEXT_LIMIT)
+        .optional()
+        .describe("Login: the username or email."),
+      password: z.string().max(VAULT_PASSWORD_LIMIT).optional().describe("Login: the password."),
+      twoStepKey: z
+        .string()
+        .max(TWO_STEP_KEY_LIMIT)
+        .optional()
+        .describe("Login: the authenticator setup key or otpauth:// link. Empty removes it."),
+      nameOnCard: z
+        .string()
+        .max(VAULT_TEXT_LIMIT)
+        .optional()
+        .describe("Card: the name on the card."),
+      expMonth: z.number().int().min(1).max(12).optional().describe("Card: the expiry month."),
+      expYear: z
+        .number()
+        .int()
+        .min(2000)
+        .max(2099)
+        .optional()
+        .describe("Card: the four-digit expiry year."),
+      billingContactId: z.string().min(1).max(64).nullable().optional(),
+    },
+  },
+  {
+    name: "delete_vault_item",
+    description:
+      "Delete a login, card or contact from the OpenBot Vault by its id from list_vault_items. A card that uses a deleted contact for billing keeps no billing address. This cannot be undone: ask first unless you added the item or the user asked for the delete.",
+    shape: { id: z.string().min(1).max(64) },
+  },
+  ...CRM_TOOL_DEFINITIONS,
   ...routineToolDefinitions,
   {
     name: AWAIT_EVENT_TOOL,

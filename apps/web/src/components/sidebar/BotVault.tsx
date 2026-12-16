@@ -1,0 +1,1020 @@
+import { useAtomValue } from "@effect/atom-react";
+import type {
+  EnvironmentId,
+  OpenBotBot,
+  OpenBotVaultItemSummary,
+  OpenBotVaultSecretField,
+  OpenBotVaultSnapshot,
+  OpenBotVaultTwoStepCode,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  CheckIcon,
+  CopyIcon,
+  CreditCardIcon,
+  EyeIcon,
+  EyeOffIcon,
+  GlobeIcon,
+  KeyRoundIcon,
+  KeySquareIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+  UploadIcon,
+  UserRoundIcon,
+} from "lucide-react";
+import { useRef, useState } from "react";
+
+import { requestConfirmDialog } from "../../confirmDialog";
+import type { OpenBotEnvironment } from "../../state/botProjects";
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+
+type FilterKind = "all" | "login" | "card" | "contact" | "apiKey";
+type ItemKind = "login" | "card" | "contact" | "apiKey";
+
+interface VaultDraft {
+  readonly id: string | null;
+  readonly kind: ItemKind;
+  readonly agents: string[] | null;
+  readonly website: string;
+  readonly username: string;
+  readonly password: string;
+  readonly twoStepKey: string;
+  readonly notes: string;
+  readonly label: string;
+  readonly nameOnCard: string;
+  readonly number: string;
+  readonly expMonth: string;
+  readonly expYear: string;
+  readonly securityCode: string;
+  readonly billingContactId: string;
+  readonly fullName: string;
+  readonly address: string;
+  readonly address2: string;
+  readonly city: string;
+  readonly region: string;
+  readonly postalCode: string;
+  readonly country: string;
+  readonly phone: string;
+  readonly email: string;
+  readonly name: string;
+  readonly key: string;
+}
+
+const emptyDraft = (kind: ItemKind): VaultDraft => ({
+  id: null,
+  kind,
+  agents: null,
+  website: "",
+  username: "",
+  password: "",
+  twoStepKey: "",
+  notes: "",
+  label: "",
+  nameOnCard: "",
+  number: "",
+  expMonth: "01",
+  expYear: String(new Date().getFullYear() + 3),
+  securityCode: "",
+  billingContactId: "",
+  fullName: "",
+  address: "",
+  address2: "",
+  city: "",
+  region: "",
+  postalCode: "",
+  country: "",
+  phone: "",
+  email: "",
+  name: "",
+  key: "",
+});
+
+const draftFromItem = (item: OpenBotVaultItemSummary): VaultDraft => {
+  const base = emptyDraft(item.kind);
+  const agents = item.agents ? [...item.agents] : null;
+  switch (item.kind) {
+    case "login":
+      return {
+        ...base,
+        id: item.id,
+        agents,
+        website: item.website,
+        username: item.username,
+        notes: item.notes,
+      };
+    case "card":
+      return {
+        ...base,
+        id: item.id,
+        agents,
+        label: item.label,
+        nameOnCard: item.nameOnCard,
+        expMonth: String(item.expMonth).padStart(2, "0"),
+        expYear: String(item.expYear),
+        billingContactId: item.billingContactId ?? "",
+      };
+    case "contact":
+      return {
+        ...base,
+        id: item.id,
+        agents,
+        label: item.label,
+        fullName: item.fullName,
+        address: item.address,
+        address2: item.address2,
+        city: item.city,
+        region: item.region,
+        postalCode: item.postalCode,
+        country: item.country,
+        phone: item.phone,
+        email: item.email,
+      };
+    case "apiKey":
+      return {
+        ...base,
+        id: item.id,
+        agents,
+        name: item.name,
+        notes: item.notes,
+      };
+  }
+};
+
+const toSavePayload = (draft: VaultDraft): Record<string, unknown> => {
+  const scope = { agents: draft.agents };
+  switch (draft.kind) {
+    case "login":
+      return {
+        kind: "login",
+        id: draft.id,
+        website: draft.website,
+        username: draft.username,
+        notes: draft.notes,
+        password: draft.id !== null && draft.password.length === 0 ? null : draft.password,
+        ...(draft.twoStepKey.trim().length > 0 ? { twoStepKey: draft.twoStepKey.trim() } : {}),
+        ...scope,
+      };
+    case "card":
+      return {
+        kind: "card",
+        id: draft.id,
+        label: draft.label,
+        nameOnCard: draft.nameOnCard,
+        expMonth: Number.parseInt(draft.expMonth, 10) || 1,
+        expYear: Number.parseInt(draft.expYear, 10) || 2030,
+        billingContactId: draft.billingContactId || null,
+        number: draft.id !== null && draft.number.length === 0 ? null : draft.number,
+        securityCode:
+          draft.id !== null && draft.securityCode.length === 0 ? null : draft.securityCode,
+        ...scope,
+      };
+    case "contact":
+      return {
+        kind: "contact",
+        id: draft.id,
+        label: draft.label,
+        fullName: draft.fullName,
+        address: draft.address,
+        address2: draft.address2,
+        city: draft.city,
+        region: draft.region,
+        postalCode: draft.postalCode,
+        country: draft.country,
+        phone: draft.phone,
+        email: draft.email,
+        ...scope,
+      };
+    case "apiKey":
+      return {
+        kind: "apiKey",
+        id: draft.id,
+        name: draft.name.trim().toUpperCase(),
+        notes: draft.notes,
+        key: draft.id !== null && draft.key.length === 0 ? null : draft.key,
+        ...scope,
+      };
+  }
+};
+
+const itemTitle = (item: OpenBotVaultItemSummary): string => {
+  switch (item.kind) {
+    case "login":
+      return item.website;
+    case "card":
+      return item.label || item.nameOnCard || `•••• ${item.last4}`;
+    case "contact":
+      return item.label || item.fullName || item.email || item.phone;
+    case "apiKey":
+      return item.name;
+  }
+};
+
+const itemSubtitle = (item: OpenBotVaultItemSummary): string => {
+  switch (item.kind) {
+    case "login":
+      return item.username || item.notes;
+    case "card":
+      return [
+        item.brand ? item.brand.toUpperCase() : null,
+        `•••• ${item.last4}`,
+        `${String(item.expMonth).padStart(2, "0")}/${String(item.expYear % 100).padStart(2, "0")}`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    case "contact":
+      return [item.fullName, item.email, item.phone].filter(Boolean).join(" · ");
+    case "apiKey":
+      return item.notes;
+  }
+};
+
+const itemSearchText = (item: OpenBotVaultItemSummary): string =>
+  `${itemTitle(item)} ${itemSubtitle(item)} ${item.kind}`.toLowerCase();
+
+export default function BotVault({
+  environments,
+  close,
+}: {
+  readonly environments: readonly OpenBotEnvironment[];
+  readonly close: () => void;
+}) {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+    >
+      <DialogPopup className="sm:max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>
+            <T>Vault</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T>
+              Store encrypted logins, payment cards, contacts, and API keys for your bots. Secrets
+              stay outside workspaces and are only disclosed when authorized.
+            </T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="space-y-6">
+            {environments.map((environment) => (
+              <VaultEnvironmentPanel
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+                label={environments.length > 1 ? environment.label : null}
+              />
+            ))}
+          </div>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+export function BotVaultPanel({
+  environmentId,
+  label = null,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly label?: string | null;
+}) {
+  return <VaultEnvironmentPanel environmentId={environmentId} label={label} />;
+}
+
+function VaultEnvironmentPanel({
+  environmentId,
+  label,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string | null;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const snapshotResult = useAtomValue(serverEnvironment.openbotVault({ environmentId, input: {} }));
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const canManage = useAtomValue(
+    serverEnvironment.openbotVaultAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotVaultAction);
+
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const [search, setSearch] = useState("");
+  const [draft, setDraft] = useState<VaultDraft | null>(null);
+  const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [codes, setCodes] = useState<ReadonlyArray<OpenBotVaultTwoStepCode>>([]);
+  const [saving, setSaving] = useState(false);
+  const [bitwardenOpen, setBitwardenOpen] = useState(false);
+  const [bwServerUrl, setBwServerUrl] = useState("https://vault.bitwarden.com");
+  const [bwClientId, setBwClientId] = useState("");
+  const [bwClientSecret, setBwClientSecret] = useState("");
+  const [bwMasterPassword, setBwMasterPassword] = useState("");
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const bots: readonly OpenBotBot[] = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+
+  if (AsyncResult.isFailure(snapshotResult)) {
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        {formatEnvironmentQueryError(snapshotResult.cause, messages)}
+      </p>
+    );
+  }
+  if (!AsyncResult.isSuccess(snapshotResult)) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        <T>Loading vault…</T>
+      </p>
+    );
+  }
+
+  const snapshot: OpenBotVaultSnapshot = snapshotResult.value;
+  const contacts = snapshot.items.filter((item) => item.kind === "contact");
+  const needle = search.trim().toLowerCase();
+  const visible = snapshot.items.filter(
+    (item) =>
+      (filter === "all" || item.kind === filter) &&
+      (needle.length === 0 || itemSearchText(item).includes(needle)),
+  );
+  const codeById = new Map(codes.map((entry) => [entry.id, entry]));
+
+  const handleSave = () => {
+    if (!draft) return;
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: { _tag: "save", item: toSavePayload(draft) },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setDraft(null);
+          toastManager.add({ type: "success", title: gt`Saved to Vault` });
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const handleDelete = (item: OpenBotVaultItemSummary) => {
+    void Promise.resolve(
+      requestConfirmDialog(gt`Delete "${{ name: itemTitle(item) }}" from the Vault?`, {
+        variant: "destructive",
+      }),
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      void runAction({ environmentId, input: { _tag: "delete", id: item.id } });
+    });
+  };
+
+  const handleReveal = (id: string, field: OpenBotVaultSecretField) => {
+    const key = `${id}:${field}`;
+    if (key in revealed) {
+      setRevealed((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    void runAction({ environmentId, input: { _tag: "reveal", id, field } }).then((res) => {
+      if (res._tag === "Success" && res.value._tag === "secret") {
+        const secret = res.value.value;
+        setRevealed((current) => ({ ...current, [key]: secret }));
+      }
+    });
+  };
+
+  const handleCopySecret = (id: string, field: OpenBotVaultSecretField) => {
+    void runAction({ environmentId, input: { _tag: "reveal", id, field } }).then((res) => {
+      if (res._tag === "Success" && res.value._tag === "secret") {
+        void navigator.clipboard.writeText(res.value.value);
+        toastManager.add({ type: "success", title: gt`Copied to clipboard` });
+      }
+    });
+  };
+
+  const handleRefreshCodes = () => {
+    void runAction({ environmentId, input: { _tag: "codes" } }).then((res) => {
+      if (res._tag === "Success" && res.value._tag === "codes") setCodes(res.value.codes);
+    });
+  };
+
+  const handleImportCsv = (file: File) => {
+    void file.text().then((csv) => {
+      void runAction({ environmentId, input: { _tag: "importCsv", csv } }).then((res) => {
+        if (res._tag === "Success" && res.value._tag === "imported") {
+          toastManager.add({
+            type: "success",
+            title: gt`Imported ${{ imported: res.value.imported }} logins (${{ skipped: res.value.skipped }} skipped)`,
+          });
+        }
+      });
+    });
+  };
+
+  const handleReset = () => {
+    void Promise.resolve(
+      requestConfirmDialog(
+        gt`Reset the Vault? This permanently deletes every saved login, card, contact, and API key on this host.`,
+        { variant: "destructive" },
+      ),
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      void runAction({ environmentId, input: { _tag: "reset" } });
+    });
+  };
+
+  const handleBitwardenConnect = () => {
+    setSaving(true);
+    void runAction({
+      environmentId,
+      input: {
+        _tag: "bitwardenConnect",
+        serverUrl: bwServerUrl,
+        clientId: bwClientId,
+        clientSecret: bwClientSecret,
+        masterPassword: bwMasterPassword,
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setBitwardenOpen(false);
+          setBwMasterPassword("");
+          setBwClientSecret("");
+        }
+      })
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <div className="space-y-4">
+      {label ? <h3 className="text-sm font-semibold">{label}</h3> : null}
+
+      {snapshot.status !== "ready" ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
+          <span>
+            {snapshot.status === "unreadable" ? (
+              <T>The Vault file could not be decrypted on this host.</T>
+            ) : (
+              <T>Secret storage is currently unavailable on this host.</T>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canManage}
+              onClick={() => void runAction({ environmentId, input: { _tag: "reload" } })}
+            >
+              <RefreshCwIcon className="size-3" aria-hidden />
+              <T>Retry</T>
+            </Button>
+            <Button size="xs" variant="destructive" disabled={!canManage} onClick={handleReset}>
+              <T>Reset Vault</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              ["all", gt`All`],
+              ["login", gt`Logins`],
+              ["card", gt`Cards`],
+              ["contact", gt`Contacts`],
+              ["apiKey", gt`API keys`],
+            ] as const
+          ).map(([value, title]) => (
+            <Button
+              key={value}
+              size="xs"
+              variant={filter === value ? "secondary" : "ghost"}
+              onClick={() => setFilter(value)}
+            >
+              {title}
+            </Button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {snapshot.items.some((item) => item.kind === "login" && item.hasTwoStep) ? (
+            <Button size="xs" variant="outline" disabled={!canManage} onClick={handleRefreshCodes}>
+              <ShieldCheckIcon className="size-3" aria-hidden />
+              <T>2FA codes</T>
+            </Button>
+          ) : null}
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".csv,text/csv"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) handleImportCsv(file);
+              event.target.value = "";
+            }}
+          />
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!canManage || snapshot.status !== "ready"}
+            onClick={() => fileRef.current?.click()}
+          >
+            <UploadIcon className="size-3" aria-hidden />
+            <T>Import CSV</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="default"
+            disabled={!canManage || snapshot.status !== "ready"}
+            onClick={() => setDraft(emptyDraft(filter === "all" ? "apiKey" : filter))}
+          >
+            <PlusIcon className="size-3" aria-hidden />
+            <T>Add item</T>
+          </Button>
+        </div>
+      </div>
+
+      <Input
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        placeholder={gt`Search logins, cards, contacts, or API keys…`}
+      />
+
+      {visible.length === 0 ? (
+        <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
+          {needle ? (
+            <T>No Vault items match your search.</T>
+          ) : (
+            <T>No items saved in the Vault yet.</T>
+          )}
+        </div>
+      ) : (
+        <div className="divide-y rounded-lg border">
+          {visible.map((item) => {
+            const secretField: OpenBotVaultSecretField | null =
+              item.kind === "login"
+                ? "password"
+                : item.kind === "apiKey"
+                  ? "key"
+                  : item.kind === "card"
+                    ? "number"
+                    : null;
+            const revealKey = secretField ? `${item.id}:${secretField}` : null;
+            const revealedValue = revealKey ? revealed[revealKey] : undefined;
+            const liveCode = item.kind === "login" ? codeById.get(item.id) : undefined;
+            return (
+              <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <span className="mt-0.5 text-muted-foreground">
+                    {item.kind === "login" ? (
+                      <GlobeIcon className="size-4" aria-hidden />
+                    ) : item.kind === "card" ? (
+                      <CreditCardIcon className="size-4" aria-hidden />
+                    ) : item.kind === "contact" ? (
+                      <UserRoundIcon className="size-4" aria-hidden />
+                    ) : (
+                      <KeySquareIcon className="size-4" aria-hidden />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-sm wrap-anywhere">{itemTitle(item)}</span>
+                      {item.agents && item.agents.length > 0 ? (
+                        <Badge variant="outline">
+                          <T>
+                            <Var>{item.agents.length}</Var> bots
+                          </T>
+                        </Badge>
+                      ) : (
+                        <Badge variant="secondary">
+                          <T>All bots</T>
+                        </Badge>
+                      )}
+                      {item.kind === "login" && item.hasTwoStep ? (
+                        <Badge variant="outline">2FA</Badge>
+                      ) : null}
+                    </div>
+                    {itemSubtitle(item) ? (
+                      <p className="text-xs text-muted-foreground wrap-anywhere">
+                        {itemSubtitle(item)}
+                      </p>
+                    ) : null}
+                    {revealedValue !== undefined ? (
+                      <p className="font-mono text-xs break-all text-foreground">{revealedValue}</p>
+                    ) : null}
+                    {liveCode ? (
+                      <p className="font-mono text-xs text-primary">
+                        2FA: {liveCode.code} ({Math.ceil(liveCode.remainingMs / 1000)}s)
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  {secretField ? (
+                    <>
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={revealedValue !== undefined ? gt`Hide secret` : gt`Show secret`}
+                        onClick={() => handleReveal(item.id, secretField)}
+                      >
+                        {revealedValue !== undefined ? (
+                          <EyeOffIcon className="size-3.5" aria-hidden />
+                        ) : (
+                          <EyeIcon className="size-3.5" aria-hidden />
+                        )}
+                      </Button>
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={gt`Copy secret`}
+                        onClick={() => handleCopySecret(item.id, secretField)}
+                      >
+                        <CopyIcon className="size-3.5" aria-hidden />
+                      </Button>
+                    </>
+                  ) : null}
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={!canManage}
+                    aria-label={gt`Edit item`}
+                    onClick={() => setDraft(draftFromItem(item))}
+                  >
+                    <PencilIcon className="size-3.5" aria-hidden />
+                  </Button>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={!canManage}
+                    aria-label={gt`Delete item`}
+                    onClick={() => handleDelete(item)}
+                  >
+                    <Trash2Icon className="size-3.5" aria-hidden />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="rounded-lg border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRoundIcon className="size-4 text-muted-foreground" aria-hidden />
+            <div>
+              <p className="text-sm font-medium">
+                <T>Bitwarden</T>
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {snapshot.bitwarden.connected
+                  ? gt`Connected (${{ server: snapshot.bitwarden.serverUrl ?? "Bitwarden" }})`
+                  : snapshot.bitwarden.connecting
+                    ? gt`Connecting…`
+                    : (snapshot.bitwarden.error ?? gt`Connect Bitwarden CLI for website sign-ins.`)}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {snapshot.bitwarden.connected ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage}
+                onClick={() =>
+                  void runAction({ environmentId, input: { _tag: "bitwardenDisconnect" } })
+                }
+              >
+                <T>Disconnect</T>
+              </Button>
+            ) : (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage}
+                onClick={() => setBitwardenOpen((open) => !open)}
+              >
+                <T>Connect</T>
+              </Button>
+            )}
+          </div>
+        </div>
+        {bitwardenOpen && !snapshot.bitwarden.connected ? (
+          <div className="mt-3 grid gap-2 border-t pt-3">
+            <Input
+              value={bwServerUrl}
+              onChange={(event) => setBwServerUrl(event.target.value)}
+              placeholder="https://vault.bitwarden.com"
+            />
+            <Input
+              value={bwClientId}
+              onChange={(event) => setBwClientId(event.target.value)}
+              placeholder={gt`API Client ID (user.…)`}
+            />
+            <Input
+              type="password"
+              value={bwClientSecret}
+              onChange={(event) => setBwClientSecret(event.target.value)}
+              placeholder={gt`API Client Secret`}
+            />
+            <Input
+              type="password"
+              value={bwMasterPassword}
+              onChange={(event) => setBwMasterPassword(event.target.value)}
+              placeholder={gt`Master password`}
+            />
+            <div className="flex justify-end gap-2">
+              <Button size="xs" variant="ghost" onClick={() => setBitwardenOpen(false)}>
+                <T>Cancel</T>
+              </Button>
+              <Button size="xs" disabled={saving} onClick={handleBitwardenConnect}>
+                <T>Connect Bitwarden</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {draft ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setDraft(null);
+          }}
+        >
+          <DialogPopup className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>{draft.id ? <T>Edit Vault item</T> : <T>Add Vault item</T>}</DialogTitle>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="space-y-3">
+                {draft.id === null ? (
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ["apiKey", gt`API key`],
+                        ["login", gt`Login`],
+                        ["card", gt`Card`],
+                        ["contact", gt`Contact`],
+                      ] as const
+                    ).map(([kind, title]) => (
+                      <Button
+                        key={kind}
+                        size="xs"
+                        variant={draft.kind === kind ? "secondary" : "outline"}
+                        onClick={() => setDraft(emptyDraft(kind))}
+                      >
+                        {title}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {draft.kind === "apiKey" ? (
+                  <>
+                    <Input
+                      value={draft.name}
+                      onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                      placeholder={gt`OPENAI_API_KEY`}
+                    />
+                    <Input
+                      type="password"
+                      value={draft.key}
+                      onChange={(event) => setDraft({ ...draft, key: event.target.value })}
+                      placeholder={
+                        draft.id ? gt`Leave blank to keep existing key` : gt`Secret key value`
+                      }
+                    />
+                    <Textarea
+                      value={draft.notes}
+                      onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
+                      placeholder={gt`Notes (optional)`}
+                    />
+                  </>
+                ) : null}
+
+                {draft.kind === "login" ? (
+                  <>
+                    <Input
+                      value={draft.website}
+                      onChange={(event) => setDraft({ ...draft, website: event.target.value })}
+                      placeholder="https://example.com"
+                    />
+                    <Input
+                      value={draft.username}
+                      onChange={(event) => setDraft({ ...draft, username: event.target.value })}
+                      placeholder={gt`Username or email`}
+                    />
+                    <Input
+                      type="password"
+                      value={draft.password}
+                      onChange={(event) => setDraft({ ...draft, password: event.target.value })}
+                      placeholder={
+                        draft.id ? gt`Leave blank to keep existing password` : gt`Password`
+                      }
+                    />
+                    <Input
+                      value={draft.twoStepKey}
+                      onChange={(event) => setDraft({ ...draft, twoStepKey: event.target.value })}
+                      placeholder={gt`2FA authenticator key or otpauth:// URL (optional)`}
+                    />
+                    <Textarea
+                      value={draft.notes}
+                      onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
+                      placeholder={gt`Notes (optional)`}
+                    />
+                  </>
+                ) : null}
+
+                {draft.kind === "card" ? (
+                  <>
+                    <Input
+                      value={draft.label}
+                      onChange={(event) => setDraft({ ...draft, label: event.target.value })}
+                      placeholder={gt`Card label (e.g. Work Visa)`}
+                    />
+                    <Input
+                      value={draft.nameOnCard}
+                      onChange={(event) => setDraft({ ...draft, nameOnCard: event.target.value })}
+                      placeholder={gt`Name on card`}
+                    />
+                    <Input
+                      value={draft.number}
+                      onChange={(event) => setDraft({ ...draft, number: event.target.value })}
+                      placeholder={
+                        draft.id ? gt`Leave blank to keep existing number` : gt`Card number`
+                      }
+                    />
+                    <div className="grid grid-cols-3 gap-2">
+                      <Input
+                        value={draft.expMonth}
+                        onChange={(event) => setDraft({ ...draft, expMonth: event.target.value })}
+                        placeholder="MM"
+                      />
+                      <Input
+                        value={draft.expYear}
+                        onChange={(event) => setDraft({ ...draft, expYear: event.target.value })}
+                        placeholder="YYYY"
+                      />
+                      <Input
+                        type="password"
+                        value={draft.securityCode}
+                        onChange={(event) =>
+                          setDraft({ ...draft, securityCode: event.target.value })
+                        }
+                        placeholder="CVV"
+                      />
+                    </div>
+                    {contacts.length > 0 ? (
+                      <select
+                        className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                        value={draft.billingContactId}
+                        onChange={(event) =>
+                          setDraft({ ...draft, billingContactId: event.target.value })
+                        }
+                      >
+                        <option value="">{gt`No billing contact`}</option>
+                        {contacts.map((contact) => (
+                          <option key={contact.id} value={contact.id}>
+                            {itemTitle(contact)}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                  </>
+                ) : null}
+
+                {draft.kind === "contact" ? (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Input
+                      value={draft.label}
+                      onChange={(event) => setDraft({ ...draft, label: event.target.value })}
+                      placeholder={gt`Label (e.g. Home)`}
+                    />
+                    <Input
+                      value={draft.fullName}
+                      onChange={(event) => setDraft({ ...draft, fullName: event.target.value })}
+                      placeholder={gt`Full name`}
+                    />
+                    <Input
+                      value={draft.email}
+                      onChange={(event) => setDraft({ ...draft, email: event.target.value })}
+                      placeholder={gt`Email`}
+                    />
+                    <Input
+                      value={draft.phone}
+                      onChange={(event) => setDraft({ ...draft, phone: event.target.value })}
+                      placeholder={gt`Phone`}
+                    />
+                    <Input
+                      value={draft.address}
+                      onChange={(event) => setDraft({ ...draft, address: event.target.value })}
+                      placeholder={gt`Address line 1`}
+                    />
+                    <Input
+                      value={draft.address2}
+                      onChange={(event) => setDraft({ ...draft, address2: event.target.value })}
+                      placeholder={gt`Address line 2`}
+                    />
+                    <Input
+                      value={draft.city}
+                      onChange={(event) => setDraft({ ...draft, city: event.target.value })}
+                      placeholder={gt`City`}
+                    />
+                    <Input
+                      value={draft.region}
+                      onChange={(event) => setDraft({ ...draft, region: event.target.value })}
+                      placeholder={gt`State / Region`}
+                    />
+                    <Input
+                      value={draft.postalCode}
+                      onChange={(event) => setDraft({ ...draft, postalCode: event.target.value })}
+                      placeholder={gt`Postal code`}
+                    />
+                    <Input
+                      value={draft.country}
+                      onChange={(event) => setDraft({ ...draft, country: event.target.value })}
+                      placeholder={gt`Country (2-letter code, e.g. US)`}
+                    />
+                  </div>
+                ) : null}
+
+                {bots.length > 0 ? (
+                  <div className="space-y-1.5 rounded-lg border p-2.5">
+                    <p className="text-xs font-medium">
+                      <T>Bot access</T>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        size="xs"
+                        variant={draft.agents === null ? "secondary" : "outline"}
+                        onClick={() => setDraft({ ...draft, agents: null })}
+                      >
+                        {draft.agents === null ? (
+                          <CheckIcon className="size-3" aria-hidden />
+                        ) : null}
+                        <T>All bots</T>
+                      </Button>
+                      {bots.map((bot) => {
+                        const selected = draft.agents?.includes(bot.id) ?? false;
+                        return (
+                          <Button
+                            key={bot.id}
+                            size="xs"
+                            variant={selected ? "secondary" : "outline"}
+                            onClick={() => {
+                              const current = draft.agents ?? [];
+                              const next = selected
+                                ? current.filter((id) => id !== bot.id)
+                                : [...current, bot.id];
+                              setDraft({ ...draft, agents: next.length > 0 ? next : null });
+                            }}
+                          >
+                            {selected ? <CheckIcon className="size-3" aria-hidden /> : null}
+                            {bot.name}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setDraft(null)}>
+                <T>Cancel</T>
+              </Button>
+              <Button disabled={saving} onClick={handleSave}>
+                <T>Save</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}

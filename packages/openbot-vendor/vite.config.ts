@@ -1,7 +1,14 @@
 import * as NodeURL from "node:url";
 import { defineConfig } from "vite-plus";
 
-const EXTERNAL = ["@anthropic-ai/claude-agent-sdk", "effect", "marked", "emoji-regex", "ts-log"];
+const EXTERNAL = [
+  "@anthropic-ai/claude-agent-sdk",
+  "effect",
+  "marked",
+  "emoji-regex",
+  "tldts",
+  "ts-log",
+];
 const here = (path: string) => NodeURL.fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
@@ -23,6 +30,8 @@ export default defineConfig({
       "dashboard.ts",
       "workflow.ts",
       "workflow-media.ts",
+      "vault.ts",
+      "crm.ts",
       "database-host.ts",
       "packages/contracts/src/event-filter-value.ts",
     ],

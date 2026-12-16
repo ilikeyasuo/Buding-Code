@@ -42,6 +42,8 @@ import { BotRegistry } from "./BotRegistry.ts";
 import { BotUsageLimits } from "./BotUsageLimits.ts";
 import { ChannelPictures } from "./ChannelPictures.ts";
 import { makeBotWorkflows } from "./BotWorkflows.ts";
+import { makeBotVault } from "./BotVault.ts";
+import { makeBotCrm } from "./BotCrm.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -63,6 +65,8 @@ export class OpenBotChannels extends Context.Service<
   {
     readonly generateProfile: ReturnType<typeof makeChannelHooks>["generateProfile"];
     readonly workflows: Effect.Success<ReturnType<typeof makeBotWorkflows>>;
+    readonly vault: Effect.Success<ReturnType<typeof makeBotVault>>;
+    readonly crm: Effect.Success<ReturnType<typeof makeBotCrm>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -339,6 +343,12 @@ const make = Effect.gen(function* () {
     workflowChanged,
     () => settings.mcpServers,
   );
+  const vault = yield* makeBotVault(config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "vault" })),
+  );
+  const crm = yield* makeBotCrm(database, config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "crm" })),
+  );
   const webhooks = yield* makeBotWebhooks(
     database,
     config.stateDir,
@@ -358,7 +368,9 @@ const make = Effect.gen(function* () {
     serverSettings.managedPolicy?.limits?.webhookTasks != false,
     () => runSync(PubSub.publish(events, { type: "webhookDomain" })),
     { receive: workflows.runtime.receiveWebhook, changed: workflowChanged },
+    vault.items,
   );
+  yield* webhooks.keys.syncVault().pipe(Effect.ignore);
   const routineAutomation = yield* makeBotRoutineAutomation(
     database,
     bots,
@@ -377,7 +389,9 @@ const make = Effect.gen(function* () {
           )
         : event.type == "bots"
           ? Effect.sync(dashboard.permissionsChanged).pipe(Effect.andThen(routineAutomation.sync()))
-          : Effect.void,
+          : event.type == "vault"
+            ? webhooks.keys.syncVault().pipe(Effect.ignore)
+            : Effect.void,
     ),
     Effect.forkScoped,
   );
@@ -444,6 +458,8 @@ const make = Effect.gen(function* () {
     ),
     tables: yield* makeBotTables(path.join(config.stateDir, "openbot-shared")),
     dashboard,
+    vault,
+    crm,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,

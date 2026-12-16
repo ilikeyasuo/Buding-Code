@@ -305,3 +305,33 @@ export {
   generatedVideoName,
 } from "./src/backend/agent/image-generation";
 export { grokMediaItem, grokMediaKind, grokMediaToolKind } from "./src/backend/grok-media";
+
+export {
+  PasswordVaultError,
+  websiteMatchesOrigin,
+  websiteUrl,
+  type PasswordVault,
+  type VaultLogin,
+} from "./src/backend/password-vault";
+export { passwordVaultRouter, type PasswordVaultSource } from "./src/backend/password-vault-router";
+export { VaultStore, type VaultRecord } from "./src/main/vault-store";
+export { VaultService, type VaultServiceOptions } from "./src/main/vault-service";
+export {
+  decodeVaultSaveInput,
+  decodeVaultSecretRequest,
+  vaultWebsite,
+} from "./src/main/vault-inputs";
+export { parseLoginCsv } from "./src/main/vault-csv";
+export type { VaultAgentChange, VaultItems } from "./src/backend/vault-items";
+export { BitwardenConnectorStore } from "./src/main/bitwarden-connector-store";
+export { BitwardenConnectorService } from "./src/main/bitwarden-connector-service";
+
+export { createCrm, type CrmDependencies, type CrmHandle } from "./src/backend/crm/crm";
+export {
+  CrmError,
+  type CrmPeopleOperations,
+  type CrmSettingsStore,
+} from "./src/backend/crm/crm-handle";
+export { stripeSource } from "./src/backend/crm/crm-stripe";
+export { createCrmPreferenceStore, crmSettingsStore } from "./src/main/crm-preference-store";
+export { CRM_TOOL_DEFINITIONS, CRM_TOOL_NAMES, handleCrmTool } from "./src/backend/agent/crm-tool";

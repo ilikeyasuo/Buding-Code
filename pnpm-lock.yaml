@@ -2004,6 +2004,9 @@ importers:
       marked:
         specifier: 18.1.1
         version: 18.1.1
+      tldts:
+        specifier: 'catalog:'
+        version: 7.4.2
       ts-log:
         specifier: 3.0.3
         version: 3.0.3

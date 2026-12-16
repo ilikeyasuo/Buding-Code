@@ -52,6 +52,12 @@ import {
   type OpenBotChannelRoutineInput,
   type OpenBotChannelRoutineRunsInput,
   type OpenBotChannelRoutineRuns,
+  type OpenBotVaultAction,
+  type OpenBotVaultResult,
+  type OpenBotVaultSnapshot,
+  type OpenBotCrmAction,
+  type OpenBotCrmResult,
+  type OpenBotCrmSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -156,6 +162,14 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly workflowAction: (
       input: OpenBotWorkflowAction,
     ) => Effect.Effect<OpenBotWorkflowResult, OpenBotChannelError>;
+    readonly vault: Stream.Stream<OpenBotVaultSnapshot, OpenBotChannelError>;
+    readonly vaultAction: (
+      input: OpenBotVaultAction,
+    ) => Effect.Effect<OpenBotVaultResult, OpenBotChannelError>;
+    readonly crm: Stream.Stream<OpenBotCrmSnapshot, OpenBotChannelError>;
+    readonly crmAction: (
+      input: OpenBotCrmAction,
+    ) => Effect.Effect<OpenBotCrmResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -545,6 +559,22 @@ const make = Effect.gen(function* () {
     workflowAction: Effect.fn("OpenBotChannelsApi.workflowAction")((input) =>
       input._tag == "file" ? files(input.input) : workflowAction(input),
     ),
+    vault: changes(
+      (event) => event.type == "vault",
+      Effect.sync(() => channels.vault.snapshot()),
+    ),
+    vaultAction: Effect.fn("OpenBotChannelsApi.vaultAction")((input) =>
+      channels.vault.action(input),
+    ),
+    crm: changes((event) => event.type == "crm", channels.crm.snapshot()),
+    crmAction: Effect.fn("OpenBotChannelsApi.crmAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      return yield* channels.crm.action(input, {
+        kind: "person",
+        id: viewer.id,
+        name: viewer.name,
+      });
+    }),
     webhooks: (target) =>
       changes(
         (event) =>

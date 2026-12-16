@@ -566,6 +566,8 @@ import {
   OpenBotWorkflowAction,
   OpenBotWorkflowResult,
 } from "./openbotWorkflows.ts";
+import { OpenBotVaultAction, OpenBotVaultResult, OpenBotVaultSnapshot } from "./openbotVault.ts";
+import { OpenBotCrmAction, OpenBotCrmResult, OpenBotCrmSnapshot } from "./openbotCrm.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -808,6 +810,10 @@ export const WS_METHODS = {
   openbotWorkflowDetail: "openbot.workflows.detail",
   openbotWorkflowRuns: "openbot.workflows.runs",
   openbotWorkflowAction: "openbot.workflows.action",
+  openbotVault: "openbot.vault",
+  openbotVaultAction: "openbot.vault.action",
+  openbotCrm: "openbot.crm",
+  openbotCrmAction: "openbot.crm.action",
   openbotWebhooks: "openbot.webhooks",
   openbotWebhookChange: "openbot.webhooks.change",
   openbotRoutineFeed: "openbot.routineFeed",
@@ -2990,6 +2996,28 @@ const WsOpenBotWorkflowActionRpc = Rpc.make(WS_METHODS.openbotWorkflowAction, {
   success: OpenBotWorkflowResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotVaultRpc = Rpc.make(WS_METHODS.openbotVault, {
+  payload: Schema.Struct({}),
+  success: OpenBotVaultSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotVaultActionRpc = Rpc.make(WS_METHODS.openbotVaultAction, {
+  payload: OpenBotVaultAction,
+  success: OpenBotVaultResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotCrmRpc = Rpc.make(WS_METHODS.openbotCrm, {
+  payload: Schema.Struct({}),
+  success: OpenBotCrmSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotCrmActionRpc = Rpc.make(WS_METHODS.openbotCrmAction, {
+  payload: OpenBotCrmAction,
+  success: OpenBotCrmResult,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotWebhooksRpc = Rpc.make(WS_METHODS.openbotWebhooks, {
   payload: Schema.Struct({ target: OpenBotRoutineTarget }),
   success: OpenBotWebhooks,
@@ -3355,6 +3383,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotWorkflowDetailRpc,
   WsOpenBotWorkflowRunsRpc,
   WsOpenBotWorkflowActionRpc,
+  WsOpenBotVaultRpc,
+  WsOpenBotVaultActionRpc,
+  WsOpenBotCrmRpc,
+  WsOpenBotCrmActionRpc,
   WsOpenBotWebhooksRpc,
   WsOpenBotWebhookChangeRpc,
   WsOpenBotRoutineFeedRpc,

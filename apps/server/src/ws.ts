@@ -3310,6 +3310,16 @@ export const layerWsRpc = (
             : Stream.fail(channelsUnavailable()),
         [WS_METHODS.openbotWorkflowAction]: (input) =>
           withChannels((api) => api.workflowAction(input)),
+        [WS_METHODS.openbotVault]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.vault
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotVaultAction]: (input) => withChannels((api) => api.vaultAction(input)),
+        [WS_METHODS.openbotCrm]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.crm
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotCrmAction]: (input) => withChannels((api) => api.crmAction(input)),
         [WS_METHODS.openbotWebhooks]: ({ target }) =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.webhooks(target)

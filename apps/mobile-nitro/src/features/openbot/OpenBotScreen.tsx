@@ -1,6 +1,8 @@
 import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
 import { BotImport } from "./BotImport.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
+import { BotVault } from "./BotVault.tsx";
+import { BotCrm } from "./BotCrm.tsx";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -551,6 +553,8 @@ function EnvironmentOpenBotSection({
         channels={channelList?.channels ?? []}
         menu={menu}
       />
+      <BotVault environmentId={environmentId} />
+      <BotCrm environmentId={environmentId} />
       {groups.folders.length > 0 || (layout && canEdit) ? (
         <GroupedSection title={m(msg("Folders"))}>
           {groups.groups.map(({ folder, rows }) => {

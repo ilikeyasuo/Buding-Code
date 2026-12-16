@@ -18,6 +18,7 @@ import {
   type EventRoutineOwner,
   type OpenBotDatabase,
   type RoutineSchedule,
+  type VaultItems,
 } from "@t3tools/openbot-vendor";
 import {
   OpenBotChannelError,
@@ -52,10 +53,11 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
   enabled: boolean,
   domainChanged: () => void,
   workflows: { receive: WorkflowsHandle["receiveWebhook"]; changed: (workflowId: string) => void },
+  vaultItems: VaultItems | null = null,
 ) {
   const path = yield* Path.Path;
   const secrets = yield* ServerSecretStore;
-  const keys = new AgentApiKeys(path.join(stateDir, "openbot-keys"));
+  const keys = new AgentApiKeys(path.join(stateDir, "openbot-keys"), vaultItems);
   const agentKeys = hostAgentWebhookKeys(keys, (id) => bots.get(id)?.name);
   const files = webhookEventFiles(path.join(stateDir, WEBHOOK_EVENT_FILES_DIRECTORY));
   const domains = hostWebhookDomain(path.join(stateDir, WEBHOOK_DOMAIN_PREFERENCE_FILE), fetch);

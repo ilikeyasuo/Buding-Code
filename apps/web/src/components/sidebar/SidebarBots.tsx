@@ -27,7 +27,9 @@ import {
   FolderIcon,
   FolderPlusIcon,
   HashIcon,
+  KeyRoundIcon,
   LayoutDashboardIcon,
+  UsersIcon,
   WorkflowIcon,
   MoreHorizontalIcon,
   PinIcon,
@@ -210,6 +212,8 @@ interface ListedBot {
 const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
 const BotWorkflows = lazy(() => import("./BotWorkflows.tsx"));
 const BotDashboard = lazy(() => import("./BotDashboard.tsx"));
+const BotVault = lazy(() => import("./BotVault.tsx"));
+const BotCrm = lazy(() => import("./BotCrm.tsx"));
 
 export function BotsSidebar() {
   const gt = useGT();
@@ -220,6 +224,8 @@ export function BotsSidebar() {
   const [schedule, setSchedule] = useState(false);
   const [workflows, setWorkflows] = useState(false);
   const [dashboard, setDashboard] = useState(false);
+  const [vault, setVault] = useState(false);
+  const [crm, setCrm] = useState(false);
   const [botsExpanded, setBotsExpanded] = useState(true);
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const [folderDialog, setFolderDialog] = useState<SidebarFolderDialogRequest | null>(null);
@@ -715,6 +721,16 @@ export function BotsSidebar() {
           <BotDashboard environments={shown} close={() => setDashboard(false)} />
         </Suspense>
       ) : null}
+      {vault ? (
+        <Suspense fallback={null}>
+          <BotVault environments={shown} close={() => setVault(false)} />
+        </Suspense>
+      ) : null}
+      {crm ? (
+        <Suspense fallback={null}>
+          <BotCrm environments={shown} close={() => setCrm(false)} />
+        </Suspense>
+      ) : null}
       {environments.map(({ environmentId }) => (
         <SidebarPinSync key={environmentId} environmentId={environmentId} />
       ))}
@@ -904,6 +920,14 @@ export function BotsSidebar() {
             <Button variant="ghost" size="sm" onClick={() => setWorkflows(true)}>
               <WorkflowIcon aria-hidden />
               <T>Workflows</T>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setVault(true)}>
+              <KeyRoundIcon aria-hidden />
+              <T>Vault</T>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setCrm(true)}>
+              <UsersIcon aria-hidden />
+              <T>CRM</T>
             </Button>
           </div>
         ) : null}

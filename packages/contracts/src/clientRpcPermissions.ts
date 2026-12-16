@@ -122,6 +122,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotUnreadChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotRoutineFeedChange]: AuthAccessWriteScope,
   [WS_METHODS.openbotWorkflowAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotVaultAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotCrmAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotWebhookChange]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineAutomation]: AuthAccessWriteScope,
   [WS_METHODS.openbotDeleteSharedTable]: AuthOrchestrationOperateScope,
@@ -180,6 +182,10 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotWorkflowDetail ||
     method == WS_METHODS.openbotWorkflowRuns ||
     method == WS_METHODS.openbotWorkflowAction ||
+    method == WS_METHODS.openbotVault ||
+    method == WS_METHODS.openbotVaultAction ||
+    method == WS_METHODS.openbotCrm ||
+    method == WS_METHODS.openbotCrmAction ||
     method == WS_METHODS.openbotWebhooks ||
     method == WS_METHODS.openbotWebhookChange ||
     method == WS_METHODS.openbotRoutineAutomation ||
