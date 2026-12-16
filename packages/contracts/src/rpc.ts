@@ -568,6 +568,13 @@ import {
 } from "./openbotWorkflows.ts";
 import { OpenBotVaultAction, OpenBotVaultResult, OpenBotVaultSnapshot } from "./openbotVault.ts";
 import { OpenBotCrmAction, OpenBotCrmResult, OpenBotCrmSnapshot } from "./openbotCrm.ts";
+import {
+  OpenBotGitHubAction,
+  OpenBotGitHubSnapshot,
+  OpenBotMessagingAction,
+  OpenBotMessagingResult,
+  OpenBotMessagingSnapshot,
+} from "./openbotIntegrations.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -814,6 +821,10 @@ export const WS_METHODS = {
   openbotVaultAction: "openbot.vault.action",
   openbotCrm: "openbot.crm",
   openbotCrmAction: "openbot.crm.action",
+  openbotGitHub: "openbot.github",
+  openbotGitHubAction: "openbot.github.action",
+  openbotMessaging: "openbot.messaging",
+  openbotMessagingAction: "openbot.messaging.action",
   openbotWebhooks: "openbot.webhooks",
   openbotWebhookChange: "openbot.webhooks.change",
   openbotRoutineFeed: "openbot.routineFeed",
@@ -3018,6 +3029,28 @@ const WsOpenBotCrmActionRpc = Rpc.make(WS_METHODS.openbotCrmAction, {
   success: OpenBotCrmResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotGitHubRpc = Rpc.make(WS_METHODS.openbotGitHub, {
+  payload: Schema.Struct({}),
+  success: OpenBotGitHubSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotGitHubActionRpc = Rpc.make(WS_METHODS.openbotGitHubAction, {
+  payload: OpenBotGitHubAction,
+  success: OpenBotGitHubSnapshot,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotMessagingRpc = Rpc.make(WS_METHODS.openbotMessaging, {
+  payload: Schema.Struct({}),
+  success: OpenBotMessagingSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotMessagingActionRpc = Rpc.make(WS_METHODS.openbotMessagingAction, {
+  payload: OpenBotMessagingAction,
+  success: OpenBotMessagingResult,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotWebhooksRpc = Rpc.make(WS_METHODS.openbotWebhooks, {
   payload: Schema.Struct({ target: OpenBotRoutineTarget }),
   success: OpenBotWebhooks,
@@ -3387,6 +3420,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotVaultActionRpc,
   WsOpenBotCrmRpc,
   WsOpenBotCrmActionRpc,
+  WsOpenBotGitHubRpc,
+  WsOpenBotGitHubActionRpc,
+  WsOpenBotMessagingRpc,
+  WsOpenBotMessagingActionRpc,
   WsOpenBotWebhooksRpc,
   WsOpenBotWebhookChangeRpc,
   WsOpenBotRoutineFeedRpc,

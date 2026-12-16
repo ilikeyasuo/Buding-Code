@@ -83,6 +83,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.openbotWorkflowRuns
   | typeof WS_METHODS.openbotVault
   | typeof WS_METHODS.openbotCrm
+  | typeof WS_METHODS.openbotGitHub
+  | typeof WS_METHODS.openbotMessaging
   | typeof WS_METHODS.openbotWebhooks
   | typeof WS_METHODS.openbotRoutineFeed
   | typeof WS_METHODS.openbotSharedTables

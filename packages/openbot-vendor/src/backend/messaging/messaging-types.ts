@@ -9,6 +9,10 @@ export interface InboundFile {
   path?: string;
 }
 
+export interface MessagingAdapterError {
+  readonly cause: unknown;
+}
+
 export const WhatsAppPostNeedsConfirmation = Context.Reference<boolean>("openbot/WhatsAppPostNeedsConfirmation", {
   defaultValue: () => false,
 });

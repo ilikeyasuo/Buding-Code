@@ -7,7 +7,11 @@ import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 import { HttpIncomingMessage, HttpRouter, HttpServerResponse } from "effect/http";
+import { OPENBOT_GITHUB_WEBHOOK_PATH } from "./BotGitHub.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const sets = [
@@ -54,8 +58,123 @@ const answer = (status: number) =>
 
 export const layerBotWebhookRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    const { webhooks } = yield* OpenBotChannels;
+    const { webhooks, github, messaging, workflows } = yield* OpenBotChannels;
     const windows = new Map<string, { since: number; count: number }>();
+
+    yield* router.add("POST", OPENBOT_GITHUB_WEBHOOK_PATH, (request) =>
+      Effect.gen(function* () {
+        const length = Number(request.headers["content-length"] ?? "0");
+        if (!Number.isFinite(length) || length > maxBytes) return answer(413);
+        const body = yield* request.arrayBuffer.pipe(
+          Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
+          Effect.option,
+        );
+        if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
+        const bytes = new Uint8Array(body.value);
+        if (!github.verifyWebhook(bytes, request.headers["x-hub-signature-256"])) {
+          return answer(401);
+        }
+        const event = request.headers["x-github-event"] ?? "";
+        const deliveryId = request.headers["x-github-delivery"] ?? "";
+        if (!event || !deliveryId) return answer(400);
+        const parsed = yield* Effect.try({
+          try: () => parseJsonUnknown(Buffer.from(bytes).toString("utf8")),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (parsed === null) return answer(400);
+        yield* workflows.runtime
+          .receiveGitHub({ event, deliveryId, body: parsed })
+          .pipe(Effect.ignore);
+        return answer(202);
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/openbot/messaging/slack/:connectionId",
+      (request) =>
+        Effect.gen(function* () {
+          const { connectionId } = yield* HttpRouter.params;
+          if (!connectionId) return answer(404);
+          const body = yield* request.arrayBuffer.pipe(
+            Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
+            Effect.option,
+          );
+          if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
+          const result = yield* messaging.receiveSlackWebhook(
+            connectionId,
+            new Uint8Array(body.value),
+            request.headers,
+          );
+          return result.body
+            ? HttpServerResponse.jsonUnsafe(result.body, { status: result.status })
+            : answer(result.status);
+        }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+      { redactedParams: ["connectionId"] },
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/openbot/messaging/telegram/:connectionId",
+      (request) =>
+        Effect.gen(function* () {
+          const { connectionId } = yield* HttpRouter.params;
+          if (!connectionId) return answer(404);
+          const body = yield* request.arrayBuffer.pipe(
+            Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
+            Effect.option,
+          );
+          if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
+          const result = yield* messaging.receiveTelegramWebhook(
+            connectionId,
+            new Uint8Array(body.value),
+            request.headers["x-telegram-bot-api-secret-token"],
+          );
+          return answer(result.status);
+        }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+      { redactedParams: ["connectionId"] },
+    );
+
+    yield* router.add(
+      "GET",
+      "/api/openbot/messaging/whatsapp/:connectionId",
+      (request) =>
+        Effect.gen(function* () {
+          const { connectionId } = yield* HttpRouter.params;
+          if (!connectionId) return answer(404);
+          const url = new URL(request.url, "http://localhost");
+          const challenge = messaging.verifyWhatsAppChallenge(
+            connectionId,
+            url.searchParams.get("hub.mode"),
+            url.searchParams.get("hub.verify_token"),
+            url.searchParams.get("hub.challenge"),
+          );
+          return challenge ? HttpServerResponse.text(challenge, { status: 200 }) : answer(403);
+        }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+      { redactedParams: ["connectionId"] },
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/openbot/messaging/whatsapp/:connectionId",
+      (request) =>
+        Effect.gen(function* () {
+          const { connectionId } = yield* HttpRouter.params;
+          if (!connectionId) return answer(404);
+          const body = yield* request.arrayBuffer.pipe(
+            Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
+            Effect.option,
+          );
+          if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
+          const result = yield* messaging.receiveWhatsAppWebhook(
+            connectionId,
+            new Uint8Array(body.value),
+            request.headers["x-hub-signature-256"],
+          );
+          return answer(result.status);
+        }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+      { redactedParams: ["connectionId"] },
+    );
     yield* router.add(
       "POST",
       `${protocol.WEBHOOK_EVENTS_PATH}/:routeId`,

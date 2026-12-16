@@ -480,6 +480,54 @@ const openBotTool = <Name extends string>(name: Name) =>
     McpInvocationContext.hiddenUnlessOpenBotBot,
   );
 
+const ListExternalConnectionsTool = Tool.make("openbot_list_external_connections", {
+  description:
+    "List connected external messaging platforms (Telegram, Discord, Slack, WhatsApp) so you can send updates to a connected channel or chat.",
+  parameters: Schema.Struct({
+    platform: Schema.optional(Schema.Literals(["telegram", "discord", "slack", "whatsapp"])),
+  }),
+  success: Schema.Struct({
+    connections: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        platform: Schema.String,
+        name: Schema.String,
+        enabled: Schema.Boolean,
+        accountLabel: Schema.NullOr(Schema.String),
+        defaultChatId: Schema.NullOr(Schema.String),
+      }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List external messaging connections")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const SendExternalMessageTool = Tool.make("openbot_send_external_message", {
+  description:
+    "Send a message to a connected Telegram, Discord, Slack, or WhatsApp chat using a connection id from openbot_list_external_connections.",
+  parameters: Schema.Struct({
+    connectionId: TrimmedNonEmptyString,
+    placeId: Schema.optional(TrimmedNonEmptyString),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+  }),
+  success: Schema.Struct({ posted: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Send external message")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
 export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("list_routines").annotate(Tool.Readonly, true),
   openBotTool("list_api_keys").annotate(Tool.Readonly, true),
@@ -539,4 +587,6 @@ export const OpenBotBotToolkit = Toolkit.make(
   SearchMemoriesTool,
   ListMemoriesTool,
   SetMemoryInclusionTool,
+  ListExternalConnectionsTool,
+  SendExternalMessageTool,
 );

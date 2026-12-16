@@ -37,6 +37,8 @@ export type ChannelEvent =
   | { readonly type: "workflow"; readonly workflowId: string | null }
   | { readonly type: "vault" }
   | { readonly type: "crm" }
+  | { readonly type: "github" }
+  | { readonly type: "messaging" }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }

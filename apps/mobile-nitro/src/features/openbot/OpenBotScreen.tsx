@@ -3,6 +3,7 @@ import { BotImport } from "./BotImport.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
 import { BotVault } from "./BotVault.tsx";
 import { BotCrm } from "./BotCrm.tsx";
+import { BotIntegrations } from "./BotIntegrations.tsx";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -555,6 +556,7 @@ function EnvironmentOpenBotSection({
       />
       <BotVault environmentId={environmentId} />
       <BotCrm environmentId={environmentId} />
+      <BotIntegrations environmentId={environmentId} />
       {groups.folders.length > 0 || (layout && canEdit) ? (
         <GroupedSection title={m(msg("Folders"))}>
           {groups.groups.map(({ folder, rows }) => {

@@ -16,13 +16,15 @@ import {
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
+const isPasswordVaultError = Schema.is(PasswordVaultError);
 const stated = (cause: unknown) =>
-  cause instanceof PasswordVaultError
+  isPasswordVaultError(cause)
     ? cause.cause instanceof Error
       ? cause.cause.message
       : String(cause.cause)

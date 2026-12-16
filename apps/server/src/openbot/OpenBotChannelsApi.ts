@@ -58,6 +58,11 @@ import {
   type OpenBotCrmAction,
   type OpenBotCrmResult,
   type OpenBotCrmSnapshot,
+  type OpenBotGitHubAction,
+  type OpenBotGitHubSnapshot,
+  type OpenBotMessagingAction,
+  type OpenBotMessagingResult,
+  type OpenBotMessagingSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -170,6 +175,14 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly crmAction: (
       input: OpenBotCrmAction,
     ) => Effect.Effect<OpenBotCrmResult, OpenBotChannelError>;
+    readonly github: Stream.Stream<OpenBotGitHubSnapshot, OpenBotChannelError>;
+    readonly githubAction: (
+      input: OpenBotGitHubAction,
+    ) => Effect.Effect<OpenBotGitHubSnapshot, OpenBotChannelError>;
+    readonly messaging: Stream.Stream<OpenBotMessagingSnapshot, OpenBotChannelError>;
+    readonly messagingAction: (
+      input: OpenBotMessagingAction,
+    ) => Effect.Effect<OpenBotMessagingResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -575,6 +588,20 @@ const make = Effect.gen(function* () {
         name: viewer.name,
       });
     }),
+    github: changes(
+      (event) => event.type == "github",
+      Effect.sync(() => channels.github.snapshot()),
+    ),
+    githubAction: Effect.fn("OpenBotChannelsApi.githubAction")((input) =>
+      channels.github.action(input),
+    ),
+    messaging: changes(
+      (event) => event.type == "messaging",
+      Effect.sync(() => channels.messaging.snapshot()),
+    ),
+    messagingAction: Effect.fn("OpenBotChannelsApi.messagingAction")((input) =>
+      channels.messaging.action(input),
+    ),
     webhooks: (target) =>
       changes(
         (event) =>

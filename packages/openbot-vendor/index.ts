@@ -335,3 +335,15 @@ export {
 export { stripeSource } from "./src/backend/crm/crm-stripe";
 export { createCrmPreferenceStore, crmSettingsStore } from "./src/main/crm-preference-store";
 export { CRM_TOOL_DEFINITIONS, CRM_TOOL_NAMES, handleCrmTool } from "./src/backend/agent/crm-tool";
+
+export { createGitHubRest, workflowGitHubDirectory } from "./src/main/github-rest";
+export type { WorkflowGitHubApi } from "./src/backend/workflows/workflow-github-api";
+export type {
+  MessagingDiscordMention,
+  MessagingDiscordSend,
+  MessagingPostFailure,
+  MessagingSlackMention,
+  MessagingSlackSend,
+  MessagingTelegramMention,
+  MessagingTelegramSend,
+} from "./src/backend/messaging/messaging-threads";

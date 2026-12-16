@@ -25,7 +25,11 @@ import {
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+
+const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { routineCipher } from "./routineCipher.ts";
@@ -51,10 +55,10 @@ const makeSourceKeys = Effect.fn("OpenBot.crmSourceKeys")(function* (
     if (raw) {
       const parsed = yield* Effect.try({
         try: () => {
-          const envelope = JSON.parse(raw) as { version?: number; record?: string };
+          const envelope = parseJsonUnknown(raw) as { version?: number; record?: string };
           if (envelope.version !== 1 || typeof envelope.record !== "string") return {};
           const text = cipher.decrypt(Buffer.from(envelope.record, "base64"));
-          const decoded = JSON.parse(text) as Record<string, unknown>;
+          const decoded = parseJsonUnknown(text) as Record<string, unknown>;
           const next: Partial<Record<CrmSourceKind, string>> = {};
           if (typeof decoded.stripe === "string" && decoded.stripe.length > 0) {
             next.stripe = decoded.stripe;
@@ -75,9 +79,9 @@ const makeSourceKeys = Effect.fn("OpenBot.crmSourceKeys")(function* (
           const next = { ...keys };
           if (value === null) delete next[kind];
           else next[kind] = value;
-          const encrypted = cipher.encrypt(JSON.stringify(next)).toString("base64");
+          const encrypted = cipher.encrypt(encodeJsonUnknown(next)).toString("base64");
           yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
-          yield* fs.writeFileString(filePath, JSON.stringify({ version: 1, record: encrypted }));
+          yield* fs.writeFileString(filePath, encodeJsonUnknown({ version: 1, record: encrypted }));
           keys = next;
         }).pipe(
           Effect.mapError(
@@ -121,12 +125,12 @@ export const makeBotCrm = Effect.fn("OpenBot.crm")(function* (
 
   const snapshot = Effect.fn("OpenBot.crmSnapshot")(function* (): Effect.fn.Return<
     OpenBotCrmSnapshot,
-    OpenBotChannelError
+    CrmError
   > {
-    const settings = yield* handle.settings().pipe(Effect.mapError(crmFailure));
-    const overview = yield* handle.overview().pipe(Effect.mapError(crmFailure));
+    const settings = yield* handle.settings();
+    const overview = yield* handle.overview();
     return { enabled: settings.enabled, overview };
-  });
+  }, Effect.mapError(crmFailure));
 
   const action = Effect.fn("OpenBot.crmAction")(function* (
     input: OpenBotCrmAction,

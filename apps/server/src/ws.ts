@@ -3320,6 +3320,17 @@ export const layerWsRpc = (
             ? openbotChannels.value.crm
             : Stream.fail(channelsUnavailable()),
         [WS_METHODS.openbotCrmAction]: (input) => withChannels((api) => api.crmAction(input)),
+        [WS_METHODS.openbotGitHub]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.github
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotGitHubAction]: (input) => withChannels((api) => api.githubAction(input)),
+        [WS_METHODS.openbotMessaging]: () =>
+          Option.isSome(openbotChannels)
+            ? openbotChannels.value.messaging
+            : Stream.fail(channelsUnavailable()),
+        [WS_METHODS.openbotMessagingAction]: (input) =>
+          withChannels((api) => api.messagingAction(input)),
         [WS_METHODS.openbotWebhooks]: ({ target }) =>
           Option.isSome(openbotChannels)
             ? openbotChannels.value.webhooks(target)

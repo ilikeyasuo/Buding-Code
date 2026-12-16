@@ -44,6 +44,8 @@ import { ChannelPictures } from "./ChannelPictures.ts";
 import { makeBotWorkflows } from "./BotWorkflows.ts";
 import { makeBotVault } from "./BotVault.ts";
 import { makeBotCrm } from "./BotCrm.ts";
+import { makeBotGitHub } from "./BotGitHub.ts";
+import { makeBotMessaging } from "./BotMessaging.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -67,6 +69,8 @@ export class OpenBotChannels extends Context.Service<
     readonly workflows: Effect.Success<ReturnType<typeof makeBotWorkflows>>;
     readonly vault: Effect.Success<ReturnType<typeof makeBotVault>>;
     readonly crm: Effect.Success<ReturnType<typeof makeBotCrm>>;
+    readonly github: Effect.Success<ReturnType<typeof makeBotGitHub>>;
+    readonly messaging: Effect.Success<ReturnType<typeof makeBotMessaging>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -332,6 +336,40 @@ const make = Effect.gen(function* () {
   );
   const workflowChanged = (workflowId: string | null) =>
     runSync(PubSub.publish(events, { type: "workflow", workflowId }));
+  const github = yield* makeBotGitHub(config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "github" })),
+  );
+  let workflowsHandle: Effect.Success<ReturnType<typeof makeBotWorkflows>> | null = null;
+  const messaging = yield* makeBotMessaging(config.stateDir, {
+    changed: () => runSync(PubSub.publish(events, { type: "messaging" })),
+    onSlackMention: (mention) =>
+      workflowsHandle
+        ? workflowsHandle.runtime.receiveSlack(mention).pipe(Effect.asVoid, Effect.ignore)
+        : Effect.void,
+    onTelegramMention: (mention) =>
+      workflowsHandle
+        ? workflowsHandle.runtime.receiveTelegram(mention).pipe(Effect.asVoid, Effect.ignore)
+        : Effect.void,
+    onInboundMessage: Effect.fn("OpenBot.messagingInbound")(function* (msg) {
+      if (msg.channelId && service.store.exists(msg.channelId)) {
+        const opId = yield* random.uuidV4();
+        yield* service
+          .command(
+            {
+              type: "send",
+              operationId: opId,
+              channelId: msg.channelId,
+              text: `[${msg.platform}:${msg.senderName}] ${msg.text}`,
+              recipientAgentId: msg.botId,
+              replyToMessageId: null,
+              attachmentDraftIds: [],
+            },
+            { id: `external:${msg.platform}:${msg.senderName}`, name: msg.senderName },
+          )
+          .pipe(Effect.ignore);
+      }
+    }),
+  });
   const workflows = yield* makeBotWorkflows(
     database,
     service,
@@ -342,7 +380,17 @@ const make = Effect.gen(function* () {
     flows.stopDelivery,
     workflowChanged,
     () => settings.mcpServers,
+    {
+      githubApp: github.login,
+      githubApi: github.workflowApi,
+      connectionOn: messaging.connectionOn,
+      post: messaging.post,
+      telegramSend: messaging.telegramSend,
+      discordSend: messaging.discordSend,
+      slackSend: messaging.slackSend,
+    },
   );
+  workflowsHandle = workflows;
   const vault = yield* makeBotVault(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "vault" })),
   );
@@ -460,6 +508,8 @@ const make = Effect.gen(function* () {
     dashboard,
     vault,
     crm,
+    github,
+    messaging,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,

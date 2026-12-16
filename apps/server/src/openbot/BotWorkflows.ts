@@ -22,6 +22,7 @@ import {
   type ChannelService,
   type MailboxStore,
   type OpenBotDatabase,
+  type WorkflowGitHubApi,
   type WorkflowsDependencies,
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
@@ -53,6 +54,16 @@ const parse = <A>(read: () => A) =>
   });
 type Webhooks = Effect.Success<ReturnType<typeof makeBotWebhooks>>;
 
+export interface BotWorkflowIntegrations {
+  readonly githubApp: () => string | null;
+  readonly githubApi?: WorkflowGitHubApi;
+  readonly connectionOn: WorkflowsDependencies["connectionOn"];
+  readonly post: WorkflowsDependencies["post"];
+  readonly telegramSend?: WorkflowsDependencies["telegramSend"];
+  readonly discordSend?: WorkflowsDependencies["discordSend"];
+  readonly slackSend?: WorkflowsDependencies["slackSend"];
+}
+
 export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   database: OpenBotDatabase,
   service: ChannelService,
@@ -63,6 +74,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   stopDelivery: WorkflowsDependencies["stopDelivery"],
   changed: (id: string | null) => void,
   servers: () => McpServers,
+  integrations?: BotWorkflowIntegrations,
 ) {
   const config = yield* ServerConfig;
   const path = yield* Path.Path;
@@ -98,7 +110,8 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
       store,
       runs,
       github: new WorkflowGitHubStore({ database }),
-      githubApp: () => null,
+      githubApp: () => integrations?.githubApp() ?? null,
+      ...(integrations?.githubApi ? { githubApi: integrations.githubApi } : {}),
       delivery: (id) => mailbox.getDelivery(id)?.delivery ?? null,
       turnAnswer: (id, turnId) => {
         const row = answer.get(id, turnId);
@@ -151,8 +164,14 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
         return response.transcription;
       }),
       channelPost: (input) => service.postNote(input),
-      connectionOn: () => false,
-      post: () => Effect.succeed({ failure: "not-running" as const }),
+      connectionOn: (id) => integrations?.connectionOn(id) ?? false,
+      post: (connectionId, placeId, markdown) =>
+        integrations
+          ? integrations.post(connectionId, placeId, markdown)
+          : Effect.succeed({ failure: "not-running" as const }),
+      ...(integrations?.telegramSend ? { telegramSend: integrations.telegramSend } : {}),
+      ...(integrations?.discordSend ? { discordSend: integrations.discordSend } : {}),
+      ...(integrations?.slackSend ? { slackSend: integrations.slackSend } : {}),
       notify: (event) => {
         notice = { ...event, id: String(++sequence) };
         changed(event.workflowId);

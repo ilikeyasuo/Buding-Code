@@ -829,20 +829,27 @@ const skillTool = Effect.fn("OpenBotTools.skill")(function* (name: string, input
 });
 
 const crmTool = Effect.fn("OpenBotTools.crm")(function* (name: string, input: unknown) {
-  const { channels, botId, scope } = yield* currentBot();
+  const { channels, botId, threadId } = yield* requireBotScope(false);
+  if (!channels.bots.get(botId)) return yield* invalid("This bot was removed.");
   const result = yield* handleCrmTool(
     name,
     input,
     channels.crm.handle,
     botId,
-    scope.thread.threadId,
+    threadId,
     redactSecrets,
   ).pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+  if (!result) return yield* invalid(`Unknown CRM tool: ${name}`);
   return yield* readToolResult(result);
 });
 
+const isPasswordVaultError = Schema.is(PasswordVaultError);
+
 const vaultFailure = (error: unknown) =>
-  invalid(error instanceof PasswordVaultError ? stated(error.cause) : stated(error));
+  invalid(isPasswordVaultError(error) ? stated(error.cause) : stated(error));
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 
 const vaultSaveChange = (input: Record<string, unknown>): VaultAgentChange => {
   const kind = input.kind;
@@ -902,8 +909,9 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return { keys };
     }),
   ),
-  save_api_key: McpToolAccess.actsAsCaller((input) =>
+  save_api_key: McpToolAccess.actsAsCaller((rawInput) =>
     Effect.gen(function* () {
+      const input = asRecord(rawInput);
       const { channels, botId } = yield* currentBot();
       const bot = channels.bots.get(botId);
       const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -926,8 +934,9 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       };
     }),
   ),
-  remove_api_key: McpToolAccess.actsAsCaller((input) =>
+  remove_api_key: McpToolAccess.actsAsCaller((rawInput) =>
     Effect.gen(function* () {
+      const input = asRecord(rawInput);
       const { channels, botId } = yield* currentBot();
       const name = typeof input.name === "string" ? input.name.trim() : "";
       if (!name) return yield* invalid("API key name is required.");
@@ -950,8 +959,9 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       return channels.vault.items.listForAgent(botId);
     }),
   ),
-  save_vault_item: McpToolAccess.actsAsCaller((input) =>
+  save_vault_item: McpToolAccess.actsAsCaller((rawInput) =>
     Effect.gen(function* () {
+      const input = asRecord(rawInput);
       const { channels, botId } = yield* currentBot();
       const bot = channels.bots.get(botId);
       if (input.kind === "login" && typeof input.id !== "string") {
@@ -979,8 +989,9 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       };
     }),
   ),
-  delete_vault_item: McpToolAccess.actsAsCaller((input) =>
+  delete_vault_item: McpToolAccess.actsAsCaller((rawInput) =>
     Effect.gen(function* () {
+      const input = asRecord(rawInput);
       const { channels, botId } = yield* currentBot();
       const id = typeof input.id === "string" ? input.id : "";
       if (!id) return yield* invalid("Vault item id is required.");
@@ -1040,6 +1051,37 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   set_skill_enabled: McpToolAccess.actsAsCaller((input) => skillTool("set_skill_enabled", input)),
   uninstall_skill: McpToolAccess.actsAsCaller((input) => skillTool("uninstall_skill", input)),
+  openbot_list_external_connections: McpToolAccess.readsAsCaller(({ platform }) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const connections = channels.messaging
+        .snapshot()
+        .connections.filter((conn) => !platform || conn.platform === platform)
+        .map(({ id, platform: kind, name, enabled, accountLabel, defaultChatId }) => ({
+          id,
+          platform: kind,
+          name,
+          enabled,
+          accountLabel,
+          defaultChatId,
+        }));
+      return { connections };
+    }),
+  ),
+  openbot_send_external_message: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const sent = yield* channels.messaging.post(
+        input.connectionId,
+        input.placeId ?? "",
+        input.text,
+      );
+      if ("failure" in sent) {
+        return yield* invalid(`Could not send external message (${sent.failure}).`);
+      }
+      return { posted: true };
+    }),
+  ),
   openbot_pin_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_react_to_user_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_list_agents: McpToolAccess.readsAsCaller(({ query }) =>

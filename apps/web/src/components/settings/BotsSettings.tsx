@@ -36,6 +36,7 @@ import { BotImport } from "./BotImport";
 import { BotMarketplace } from "./BotMarketplace";
 import { BotVaultPanel } from "../sidebar/BotVault";
 import { BotCrmPanel } from "../sidebar/BotCrm";
+import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
@@ -79,6 +80,16 @@ export function BotsSettingsPanel({
           >
             <div className="p-4">
               <BotCrmPanel environmentId={environment.environmentId} />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            title={gt`Connectors & External Channels`}
+            description={
+              <T>GitHub workflow integration and Telegram, Discord, Slack, and WhatsApp bots.</T>
+            }
+          >
+            <div className="p-4">
+              <BotIntegrationsPanel environmentId={environment.environmentId} />
             </div>
           </SettingsSection>
         </>
