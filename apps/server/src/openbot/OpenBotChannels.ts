@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 
@@ -47,6 +48,7 @@ import { makeBotCrm } from "./BotCrm.ts";
 import { makeBotGitHub } from "./BotGitHub.ts";
 import { makeBotMessaging } from "./BotMessaging.ts";
 import { makeBotEmail } from "./BotEmail.ts";
+import { makeBotComputerUse } from "./BotComputerUse.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -73,6 +75,7 @@ export class OpenBotChannels extends Context.Service<
     readonly github: Effect.Success<ReturnType<typeof makeBotGitHub>>;
     readonly messaging: Effect.Success<ReturnType<typeof makeBotMessaging>>;
     readonly email: Effect.Success<ReturnType<typeof makeBotEmail>>;
+    readonly computerUse: Effect.Success<ReturnType<typeof makeBotComputerUse>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -393,6 +396,9 @@ const make = Effect.gen(function* () {
     },
   );
   workflowsHandle = workflows;
+  yield* messaging
+    .pollTelegramOnce()
+    .pipe(Effect.ignore, Effect.repeat(Schedule.spaced("5 seconds")), Effect.forkScoped);
   const vault = yield* makeBotVault(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "vault" })),
   );
@@ -401,6 +407,9 @@ const make = Effect.gen(function* () {
   );
   const email = yield* makeBotEmail(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "email" })),
+  );
+  const computerUse = yield* makeBotComputerUse(config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "computerUse" })),
   );
   const webhooks = yield* makeBotWebhooks(
     database,
@@ -516,6 +525,7 @@ const make = Effect.gen(function* () {
     github,
     messaging,
     email,
+    computerUse,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,

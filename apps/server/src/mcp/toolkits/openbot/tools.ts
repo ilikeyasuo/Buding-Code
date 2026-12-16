@@ -589,6 +589,103 @@ const EmailSendTool = Tool.make("openbot_email_send", {
   .annotate(Tool.Title, "Send or draft email")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
+const VaultLookupLoginTool = Tool.make("vault_lookup_login", {
+  description:
+    "Look up authorized logins (across OpenBot Vault, Bitwarden, and 1Password) for a website origin (e.g. https://github.com). Pass loginId to fetch credentials for browser sign-in.",
+  parameters: Schema.Struct({
+    origin: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+    loginId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Lookup Vault login")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const VaultTwoStepCodeTool = Tool.make("vault_two_step_code", {
+  description:
+    "Generate a live 6-digit TOTP two-step verification code for an authorized loginId returned by vault_lookup_login.",
+  parameters: Schema.Struct({
+    loginId: TrimmedNonEmptyString,
+    origin: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+  }),
+  success: Schema.Struct({ code: Schema.NullOr(Schema.String) }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Generate 2FA code")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const ScreenCaptureTool = Tool.make("openbot_screen_capture", {
+  description:
+    "Capture a screenshot of the host desktop when Computer Use and Screen Capture are enabled in Settings → Bots.",
+  parameters: NoUpdateInput,
+  success: Schema.Struct({
+    path: Schema.String,
+    mimeType: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Capture host screen")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const DesktopWindowsTool = Tool.make("openbot_desktop_windows", {
+  description:
+    "List visible desktop applications and the active frontmost app on the host when Computer Use is enabled.",
+  parameters: NoUpdateInput,
+  success: Schema.Struct({
+    apps: Schema.Array(Schema.String),
+    frontmost: Schema.NullOr(Schema.String),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List desktop windows")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
+const DesktopActionTool = Tool.make("openbot_desktop_action", {
+  description:
+    "Activate an application, type text, or press a keystroke on macOS when Computer Use and Input Control are enabled in Settings → Bots.",
+  parameters: Schema.Struct({
+    kind: Schema.Literals(["activateApp", "typeText", "keystroke"]),
+    app: Schema.optional(TrimmedNonEmptyString),
+    text: Schema.optional(Schema.String.check(Schema.isMaxLength(1000))),
+    key: Schema.optional(TrimmedNonEmptyString),
+    modifiers: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  }),
+  success: Schema.Struct({ ok: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Control desktop application")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+
 export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("list_routines").annotate(Tool.Readonly, true),
   openBotTool("list_api_keys").annotate(Tool.Readonly, true),
@@ -653,4 +750,9 @@ export const OpenBotBotToolkit = Toolkit.make(
   EmailListTool,
   EmailReadTool,
   EmailSendTool,
+  VaultLookupLoginTool,
+  VaultTwoStepCodeTool,
+  ScreenCaptureTool,
+  DesktopWindowsTool,
+  DesktopActionTool,
 );

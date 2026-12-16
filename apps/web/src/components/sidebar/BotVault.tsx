@@ -330,6 +330,8 @@ function VaultEnvironmentPanel({
   const [bwClientId, setBwClientId] = useState("");
   const [bwClientSecret, setBwClientSecret] = useState("");
   const [bwMasterPassword, setBwMasterPassword] = useState("");
+  const [opOpen, setOpOpen] = useState(false);
+  const [opToken, setOpToken] = useState("");
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const bots: readonly OpenBotBot[] = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
@@ -753,6 +755,83 @@ function VaultEnvironmentPanel({
               </Button>
               <Button size="xs" disabled={saving} onClick={handleBitwardenConnect}>
                 <T>Connect Bitwarden</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="rounded-lg border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRoundIcon className="size-4 text-muted-foreground" aria-hidden />
+            <div>
+              <p className="text-sm font-medium">
+                <T>1Password</T>
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {snapshot.onePassword?.connected
+                  ? gt`Connected (${{ account: snapshot.onePassword.accountLabel ?? "1Password" }})`
+                  : (snapshot.onePassword?.error ??
+                    gt`Connect 1Password CLI with a service account token for website sign-ins.`)}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {snapshot.onePassword?.connected ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage}
+                onClick={() =>
+                  void runAction({ environmentId, input: { _tag: "onePasswordDisconnect" } })
+                }
+              >
+                <T>Disconnect</T>
+              </Button>
+            ) : (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canManage}
+                onClick={() => setOpOpen((open) => !open)}
+              >
+                <T>Connect</T>
+              </Button>
+            )}
+          </div>
+        </div>
+        {opOpen && !snapshot.onePassword?.connected ? (
+          <div className="mt-3 grid gap-2 border-t pt-3">
+            <Input
+              type="password"
+              value={opToken}
+              onChange={(event) => setOpToken(event.target.value)}
+              placeholder={gt`1Password service account token (ops_…)`}
+            />
+            <div className="flex justify-end gap-2">
+              <Button size="xs" variant="ghost" onClick={() => setOpOpen(false)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                size="xs"
+                disabled={saving || !opToken.trim()}
+                onClick={() => {
+                  setSaving(true);
+                  void runAction({
+                    environmentId,
+                    input: { _tag: "onePasswordConnect", serviceAccountToken: opToken.trim() },
+                  })
+                    .then((res) => {
+                      if (res._tag === "Success") {
+                        setOpOpen(false);
+                        setOpToken("");
+                      }
+                    })
+                    .finally(() => setSaving(false));
+                }}
+              >
+                <T>Connect 1Password</T>
               </Button>
             </div>
           </div>

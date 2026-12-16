@@ -577,6 +577,11 @@ import {
 } from "./openbotIntegrations.ts";
 import { OpenBotEmailAction, OpenBotEmailResult, OpenBotEmailSnapshot } from "./openbotEmail.ts";
 import { OpenBotTransferAction, OpenBotTransferResult } from "./openbotTransfer.ts";
+import {
+  OpenBotComputerUseAction,
+  OpenBotComputerUseResult,
+  OpenBotComputerUseSnapshot,
+} from "./openbotComputerUse.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -830,6 +835,8 @@ export const WS_METHODS = {
   openbotEmail: "openbot.email",
   openbotEmailAction: "openbot.email.action",
   openbotTransfer: "openbot.transfer",
+  openbotComputerUse: "openbot.computerUse",
+  openbotComputerUseAction: "openbot.computerUse.action",
   openbotWebhooks: "openbot.webhooks",
   openbotWebhookChange: "openbot.webhooks.change",
   openbotRoutineFeed: "openbot.routineFeed",
@@ -3072,6 +3079,17 @@ const WsOpenBotTransferRpc = Rpc.make(WS_METHODS.openbotTransfer, {
   success: OpenBotTransferResult,
   error: OpenBotBotRpcError,
 });
+const WsOpenBotComputerUseRpc = Rpc.make(WS_METHODS.openbotComputerUse, {
+  payload: Schema.Struct({}),
+  success: OpenBotComputerUseSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotComputerUseActionRpc = Rpc.make(WS_METHODS.openbotComputerUseAction, {
+  payload: OpenBotComputerUseAction,
+  success: OpenBotComputerUseResult,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotWebhooksRpc = Rpc.make(WS_METHODS.openbotWebhooks, {
   payload: Schema.Struct({ target: OpenBotRoutineTarget }),
   success: OpenBotWebhooks,
@@ -3448,6 +3466,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotEmailRpc,
   WsOpenBotEmailActionRpc,
   WsOpenBotTransferRpc,
+  WsOpenBotComputerUseRpc,
+  WsOpenBotComputerUseActionRpc,
   WsOpenBotWebhooksRpc,
   WsOpenBotWebhookChangeRpc,
   WsOpenBotRoutineFeedRpc,

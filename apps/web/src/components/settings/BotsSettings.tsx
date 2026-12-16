@@ -39,6 +39,7 @@ import { BotCrmPanel } from "../sidebar/BotCrm";
 import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
 import { BotEmailPanel } from "../sidebar/BotEmail";
 import { BotTransferPanel } from "./BotTransfer";
+import { BotComputerUsePanel } from "./BotComputerUse";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
@@ -118,6 +119,19 @@ export function BotsSettingsPanel({
           >
             <div className="p-4">
               <BotTransferPanel environmentId={environment.environmentId} />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            title={gt`Host Computer Use`}
+            description={
+              <T>
+                Optionally allow bots to inspect host windows, capture screenshots, or automate
+                desktop applications.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotComputerUsePanel environmentId={environment.environmentId} />
             </div>
           </SettingsSection>
         </>

@@ -1156,6 +1156,73 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         .pipe(Effect.mapError((error) => invalid(error.message)));
     }),
   ),
+  vault_lookup_login: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      if (input.loginId) {
+        const password = yield* channels.vault.logins
+          .secretFor(input.loginId, input.origin, "password", botId)
+          .pipe(Effect.mapError(vaultFailure));
+        if (!password) return yield* invalid("Login not found or not shared with this bot.");
+        return { id: input.loginId, password };
+      }
+      const logins = yield* channels.vault.logins
+        .loginsFor(input.origin, botId)
+        .pipe(Effect.mapError(vaultFailure));
+      return { logins: logins ?? [] };
+    }),
+  ),
+  vault_two_step_code: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      const code = yield* channels.vault.logins
+        .secretFor(input.loginId, input.origin, "totp", botId)
+        .pipe(Effect.mapError(vaultFailure));
+      return { code };
+    }),
+  ),
+  openbot_screen_capture: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      const shot = yield* channels.computerUse
+        .captureScreen()
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      return { path: shot.path, mimeType: shot.mimeType };
+    }),
+  ),
+  openbot_desktop_windows: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      return yield* channels.computerUse
+        .listWindows()
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  openbot_desktop_action: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentBot();
+      if (input.kind === "activateApp") {
+        if (!input.app) return yield* invalid("app is required for activateApp.");
+        return yield* channels.computerUse
+          .control({ kind: "activateApp", app: input.app })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
+      if (input.kind === "typeText") {
+        if (!input.text) return yield* invalid("text is required for typeText.");
+        return yield* channels.computerUse
+          .control({ kind: "typeText", text: input.text })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
+      if (!input.key) return yield* invalid("key is required for keystroke.");
+      return yield* channels.computerUse
+        .control({
+          kind: "keystroke",
+          key: input.key,
+          ...(input.modifiers ? { modifiers: input.modifiers } : {}),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
   openbot_pin_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_react_to_user_message: McpToolAccess.actsAsCaller((input) => markMessage(input)),
   openbot_list_agents: McpToolAccess.readsAsCaller(({ query }) =>

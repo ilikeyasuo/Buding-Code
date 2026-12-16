@@ -701,6 +701,76 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     );
   });
 
+  const telegramUpdateOffsets = new Map<string, number>();
+
+  const pollTelegramOnce = Effect.fn("OpenBot.messagingPollTelegram")(function* () {
+    const pollingConnections = connections.filter(
+      (c) => c.platform === "telegram" && c.enabled && !c.signingSecret,
+    );
+    for (const conn of pollingConnections) {
+      const offset = telegramUpdateOffsets.get(conn.id);
+      const url = `https://api.telegram.org/bot${conn.token}/getUpdates?limit=25&timeout=0${
+        offset !== undefined ? `&offset=${offset}` : ""
+      }`;
+      const response = yield* Effect.tryPromise({
+        try: () => httpFetch(url),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!response?.ok) continue;
+      const body = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as {
+        ok?: boolean;
+        result?: Array<{ update_id?: number; message?: Record<string, unknown> }>;
+      } | null;
+      if (!body?.ok || !Array.isArray(body.result)) continue;
+      for (const update of body.result) {
+        if (typeof update.update_id === "number") {
+          const prev = telegramUpdateOffsets.get(conn.id) ?? 0;
+          if (update.update_id + 1 > prev) {
+            telegramUpdateOffsets.set(conn.id, update.update_id + 1);
+          }
+        }
+        const message = update.message;
+        if (message && typeof message.text === "string") {
+          const chat = message.chat as Record<string, unknown> | undefined;
+          const from = message.from as Record<string, unknown> | undefined;
+          const chatId = String(chat?.id ?? "");
+          const senderName = String(from?.username ?? from?.first_name ?? "telegram-user");
+          if (hooks.onTelegramMention) {
+            yield* hooks
+              .onTelegramMention({
+                connectionId: conn.id,
+                chatName: String(chat?.title ?? chat?.username ?? chatId),
+                chatId,
+                threadKey: String(message.message_thread_id ?? chatId),
+                messageId: String(message.message_id ?? ""),
+                authorId: String(from?.id ?? ""),
+                authorName: senderName,
+                text: message.text,
+                receivedAt: DateTime.formatIso(yield* DateTime.now),
+              })
+              .pipe(Effect.ignore);
+          }
+          if (hooks.onInboundMessage) {
+            yield* hooks
+              .onInboundMessage({
+                connectionId: conn.id,
+                platform: "telegram",
+                chatId,
+                senderName,
+                text: message.text,
+                botId: conn.botId,
+                channelId: conn.channelId,
+              })
+              .pipe(Effect.ignore);
+          }
+        }
+      }
+    }
+  });
+
   return {
     snapshot,
     action,
@@ -710,6 +780,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     telegramSend: sendTelegram,
     discordSend: sendDiscord,
     slackSend: sendSlack,
+    pollTelegramOnce,
     receiveSlackWebhook,
     receiveTelegramWebhook,
     verifyWhatsAppChallenge,

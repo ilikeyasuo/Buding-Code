@@ -146,6 +146,22 @@ describe("OpenBot GitHub and External Messaging", () => {
               url,
               body: typeof init?.body === "string" ? init.body : null,
             });
+            if (url.includes("api.telegram.org") && url.includes("/getUpdates")) {
+              return makeJsonResponse({
+                ok: true,
+                result: [
+                  {
+                    update_id: 901,
+                    message: {
+                      message_id: 88,
+                      chat: { id: -10099, title: "Local Poll Group" },
+                      from: { id: 601, username: "bob" },
+                      text: "polled update",
+                    },
+                  },
+                ],
+              });
+            }
             if (url.includes("api.telegram.org") && url.endsWith("/getMe")) {
               return makeJsonResponse({ ok: true, result: { username: "t3_helper_bot" } });
             }
@@ -337,16 +353,27 @@ describe("OpenBot GitHub and External Messaging", () => {
             expect((yield* messaging.receiveWhatsAppWebhook(wa.id, waBody, waSig)).status).toBe(
               200,
             );
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "telegram",
+              name: "Polling Telegram",
+              token: "tg-poll-token",
+              defaultChatId: "-10099",
+              channelId: "chan-poll",
+            });
+            yield* messaging.pollTelegramOnce();
           }).pipe(Effect.provide(testLayer("t3-openbot-msg-cfg-")));
 
           expect(slackMentions).toHaveLength(1);
           expect(slackMentions[0]?.text).toBe("<@BOT> deploy now");
-          expect(telegramMentions).toHaveLength(1);
+          expect(telegramMentions).toHaveLength(2);
           expect(telegramMentions[0]?.authorName).toBe("alice");
+          expect(telegramMentions[1]?.text).toBe("polled update");
           expect(inboundMessages.map((m) => `${m.platform}:${m.text}`)).toEqual([
             "slack:<@BOT> deploy now",
             "telegram:check status",
             "whatsapp:need help",
+            "telegram:polled update",
           ]);
           expect(
             outbound.some((r) => r.url.includes("api.telegram.org/bottg-token/sendMessage")),

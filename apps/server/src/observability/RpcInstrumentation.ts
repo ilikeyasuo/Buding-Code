@@ -173,6 +173,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openbotEmail]: "openbot",
   [WS_METHODS.openbotEmailAction]: "openbot",
   [WS_METHODS.openbotTransfer]: "openbot",
+  [WS_METHODS.openbotComputerUse]: "openbot",
+  [WS_METHODS.openbotComputerUseAction]: "openbot",
   [WS_METHODS.openbotWebhooks]: "openbot",
   [WS_METHODS.openbotWebhookChange]: "openbot",
   [WS_METHODS.openbotRoutineFeed]: "openbot",

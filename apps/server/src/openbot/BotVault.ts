@@ -1,5 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off -- 1Password CLI integration requires node:child_process.
+import * as NodeChildProcess from "node:child_process";
 import {
   OpenBotChannelError,
+  type OpenBotOnePasswordStatus,
   type OpenBotVaultAction,
   type OpenBotVaultResult,
   type OpenBotVaultSnapshot,
@@ -13,13 +16,51 @@ import {
   decodeVaultSaveInput,
   decodeVaultSecretRequest,
   passwordVaultRouter,
+  websiteMatchesOrigin,
+  type PasswordVault,
 } from "@t3tools/openbot-vendor";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { routineCipher } from "./routineCipher.ts";
+
+const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const runOpCli = (
+  token: string,
+  args: readonly string[],
+): Effect.Effect<string, PasswordVaultError> =>
+  Effect.callback<string, PasswordVaultError>((resume) => {
+    const child = NodeChildProcess.execFile(
+      "op",
+      [...args],
+      {
+        timeout: 15_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, OP_SERVICE_ACCOUNT_TOKEN: token },
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          resume(
+            Effect.fail(
+              new PasswordVaultError({
+                cause: new Error(stderr?.trim() || error.message || "1Password CLI failed."),
+              }),
+            ),
+          );
+          return;
+        }
+        resume(Effect.succeed(stdout ?? ""));
+      },
+    );
+    return Effect.sync(() => {
+      child.kill();
+    });
+  });
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const isPasswordVaultError = Schema.is(PasswordVaultError);
@@ -36,6 +77,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   stateDir: string,
   changed: () => void,
 ) {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const secrets = yield* ServerSecretStore;
   const key = yield* secrets.getOrCreateRandom("openbot-vault-key", 32);
@@ -73,9 +115,105 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     }),
   );
 
+  const opFilePath = path.join(stateDir, "openbot-onepassword.json");
+  let opRecord: { readonly token: string; readonly accountLabel: string } | null = null;
+  let opError: string | null = null;
+  if (yield* fs.exists(opFilePath).pipe(Effect.orElseSucceed(() => false))) {
+    const raw = yield* fs.readFileString(opFilePath).pipe(Effect.orElseSucceed(() => ""));
+    if (raw) {
+      opRecord = yield* Effect.try({
+        try: () => {
+          const env = parseJsonUnknown(raw) as { version?: number; record?: string };
+          if (env.version !== 1 || typeof env.record !== "string") return null;
+          const plain = cipher.decrypt(Buffer.from(env.record, "base64"));
+          const parsed = parseJsonUnknown(plain) as { token?: unknown; accountLabel?: unknown };
+          if (typeof parsed.token !== "string" || !parsed.token) return null;
+          return {
+            token: parsed.token,
+            accountLabel:
+              typeof parsed.accountLabel === "string" ? parsed.accountLabel : "1Password",
+          };
+        },
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+    }
+  }
+
+  const onePasswordVault: PasswordVault = {
+    connected: () => opRecord !== null,
+    loginsFor: Effect.fn("OpenBot.onePasswordLoginsFor")(function* (origin: string) {
+      if (!opRecord) return null;
+      const raw = yield* runOpCli(opRecord.token, [
+        "item",
+        "list",
+        "--categories",
+        "Login",
+        "--format",
+        "json",
+      ]);
+      const items = yield* Effect.try({
+        try: () =>
+          parseJsonUnknown(raw) as Array<{
+            id?: string;
+            title?: string;
+            additional_information?: string;
+            urls?: Array<{ href?: string }>;
+          }>,
+        catch: () => [],
+      }).pipe(Effect.orElseSucceed(() => []));
+      return items
+        .filter(
+          (item) =>
+            typeof item.id === "string" &&
+            (item.urls ?? []).some(
+              (u) =>
+                typeof u.href === "string" &&
+                websiteMatchesOrigin({ url: u.href, autofill: "anywhere" }, origin),
+            ),
+        )
+        .map((item) => ({
+          id: String(item.id),
+          title: item.title ?? String(item.id),
+          username: item.additional_information ?? null,
+          hasOneTimePassword: false,
+        }));
+    }),
+    secretFor: Effect.fn("OpenBot.onePasswordSecretFor")(function* (
+      loginId: string,
+      _origin: string,
+      kind: "password" | "totp",
+    ) {
+      if (!opRecord) return null;
+      if (kind === "totp") {
+        const code = yield* runOpCli(opRecord.token, ["item", "get", loginId, "--otp"]).pipe(
+          Effect.orElseSucceed(() => ""),
+        );
+        return code.trim() || null;
+      }
+      const raw = yield* runOpCli(opRecord.token, ["item", "get", loginId, "--format", "json"]);
+      const parsed = yield* Effect.try({
+        try: () =>
+          parseJsonUnknown(raw) as {
+            fields?: Array<{ id?: string; purpose?: string; value?: string }>;
+          },
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      const password =
+        parsed?.fields?.find((f) => f.purpose === "PASSWORD" || f.id === "password")?.value ?? "";
+      return password || null;
+    }),
+  };
+
+  const onePasswordStatus = (): OpenBotOnePasswordStatus => ({
+    connected: opRecord !== null,
+    accountLabel: opRecord?.accountLabel ?? null,
+    error: opError,
+  });
+
   const logins = passwordVaultRouter([
     { prefix: "vault:", name: "OpenBot Vault", vault: service.logins },
     { prefix: "bitwarden:", name: "Bitwarden", vault: bitwarden },
+    { prefix: "1password:", name: "1Password", vault: onePasswordVault },
   ]);
 
   const snapshot = (): OpenBotVaultSnapshot => {
@@ -85,6 +223,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
       items: state.items,
       agentScope: state.agentScope ?? true,
       bitwarden: bitwarden.status(),
+      onePassword: onePasswordStatus(),
     };
   };
 
@@ -157,6 +296,45 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
       }
       case "bitwardenRefresh": {
         yield* bitwarden.load();
+        changed();
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "onePasswordConnect": {
+        const token = input.serviceAccountToken.trim();
+        const raw = yield* runOpCli(token, ["whoami", "--format", "json"]).pipe(
+          Effect.mapError((cause) => {
+            opError = stated(cause);
+            changed();
+            return refused(opError);
+          }),
+        );
+        const parsed = (yield* Effect.try({
+          try: () => parseJsonUnknown(raw) as { email?: string; url?: string; user_uuid?: string },
+          catch: () => ({}),
+        }).pipe(Effect.orElseSucceed(() => ({})))) as {
+          email?: string;
+          url?: string;
+          user_uuid?: string;
+        };
+        const accountLabel = parsed.email || parsed.url || "1Password Service Account";
+        opError = null;
+        opRecord = { token, accountLabel };
+        const encrypted = cipher.encrypt(encodeJsonUnknown(opRecord)).toString("base64");
+        yield* fs
+          .makeDirectory(path.dirname(opFilePath), { recursive: true })
+          .pipe(Effect.mapError(() => refused("Could not save 1Password credentials.")));
+        yield* fs
+          .writeFileString(opFilePath, encodeJsonUnknown({ version: 1, record: encrypted }))
+          .pipe(Effect.mapError(() => refused("Could not save 1Password credentials.")));
+        changed();
+        return { _tag: "state", snapshot: snapshot() };
+      }
+      case "onePasswordDisconnect": {
+        opRecord = null;
+        opError = null;
+        if (yield* fs.exists(opFilePath).pipe(Effect.orElseSucceed(() => false))) {
+          yield* fs.remove(opFilePath).pipe(Effect.ignore);
+        }
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }

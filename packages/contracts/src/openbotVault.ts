@@ -87,11 +87,19 @@ export const OpenBotBitwardenStatus = Schema.Struct({
 });
 export type OpenBotBitwardenStatus = typeof OpenBotBitwardenStatus.Type;
 
+export const OpenBotOnePasswordStatus = Schema.Struct({
+  connected: Schema.Boolean,
+  accountLabel: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type OpenBotOnePasswordStatus = typeof OpenBotOnePasswordStatus.Type;
+
 export const OpenBotVaultSnapshot = Schema.Struct({
   status: OpenBotVaultStatus,
   items: Schema.Array(OpenBotVaultItemSummary),
   agentScope: Schema.Boolean,
   bitwarden: OpenBotBitwardenStatus,
+  onePassword: Schema.optionalKey(OpenBotOnePasswordStatus),
 });
 export type OpenBotVaultSnapshot = typeof OpenBotVaultSnapshot.Type;
 
@@ -119,6 +127,10 @@ export const OpenBotVaultAction = Schema.Union([
   }),
   Schema.TaggedStruct("bitwardenDisconnect", {}),
   Schema.TaggedStruct("bitwardenRefresh", {}),
+  Schema.TaggedStruct("onePasswordConnect", {
+    serviceAccountToken: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
+  }),
+  Schema.TaggedStruct("onePasswordDisconnect", {}),
 ]);
 export type OpenBotVaultAction = typeof OpenBotVaultAction.Type;
 
