@@ -16,6 +16,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as RelayClient from "@t3tools/shared/relayClient";
 
+import { relayUrlConfig } from "../publicConfig.ts";
+
 const FRPC_VERSION = "0.65.0";
 const FRPC_PATH_ENV_NAME = "T3CODE_FRPC_PATH";
 
@@ -102,19 +104,23 @@ const make = Effect.fn("FrpcBinary.make")(function* (options: { readonly baseDir
       });
     }
     const archiveName = `${asset.name}.${platform === "win32" ? "zip" : "tar.gz"}`;
-    const url = `https://github.com/fatedier/frp/releases/download/v${FRPC_VERSION}/${archiveName}`;
-    const response = yield* httpClient
-      .execute(HttpClientRequest.get(url))
-      .pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.timeout("10 minutes"),
-        Effect.mapError(failed("Could not download frpc.")),
-      );
-    const bytes = new Uint8Array(
-      yield* response.arrayBuffer.pipe(
-        Effect.mapError(failed("Could not read the frpc download.")),
-      ),
+    const relayUrl = yield* Config.option(relayUrlConfig).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
     );
+    const urls = [
+      ...(Option.isSome(relayUrl) ? [`${relayUrl.value}/downloads/frp/${archiveName}`] : []),
+      `https://github.com/fatedier/frp/releases/download/v${FRPC_VERSION}/${archiveName}`,
+    ];
+    const downloadFrom = (url: string) =>
+      httpClient.execute(HttpClientRequest.get(url)).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap((response) => response.arrayBuffer),
+        Effect.scoped,
+        Effect.timeout("5 minutes"),
+        Effect.map((buffer) => new Uint8Array(buffer)),
+        Effect.mapError(failed(`Could not download frpc from ${url}.`)),
+      );
+    const bytes = yield* Effect.firstSuccessOf(urls.map(downloadFrom));
     const actual = Hex.encode(
       new Uint8Array(
         yield* digest
