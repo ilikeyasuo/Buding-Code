@@ -197,5 +197,10 @@
       "entry": ["graphql.config.ts", "scripts/measure-pr-preview.ts"],
       "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
     },
+    "packages/openbot-vendor": {
+      // Byte-identical vendored OpenBot sources and Vite-aliased crypto bundles.
+      "ignore": ["src/**", "packages/**", "scripts/**", "apps/**"],
+      "ignoreDependencies": ["noble-curves-v2", "noble-hashes-v2"],
+    },
   },
 }

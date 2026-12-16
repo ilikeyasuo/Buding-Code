@@ -58,3 +58,9 @@ export interface MessagingDiscordMention {
 }
 
 export type MessagingMentionResult = "none" | "started" | "skipped";
+
+export interface MessagingAnswerFile {
+  name: string;
+  path: string;
+  mimeType: string;
+}

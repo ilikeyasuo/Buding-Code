@@ -24,7 +24,12 @@
       "@openbot/i18n/source": ["./packages/i18n/src/source-text.ts"],
       "@openbot/logging": ["./packages/logging/src/index.ts"],
       "@openbot/telemetry": ["./packages/telemetry/src/index.ts"],
-      "@openbot/team-client/*": ["./packages/team-client/src/*"]
+      "@openbot/team-client/*": ["./packages/team-client/src/*"],
+      "@noble/curves/*": ["./node_modules/noble-curves-v2/*"],
+      "@noble/hashes/*": ["./node_modules/noble-hashes-v2/*"],
+      "@openbot/whatsapp/auth-store": ["./packages/whatsapp/src/auth-store.ts"],
+      "@openbot/whatsapp/signal-repository": ["./packages/whatsapp/src/signal-repository.ts"],
+      "@openbot/whatsapp/baileys": ["./packages/whatsapp/vendor/baileys/src/index.ts"]
     }
   },
   "include": [
@@ -38,6 +43,13 @@
     "vault.ts",
     "crm.ts",
     "email.ts",
+    "password-managers.ts",
+    "cua.ts",
+    "mac-automation.ts",
+    "whatsapp.ts",
+    "near.ts",
+    "plugins.ts",
+    "remote-desktop.ts",
     "database-host.ts",
     "tool-schemas.ts"
   ]

@@ -830,6 +830,24 @@
           "copyrights": ["Copyright (c) Microsoft Corporation"]
         }
       ]
+    },
+    {
+      "name": "@1password/sdk",
+      "license": "MIT",
+      "sourceUrl": "https://github.com/1Password/onepassword-sdk-js",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2024-present 1Password"]
+      }
+    },
+    {
+      "name": "@1password/sdk-core",
+      "license": "MIT",
+      "sourceUrl": "https://github.com/1Password/onepassword-sdk-js",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2024-present 1Password"]
+      }
     }
   ]
 }

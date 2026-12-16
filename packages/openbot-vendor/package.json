@@ -5,6 +5,7 @@
   "exports": {
     "./agent-template-links": "./packages/contracts/src/agent-template-links.ts",
     "./marketplace-links": "./packages/contracts/src/marketplace-links.ts",
+    "./plugin-links": "./packages/contracts/src/plugin-links.ts",
     "./event-filter-value": {
       "types": "./dist/packages/contracts/src/event-filter-value.d.mts",
       "import": "./dist/packages/contracts/src/event-filter-value.mjs"
@@ -42,6 +43,34 @@
     "./email": {
       "types": "./dist/email.d.mts",
       "import": "./dist/email.mjs"
+    },
+    "./password-managers": {
+      "types": "./dist/password-managers.d.mts",
+      "import": "./dist/password-managers.mjs"
+    },
+    "./cua": {
+      "types": "./dist/cua.d.mts",
+      "import": "./dist/cua.mjs"
+    },
+    "./mac-automation": {
+      "types": "./dist/mac-automation.d.mts",
+      "import": "./dist/mac-automation.mjs"
+    },
+    "./whatsapp": {
+      "types": "./dist/whatsapp.d.mts",
+      "import": "./dist/whatsapp.mjs"
+    },
+    "./near": {
+      "types": "./dist/near.d.mts",
+      "import": "./dist/near.mjs"
+    },
+    "./plugins": {
+      "types": "./dist/plugins.d.mts",
+      "import": "./dist/plugins.mjs"
+    },
+    "./remote-desktop": {
+      "types": "./dist/remote-desktop.d.mts",
+      "import": "./dist/remote-desktop.mjs"
     }
   },
   "scripts": {
@@ -51,24 +80,40 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "@1password/sdk": "0.5.0",
+    "@cacheable/node-cache": "1.7.6",
+    "@hapi/boom": "9.1.4",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@near-intents-agent-api/sdk": "0.9.5",
+    "async-mutex": "0.5.0",
     "effect": "catalog:",
     "emoji-regex": "10.6.0",
     "fflate": "0.8.3",
     "imapflow": "2.12.2",
+    "long": "5.3.2",
+    "lru-cache": "11.5.3",
     "marked": "18.1.1",
+    "music-metadata": "11.16.1",
+    "noble-curves-v2": "npm:@noble/curves@2.4.0",
+    "noble-hashes-v2": "npm:@noble/hashes@2.4.0",
     "nodemailer": "10.6.1",
+    "p-queue": "9.3.5",
+    "pino": "9.14.0",
     "postal-mime": "4.2.1",
+    "protobufjs": "7.6.6",
     "tldts": "catalog:",
     "ts-log": "3.0.3",
+    "ws": "catalog:",
     "yaml": "catalog:",
     "zod": "^4.6.5"
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.321",
     "@effect/vitest": "catalog:",
+    "@noble/hashes": "catalog:",
     "@types/node": "catalog:",
     "@types/nodemailer": "8.0.2",
+    "@types/ws": "catalog:",
     "vite-plus": "catalog:"
   }
 }

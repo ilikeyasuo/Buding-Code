@@ -44,7 +44,6 @@
     "packages/team-client/src/routine-calendar-dates.ts",
     "src/backend/agent/delivery-content.ts",
     "src/backend/agent-waits/agent-waits.ts",
-    "src/main/automation-server.ts",
     "src/backend/automation-command.ts",
     "src/backend/agent/model-tools.ts",
     "src/main/host-events-service.ts",
@@ -81,7 +80,135 @@
     "src/backend/agent/crm-tool.ts",
     "src/main/crm-preference-store.ts",
     "src/main/github-rest.ts",
-    "src/main/email/email-service.ts"
+    "src/main/email/email-service.ts",
+    "src/backend/mcp-effects.ts",
+    "src/main/onepassword-connector-service.ts",
+    "src/main/onepassword-connector-store.ts",
+    "src/main/onepassword-cli-installer.ts",
+    "src/main/password-managers/password-managers-service.ts",
+    "src/main/password-managers/proton-pass-driver.ts",
+    "src/main/password-managers/proton-pass-cli-installer.ts",
+    "src/main/password-managers/extra-password-pipe.ts",
+    "src/main/cua-driver-runtime.ts",
+    "src/main/cua-driver-daemon-client.ts",
+    "src/main/cua-driver-structured-text.ts",
+    "src/main/cua-driver-artifact.ts",
+    "src/main/computer-use-display-awake.ts",
+    "src/main/computer-use-target-window.ts",
+    "src/main/mac-automation.ts",
+    "src/backend/messaging/whatsapp/whatsapp-runtime.ts",
+    "src/backend/messaging/whatsapp/whatsapp-connect.ts",
+    "src/backend/messaging/whatsapp/whatsapp-driver.ts",
+    "src/backend/messaging/whatsapp/whatsapp-orchestrator.ts",
+    "src/backend/messaging/whatsapp-agent/whatsapp-agent-driver.ts",
+    "packages/whatsapp/src/auth-store.ts",
+    "packages/whatsapp/src/signal-repository.ts",
+    "packages/whatsapp/vendor/baileys/WAProto/index.d.ts",
+    "packages/whatsapp/vendor/baileys/WAProto/index.js",
+    "packages/whatsapp/vendor/baileys/src/Defaults/baileys-version.json",
+    "packages/whatsapp/vendor/baileys/src/Defaults/index.ts",
+    "packages/whatsapp/vendor/baileys/src/Signal/lid-mapping.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/Client/index.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/Client/types.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/Client/websocket.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/business.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/chats.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/communities.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/groups.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/index.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/messages-recv.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/messages-send.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/mex.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/newsletter.ts",
+    "packages/whatsapp/vendor/baileys/src/Socket/socket.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Auth.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Bussines.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Call.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Chat.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Contact.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Events.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/GroupMetadata.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Label.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/LabelAssociation.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Message.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Mex.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Product.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Signal.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/Socket.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/State.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/USync.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/globals.d.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/index.ts",
+    "packages/whatsapp/vendor/baileys/src/Types/optional-modules.d.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/auth-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/browser-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/business.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/chat-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/companion-reg-client-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/crypto.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/decode-wa-message.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/event-buffer.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/generics.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/history.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/identity-change-handler.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/index.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/link-preview.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/logger.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/lt-hash.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/make-mutex.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/message-retry-manager.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/messages-media.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/messages.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/noise-handler.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/offline-node-processor.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/pre-key-manager.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/process-message.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/reporting-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/signal.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/stanza-ack.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/sync-action-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/tc-token-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/use-multi-file-auth-state.ts",
+    "packages/whatsapp/vendor/baileys/src/Utils/validate-connection.ts",
+    "packages/whatsapp/vendor/baileys/src/WABinary/constants.ts",
+    "packages/whatsapp/vendor/baileys/src/WABinary/decode.ts",
+    "packages/whatsapp/vendor/baileys/src/WABinary/encode.ts",
+    "packages/whatsapp/vendor/baileys/src/WABinary/generic-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/WABinary/index.ts",
+    "packages/whatsapp/vendor/baileys/src/WABinary/jid-utils.ts",
+    "packages/whatsapp/vendor/baileys/src/WABinary/types.ts",
+    "packages/whatsapp/vendor/baileys/src/WAM/BinaryInfo.ts",
+    "packages/whatsapp/vendor/baileys/src/WAM/constants.ts",
+    "packages/whatsapp/vendor/baileys/src/WAM/encode.ts",
+    "packages/whatsapp/vendor/baileys/src/WAM/index.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncContactProtocol.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncDeviceProtocol.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncDisappearingModeProtocol.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncStatusProtocol.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncUsernameProtocol.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncBotProfileProtocol.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncLIDProtocol.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/index.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/USyncQuery.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/USyncUser.ts",
+    "packages/whatsapp/vendor/baileys/src/WAUSync/index.ts",
+    "packages/whatsapp/vendor/baileys/src/index.ts",
+    "src/main/near-wallet-service.ts",
+    "src/main/near-wallet-signing.ts",
+    "src/main/near-wallet-store.ts",
+    "src/main/near-intents-gateway.ts",
+    "src/main/relayed-near-signatures.ts",
+    "src/main/plugin-catalog-service.ts",
+    "packages/contracts/src/plugin-links.ts",
+    "src/main/remote-desktop-manager.ts",
+    "src/main/sunshine-moonlight-runtime.ts",
+    "src/main/remote-desktop-keyboard.ts",
+    "src/main/remote-desktop-paste.ts",
+    "src/main/remote-desktop-signal.ts",
+    "src/main/remote-desktop-stream-watch.ts",
+    "src/main/http-body.ts",
+    "src/main/team-api/http-error.ts",
+    "packages/contracts/src/team-protocol/context-reset-v1.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
@@ -103,9 +230,18 @@
     "src/main/instance-transfer-service.ts",
     "packages/contracts/src/ipc-workflow-file.ts",
     "src/backend/messaging/messaging-threads.ts",
-    "src/backend/messaging/messaging-types.ts",
     "packages/i18n/src/mobile.ts",
-    "src/backend/mcp-oauth-provider.ts"
+    "src/backend/mcp-oauth-provider.ts",
+    "src/main/computer-idle.ts",
+    "src/backend/messaging/messaging-service.ts",
+    "src/main/relayed-messaging-installs.ts",
+    "src/main/remote-server-errors.ts",
+    "src/main/remote-service-effects.ts",
+    "src/main/windows-short-path.ts",
+    "src/main/secret-storage-cipher.ts",
+    "src/main/automation-server.ts",
+    "src/backend/agent/live-voice.ts",
+    "src/backend/agent/prompts.ts"
   ],
   "packages": {
     "@openbot/contracts": "packages/contracts",
@@ -113,7 +249,8 @@
     "@openbot/logging": "packages/logging",
     "@openbot/telemetry": "packages/telemetry",
     "@openbot/team-client": "packages/team-client",
-    "@openbot/user-errors": "packages/user-errors"
+    "@openbot/user-errors": "packages/user-errors",
+    "@openbot/whatsapp": "packages/whatsapp"
   },
   "files": {
     "apps/mobile/src/features/dashboard/model/chart-view-document.generated.ts": {
@@ -225,6 +362,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/input-limits.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/invite-links.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/ipc-acp-registry.ts": {
@@ -731,6 +871,9 @@
     "packages/contracts/src/team-protocol/model-switch-error-v1.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/team-protocol/near-wallet-v1.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/team-protocol/provider-account-pool-strategy-v1.ts": {
       "status": "verbatim"
     },
@@ -753,6 +896,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/remote-chat-content-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/remote-stream-v1.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/route-pathname.ts": {
@@ -785,10 +931,652 @@
     "packages/contracts/src/watch-protocol.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/app-catalogs.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/format-catalogs.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/locale-loading.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/locale.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/message.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/de/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/email.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/en/error/agent.ts": {
@@ -872,7 +1660,94 @@
     "packages/i18n/src/messages/en/error/workflow.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/en/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/skill.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/en/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/startup.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/en/status/agent.ts": {
@@ -894,6 +1769,3981 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/en/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/es/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/he/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ja/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/nl/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pt/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/th/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh-Hant/wrapped.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/account.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/agentSettings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/agentTemplate.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/browser.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/channel.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/chart.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/common.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/composer.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/conversation.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/customProvider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/dashboard.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/dialog.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/app.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/attachment.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/backend.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/billing.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/connector.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/crm.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/email.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/kind.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/reference.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/site.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/storage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/voice.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/error/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/extension.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/format.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/import.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/island.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/language.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/marketplace.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/mcp.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/memory.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/menu.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/notification.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/onboarding.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/plugin.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/prompt.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/queue.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/remoteDesktop.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/routine.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/server.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/settings.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/shared.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/sharedTable.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/sidebar.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/sitePage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/skill.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/source.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/startup.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/status/agent.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/status/computerUse.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/status/host.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/status/messaging.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/status/provider.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/status/remote.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/status/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/team.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/uiBlock.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/update.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/usage.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/vault.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/webClient.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/window.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/workflow.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/zh/wrapped.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/mobile.ts": {
@@ -953,7 +5803,322 @@
     "packages/telemetry/src/transport.ts": {
       "status": "verbatim"
     },
+    "packages/whatsapp/src/auth-store.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal-repository.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/address.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/crypto.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/curve.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/errors.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/group-cipher.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/kdf.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/messages.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/protobuf.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/sender-key-record.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/session-builder.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/session-cipher.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/src/signal/session-record.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Defaults/baileys-version.json": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Defaults/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Signal/lid-mapping.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/business.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/chats.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/Client/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/Client/types.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/Client/websocket.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/communities.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/groups.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/messages-recv.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/messages-send.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/mex.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/newsletter.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/socket.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Auth.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Bussines.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Call.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Chat.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Contact.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Events.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/globals.d.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/GroupMetadata.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Label.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/LabelAssociation.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Message.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Mex.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/optional-modules.d.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Product.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Signal.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/Socket.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/State.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/USync.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/auth-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/browser-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/business.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/chat-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/companion-reg-client-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/crypto.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/decode-wa-message.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/event-buffer.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/generics.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/history.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/identity-change-handler.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/link-preview.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/logger.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/lt-hash.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/make-mutex.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/message-retry-manager.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/messages-media.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/messages.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/noise-handler.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/offline-node-processor.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/pre-key-manager.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/process-message.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/reporting-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/signal.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/stanza-ack.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/sync-action-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/tc-token-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/use-multi-file-auth-state.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Utils/validate-connection.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WABinary/constants.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WABinary/decode.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WABinary/encode.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WABinary/generic-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WABinary/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WABinary/jid-utils.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WABinary/types.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAM/BinaryInfo.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAM/constants.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAM/encode.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAM/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncBotProfileProtocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncContactProtocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncDeviceProtocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncDisappearingModeProtocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncLIDProtocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncStatusProtocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncUsernameProtocol.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/USyncQuery.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/USyncUser.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/WAProto/index.d.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/WAProto/index.js": {
+      "status": "verbatim"
+    },
     "resources/managed-skills/openbot-skill-creator/SKILL.md": {
+      "status": "verbatim"
+    },
+    "scripts/agent-runtime-lock.ts": {
       "status": "verbatim"
     },
     "src/backend/agent-api-keys.ts": {
@@ -1193,10 +6358,16 @@
     "src/backend/file-errors.ts": {
       "status": "verbatim"
     },
+    "src/backend/file-hash.ts": {
+      "status": "verbatim"
+    },
     "src/backend/grok-media.ts": {
       "status": "verbatim"
     },
     "src/backend/home-skills.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/image-size.ts": {
       "status": "verbatim"
     },
     "src/backend/kimi-region.ts": {
@@ -1220,14 +6391,71 @@
     "src/backend/message-delete.ts": {
       "status": "verbatim"
     },
+    "src/backend/messaging/messaging-chunks.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/messaging-history-store.ts": {
+      "status": "verbatim"
+    },
     "src/backend/messaging/messaging-prompt.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/messaging-service.ts": {
+      "status": "shim"
+    },
+    "src/backend/messaging/messaging-store.ts": {
       "status": "verbatim"
     },
     "src/backend/messaging/messaging-threads.ts": {
       "status": "shim"
     },
     "src/backend/messaging/messaging-types.ts": {
-      "status": "shim"
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp-agent/whatsapp-agent-api.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp-agent/whatsapp-agent-driver.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-archive.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-chats.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-connect.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-driver.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-events.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-loop-guard.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-media.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-orchestrator.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-render.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-runtime.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-senders.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-session.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/messaging/whatsapp/whatsapp-transport.ts": {
+      "status": "verbatim"
     },
     "src/backend/migrations/0008-baseline.ts": {
       "status": "verbatim"
@@ -1445,6 +6673,9 @@
     "src/backend/migrations/runtime-values.ts": {
       "status": "verbatim"
     },
+    "src/backend/near-wallet.ts": {
+      "status": "verbatim"
+    },
     "src/backend/network-address.ts": {
       "status": "verbatim"
     },
@@ -1461,6 +6692,9 @@
       "status": "verbatim"
     },
     "src/backend/path-containment.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/perf-probe-hooks.ts": {
       "status": "verbatim"
     },
     "src/backend/process-confinement.ts": {
@@ -1631,6 +6865,9 @@
     "src/main/agent-archive.ts": {
       "status": "verbatim"
     },
+    "src/main/agent-display.ts": {
+      "status": "verbatim"
+    },
     "src/main/agent-import-manifest.ts": {
       "status": "verbatim"
     },
@@ -1644,6 +6881,12 @@
       "status": "verbatim"
     },
     "src/main/agent-template-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/analytics-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/analytics-plugin-catalog.ts": {
       "status": "verbatim"
     },
     "src/main/archive-effects.ts": {
@@ -1664,10 +6907,127 @@
     "src/main/central-auth-manager.ts": {
       "status": "shim"
     },
+    "src/main/computer-idle.ts": {
+      "status": "shim"
+    },
+    "src/main/computer-use-display-awake.ts": {
+      "status": "verbatim"
+    },
+    "src/main/computer-use-target-window.ts": {
+      "status": "verbatim"
+    },
     "src/main/crm-preference-store.ts": {
       "status": "verbatim"
     },
+    "src/main/cua-driver-action-tap.ts": {
+      "status": "verbatim"
+    },
+    "src/main/cua-driver-artifact.ts": {
+      "status": "verbatim"
+    },
+    "src/main/cua-driver-daemon-client.ts": {
+      "status": "verbatim"
+    },
+    "src/main/cua-driver-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/cua-driver-runtime.ts": {
+      "status": "verbatim"
+    },
+    "src/main/cua-driver-structured-text.ts": {
+      "status": "verbatim"
+    },
     "src/main/dashboard-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/deep-link-router.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-account-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-aliases.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-apply.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-attachment.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-autoconfig.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-cache.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-detect.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-dictation.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-drafts.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-errors.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-folders.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-imap.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-list.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-operations.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-preferences.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-presets.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-read.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-send.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-snapshot.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-structure.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-suggest.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-sync.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-template-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-text.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-thread-cache.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-threads.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-throttle.ts": {
+      "status": "verbatim"
+    },
+    "src/main/email/email-watcher.ts": {
       "status": "verbatim"
     },
     "src/main/github-device-flow.ts": {
@@ -1706,6 +7066,9 @@
     "src/main/ipc/workflow-inputs.ts": {
       "status": "verbatim"
     },
+    "src/main/lifecycle-gate.ts": {
+      "status": "verbatim"
+    },
     "src/main/listen-loopback.ts": {
       "status": "verbatim"
     },
@@ -1721,7 +7084,61 @@
     "src/main/local-skill-tools.ts": {
       "status": "verbatim"
     },
+    "src/main/mac-automation.ts": {
+      "status": "verbatim"
+    },
     "src/main/managed-skill-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/native-provider-runtime.ts": {
+      "status": "verbatim"
+    },
+    "src/main/near-intents-gateway.ts": {
+      "status": "verbatim"
+    },
+    "src/main/near-wallet-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/near-wallet-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/near-wallet-signing.ts": {
+      "status": "verbatim"
+    },
+    "src/main/near-wallet-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/onepassword-cli-installer.ts": {
+      "status": "verbatim"
+    },
+    "src/main/onepassword-connector-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/onepassword-connector-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/onepassword-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/password-managers/driver.ts": {
+      "status": "verbatim"
+    },
+    "src/main/password-managers/encrypted-record-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/password-managers/extra-password-pipe.ts": {
+      "status": "verbatim"
+    },
+    "src/main/password-managers/password-managers-service.ts": {
+      "status": "verbatim"
+    },
+    "src/main/password-managers/proton-pass-cli-installer.ts": {
+      "status": "verbatim"
+    },
+    "src/main/password-managers/proton-pass-driver.ts": {
+      "status": "verbatim"
+    },
+    "src/main/plugin-catalog-service.ts": {
       "status": "verbatim"
     },
     "src/main/preference-file.ts": {
@@ -1730,11 +7147,59 @@
     "src/main/provider-credential-store.ts": {
       "status": "verbatim"
     },
+    "src/main/provider-runtime-archive.ts": {
+      "status": "verbatim"
+    },
+    "src/main/provider-runtime-descriptors.ts": {
+      "status": "verbatim"
+    },
+    "src/main/provider-runtime-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/relayed-messaging-installs.ts": {
+      "status": "shim"
+    },
+    "src/main/relayed-near-signatures.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-desktop-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-desktop-keyboard.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-desktop-manager.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-desktop-paste.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-desktop-runtime-artifact.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-desktop-signal.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-desktop-stream-watch.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-diagnostics.ts": {
+      "status": "verbatim"
+    },
+    "src/main/remote-server-errors.ts": {
+      "status": "shim"
+    },
+    "src/main/remote-service-effects.ts": {
+      "status": "shim"
+    },
     "src/main/routine-feed-ics.ts": {
       "status": "verbatim"
     },
     "src/main/routine-feed-server.ts": {
       "status": "verbatim"
+    },
+    "src/main/secret-storage-cipher.ts": {
+      "status": "shim"
     },
     "src/main/sidebar-pin-store.ts": {
       "status": "verbatim"
@@ -1749,6 +7214,9 @@
       "status": "verbatim"
     },
     "src/main/skill-package.ts": {
+      "status": "verbatim"
+    },
+    "src/main/sunshine-moonlight-runtime.ts": {
       "status": "verbatim"
     },
     "src/main/team-api/http-error.ts": {
@@ -1774,6 +7242,9 @@
     },
     "src/main/webhook-security.ts": {
       "status": "verbatim"
+    },
+    "src/main/windows-short-path.ts": {
+      "status": "shim"
     },
     "src/main/workflow-file-export.ts": {
       "status": "verbatim"
