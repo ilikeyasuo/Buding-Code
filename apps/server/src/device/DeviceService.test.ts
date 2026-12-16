@@ -583,6 +583,90 @@ describe("device setup consent", () => {
       expect((yield* Ref.get(settings)).deviceOnboardingCompleted).toBe(true);
     }),
   );
+
+  it.effect(
+    "clears transient installing status when readiness or agent readiness is interrupted",
+    () =>
+      Effect.gen(function* () {
+        const hubInstalling = yield* Deferred.make<void>();
+        const agentInstalling = yield* Deferred.make<void>();
+        let runningHub: DeviceHost.DeviceHostReady | null = null;
+        const ready: DeviceHost.DeviceHostReady = {
+          nodePath: process.execPath,
+          hub: { origin: "http://device.test" },
+          devices: {
+            list: Effect.succeed({ devices: [], detail: undefined }),
+            boot: () => Effect.die("unused"),
+            attach: () => Effect.void,
+            shutdown: () => Effect.void,
+            screenshot: () => Effect.die("unused"),
+          },
+          helpers: { serveSimAxSettings: null, serveSimCli: null },
+          run: () => Effect.succeed({ code: 0, stdout: "", stderr: "" }),
+        };
+        const host: DeviceHost.DeviceHost["Service"] = {
+          id: LOCAL_DEVICE_HOST_ID,
+          label: "This machine",
+          summary: Effect.succeed({
+            id: LOCAL_DEVICE_HOST_ID,
+            kind: "local",
+            label: "This machine",
+            platforms: [{ platform: "ios", available: true }],
+            hubInstalled: false,
+            agentDeviceInstalled: false,
+          }),
+          platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
+          ensureReady: (onPhase) =>
+            onPhase("installing", "Installing device hub 0.26.1…").pipe(
+              Effect.andThen(Deferred.succeed(hubInstalling, undefined)),
+              Effect.andThen(Effect.never),
+            ),
+          ensureAgentReady: (onPhase) =>
+            onPhase("installing", "Installing agent tools 0.21.41…").pipe(
+              Effect.andThen(Deferred.succeed(agentInstalling, undefined)),
+              Effect.andThen(Effect.never),
+            ),
+          current: Effect.sync(() => runningHub),
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+        const service = yield* DeviceService.makeWithHosts(
+          new Map([[LOCAL_DEVICE_HOST_ID, host]]),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeCrypto.layer,
+              ServerSettings.layerTest({
+                enableDeviceSupport: true,
+                enableAgentDeviceAccess: true,
+              }),
+            ),
+          ),
+        );
+
+        const hubFiber = yield* Effect.forkChild(service.readiness());
+        yield* Deferred.await(hubInstalling);
+        expect((yield* service.state).hostStatus).toBe("installing");
+        expect((yield* service.state).hostStatusDetail).toBe("Installing device hub 0.26.1…");
+
+        yield* Fiber.interrupt(hubFiber);
+        const afterHubInterrupt = yield* service.state;
+        expect(afterHubInterrupt.hostStatus).toBe("idle");
+        expect(afterHubInterrupt.hostStatusDetail).toBeUndefined();
+        expect(afterHubInterrupt.hostStatuses[LOCAL_DEVICE_HOST_ID]).toEqual({ status: "idle" });
+
+        runningHub = ready;
+        const agentFiber = yield* Effect.forkChild(service.agentReadinessIfSupported());
+        yield* Deferred.await(agentInstalling);
+        expect((yield* service.state).hostStatus).toBe("installing");
+
+        yield* Fiber.interrupt(agentFiber);
+        const afterAgentInterrupt = yield* service.state;
+        expect(afterAgentInterrupt.hostStatus).toBe("ready");
+        expect(afterAgentInterrupt.hostStatusDetail).toBeUndefined();
+        expect(afterAgentInterrupt.hostStatuses[LOCAL_DEVICE_HOST_ID]).toEqual({ status: "ready" });
+      }),
+  );
 });
 
 const layerSecretResolver = Layer.succeed(SecretResolver.SecretResolver, {

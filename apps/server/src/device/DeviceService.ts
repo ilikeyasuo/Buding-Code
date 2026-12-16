@@ -54,6 +54,7 @@ import {
   agentDeviceSession,
   writeAgentDeviceConfig,
 } from "./AgentDeviceTarget.ts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -530,6 +531,28 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           }),
     );
 
+  const isTransientStatus = (status: DeviceServiceState["hostStatus"] | undefined) =>
+    status === "installing" || status === "starting";
+
+  // Interrupted or defective startup skips tapError; clear transient status so the UI never locks up.
+  const clearTransientHostStatus = Effect.fn("DeviceService.clearTransientHostStatus")(function* (
+    host: DeviceHost.DeviceHost["Service"],
+  ) {
+    if (hosts.get(host.id) !== host) return;
+    const enabled = yield* readDeviceSettings.pipe(
+      Effect.map((current) => current.enabled),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!enabled) return;
+    const { state } = yield* SynchronizedRef.get(stateRef);
+    const currentStatus =
+      state.hostStatuses[host.id]?.status ??
+      (host.id === LOCAL_DEVICE_HOST_ID ? state.hostStatus : undefined);
+    if (!isTransientStatus(currentStatus)) return;
+    const running = yield* host.current.pipe(Effect.orElseSucceed(() => null));
+    yield* setHostStatus(host.id, { status: running ? "ready" : "idle" });
+  }, Effect.ignoreCause());
+
   const readiness: DeviceService["Service"]["readiness"] = Effect.fn("DeviceService.readiness")(
     function* (hostId) {
       const host = yield* resolveHost(hostId);
@@ -552,6 +575,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               detail:
                 (error._tag === "DeviceHostError" && actionableHostFailure(error)) || error.message,
             }),
+          ),
+          Effect.onError((cause) =>
+            Cause.hasFails(cause) ? Effect.void : clearTransientHostStatus(host),
           ),
           Effect.mapError(
             (error) =>
@@ -612,6 +638,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               detail:
                 (error._tag === "DeviceHostError" && actionableHostFailure(error)) || error.message,
             }),
+          ),
+          Effect.onError((cause) =>
+            Cause.hasFails(cause) ? Effect.void : clearTransientHostStatus(host),
           ),
           Effect.mapError(
             (error) =>
