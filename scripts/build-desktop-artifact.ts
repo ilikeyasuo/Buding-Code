@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Node's typed junction API avoids Windows symlink privileges while keeping the probe isolated.
+// oxlint-disable effecttsgo/node-builtin-import -- Node's typed junction API avoids Windows symlink privileges while keeping the probe isolated.
 
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 // plist is CommonJS; Node cannot load its named exports from an ES module.
 import Plist from "plist";
 
@@ -49,6 +50,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
+import { resolveEntryType } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -78,6 +80,7 @@ const WorkspaceConfig = Schema.Struct({
 type WorkspaceConfig = typeof WorkspaceConfig.Type;
 
 const StageWorkspaceConfig = Schema.Struct({
+  enableGlobalVirtualStore: Schema.optional(Schema.Boolean),
   supportedArchitectures: Schema.Struct({
     os: Schema.Array(Schema.String),
     cpu: Schema.Array(Schema.String),
@@ -223,6 +226,20 @@ export class MacPasskeySigningConfigurationResolutionError extends Schema.Tagged
 
   override get message(): string {
     return "Failed to resolve macOS passkey signing configuration.";
+  }
+}
+
+export class StagePackageMutationOutsideStageError extends Schema.TaggedError<StagePackageMutationOutsideStageError>()(
+  "StagePackageMutationOutsideStageError",
+  {
+    stageDir: Schema.String,
+    targetPath: Schema.String,
+    resolvedPath: Schema.String,
+    operation: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Refusing to ${this.operation} outside stage directory (${this.stageDir}): ${this.targetPath} resolves to ${this.resolvedPath}`;
   }
 }
 
@@ -999,6 +1016,8 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/apple-speech",
   "!apps/desktop/prod-resources/apple-speech/**/*",
+  "!apps/desktop/prod-resources/frpc",
+  "!apps/desktop/prod-resources/frpc/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -1129,6 +1148,9 @@ export const LINUX_REQUIRED_RESOURCE_EXECUTABLES = [
 ] as const;
 export const MAC_APPLE_SPEECH_EXTRA_RESOURCES = [
   { from: "apps/desktop/prod-resources/apple-speech", to: "apple-speech" },
+] as const;
+export const FRPC_EXTRA_RESOURCES = [
+  { from: "apps/desktop/prod-resources/frpc", to: "frpc" },
 ] as const;
 
 export interface MacPasskeySigningConfiguration {
@@ -1527,6 +1549,30 @@ export function resolveKeyringNativeArtifacts(
   }));
 }
 
+export const assertStagedPathWithinStageDir = Effect.fn("assertStagedPathWithinStageDir")(
+  function* (stageDir: string, targetPath: string, operation: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const resolvedStageDir = yield* fs.realPath(stageDir);
+    const resolvedPath = yield* fs.realPath(targetPath);
+    const relativePath = path.relative(resolvedStageDir, resolvedPath);
+    if (
+      relativePath === "" ||
+      relativePath === ".." ||
+      relativePath.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relativePath)
+    ) {
+      return yield* new StagePackageMutationOutsideStageError({
+        stageDir: resolvedStageDir,
+        targetPath,
+        resolvedPath,
+        operation,
+      });
+    }
+    return resolvedPath;
+  },
+);
+
 /** electron-builder omits pnpm-nested platform packages; stage keyring's binary beside its loader, which checks there first. */
 const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(function* (
   stageAppDir: string,
@@ -1538,7 +1584,11 @@ const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(funct
   const packageEntryPath = yield* fs.realPath(
     path.join(stageAppDir, "node_modules", "@napi-rs", "keyring", "index.js"),
   );
-  const packageDir = path.dirname(packageEntryPath);
+  const packageDir = yield* assertStagedPathWithinStageDir(
+    stageAppDir,
+    path.dirname(packageEntryPath),
+    "stage keyring native binaries",
+  );
   const packageRequire = NodeModule.createRequire(packageEntryPath);
 
   for (const artifact of resolveKeyringNativeArtifacts(platform, arch)) {
@@ -1569,7 +1619,11 @@ const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinari
   const packageEntryPath = yield* fs.realPath(
     path.join(stageAppDir, "node_modules", "@clerk", "electron-passkeys", "index.js"),
   );
-  const packageDir = path.dirname(packageEntryPath);
+  const packageDir = yield* assertStagedPathWithinStageDir(
+    stageAppDir,
+    path.dirname(packageEntryPath),
+    "stage Clerk passkey native binaries",
+  );
   const packageRequire = NodeModule.createRequire(packageEntryPath);
 
   for (const artifact of resolveClerkPasskeyNativeArtifacts(platform, arch)) {
@@ -1586,6 +1640,52 @@ const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinari
         }),
     });
     yield* fs.copyFile(sourcePath, path.join(packageDir, artifact.binaryFileName));
+  }
+});
+
+// ONNX ships every native binding in one package. Smart unpack would put foreign ELF files
+// next to the Linux app, and signing would pick up other architectures on macOS and Windows.
+export const pruneOnnxBindings = Effect.fn("pruneOnnxBindings")(function* (
+  stageDir: string,
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const bin = yield* assertStagedPathWithinStageDir(
+    stageDir,
+    path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6"),
+    "prune onnxruntime-node bindings",
+  );
+  const { os, cpu } = createStageWorkspaceConfig({ platform, arch }).supportedArchitectures;
+  for (const system of yield* fs.readDirectory(bin)) {
+    const dir = path.join(bin, system);
+    if (!os.includes(system)) {
+      yield* fs.remove(dir, { recursive: true });
+      continue;
+    }
+    for (const machine of yield* fs.readDirectory(dir)) {
+      const machineDir = path.join(dir, machine);
+      if (!cpu.includes(machine)) {
+        yield* fs.remove(machineDir, { recursive: true });
+      } else if (system === "darwin") {
+        // The binding loads @rpath/libonnxruntime.1.dylib. The npm package ships the same bytes
+        // under the full version too, and signing both turns them into distinct binaries.
+        const staged = yield* assertStagedPathWithinStageDir(
+          stageDir,
+          machineDir,
+          "prune ONNX dylib",
+        );
+        const library = path.join(staged, "libonnxruntime.1.dylib");
+        if ((yield* fs.exists(library)) && (yield* fs.realPath(library)) === library) {
+          for (const file of yield* fs.readDirectory(staged)) {
+            if (/^libonnxruntime\.1\.\d+\.\d+\.dylib$/.test(file)) {
+              yield* fs.remove(path.join(staged, file));
+            }
+          }
+        }
+      }
+    }
   }
 });
 
@@ -1613,6 +1713,8 @@ export function createStageWorkspaceConfig(input: {
         };
 
   return {
+    // Staging mutates installed packages in place; never link into a shared global virtual store.
+    enableGlobalVirtualStore: false,
     supportedArchitectures,
     ...(allowBuilds && Object.keys(allowBuilds).length > 0 ? { allowBuilds } : {}),
     ...(patchedDependencies && Object.keys(patchedDependencies).length > 0
@@ -2183,14 +2285,15 @@ export const copyDirectoryPreservingSymlinks = Effect.fn("copyDirectoryPreservin
         sourceDirectory: string,
         destinationDirectory: string,
       ): Effect.fn.Return<void, PlatformError | BundleNotSelfContainedError> {
-        for (const entry of yield* fs.readDirectory(sourceDirectory)) {
+        for (const { name: entry, type } of yield* fs.readDirectoryEntries(sourceDirectory)) {
           const sourceEntry = path.join(sourceDirectory, entry);
           const destinationEntry = path.join(destinationDirectory, entry);
-          const linkTarget = yield* fs.readLink(sourceEntry).pipe(Effect.option);
-          if (Option.isSome(linkTarget)) {
-            const absoluteSourceTarget = path.isAbsolute(linkTarget.value)
-              ? linkTarget.value
-              : path.resolve(path.dirname(sourceEntry), linkTarget.value);
+          const kind = type === "Unknown" ? (yield* fs.lstat(sourceEntry)).type : type;
+          if (kind === "SymbolicLink") {
+            const linkTarget = yield* fs.readLink(sourceEntry);
+            const absoluteSourceTarget = path.isAbsolute(linkTarget)
+              ? linkTarget
+              : path.resolve(path.dirname(sourceEntry), linkTarget);
             const sourceRelativeTarget = path.relative(source, absoluteSourceTarget);
             if (
               sourceRelativeTarget === ".." ||
@@ -2212,11 +2315,8 @@ export const copyDirectoryPreservingSymlinks = Effect.fn("copyDirectoryPreservin
                   output: `Could not isolate ${sourceEntry}: ${String(cause)}`,
                 }),
             });
-          } else {
-            const info = yield* fs.stat(sourceEntry);
-            if (info.type === "Directory") {
-              yield* restoreRelativeSymlinks(sourceEntry, destinationEntry);
-            }
+          } else if (kind === "Directory") {
+            yield* restoreRelativeSymlinks(sourceEntry, destinationEntry);
           }
         }
       },
@@ -2482,6 +2582,171 @@ export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (inp
     ),
     { label: "build Linux browser secret helper", verbose: input.verbose },
   );
+});
+
+const BUNDLED_FRPC_VERSION = "0.65.0";
+const BUNDLED_FRPC_ASSETS: Readonly<
+  Record<string, { readonly name: string; readonly sha256: string }>
+> = {
+  "darwin-arm64": {
+    name: "frp_0.65.0_darwin_arm64",
+    sha256: "bce3badaf40cf5d3811c9eae593f3b24833bf7cb13b8b7c3f9453e94af45ded1",
+  },
+  "darwin-x64": {
+    name: "frp_0.65.0_darwin_amd64",
+    sha256: "83dcf7617c61bef0087cb771e99fd16d749203c16dd6bbf47efb15ce617dc471",
+  },
+  "linux-x64": {
+    name: "frp_0.65.0_linux_amd64",
+    sha256: "52ced8c5fdf772f48a9909da4c10c7568c061861946ac9af7a86eeaf14b7e6d5",
+  },
+  "linux-arm64": {
+    name: "frp_0.65.0_linux_arm64",
+    sha256: "d3e2be696d70b8e8dc475a81b8b5e4089f3a2acde5e42e47d6fc020fe3ddb180",
+  },
+  "win32-x64": {
+    name: "frp_0.65.0_windows_amd64",
+    sha256: "5885bff09604e719e429698f800f89379f3910f07490ca1f7d8a7f7a40970eda",
+  },
+};
+
+export const stageBundledFrpc = Effect.fn("stageBundledFrpc")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly verbose: boolean;
+}) {
+  const repoEnv = loadRepoEnv({ repoRoot: input.repoRoot });
+  if (!(repoEnv.T3CODE_OIDC_ISSUER?.trim() ?? "")) {
+    return false;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostArch = yield* HostProcess.Architecture;
+  const nodePlatform =
+    input.platform === "mac" ? "darwin" : input.platform === "win" ? "win32" : "linux";
+  const binaryName = input.platform === "win" ? "frpc.exe" : "frpc";
+  const targetArchs: ReadonlyArray<"arm64" | "x64"> =
+    input.arch === "universal" ? ["arm64", "x64"] : [input.arch];
+
+  const ensureArchBinary = Effect.fn("stageBundledFrpc.ensureArchBinary")(function* (
+    targetArch: "arm64" | "x64",
+  ) {
+    const key = `${nodePlatform}-${targetArch}`;
+    const asset = BUNDLED_FRPC_ASSETS[key];
+    if (!asset) {
+      return undefined;
+    }
+    const overridePath = repoEnv.T3CODE_FRPC_PATH?.trim();
+    if (
+      overridePath &&
+      hostPlatform === nodePlatform &&
+      hostArch === targetArch &&
+      (yield* fs.exists(overridePath))
+    ) {
+      return overridePath;
+    }
+    const cachePath = path.join(
+      NodeOS.homedir(),
+      ".t3",
+      "tools",
+      "frpc",
+      BUNDLED_FRPC_VERSION,
+      key,
+      binaryName,
+    );
+    if (yield* fs.exists(cachePath)) {
+      return cachePath;
+    }
+    const archiveName = `${asset.name}.${input.platform === "win" ? "zip" : "tar.gz"}`;
+    const relayUrl = repoEnv.T3CODE_RELAY_URL?.trim().replace(/\/+$/u, "");
+    const urls = [
+      ...(relayUrl ? [`${relayUrl}/downloads/frp/${archiveName}`] : []),
+      `https://github.com/fatedier/frp/releases/download/v${BUNDLED_FRPC_VERSION}/${archiveName}`,
+    ];
+    const cacheDir = path.dirname(cachePath);
+    yield* fs.makeDirectory(cacheDir, { recursive: true });
+    const tempDir = yield* fs.makeTempDirectoryScoped({
+      directory: cacheDir,
+      prefix: ".stage-frpc-",
+    });
+    const archivePath = path.join(tempDir, archiveName);
+    let verified = false;
+    for (const url of urls) {
+      const exit = yield* Effect.exit(
+        runCommand(
+          ChildProcess.make("curl", ["-fsSL", "--max-time", "120", url, "-o", archivePath]),
+          {
+            label: `download ${archiveName}`,
+            verbose: input.verbose,
+          },
+        ),
+      );
+      if (Exit.isFailure(exit)) {
+        continue;
+      }
+      const bytes = yield* fs.readFile(archivePath);
+      const actual = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+      if (actual === asset.sha256) {
+        verified = true;
+        break;
+      }
+      yield* Effect.logWarning(
+        `[desktop-artifact] Discarded ${archiveName} from ${url}: SHA-256 mismatch (${actual}).`,
+      );
+    }
+    if (!verified) {
+      yield* Effect.logWarning(`[desktop-artifact] Could not download verified ${archiveName}.`);
+      return undefined;
+    }
+    yield* runCommand(ChildProcess.make("tar", ["-xf", archivePath, "-C", tempDir]), {
+      label: `extract ${archiveName}`,
+      verbose: input.verbose,
+    });
+    const extracted = path.join(tempDir, asset.name, binaryName);
+    if (input.platform !== "win") {
+      yield* fs.chmod(extracted, 0o755);
+    }
+    yield* fs.copy(extracted, cachePath);
+    return cachePath;
+  });
+
+  const resolvedPaths: Array<string> = [];
+  for (const targetArch of targetArchs) {
+    const binaryPath = yield* Effect.scoped(ensureArchBinary(targetArch));
+    if (!binaryPath) {
+      yield* Effect.logWarning(
+        `[desktop-artifact] Skipping bundled frpc: no release asset for ${nodePlatform}-${targetArch}.`,
+      );
+      return false;
+    }
+    resolvedPaths.push(binaryPath);
+  }
+
+  const outputDir = path.join(input.stageResourcesDir, "frpc");
+  const outputPath = path.join(outputDir, binaryName);
+  yield* fs.makeDirectory(outputDir, { recursive: true });
+  if (resolvedPaths.length === 2) {
+    yield* runCommand(
+      ChildProcess.make("lipo", [
+        "-create",
+        resolvedPaths[0]!,
+        resolvedPaths[1]!,
+        "-output",
+        outputPath,
+      ]),
+      { label: "create universal frpc binary", verbose: input.verbose },
+    );
+  } else {
+    yield* fs.copy(resolvedPaths[0]!, outputPath);
+  }
+  if (input.platform !== "win") {
+    yield* fs.chmod(outputPath, 0o755);
+  }
+  yield* Effect.log(`[desktop-artifact] Bundled frpc ${BUNDLED_FRPC_VERSION} at ${outputPath}.`);
+  return true;
 });
 
 export const stageAppleSpeech = Effect.fn("stageAppleSpeech")(function* (input: {
@@ -2827,6 +3092,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  frpcBundled = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2871,6 +3137,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
+      ...(frpcBundled ? FRPC_EXTRA_RESOURCES : []),
     ],
   };
   const updateChannel = resolveDesktopUpdateChannel(version);
@@ -2909,7 +3176,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         NSCalendarsWriteOnlyAccessUsageDescription:
           "Commands you run in T3 Code may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "T3 Code captures the active window when you use the window capture shortcut.",
+          "T3 Code uses screen access for window snapshots and to start chat minimap audio sync. Sync stops video immediately.",
+        NSAudioCaptureUsageDescription:
+          "The chat minimap reacts to system audio, including calls and alerts. Audio stays on this Mac and is never saved.",
         NSCameraUsageDescription:
           "T3 Code lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
@@ -3232,6 +3501,7 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     { label: "vp install --prod (server sidecar)", verbose: input.verbose },
   );
 
+  yield* pruneOnnxBindings(serverStageDir, "win", input.arch);
   yield* Effect.log("[desktop-artifact] Packing server.asar...");
   yield* fs.makeDirectory(path.dirname(input.asarPath), { recursive: true });
   yield* packWindowsServerAsar({
@@ -3270,13 +3540,13 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop();
     if (directory === undefined) break;
-    const entries = yield* fs.readDirectory(directory);
-    for (const entry of entries) {
-      const entryPath = path.join(directory, entry);
-      const stat = yield* fs.stat(entryPath);
-      if (stat.type === "Directory") {
+    const entries = yield* fs.readDirectoryEntries(directory);
+    for (const { name, type } of entries) {
+      const entryPath = path.join(directory, name);
+      const kind = yield* resolveEntryType(fs, entryPath, type);
+      if (kind === "Directory") {
         pendingDirectories.push(entryPath);
-      } else if (stat.type === "File") {
+      } else if (kind === "File") {
         count += 1;
       }
     }
@@ -3411,14 +3681,16 @@ export const validateWindowsPackagedPayload = Effect.fn(
       Effect.map((stat) => stat.type === "File"),
       Effect.orElseSucceed(() => false),
     );
-  const stageEntries = yield* fs.readDirectory(input.stageDistDir);
+  const stageEntries = yield* fs.readDirectoryEntries(input.stageDistDir);
   let packagedAppDir: string | undefined;
 
-  for (const entry of stageEntries) {
-    if (!entry.endsWith("-unpacked")) continue;
-    const candidate = path.join(input.stageDistDir, entry);
-    const stat = yield* fs.stat(candidate).pipe(Effect.orElseSucceed(() => null));
-    if (stat?.type === "Directory") {
+  for (const { name, type } of stageEntries) {
+    if (!name.endsWith("-unpacked")) continue;
+    const candidate = path.join(input.stageDistDir, name);
+    const kind = yield* resolveEntryType(fs, candidate, type).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (kind === "Directory") {
       packagedAppDir = candidate;
       break;
     }
@@ -4021,6 +4293,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     arch: options.arch,
     verbose: options.verbose,
   });
+  const frpcBundled = yield* stageBundledFrpc({
+    repoRoot,
+    stageResourcesDir,
+    platform: options.platform,
+    arch: options.arch,
+    verbose: options.verbose,
+  });
 
   yield* assertPlatformBuildResources(
     options.platform,
@@ -4124,6 +4403,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      frpcBundled,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4161,6 +4441,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   );
   yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
+  if (options.platform !== "win")
+    yield* pruneOnnxBindings(stageAppDir, options.platform, options.arch);
 
   if (options.platform === "win" && windowsServerAsarPath) {
     yield* stageWindowsServerSidecar({
@@ -4336,15 +4618,14 @@ export const copyDesktopBuildArtifacts = Effect.fn("copyDesktopBuildArtifacts")(
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const stageEntries = yield* fs.readDirectory(stageDistDir);
+  const stageEntries = yield* fs.readDirectoryEntries(stageDistDir);
   yield* fs.makeDirectory(outputDir, { recursive: true });
 
   const copiedArtifacts: string[] = [];
-  for (const entry of stageEntries) {
+  for (const { name: entry, type } of stageEntries) {
     const from = path.join(stageDistDir, entry);
-    const stat = yield* fs.stat(from).pipe(Effect.orElseSucceed(() => null));
-    if (!stat || (stat.type !== "File" && !(includeDirectories && stat.type === "Directory")))
-      continue;
+    const kind = yield* resolveEntryType(fs, from, type).pipe(Effect.orElseSucceed(() => null));
+    if (kind !== "File" && !(includeDirectories && kind === "Directory")) continue;
 
     const to = path.join(outputDir, entry);
     // Replace whatever a reused output dir already holds at this path. fs.cp refuses to

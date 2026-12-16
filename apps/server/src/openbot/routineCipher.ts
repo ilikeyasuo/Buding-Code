@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- OpenBot requires synchronous authenticated encryption for local routine secrets.
+// oxlint-disable effecttsgo/node-builtin-import -- OpenBot requires synchronous authenticated encryption for local routine secrets.
 import * as NodeCrypto from "node:crypto";
 export function routineCipher(key: Uint8Array) {
   return {

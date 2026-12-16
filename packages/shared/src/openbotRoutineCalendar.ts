@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- The calendar is displayed in the viewer's local time zone.
+// oxlint-disable effecttsgo/global-date -- The calendar is displayed in the viewer's local time zone.
 import type {
   OpenBotBot,
   OpenBotChannelSummary,

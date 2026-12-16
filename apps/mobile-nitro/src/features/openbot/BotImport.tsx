@@ -23,6 +23,11 @@ async function pickArchive(): Promise<OpenBotArchive | null> {
     maxImageBytes: 0,
     maxImageEdge: 0,
     imageMimeTypes: [],
+    maxVideoBytes: 0,
+    shutterLabel: "",
+    recordingLabel: "",
+    startVideoLabel: "",
+    stopVideoLabel: "",
   });
   const picked = result.attachments[0];
   if (!picked) {

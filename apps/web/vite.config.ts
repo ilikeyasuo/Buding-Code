@@ -1,6 +1,5 @@
 import * as NodeZlib from "node:zlib";
 
-import { vite as gtCompiler } from "@generaltranslation/compiler";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import compression from "compression";
@@ -42,6 +41,7 @@ const configuredWsUrl = isSingleOriginDev ? undefined : process.env.VITE_WS_URL?
 const configuredHttpUrl = isSingleOriginDev ? undefined : process.env.VITE_HTTP_URL?.trim();
 const configuredRelayUrl = repoEnv.VITE_T3CODE_RELAY_URL?.trim() || "";
 const configuredClerkPublishableKey = repoEnv.VITE_CLERK_PUBLISHABLE_KEY?.trim() || "";
+const configuredOidcIssuer = repoEnv.T3CODE_OIDC_ISSUER?.trim() || "";
 const configuredClerkJwtTemplate = repoEnv.VITE_CLERK_JWT_TEMPLATE?.trim() || "";
 const configuredClerkCliOAuthClientId = repoEnv.VITE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || "";
 const configuredRelayTracingUrl = repoEnv.VITE_RELAY_OTLP_TRACES_URL?.trim() || "";
@@ -90,6 +90,7 @@ const buildSourcemap: boolean | "hidden" =
 
 const unitTestProject = {
   extends: true,
+  resolve: { alias: [{ find: /^gt-react$/, replacement: "gt-react/testing" }] },
   test: {
     name: "unit",
     include: ["src/**/*.test.{ts,tsx}"],
@@ -97,6 +98,7 @@ const unitTestProject = {
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: [
+      "./test/i18n.ts",
       "../../packages/shared/src/testing/longTempDir.ts",
       "../../packages/shared/src/testing/providerEnv.ts",
       "../../packages/shared/src/testing/gitEnv.ts",
@@ -404,13 +406,7 @@ export default defineConfig(({ command, mode }) => {
       : pkg.version);
   return {
     run: {
-      tasks: {
-        // A local tsbuildinfo is leftover build state, not a typecheck input.
-        typecheck: {
-          command: "effect-tsgo tsrs --noEmit",
-          cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
-        },
-      },
+      tasks: {},
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
@@ -432,8 +428,10 @@ export default defineConfig(({ command, mode }) => {
             ],
           }),
       tanstackRouter({ autoCodeSplitting: true }),
-      // Hashes each <T> and message template before React Compiler reads the file. Builds only until generaltranslation/gt#3093: it doubles dev start, and the runtime computes the same hashes.
-      { ...gtCompiler(), apply: "build" },
+      // Precompute before React Compiler, without loading GT's compiler in dev or tests (generaltranslation/gt#3093).
+      command === "build"
+        ? import("@generaltranslation/compiler").then(({ vite }) => vite())
+        : undefined,
       react({ compiler: true }),
       tailwindPlugins(bundledDev),
       warmBundledDevPlugin(),
@@ -459,6 +457,7 @@ export default defineConfig(({ command, mode }) => {
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),
       "import.meta.env.VITE_T3CODE_RELAY_URL": JSON.stringify(configuredRelayUrl),
       "import.meta.env.VITE_CLERK_PUBLISHABLE_KEY": JSON.stringify(configuredClerkPublishableKey),
+      "import.meta.env.VITE_T3CODE_OIDC_ISSUER": JSON.stringify(configuredOidcIssuer),
       "import.meta.env.VITE_CLERK_JWT_TEMPLATE": JSON.stringify(configuredClerkJwtTemplate),
       "import.meta.env.VITE_CLERK_CLI_OAUTH_CLIENT_ID": JSON.stringify(
         configuredClerkCliOAuthClientId,

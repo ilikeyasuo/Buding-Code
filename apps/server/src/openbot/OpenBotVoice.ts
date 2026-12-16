@@ -42,14 +42,15 @@ const make = Effect.gen(function* () {
     offer: OpenBotVoiceInput,
   ) {
     const { threadId, providerInstanceId } = offer;
-    const shell = yield* threads
-      .getThreadShell(threadId)
-      .pipe(
-        Effect.mapError(
-          () =>
-            new OpenBotBotError({ reason: "failed", message: "Could not open the conversation." }),
-        ),
-      );
+    const shell = yield* threads.getThreadShell(threadId).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("openbot.voice.open-thread-failed", { threadId, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OpenBotBotError({ reason: "failed", message: "Could not open the conversation." }),
+      ),
+    );
     const bot = bots.all().find((candidate) => candidate.projectId == shell?.projectId);
     if (
       !bot ||

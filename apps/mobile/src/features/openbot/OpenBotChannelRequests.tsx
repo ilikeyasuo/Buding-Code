@@ -80,6 +80,7 @@ function MemberRequest(props: { readonly threadRef: ScopedThreadRef; readonly bo
       <Text className="font-t3-semibold text-xs text-foreground">{props.bot.name}</Text>
       {approval ? (
         <PendingApprovalCard
+          environmentId={environmentId}
           canOperateThread={canOperate}
           approval={approval}
           respondingApprovalId={requests.respondingApprovalId}

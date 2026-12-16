@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Recursive copy preserving verbatim symlinks requires node:fs/promises cp.
 // A bot's workspace is its T3 project root. Every CLI reads AGENTS.md there; Claude reads only
 // CLAUDE.md, which points at AGENTS.md, so the bot's identity and rules reach every provider.
 import * as NodeFSP from "node:fs/promises";

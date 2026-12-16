@@ -1,4 +1,4 @@
-import type { ProjectSpaceId, ScopedProjectRef } from "@t3tools/contracts";
+import type { ProjectSpaceId, ProjectSpaceSettings, ScopedProjectRef } from "@t3tools/contracts";
 import {
   assignProjectsToSpace,
   deleteProjectSpace,
@@ -19,9 +19,16 @@ import { buildSpacedProjectScopeItems } from "./projectScopeSpaces.logic";
 const nowIso = () => new Date().toISOString();
 
 /** Everything the project picker needs for spaces, so the sidebar only wires it in. */
-export function useProjectSpaceControls(options: { readonly closePicker: () => void }) {
+export function useProjectSpaceControls(options: {
+  readonly closePicker: () => void;
+  readonly spaces?: {
+    readonly settings: ProjectSpaceSettings;
+    readonly write: (next: ProjectSpaceSettings) => void;
+  };
+}) {
   const gt = useGT();
-  const { settings, write } = useProjectSpaces();
+  const defaultSpaces = useProjectSpaces();
+  const { settings, write } = options.spaces ?? defaultSpaces;
   const collapsedSpaceKeys = useProjectSpaceUiStore((state) => state.collapsedSpaceKeys);
   const toggleSpaceCollapsed = useProjectSpaceUiStore((state) => state.toggleSpaceCollapsed);
   const spaces = liveProjectSpaces(settings);

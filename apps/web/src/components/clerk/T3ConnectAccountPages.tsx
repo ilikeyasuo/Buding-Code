@@ -1,9 +1,10 @@
-import { useAuth, useClerk } from "@clerk/react";
+import { useAuth, useClerk } from "../../cloud/accountAuth";
 import { MessageSquareIcon, ServerIcon, SmartphoneIcon } from "lucide-react";
 import { msg, useMessages } from "gt-react";
 import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { oidcAuthEnabled } from "../../cloud/oidc/oidcSession";
 import { MobileClientsUserProfilePage } from "./MobileClientsUserProfilePage";
 import { T3ChatUserProfilePage } from "./T3ChatUserProfilePage";
 import { T3ConnectUserProfilePage } from "./T3ConnectUserProfilePage";
@@ -27,9 +28,10 @@ export const T3_CONNECT_ACCOUNT_PAGES = [
     icon: <MessageSquareIcon className="size-4" />,
     content: <T3ChatUserProfilePage />,
   },
-] as const;
+  // A self-hosted relay has no T3 Chat account link.
+].filter((page) => !(oidcAuthEnabled && page.url === "t3-chat"));
 
-export type T3ConnectAccountPageUrl = (typeof T3_CONNECT_ACCOUNT_PAGES)[number]["url"];
+export type T3ConnectAccountPageUrl = "mobile-clients" | "t3-connect" | "t3-chat";
 
 type PortalTargets = Readonly<Record<string, HTMLDivElement | undefined>>;
 

@@ -50,7 +50,6 @@ import { sidebarDropIndicator, useOpenBotSidebarDrag } from "./useOpenBotSidebar
 import { useBotLayoutMenu } from "./useBotLayoutMenu";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
-import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
@@ -1229,6 +1228,7 @@ function BotCard(props: {
   ) => Promise<OpenBotBot | null>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { environment, bot, dms, itemKey, working, unread, muted, hidden } = props.entry;
   const environmentId: EnvironmentId = environment.environmentId;
   const navigate = useNavigate();

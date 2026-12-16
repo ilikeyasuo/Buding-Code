@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - CDP reads run in the preview viewer's asynchronous input queue.
+// oxlint-disable effecttsgo/global-timers -- CDP reads run in the preview viewer's asynchronous input queue.
 import {
   PREVIEW_TEACH_MAX_DURATION_MS,
   PREVIEW_TEACH_MAX_STEPS,

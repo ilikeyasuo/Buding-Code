@@ -84,6 +84,9 @@ const makeSourceKeys = Effect.fn("OpenBot.crmSourceKeys")(function* (
           yield* fs.writeFileString(filePath, encodeJsonUnknown({ version: 1, record: encrypted }));
           keys = next;
         }).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("openbot.crm.save-source-credential-failed", { kind, cause }),
+          ),
           Effect.mapError(
             () =>
               new CrmError({

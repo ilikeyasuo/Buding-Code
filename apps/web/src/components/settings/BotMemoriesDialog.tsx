@@ -14,14 +14,13 @@ import {
   type OpenBotBotMemoryInput,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { msg, T, useGT, Var } from "gt-react";
+import { getMessages, msg, T, useGT, Var } from "gt-react";
 import { PencilIcon, PinIcon, PinOffIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { create } from "zustand";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useClientSettings } from "../../hooks/useSettings";
-import { m } from "../../i18n/messages";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDateTimeTimestamp } from "../../timestampFormat";
@@ -57,14 +56,16 @@ export function openBotMemoriesDialog(request: BotMemoriesRequest) {
 function reportMemoryFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
-  toastManager.add({
-    type: "error",
-    title,
-    description:
-      error instanceof Error
-        ? (thrownErrorMessage(error, m) ?? error.message)
-        : m(msg("The bot request failed.")),
-  });
+  void getMessages().then((m) =>
+    toastManager.add({
+      type: "error",
+      title,
+      description:
+        error instanceof Error
+          ? (thrownErrorMessage(error, m) ?? error.message)
+          : m(msg("The bot request failed.")),
+    }),
+  );
 }
 
 function formatByteBudget(bytes: number, budget: number): string {

@@ -115,10 +115,24 @@ export function isManagedEndpointHostname(hostname: string, baseDomain: string):
   );
 }
 
-export function managedEndpointForHostname(hostname: string): RelayManagedEndpoint {
+function httpsPortSuffixFromOrigin(origin: string | undefined): string {
+  if (!origin) return "";
+  try {
+    const { port } = new URL(origin);
+    return port && port !== "443" ? `:${port}` : "";
+  } catch {
+    return "";
+  }
+}
+
+export function managedEndpointForHostname(
+  hostname: string,
+  relayOrigin?: string,
+): RelayManagedEndpoint {
+  const authority = `${hostname}${httpsPortSuffixFromOrigin(relayOrigin)}`;
   return {
-    httpBaseUrl: `https://${hostname}/`,
-    wsBaseUrl: `wss://${hostname}/ws`,
+    httpBaseUrl: `https://${authority}/`,
+    wsBaseUrl: `wss://${authority}/ws`,
     providerKind: "cloudflare_tunnel",
   };
 }

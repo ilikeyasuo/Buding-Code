@@ -15,12 +15,11 @@ import { botProjects } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { requestRecordingPermissionsAsync } from "expo-audio";
 import { WebView } from "react-native-webview";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, BackHandler, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { m } from "../../i18n/messages";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
@@ -45,6 +44,7 @@ export function useVoiceConversation(
   draft = false,
 ) {
   const settings = useReadAloudSettings();
+  const m = useStableCallback(useMessages());
   const { session } = useAtomValue(voiceInputAtom);
   const focused = useIsFocused();
   const online = useAtomValue(

@@ -12,10 +12,17 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
-declare const __T3CODE_BUILD_RELAY_URL__: string | undefined;
+import {
+  buildTimeClerkCliOAuthClientId,
+  buildTimeClerkPublishableKey,
+  buildTimeOidcCliClientId,
+  buildTimeOidcIssuer,
+  buildTimeRelayUrl,
+  hasCloudPublicConfig,
+  readBuildTimeValue,
+} from "./hasCloudPublicConfig.ts";
+
 declare const __T3CODE_BUILD_CHANNEL__: "nightly" | "latest" | undefined;
-declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
-declare const __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__: string | undefined;
@@ -38,10 +45,6 @@ function validateRelayUrl(value: string) {
     : Effect.succeed(relayUrl);
 }
 
-function readBuildTimeValue(value: string | undefined): string {
-  return typeof value === "undefined" ? "" : value.trim();
-}
-
 function normalizeSecureUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -51,20 +54,6 @@ function normalizeSecureUrl(value: string): string | null {
   }
 }
 
-const buildTimeRelayUrl =
-  typeof __T3CODE_BUILD_RELAY_URL__ === "undefined"
-    ? ""
-    : (normalizeSecureRelayUrl(__T3CODE_BUILD_RELAY_URL__) ?? "");
-const buildTimeClerkPublishableKey = readBuildTimeValue(
-  typeof __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined"
-    ? undefined
-    : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
-);
-const buildTimeClerkCliOAuthClientId = readBuildTimeValue(
-  typeof __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__ === "undefined"
-    ? undefined
-    : __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
-);
 const buildTimeRelayClientTracing = {
   tracesUrl: readBuildTimeValue(
     typeof __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__ === "undefined"
@@ -166,19 +155,97 @@ function makePublicValueConfig(name: string, fallback: string) {
 export interface CloudCliOAuthConfig {
   readonly tokenEndpoint: string;
   readonly deviceAuthorizationEndpoint: string;
+  /** `null` signs in through the hosted app's `/connect` page, which Clerk needs. */
+  readonly authorizationEndpoint: string | null;
+  /** RFC 8707 resource: the relay, so the identity provider issues a JWT for it. */
+  readonly resource: string | null;
   readonly clientId: string;
   readonly loopbackPort: number;
   readonly redirectUri: string;
   readonly scopes: typeof CLOUD_CLI_OAUTH_SCOPES;
 }
 
+function validateOidcIssuer(value: string) {
+  const issuer = normalizeSecureUrl(value);
+  return issuer === null
+    ? Effect.fail(
+        new Config.ConfigError(
+          new Schema.SchemaError(
+            new SchemaIssue.InvalidValue({ message: "OIDC issuer must be an absolute HTTPS URL." }),
+          ),
+        ),
+      )
+    : Effect.succeed(issuer.replace(/\/+$/u, ""));
+}
+
+/**
+ * A self-hosted relay trusts an OIDC provider instead of Clerk. Endpoint paths follow Logto,
+ * whose issuer is `<origin>/oidc`.
+ */
+function makeOidcCliOAuthConfig(input: {
+  readonly issuerFallback: string;
+  readonly clientIdFallback: string;
+}) {
+  return Config.all({
+    issuer: makePublicValueConfig("T3CODE_OIDC_ISSUER", input.issuerFallback).pipe(
+      Config.mapEffect(validateOidcIssuer),
+    ),
+    clientId: makePublicValueConfig("T3CODE_OIDC_CLIENT_ID", input.clientIdFallback),
+    relayUrl: relayUrlConfig,
+  }).pipe(
+    Config.map(
+      ({ issuer, clientId, relayUrl }) =>
+        ({
+          tokenEndpoint: `${issuer}/token`,
+          deviceAuthorizationEndpoint: `${issuer}/device/auth`,
+          authorizationEndpoint: `${issuer}/auth`,
+          resource: relayUrl,
+          clientId,
+          loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
+          redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),
+          scopes: CLOUD_CLI_OAUTH_SCOPES,
+        }) satisfies CloudCliOAuthConfig,
+    ),
+  );
+}
+
+/** An OIDC issuer, from the environment or the build, switches sign-in away from Clerk. */
+const oidcIssuerSelected = (fallback: string) =>
+  Config.String("T3CODE_OIDC_ISSUER").pipe(
+    Config.withDefault(fallback),
+    Config.map((issuer) => issuer.trim().length > 0),
+  );
+
 export function makeCloudCliOAuthConfig({
   clerkPublishableKeyFallback = buildTimeClerkPublishableKey,
   clerkCliOAuthClientIdFallback = buildTimeClerkCliOAuthClientId,
+  oidcIssuerFallback = buildTimeOidcIssuer,
+  oidcCliClientIdFallback = buildTimeOidcCliClientId,
 }: {
   readonly clerkPublishableKeyFallback?: string;
   readonly clerkCliOAuthClientIdFallback?: string;
-} = {}) {
+  readonly oidcIssuerFallback?: string;
+  readonly oidcCliClientIdFallback?: string;
+} = {}): Config.Config<CloudCliOAuthConfig> {
+  return oidcIssuerSelected(oidcIssuerFallback).pipe(
+    Config.flatMap((oidc) =>
+      oidc
+        ? makeOidcCliOAuthConfig({
+            issuerFallback: oidcIssuerFallback,
+            clientIdFallback: oidcCliClientIdFallback,
+          })
+        : makeClerkCliOAuthConfig({ clerkPublishableKeyFallback, clerkCliOAuthClientIdFallback }),
+    ),
+  );
+}
+
+function makeClerkCliOAuthConfig({
+  clerkPublishableKeyFallback,
+  clerkCliOAuthClientIdFallback,
+}: {
+  readonly clerkPublishableKeyFallback: string;
+  readonly clerkCliOAuthClientIdFallback: string;
+}): Config.Config<CloudCliOAuthConfig> {
   return Config.all({
     clerkPublishableKey: makePublicValueConfig(
       "T3CODE_CLERK_PUBLISHABLE_KEY",
@@ -205,6 +272,8 @@ export function makeCloudCliOAuthConfig({
             ({
               tokenEndpoint: `${clerkFrontendApiUrl}/oauth/token`,
               deviceAuthorizationEndpoint: `${clerkFrontendApiUrl}/oauth/device_authorization`,
+              authorizationEndpoint: null,
+              resource: null,
               clientId,
               loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
               redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),
@@ -218,8 +287,9 @@ export function makeCloudCliOAuthConfig({
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
-export const hasCloudPublicConfig = Boolean(
-  (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
-  (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
-  (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
+/** OIDC sign-in means a self-hosted relay, whose tunnels run on frp instead of cloudflared. */
+export const usesSelfHostedRelay = Boolean(
+  process.env.T3CODE_OIDC_ISSUER?.trim() || buildTimeOidcIssuer,
 );
+
+export { hasCloudPublicConfig };

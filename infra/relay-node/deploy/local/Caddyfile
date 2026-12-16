@@ -1,0 +1,37 @@
+# Local test stack: Caddy's own CA signs every name, so nothing needs to reach the internet.
+{
+	local_certs
+	skip_install_trust
+	on_demand_tls {
+		ask http://relay:8788/tls/ask
+	}
+}
+
+{$RELAY_DOMAIN} {
+	reverse_proxy relay:8787
+}
+
+{$AUTH_DOMAIN} {
+	reverse_proxy logto:3001
+}
+
+*.{$TUNNEL_DOMAIN} {
+	tls {
+		on_demand
+	}
+	reverse_proxy frps:8080
+}
+
+# The admin console; Logto only accepts it at ADMIN_ENDPOINT (see docker-compose.local.yml).
+{$ADMIN_DOMAIN} {
+	reverse_proxy logto:3002
+}
+
+# Plain HTTP so a phone can fetch the root certificate before it trusts anything.
+http://{$CA_DOMAIN} {
+	root * /data/caddy/pki/authorities/local
+	rewrite * /root.crt
+	header Content-Type application/x-x509-ca-cert
+	header Content-Disposition "attachment; filename=t3-local-ca.crt"
+	file_server
+}

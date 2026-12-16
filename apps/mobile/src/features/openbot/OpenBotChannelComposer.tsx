@@ -48,13 +48,9 @@ import { useVoiceConversation, VoiceConversationBar } from "../voice-input/Voice
 import { readAloudController } from "../read-aloud/playback";
 import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";
 import {
-  ComposerDictationCancelAction,
+  ComposerDictationButton,
   ComposerDictationError,
-  ComposerDictationPrimaryAction,
-  ComposerDictationStartAction,
-  ComposerDictationStatus,
-  ComposerDictationToolbar,
-  useDictationAccessibilityFocus,
+  ComposerDictationLevelPill,
 } from "../voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
@@ -116,10 +112,9 @@ export function OpenBotChannelComposer(props: {
     `${environmentId}:openbot-channel:${channel.id}:`,
     async (text) => ((await props.onSend(text, [])) ? replySource() : null),
   );
-  const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, m);
-  const showsDictation = presentation.statusKind === "active";
+  const presentation = resolveVoiceComposerPresentation(voice.state, m);
   const recording = voice.state.phase === "recording";
-  const { startRef, finishRef, focusStart, focusFinish } = useDictationAccessibilityFocus();
+  const showsDictationLevel = recording || voice.state.phase === "transcribing";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dictating again stops the reply being read, as OpenBot's microphone does
   useEffect(() => {
     if (recording) readAloudController.stop();
@@ -253,81 +248,58 @@ export function OpenBotChannelComposer(props: {
           onPressPreview={props.onPressPreview}
         />
       ) : null}
+      {showsDictationLevel ? <ComposerDictationLevelPill audioLevels={voice.audioLevels} /> : null}
       <ComposerDictationError
         error={voice.state.phase === "error" ? voice.state.error : null}
+        code={voice.state.phase === "error" ? voice.state.errorCode : undefined}
         onDismiss={voice.cancel}
       />
-      {showsDictation ? (
-        <ComposerDictationToolbar showsDictation onShown={focusFinish} onHidden={focusStart}>
-          <View className="h-11 flex-row items-center">
-            <ComposerDictationCancelAction presentation={presentation} onCancel={voice.cancel} />
-            <ComposerDictationStatus
-              audioLevels={voice.audioLevels}
-              elapsedSeconds={voice.elapsedSeconds}
-              phase={voice.state.phase}
-              presentation={presentation}
-            />
-            <ComposerDictationPrimaryAction
-              ref={finishRef}
-              state={voice.state}
-              presentation={presentation}
-              isAvailable={voice.isAvailable}
-              disabled={sending}
-              onStart={voice.start}
-              onConfirm={voice.stop}
-              onCancel={voice.cancel}
-            />
-          </View>
-        </ComposerDictationToolbar>
-      ) : (
-        <View className="flex-row items-end gap-1">
-          {capabilities !== undefined ? (
-            <ComposerAttachmentButton
-              disabled={sending}
-              supportsFiles
-              onPickMedia={pick}
-              onPickFiles={() => pick("files")}
-            />
-          ) : null}
-          <TextInput
-            value={body.text}
-            onChangeText={setText}
-            selection={selection}
-            onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
-            readOnly={voice.freezesEditor}
-            placeholder={gt`Message #${{ name: channel.name }}`}
-            placeholderTextColorClassName="accent-foreground-muted"
-            multiline
-            className="max-h-28 min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+      <View className="flex-row items-end gap-1">
+        {capabilities !== undefined ? (
+          <ComposerAttachmentButton
+            disabled={sending}
+            supportsFiles
+            onPickMedia={pick}
+            onPickFiles={() => pick("files")}
           />
-          {conversation.available && voice.isAvailable && !canSend && !sending ? (
-            <ComposerActionButton
-              accessibilityLabel={gt`Voice conversation`}
-              icon="headphones"
-              onPress={conversation.call.start}
-            />
-          ) : null}
-          {voice.isAvailable ? (
-            <ComposerDictationStartAction
-              ref={startRef}
-              state={voice.state}
-              isAvailable={voice.isAvailable}
-              disabled={sending}
-              onStart={voice.start}
-              onCancel={voice.cancel}
-            />
-          ) : null}
-          <Button
-            size="compact"
-            tone="primary"
-            icon="arrow.up"
-            label={gt`Send`}
-            disabled={!canSend}
-            loading={sending}
-            onPress={() => void send()}
+        ) : null}
+        <TextInput
+          value={body.text}
+          onChangeText={setText}
+          selection={selection}
+          onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
+          readOnly={voice.freezesEditor}
+          placeholder={gt`Message #${{ name: channel.name }}`}
+          placeholderTextColorClassName="accent-foreground-muted"
+          multiline
+          className="max-h-28 min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+        />
+        {conversation.available && voice.isAvailable && !canSend && !sending ? (
+          <ComposerActionButton
+            accessibilityLabel={gt`Voice conversation`}
+            icon="headphones"
+            onPress={conversation.call.start}
           />
-        </View>
-      )}
+        ) : null}
+        <ComposerDictationButton
+          state={voice.state}
+          statusLabel={presentation.statusLabel}
+          isAvailable={voice.isAvailable}
+          disabled={sending}
+          onStart={voice.start}
+          onStop={voice.stop}
+          onCancel={voice.cancel}
+        />
+        <Button
+          size="compact"
+          tone="primary"
+          icon="arrow.up"
+          label={gt`Send`}
+          disabled={!canSend}
+          loading={sending}
+          onPress={() => void send()}
+        />
+      </View>
     </View>
   );
 }

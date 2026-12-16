@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- vendor roundtrip test verifies Node fs/path mailbox persistence
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

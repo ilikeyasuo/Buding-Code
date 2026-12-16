@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { CameraIcon, MonitorIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -15,6 +15,7 @@ import { toastManager } from "../ui/toast";
 
 export function BotComputerUsePanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
+  const m = useMessages();
   const stateResult = useAtomValue(
     serverEnvironment.openbotComputerUse({ environmentId, input: {} }),
   );
@@ -30,7 +31,8 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
   if (AsyncResult.isFailure(stateResult)) {
     return (
       <p className="text-sm text-destructive">
-        {formatEnvironmentQueryError(stateResult.cause) ?? gt`Could not load Computer Use status.`}
+        {formatEnvironmentQueryError(stateResult.cause, m) ??
+          gt`Could not load Computer Use status.`}
       </p>
     );
   }

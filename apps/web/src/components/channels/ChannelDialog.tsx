@@ -16,13 +16,12 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
-import { msg, T, useGT, Var } from "gt-react";
+import { getMessages, msg, T, useGT, Var } from "gt-react";
 import { CrownIcon, XIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { create } from "zustand";
 
 import { requestConfirmDialog } from "../../confirmDialog";
-import { m } from "../../i18n/messages";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -47,14 +46,16 @@ import { MemberAvatar } from "./ChannelAvatar";
 export function reportChannelFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
-  toastManager.add({
-    type: "error",
-    title,
-    description:
-      error instanceof Error
-        ? (thrownErrorMessage(error, m) ?? error.message)
-        : m(msg("The channel request failed.")),
-  });
+  void getMessages().then((m) =>
+    toastManager.add({
+      type: "error",
+      title,
+      description:
+        error instanceof Error
+          ? (thrownErrorMessage(error, m) ?? error.message)
+          : m(msg("The channel request failed.")),
+    }),
+  );
 }
 
 /** The bots a channel on this environment can take as members. */

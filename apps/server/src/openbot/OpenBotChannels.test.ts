@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Sign the raw request independently of the receiver.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Sign the raw request independently of the receiver.
 import * as NodeCrypto from "node:crypto";
 import { layerBotWebhookRoute } from "./webhookRoute.ts";
 import { FetchHttpClient, HttpClient, HttpBody, HttpRouter } from "effect/http";

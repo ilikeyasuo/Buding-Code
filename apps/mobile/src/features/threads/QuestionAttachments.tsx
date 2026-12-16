@@ -9,6 +9,7 @@ import {
   convertPastedImagesToAttachments,
   type ComposerMediaSource,
 } from "../../lib/composerImages";
+import { loadResizeImageAttachments } from "../../state/preferences";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
@@ -21,8 +22,8 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { useNavigation } from "@react-navigation/native";
-import { useGT } from "gt-react-native";
-import { m } from "../../i18n/messages";
+import { useMessages, useGT } from "gt-react-native";
+
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
 import { useServerConfigs } from "../../state/entities";
@@ -49,6 +50,7 @@ export function QuestionAttachments(props: {
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const selectedThread = { environmentId: props.environmentId, id: props.threadId };
   const navigation = useNavigation();
@@ -115,7 +117,8 @@ export function QuestionAttachments(props: {
       props.question.id,
     );
     const preparation = startQuestionImagePreparation(key);
-    void convertPastedImagesToAttachments({ uris })
+    void loadResizeImageAttachments()
+      .then((resizeImages) => convertPastedImagesToAttachments({ uris, resizeImages }))
       .then((result) =>
         preparation.complete(result, {
           isActive: () => scope.active,
@@ -152,6 +155,7 @@ export function QuestionAttachments(props: {
         key,
         kind,
         maxUploadBytes: capabilities?.fileAttachments?.maxUploadBytes,
+        resizeImages: await loadResizeImageAttachments(),
         isActive: () => scope.active,
         append: (attachments) => append(key, attachments),
       });
@@ -168,7 +172,7 @@ export function QuestionAttachments(props: {
       {canAttach ? (
         <ComposerAttachmentButton
           disabled={props.disabled}
-          supportsFiles
+          supportsFiles={capabilities.fileAttachments !== undefined}
           onPickMedia={pick}
           onPickFiles={() => pick("files")}
         />

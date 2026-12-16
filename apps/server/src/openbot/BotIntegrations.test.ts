@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Test computes HMAC-SHA256 webhook signatures with node:crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- Test computes HMAC-SHA256 webhook signatures with node:crypto.
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";

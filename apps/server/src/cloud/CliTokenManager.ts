@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The CLI loopback OAuth callback is a Node HTTP boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- The CLI loopback OAuth callback is a Node HTTP boundary.
 import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -26,7 +26,10 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
-import { buildConnectAuthorizeRequestUrl } from "@t3tools/shared/connectAuth";
+import {
+  buildConnectAuthorizeRequestUrl,
+  buildConnectClerkAuthorizeUrl,
+} from "@t3tools/shared/connectAuth";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
@@ -67,6 +70,7 @@ const readLoopbackAuthorizationAction = Effect.fn(
   "cloud.cli_token.read_loopback_authorization_action",
 )(function* (input: Queue.Dequeue<Terminal.UserInput, Cause.Done>) {
   while (true) {
+    // oxlint-disable-next-line t3code/require-error-cause -- Queue's Done only says the input closed; the library QuitError takes no cause
     const event = yield* Queue.take(input).pipe(Effect.mapError(() => new Terminal.QuitError({})));
     const keyName = event.key.name.toLowerCase();
     if (!event.key.ctrl && !event.key.meta && keyName === "h") {
@@ -313,10 +317,39 @@ const readTokenResponse = Effect.fn("cloud.cli_token.read_token_response")(funct
   };
 });
 
-const exchangeToken = Effect.fn("cloud.cli_token.exchange")(function* (
-  metadata: Pick<CloudCliOAuthConfig, "tokenEndpoint">,
+/** Logto issues a refresh token for `offline_access` only after an explicit consent prompt. */
+function buildOidcAuthorizeUrl(
+  authorizationEndpoint: string,
+  metadata: Pick<CloudCliOAuthConfig, "clientId" | "redirectUri" | "scopes" | "resource">,
+  state: string,
+  challenge: string,
+): string {
+  const url = new URL(
+    buildConnectClerkAuthorizeUrl({
+      authorizationEndpoint,
+      clientId: metadata.clientId,
+      redirectUri: metadata.redirectUri,
+      scopes: metadata.scopes,
+      state,
+      challenge,
+    }),
+  );
+  url.searchParams.set("prompt", "consent");
+  if (metadata.resource !== null) url.searchParams.set("resource", metadata.resource);
+  return url.toString();
+}
+
+const withResource = (
+  metadata: Pick<CloudCliOAuthConfig, "resource">,
   params: Record<string, string>,
+): Record<string, string> =>
+  metadata.resource === null ? params : { ...params, resource: metadata.resource };
+
+const exchangeToken = Effect.fn("cloud.cli_token.exchange")(function* (
+  metadata: Pick<CloudCliOAuthConfig, "tokenEndpoint" | "resource">,
+  requested: Record<string, string>,
 ) {
+  const params = withResource(metadata, requested);
   const httpClient = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
   const startedAt = yield* Clock.monotonicTimeNanos;
   return yield* HttpClientRequest.post(metadata.tokenEndpoint).pipe(
@@ -389,16 +422,16 @@ const isTransportError = (error: unknown) =>
   HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError";
 
 const pollDeviceToken = Effect.fn("cloud.cli_token.poll_device_token")(function* (
-  metadata: Pick<CloudCliOAuthConfig, "tokenEndpoint" | "clientId">,
+  metadata: Pick<CloudCliOAuthConfig, "tokenEndpoint" | "clientId" | "resource">,
   deviceCode: string,
   initialInterval: Duration.Duration,
 ) {
   const httpClient = yield* HttpClient.HttpClient;
-  const params = {
+  const params = withResource(metadata, {
     grant_type: DEVICE_CODE_GRANT_TYPE,
     device_code: deviceCode,
     client_id: metadata.clientId,
-  };
+  });
   let interval = initialInterval;
   while (true) {
     yield* Effect.sleep(interval);
@@ -441,10 +474,12 @@ export const deviceAuthorizationLogin = Effect.fn("cloud.cli_token.device_author
     const metadata = yield* cloudCliOAuthConfig;
     const httpClient = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
     const authorization = yield* HttpClientRequest.post(metadata.deviceAuthorizationEndpoint).pipe(
-      HttpClientRequest.bodyUrlParams({
-        client_id: metadata.clientId,
-        scope: metadata.scopes.join(" "),
-      }),
+      HttpClientRequest.bodyUrlParams(
+        withResource(metadata, {
+          client_id: metadata.clientId,
+          scope: metadata.scopes.join(" "),
+        }),
+      ),
       httpClient.execute,
       Effect.flatMap(HttpClientResponse.schemaBodyJson(DeviceAuthorizationResponse)),
       Effect.timeout(OAUTH_REQUEST_TIMEOUT),
@@ -488,9 +523,11 @@ export const make = Effect.gen(function* () {
     return token;
   });
 
-  const clear = secrets
-    .remove(CLOUD_CLI_OAUTH_TOKEN_SECRET)
-    .pipe(Effect.mapError((cause) => new CloudCliCredentialRemovalError({ cause })));
+  const clear = semaphore.withPermits(1)(
+    secrets
+      .remove(CLOUD_CLI_OAUTH_TOKEN_SECRET)
+      .pipe(Effect.mapError((cause) => new CloudCliCredentialRemovalError({ cause }))),
+  );
 
   const read = Effect.fn("cloud.cli_token.read")(function* () {
     const encoded = yield* secrets.get(CLOUD_CLI_OAUTH_TOKEN_SECRET);
@@ -545,12 +582,15 @@ export const make = Effect.gen(function* () {
       Layer.build,
     );
     // /connect establishes a Clerk session first; /oauth/authorize loses parameters across sign-in.
-    const authorizationUrl = buildConnectAuthorizeRequestUrl({
-      hostedAppUrl,
-      state,
-      challenge,
-      loopbackPort: metadata.loopbackPort,
-    });
+    const authorizationUrl =
+      metadata.authorizationEndpoint === null
+        ? buildConnectAuthorizeRequestUrl({
+            hostedAppUrl,
+            state,
+            challenge,
+            loopbackPort: metadata.loopbackPort,
+          })
+        : buildOidcAuthorizeUrl(metadata.authorizationEndpoint, metadata, state, challenge);
     yield* Console.log(formatLoopbackAuthorizationPrompt(authorizationUrl));
     const authorization = yield* waitForLoopbackAuthorization({
       authorizationUrl,

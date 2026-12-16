@@ -166,6 +166,11 @@ async function pickImage(environmentId: EnvironmentId, invalid: string) {
     maxImageBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
     maxImageEdge: IMAGE_ATTACHMENT_MAX_EDGE,
     imageMimeTypes: [...WORKFLOW_PICTURE_TYPES],
+    maxVideoBytes: 0,
+    shutterLabel: "",
+    recordingLabel: "",
+    startVideoLabel: "",
+    stopVideoLabel: "",
   });
   const image = selection.attachments[0];
   if (!image) return null;
@@ -193,6 +198,11 @@ async function pickWorkflow(m: ReturnType<typeof useMessages>) {
     maxImageBytes: 0,
     maxImageEdge: 0,
     imageMimeTypes: [],
+    maxVideoBytes: 0,
+    shutterLabel: "",
+    recordingLabel: "",
+    startVideoLabel: "",
+    stopVideoLabel: "",
   });
   const file = picked.attachments[0];
   if (!file) {

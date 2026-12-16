@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The OpenBot SQLite supervisor owns a separate stdio process.
+// oxlint-disable effecttsgo/node-builtin-import -- The OpenBot SQLite supervisor owns a separate stdio process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";

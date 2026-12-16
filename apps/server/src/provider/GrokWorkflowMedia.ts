@@ -4,7 +4,7 @@ import {
   grokMediaToolKind,
   redactSecrets,
 } from "@t3tools/openbot-vendor";
-import { AcpRegistryDriver } from "@t3tools/provider-acp-registry/server";
+import { AcpRegistryDriver } from "@t3tools/provider-acp-registry/server/driver";
 import { AcpRegistryCatalog } from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import { findModelConfigOption } from "@t3tools/provider-acp/server/runtimeModel";
@@ -141,7 +141,9 @@ const generateGrokWorkflowMedia = Effect.fn("GrokWorkflowMedia.generate")(functi
 
 export const AcpDriverWithGrokMedia: typeof AcpRegistryDriver = {
   ...AcpRegistryDriver,
-  create: Effect.fn("GrokWorkflowMedia.attach")(function* (input) {
+  create: Effect.fn("GrokWorkflowMedia.attach")(function* (
+    input: Parameters<(typeof AcpRegistryDriver)["create"]>[0],
+  ) {
     const instance = yield* AcpRegistryDriver.create(input);
     const { config } = input;
     const path = yield* Path.Path;

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The Node single-executable loads native packages from its external modules directory.
 import * as NodeModule from "node:module";
 import {
   isProviderAvailable,

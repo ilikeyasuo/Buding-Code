@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- 1Password CLI integration requires node:child_process.
+// oxlint-disable effecttsgo/node-builtin-import -- 1Password CLI integration requires node:child_process.
 import * as NodeChildProcess from "node:child_process";
 import {
   OpenBotChannelError,

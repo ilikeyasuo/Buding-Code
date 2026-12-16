@@ -1,4 +1,4 @@
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 type Reply = { readonly id: string; readonly text: string };
 type VoiceConversationState = {
@@ -60,7 +60,7 @@ export function createVoiceConversation(input: {
   readonly pauseMs?: number;
   readonly resolve?: M;
 }) {
-  const resolve = input.resolve ?? mFallback;
+  const resolve = input.resolve ?? mSource;
   const listeners = new Set<() => void>();
   let state = closed;
   let generation = 0;

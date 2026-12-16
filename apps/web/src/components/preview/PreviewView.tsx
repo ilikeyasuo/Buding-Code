@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
+
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -121,6 +121,7 @@ import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { useComposerHandleContext } from "~/composerHandleContext";
 import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import { observeResize } from "~/lib/observeResize";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 type SavedCaptureArtifact = Pick<
@@ -345,7 +346,7 @@ export function PreviewView({
         title: gt`Could not open this address`,
         description: isPreviewUrlNormalizationError(error)
           ? gt`Enter an http or https URL.`
-          : (thrownErrorMessage(error, m) ?? gt`An error occurred.`),
+          : (thrownErrorMessage(error, messages) ?? gt`An error occurred.`),
       });
     }
   };
@@ -365,7 +366,7 @@ export function PreviewView({
         title: gt`Could not open this address`,
         description: isPreviewUrlNormalizationError(error)
           ? gt`Enter an http or https URL.`
-          : (thrownErrorMessage(error, m) ?? gt`An error occurred.`),
+          : (thrownErrorMessage(error, messages) ?? gt`An error occurred.`),
       });
     }
   };
@@ -391,7 +392,7 @@ export function PreviewView({
       toastManager.add({
         type: "error",
         title: gt`Unable to change the browser tab`,
-        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
       });
       return;
     }
@@ -525,7 +526,7 @@ export function PreviewView({
       toastManager.add({
         type: "error",
         title: gt`Unable to move the browser tab`,
-        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
       });
       return;
     }
@@ -596,7 +597,7 @@ export function PreviewView({
       toastManager.add({
         type: "error",
         title: gt`Unable to update popped-out preview`,
-        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
       });
     });
   };
@@ -634,7 +635,7 @@ export function PreviewView({
       if (artifact.blob === undefined || artifact.sizeBytes > maxBytes) {
         return "error" in limit
           ? limit.error
-          : fileAttachmentTooLargeMessage(name, artifact.blob ? maxBytes : readableBytes, m);
+          : fileAttachmentTooLargeMessage(name, artifact.blob ? maxBytes : readableBytes, messages);
       }
       if (composerRef?.current?.getAttachmentTargetKey() !== draftKey) return wrongChat;
       file = new File([artifact.blob], name, { type: artifact.mimeType });
@@ -700,7 +701,7 @@ export function PreviewView({
       renderCaptureToast();
     };
     const failureDescription = (error: unknown) =>
-      thrownErrorMessage(error, m) ?? gt`An error occurred.`;
+      thrownErrorMessage(error, messages) ?? gt`An error occurred.`;
 
     function attachToChat() {
       if (attaching) return;
@@ -763,7 +764,7 @@ export function PreviewView({
           toastManager.add({
             type: "error",
             title: gt`Unable to stop recording`,
-            description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+            description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
           });
         },
       );
@@ -771,7 +772,7 @@ export function PreviewView({
     }
     if (record) {
       void startBrowserRecording(runtimeTabId, threadRef, tabId).catch((error) => {
-        const description = thrownErrorMessage(error, m) ?? gt`An error occurred.`;
+        const description = thrownErrorMessage(error, messages) ?? gt`An error occurred.`;
         if (isBrowserRecordingStartCancelledError(error)) return;
         toastManager.add({
           type: "error",
@@ -787,7 +788,7 @@ export function PreviewView({
         toastManager.add({
           type: "error",
           title: gt`Unable to capture screenshot`,
-          description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
         });
       },
     );
@@ -918,6 +919,7 @@ export function PreviewView({
   }, [runtimeTabId]);
 
   // Subscribe only while visible; ChatView always owns URL-aware toggle-panel handling.
+  const view = useOwnerWindow();
   const onPreviewAction = useEffectEvent(
     (action: Parameters<Parameters<typeof subscribePreviewAction>[0]>[0]) => {
       switch (action) {
@@ -953,21 +955,23 @@ export function PreviewView({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to preview and desktop menu actions while the view is visible
   useEffect(() => {
     if (!visible) return;
-    const unsubscribeAction = subscribePreviewAction((action) => onPreviewAction(action));
+    const unsubscribeAction = subscribePreviewAction((action) => onPreviewAction(action), view);
     // A focused page swallows its own keydowns, so the desktop forwards these
-    // shortcuts from the guest as menu actions instead.
-    const unsubscribeMenu = window.desktopBridge?.onMenuAction((action) => {
-      if (action === "preview.focusUrl") onPreviewAction("focus-url");
-      if (action === "preview.zoomIn") onPreviewAction("zoom-in");
-      if (action === "preview.zoomOut") onPreviewAction("zoom-out");
-      if (action === "preview.resetZoom") onPreviewAction("reset-zoom");
-      if (action === "preview.find") onPreviewAction("find");
-    });
+    // shortcuts from the guest as menu actions instead. The guest is in the main window.
+    const unsubscribeMenu = (view === window ? window.desktopBridge : undefined)?.onMenuAction(
+      (action) => {
+        if (action === "preview.focusUrl") onPreviewAction("focus-url");
+        if (action === "preview.zoomIn") onPreviewAction("zoom-in");
+        if (action === "preview.zoomOut") onPreviewAction("zoom-out");
+        if (action === "preview.resetZoom") onPreviewAction("reset-zoom");
+        if (action === "preview.find") onPreviewAction("find");
+      },
+    );
     return () => {
       unsubscribeAction();
       unsubscribeMenu?.();
     };
-  }, [visible]);
+  }, [visible, view]);
 
   const desktopSlotShown = Boolean(
     runtimeTabId && snapshot && !isServerTab && !showEmptyState && previewBridge,

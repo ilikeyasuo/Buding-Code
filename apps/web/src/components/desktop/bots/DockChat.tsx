@@ -7,7 +7,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { ExternalLinkIcon, PanelsTopLeftIcon, PlusIcon, XIcon } from "lucide-react";
 import { lazy, Suspense, useRef, useState } from "react";
 import { useNewThreadHandler } from "../../../hooks/useHandleNewThread";
@@ -18,7 +18,8 @@ import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
 import { threadEnvironment } from "../../../state/threads";
 import { useOrchestrationCommand } from "../../../state/use-orchestration-command";
-import { openThreadPopout, revealThreadPopout } from "../../../threadPopoutStore";
+import { popOutThread } from "../../../threadPopoutActions";
+import { revealThreadPopout } from "../../../threadPopoutStore";
 import { ChannelComposer } from "../../channels/ChannelComposer";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
@@ -122,6 +123,7 @@ export default function DockChat({
   readonly close: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const startDraft = useNewThreadHandler();
   const [threadId, setThreadId] = useState(initialThread);
@@ -176,7 +178,7 @@ export default function DockChat({
                 aria-label={gt`Open in a new window`}
                 onClick={() => {
                   close();
-                  void openThreadPopout({ environmentId, threadId });
+                  popOutThread({ environmentId, threadId }, m);
                 }}
               >
                 <PanelsTopLeftIcon aria-hidden />

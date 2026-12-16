@@ -1,7 +1,11 @@
+import "~/index.css";
+
 import type { ProjectSpaceId, ProjectSpaceSettings } from "@t3tools/contracts";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+
+import { resetConfirmDialogForTests } from "~/confirmDialog";
 
 import { render } from "../../../test/render";
 import {
@@ -12,64 +16,57 @@ import {
   ComboboxSearchInput,
   ComboboxTrigger,
 } from "../ui/combobox";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { ProjectSpaceMenuButton } from "./SidebarSpaceHeaderRow";
-
-const state = vi.hoisted(() => ({
-  confirm: vi.fn<() => Promise<boolean>>(),
-  write: vi.fn<(next: ProjectSpaceSettings) => void>(),
-}));
-
-vi.mock(import("~/localApi"), async (original) => ({
-  ...(await original()),
-  readLocalApi: (() => ({ dialogs: { confirm: state.confirm } })) as never,
-}));
-vi.mock(import("~/hooks/useProjectSpaces"), async (original) => ({
-  ...(await original()),
-  useProjectSpaces: (() => ({
-    settings: {
-      spaces: [
-        {
-          id: "work" as ProjectSpaceId,
-          name: "Work",
-          order: 0,
-          updatedAt: "2026-12-08T00:00:00.000Z",
-          deletedAt: null,
-        },
-      ],
-      assignments: {},
-    },
-    write: state.write,
-  })) as never,
-}));
-
 import { useProjectSpaceControls } from "./useProjectSpaceControls";
 
-function DeleteWork() {
-  const controls = useProjectSpaceControls({ closePicker: () => {} });
+const initialSettings: ProjectSpaceSettings = {
+  spaces: [
+    {
+      id: "work" as ProjectSpaceId,
+      name: "Work",
+      order: 0,
+      updatedAt: "2026-12-08T00:00:00.000Z",
+      deletedAt: null,
+    },
+  ],
+  assignments: {},
+};
+
+function DeleteWork(props: { readonly write: (next: ProjectSpaceSettings) => void }) {
+  const controls = useProjectSpaceControls({
+    closePicker: () => {},
+    spaces: { settings: initialSettings, write: props.write },
+  });
   return (
-    <button type="button" onClick={() => void controls.spaceActions("work")?.remove()}>
-      Delete Work
-    </button>
+    <>
+      <button type="button" onClick={() => void controls.spaceActions("work")?.remove()}>
+        Delete Work
+      </button>
+      <ConfirmDialogHost />
+    </>
   );
 }
 
 describe("useProjectSpaceControls", () => {
   it("keeps the space when the delete is not confirmed", async () => {
-    vi.clearAllMocks();
-    state.confirm.mockResolvedValue(false);
-    await using _screen = await render(<DeleteWork />);
+    resetConfirmDialogForTests();
+    const write = vi.fn<(next: ProjectSpaceSettings) => void>();
+    await using _screen = await render(<DeleteWork write={write} />);
     await userEvent.click(page.getByRole("button", { name: "Delete Work" }));
-    await vi.waitFor(() => expect(state.confirm).toHaveBeenCalledOnce());
-    expect(state.write).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    await vi.waitFor(() => expect(page.getByRole("alertdialog").elements()).toHaveLength(0));
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("deletes the space once confirmed", async () => {
-    vi.clearAllMocks();
-    state.confirm.mockResolvedValue(true);
-    await using _screen = await render(<DeleteWork />);
+    resetConfirmDialogForTests();
+    const write = vi.fn<(next: ProjectSpaceSettings) => void>();
+    await using _screen = await render(<DeleteWork write={write} />);
     await userEvent.click(page.getByRole("button", { name: "Delete Work" }));
-    await vi.waitFor(() => expect(state.write).toHaveBeenCalledOnce());
-    expect(state.write.mock.calls[0]![0].spaces[0]?.deletedAt).not.toBeNull();
+    await userEvent.click(page.getByRole("button", { name: "Confirm", exact: true }));
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(write.mock.calls[0]![0].spaces[0]?.deletedAt).not.toBeNull();
   });
 });
 

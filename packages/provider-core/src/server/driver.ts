@@ -90,8 +90,10 @@ export interface ProviderInstance {
     ) => Effect.Effect<{ readonly success: boolean; readonly text: string }>;
     readonly progress: Stream.Stream<string>;
   }) => Stream.Stream<OpenBotVoiceEvent, OpenBotBotError>;
-  readonly orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"];
+  readonly orchestrationAdapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly textGeneration: ProviderTextGeneration;
+  /** Its text generation can investigate a checkout read-only, which review guides need. */
+  readonly investigatesCheckout?: boolean;
   readonly auth?: ProviderAuthController;
   readonly acpSessionManagement?: {
     readonly listSessions: (input: {

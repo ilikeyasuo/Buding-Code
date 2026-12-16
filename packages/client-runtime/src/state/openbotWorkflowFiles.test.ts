@@ -3,7 +3,7 @@ import { EnvironmentId, type OpenBotWorkflowAction } from "@t3tools/contracts";
 import { encodeWorkflowFile } from "@t3tools/shared/openbotWorkflows";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 import {
   exportWorkflowFile,
   importWorkflowFile,
@@ -53,12 +53,12 @@ describe("portable workflow files", () => {
     const shared = await exportWorkflowFile(
       { _tag: "export", assets: source.assets, text: JSON.stringify(source.file), problem: null },
       async (id) => (id == "old-picture" ? bytes : null),
-      mFallback,
+      mSource,
     );
     expect(shared.name).toBe("封面.openbot-workflow.json");
     const text = new TextDecoder().decode(shared.bytes);
     expect(text).not.toContain("old-");
-    const file = readWorkflowFile(text, mFallback);
+    const file = readWorkflowFile(text, mSource);
     const candidates = {
       agent: [
         { id: "other", name: "Reviewer" },
@@ -99,7 +99,7 @@ describe("portable workflow files", () => {
       file,
       references,
       uploaded: new Map(),
-      m: mFallback,
+      m: mSource,
     } satisfies Parameters<typeof importWorkflowFile>[0];
     expect(await importWorkflowFile(options)).toBeNull();
     expect(await importWorkflowFile(options)).toBe("copy");
@@ -130,7 +130,7 @@ describe("portable workflow files", () => {
         async () => {
           throw new Error("Unexpected download");
         },
-        mFallback,
+        mSource,
       ),
     ).rejects.toThrow("Review · task");
   });

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- AppKit haptics run in one isolated JXA process while the island is open.
+// oxlint-disable effecttsgo/node-builtin-import -- AppKit haptics run in one isolated JXA process while the island is open.
 import * as NodeChildProcess from "node:child_process";
 import type { DesktopBotDisplay, DesktopBotPanelCommand } from "@t3tools/contracts";
 import * as Electron from "electron";

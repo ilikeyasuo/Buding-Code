@@ -18,7 +18,7 @@ import {
   type OpenBotInstructions,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { msg, T, useGT, Var } from "gt-react";
+import { getMessages, msg, T, useGT, Var } from "gt-react";
 import {
   profileAppearance,
   profileDraft,
@@ -34,7 +34,6 @@ import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
 
 import { requestConfirmDialog } from "../confirmDialog";
-import { m } from "../i18n/messages";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import {
@@ -74,14 +73,16 @@ const isOpenBotBotError = Schema.is(OpenBotBotError);
 function reportBotFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
-  toastManager.add({
-    type: "error",
-    title,
-    description:
-      error instanceof Error
-        ? (thrownErrorMessage(error, m) ?? error.message)
-        : m(msg("The bot request failed.")),
-  });
+  void getMessages().then((m) =>
+    toastManager.add({
+      type: "error",
+      title,
+      description:
+        error instanceof Error
+          ? (thrownErrorMessage(error, m) ?? error.message)
+          : m(msg("The bot request failed.")),
+    }),
+  );
 }
 
 /** Removes a bot once the person confirms; its project, duties and threads stay. */

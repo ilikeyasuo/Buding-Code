@@ -6,6 +6,7 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
 
 import { isHostedStaticApp } from "../hostedPairing";
+import { oidcAuthEnabled } from "./oidc/oidcSession";
 
 export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPublicConfigMissingError>()(
   "CloudPublicConfigMissingError",
@@ -105,6 +106,13 @@ export function resolveRelayTracingConfig() {
 }
 
 export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boolean {
+  if (oidcAuthEnabled) {
+    return (
+      config.relayUrl !== null &&
+      typeof window !== "undefined" &&
+      window.desktopBridge?.oidcSignIn !== undefined
+    );
+  }
   if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
     return false;
   }
@@ -136,6 +144,8 @@ export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boole
 }
 
 export function resolveRelayClerkTokenOptions() {
+  // OIDC access tokens are already issued for the relay; there is no template to pick.
+  if (oidcAuthEnabled) return undefined;
   const { clerkJwtTemplate } = resolveCloudPublicConfig();
   if (!clerkJwtTemplate) {
     throw new CloudPublicConfigMissingError({ key: "T3CODE_CLERK_JWT_TEMPLATE" });

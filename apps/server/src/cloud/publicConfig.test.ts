@@ -17,7 +17,35 @@ it.effect("derives direct Clerk OAuth endpoints from statically injected public 
     assert.deepEqual(config, {
       tokenEndpoint: "https://clerk.example.test/oauth/token",
       deviceAuthorizationEndpoint: "https://clerk.example.test/oauth/device_authorization",
+      authorizationEndpoint: null,
+      resource: null,
       clientId: "oauth_client_embedded",
+      loopbackPort: 34338,
+      redirectUri: "http://127.0.0.1:34338/callback",
+      scopes: ["openid", "profile", "email", "offline_access"],
+    });
+  }),
+);
+
+it.effect("signs in against a self-hosted relay's OIDC issuer for that relay", () =>
+  Effect.gen(function* () {
+    const config = yield* makeCloudCliOAuthConfig({
+      clerkPublishableKeyFallback: "pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==",
+      clerkCliOAuthClientIdFallback: "oauth_client_embedded",
+    }).pipe(
+      provideEnv({
+        T3CODE_OIDC_ISSUER: "https://auth.example.test/oidc/",
+        T3CODE_OIDC_CLIENT_ID: "logto_cli",
+        T3CODE_RELAY_URL: "https://relay.example.test",
+      }),
+    );
+
+    assert.deepEqual(config, {
+      tokenEndpoint: "https://auth.example.test/oidc/token",
+      deviceAuthorizationEndpoint: "https://auth.example.test/oidc/device/auth",
+      authorizationEndpoint: "https://auth.example.test/oidc/auth",
+      resource: "https://relay.example.test",
+      clientId: "logto_cli",
       loopbackPort: 34338,
       redirectUri: "http://127.0.0.1:34338/callback",
       scopes: ["openid", "profile", "email", "offline_access"],

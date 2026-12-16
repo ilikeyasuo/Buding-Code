@@ -32,13 +32,15 @@ describe("OpenBot Full Instance Transfer", () => {
               }) {
                 const id = `bot-imported-${nextBotSeq++}`;
                 const workspacePath = path.join(baseDir, "bots", id);
-                yield* fs
-                  .makeDirectory(workspacePath, { recursive: true })
-                  .pipe(
-                    Effect.mapError(
-                      () => new OpenBotBotError({ reason: "failed", message: "mkdir failed" }),
-                    ),
-                  );
+                yield* fs.makeDirectory(workspacePath, { recursive: true }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new OpenBotBotError({
+                        reason: "failed",
+                        message: `mkdir failed: ${String(cause)}`,
+                      }),
+                  ),
+                );
                 channels.bots.upsert({
                   ...designBot,
                   id,

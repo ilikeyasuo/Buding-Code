@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Host desktop capture and macOS AppleScript automation require node:child_process.
+// oxlint-disable effecttsgo/node-builtin-import -- Host desktop capture and macOS AppleScript automation require node:child_process.
 import * as NodeChildProcess from "node:child_process";
 import {
   OpenBotChannelError,

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- Day separators group messages by the viewer's local calendar day.
+// oxlint-disable effecttsgo/global-date -- Day separators group messages by the viewer's local calendar day.
 import {
   OPENBOT_BOT_NAME_MAX_LENGTH,
   OPENBOT_FOLDER_NAME_MAX_LENGTH,

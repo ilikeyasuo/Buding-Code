@@ -58,7 +58,7 @@ export const readAloudController = createReadAloudController(
       },
     };
   },
-  m,
+  () => Promise.resolve(m),
 );
 
 export function ReadAloudButton(props: { readonly id: string; readonly text: string }) {

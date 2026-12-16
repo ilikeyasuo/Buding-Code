@@ -76,7 +76,8 @@ export interface RuntimePolicyV2Shape {
   readonly resolve: (input: {
     readonly thread: OrchestrationV2AppThread;
     readonly modelSelection: ModelSelection;
-  }) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyV2Error>;
+    readonly includeWorkspace?: boolean;
+  }) => Effect.Effect<ProviderAdapter.ProviderAdapterRuntimePolicy, RuntimePolicyV2Error>;
 }
 
 export class RuntimePolicyV2 extends Context.Service<RuntimePolicyV2, RuntimePolicyV2Shape>()(
@@ -182,6 +183,16 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const runtimeMode = providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
+        const policy = {
+          runtimeMode,
+          interactionMode: input.thread.interactionMode,
+          cwd,
+          ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+        };
+        if (input.includeWorkspace === false) {
+          return ProviderAdapter.ProviderAdapterRuntimePolicy.make(policy);
+        }
         // Bot project metadata is mirrored asynchronously and may still contain revoked paths.
         const grants = Option.isSome(channels)
           ? yield* channels.value.folders.forProject(input.thread.projectId)
@@ -241,15 +252,11 @@ export const layerFromProjectStore: Layer.Layer<
         if (restricted && workspace === undefined) {
           return yield* refuse("The bot's workspace could not be resolved.");
         }
-        const runtimeMode = providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
-        return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode,
+        return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          ...policy,
           ...(restricted && driver == "codex" && runtimeMode != "approval-required"
             ? { sandboxPolicy: { type: "workspaceWrite", networkAccess: true } }
             : {}),
-          interactionMode: input.thread.interactionMode,
-          cwd,
-          ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || (!restricted && workspace.folders.length === 0)
             ? {}
             : { workspace: restricted ? { ...workspace, writeExclusions: excluded } : workspace }),
@@ -270,7 +277,7 @@ export function layerWithOverride(
         resolve: (input) =>
           base.resolve(input).pipe(
             Effect.map((policy) =>
-              ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              ProviderAdapter.ProviderAdapterRuntimePolicy.make({
                 ...policy,
                 ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
                 ...(override.approvalPolicy === undefined

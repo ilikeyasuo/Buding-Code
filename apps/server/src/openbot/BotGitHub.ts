@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- HMAC signature verification requires node:crypto timingSafeEqual.
+// oxlint-disable effecttsgo/node-builtin-import -- HMAC signature verification requires node:crypto timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
 import {
   OpenBotChannelError,

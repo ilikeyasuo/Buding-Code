@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- ChannelImages subclass methods are synchronous or context-free and read attachments via Node fs/path.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -54,21 +54,24 @@ export const resolvePicture = (attachmentsDir: string, url: string | null | unde
 };
 
 /** Deletes every picture saved under `key`. */
-export const removePictures = (attachmentsDir: string, key: string) =>
-  Effect.promise(async () => {
-    const segment = segmentOf(key);
-    if (segment === null || !NodeFS.existsSync(attachmentsDir)) return;
-    const files = await NodeFSP.readdir(attachmentsDir);
-    await Promise.all(
-      files
-        // The uuid must follow at once, so bot-a never claims bot-a-2's pictures.
-        .filter(
-          (file) =>
-            file.startsWith(`${segment}-`) && UUID_FILE.test(file.slice(segment.length + 1)),
-        )
-        .map((file) => NodeFSP.rm(NodePath.join(attachmentsDir, file), { force: true })),
-    );
-  });
+export const removePictures = Effect.fn("ChannelPictures.remove")(function* (
+  attachmentsDir: string,
+  key: string,
+) {
+  const segment = segmentOf(key);
+  if (segment === null || !NodeFS.existsSync(attachmentsDir)) return;
+  const files = yield* Effect.promise(() => NodeFSP.readdir(attachmentsDir));
+  const matching = files.filter(
+    // The uuid must follow at once, so bot-a never claims bot-a-2's pictures.
+    (file) => file.startsWith(`${segment}-`) && UUID_FILE.test(file.slice(segment.length + 1)),
+  );
+  yield* Effect.forEach(
+    matching,
+    (file) =>
+      Effect.promise(() => NodeFSP.rm(NodePath.join(attachmentsDir, file), { force: true })),
+    { concurrency: 8, discard: true },
+  );
+});
 
 /**
  * OpenBot's channel pictures, kept as T3 attachments: T3 serves an attachment by id to every

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A git-driven copy tool, run with plain node.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A git-driven copy tool, run with plain node.
 /**
  * Keeps `packages/openbot-vendor` byte-identical to OpenBot so its fixes keep merging in: `sync`
  * three-way merges each file so `T3-PATCH` edits survive. Imports stop at `cuts`, OpenBot runtime

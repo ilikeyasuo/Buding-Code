@@ -32,6 +32,9 @@ const connectConfig: DesktopBridge["connectConfig"] =
 const publicConfigDefine = {
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(clerkPublishableKey ?? ""),
   __T3CODE_BUILD_CONNECT_CONFIG__: JSON.stringify(connectConfig),
+  __T3CODE_BUILD_OIDC_ISSUER__: JSON.stringify(repoEnv.T3CODE_OIDC_ISSUER?.trim() ?? ""),
+  __T3CODE_BUILD_OIDC_CLIENT_ID__: JSON.stringify(repoEnv.T3CODE_OIDC_CLIENT_ID?.trim() ?? ""),
+  __T3CODE_BUILD_RELAY_URL__: JSON.stringify(relayUrl ?? ""),
 };
 
 const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;
@@ -86,11 +89,6 @@ export default defineConfig({
         command: "node scripts/dev-electron.mjs",
         dependsOn: ["t3#build"],
         cache: false,
-      },
-      // A local tsbuildinfo is leftover build state, not a typecheck input.
-      typecheck: {
-        command: "effect-tsgo tsrs --noEmit",
-        cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
       },
     },
   },

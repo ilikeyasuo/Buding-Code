@@ -38,6 +38,11 @@ export async function pickOpenBotPicture(): Promise<{
     maxImageBytes: PICTURE_MAX_BYTES,
     maxImageEdge: PICTURE_EDGE,
     imageMimeTypes: [...PICTURE_TYPES],
+    maxVideoBytes: 0,
+    shutterLabel: "",
+    recordingLabel: "",
+    startVideoLabel: "",
+    stopVideoLabel: "",
   });
   const picked = result.attachments[0];
   if (picked === undefined) return null;

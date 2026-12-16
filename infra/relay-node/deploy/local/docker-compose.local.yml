@@ -1,0 +1,32 @@
+# Overrides for a local test stack; see README.md in this directory.
+services:
+  logto:
+    # Caddy serves the console under its own name so phones on the LAN can open it too;
+    # create the admin account right away.
+    ports: !reset []
+    environment:
+      ADMIN_ENDPOINT: https://${ADMIN_DOMAIN}
+
+  relay:
+    environment:
+      # Containers fetch Logto's keys directly instead of through Caddy's local certificate.
+      OIDC_JWKS_URL: http://logto:3001/oidc/jwks
+      FRPS_PUBLIC_PORT: 7100
+      # The relay health-checks tunnels over HTTPS, which Caddy signs with its local CA.
+      # Node reads this at startup, so up.sh restarts the relay once the CA exists.
+      NODE_EXTRA_CA_CERTS: /caddy-data/caddy/pki/authorities/local/root.crt
+    volumes:
+      - caddy-data:/caddy-data:ro
+
+  # macOS's AirPlay Receiver listens on 7000.
+  frps:
+    ports: !override
+      - "7100:7000"
+
+  caddy:
+    environment:
+      ACME_EMAIL: ""
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN}
+      CA_DOMAIN: ${CA_DOMAIN}
+    volumes:
+      - ./local/Caddyfile:/etc/caddy/Caddyfile:ro

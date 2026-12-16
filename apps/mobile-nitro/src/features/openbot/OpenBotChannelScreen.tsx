@@ -65,6 +65,7 @@ import { readAloudController } from "../voice/ReadAloud.tsx";
 import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConversation.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { useDictation } from "../thread/dictation.ts";
+import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
 import { ChannelAvatar } from "./OpenBotAvatars.tsx";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
 import { ChannelTimeline } from "./OpenBotChannelTimeline.tsx";
@@ -650,14 +651,15 @@ function ChannelComposer(props: {
     setInputResetKey((key) => key + 1);
   };
   const dictation = useDictation({
+    disabled: sending,
     ownerKey: draftKey,
     label: channel.name,
-    read: () => ({
+    readDraft: () => ({
       ownerKey: draftKey,
       text: body.text,
       selection: { start: body.text.length, end: body.text.length },
     }),
-    commit: (text) => {
+    commitDraft: (text) => {
       replace(text);
       setDictated(text.length > 0);
     },
@@ -788,9 +790,7 @@ function ChannelComposer(props: {
         {capturing || transcribing ? (
           <>
             <Text fontSize={15} color={theme.secondary} layout={{ flex: 1 }}>
-              {transcribing
-                ? m(msg("Transcribing"))
-                : `${Math.floor(dictation.elapsedSeconds / 60)}:${String(dictation.elapsedSeconds % 60).padStart(2, "0")}`}
+              {resolveVoiceComposerPresentation(dictation.state, m).statusLabel ?? ""}
             </Text>
             <Button compact tone="text" label={m(msg("Cancel"))} onPress={dictation.cancel} />
             <Button

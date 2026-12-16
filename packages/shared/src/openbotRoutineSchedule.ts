@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- The routine picker uses the viewer's local calendar.
+// oxlint-disable effecttsgo/global-date -- The routine picker uses the viewer's local calendar.
 import {
   OPENBOT_ROUTINE_CRON_MAX_LENGTH,
   type OpenBotChannelRoutine,
@@ -13,7 +13,7 @@ import {
   eventFiltersFromDrafts,
   eventFilterDraftsValid,
 } from "@t3tools/openbot-vendor/event-filter-value";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 // OpenBot's routine-schedule-draft presets, plus lossless editing for interval and advanced triggers.
 type HoursWindow = { start: string; end: string } | null;
@@ -509,7 +509,7 @@ const MONTHS = [
 ];
 const UNITS = { minutes: msg("Minutes"), hours: msg("Hours"), days: msg("Days") };
 
-export function routineScheduleSummary(schedule: RoutineSchedule, m: M = mFallback): string {
+export function routineScheduleSummary(schedule: RoutineSchedule, m: M = mSource): string {
   const draft = routineScheduleToDraft(schedule);
   switch (draft.kind) {
     case "hourly": {
@@ -625,7 +625,7 @@ function timeField(
 
 export function routineScheduleFields(
   draft: RoutineScheduleDraft,
-  m: M = mFallback,
+  m: M = mSource,
 ): ScheduleField[] {
   const day = (value: number) => m(WEEKDAYS[value]!);
   const month = (value: number) => m(MONTHS[value - 1]!);
@@ -842,7 +842,7 @@ export function routineScheduleFields(
   }
 }
 
-export function routineScheduleHint(draft: RoutineScheduleDraft, m: M = mFallback) {
+export function routineScheduleHint(draft: RoutineScheduleDraft, m: M = mSource) {
   if (draft.kind == "monthly" && draft.day > 28)
     return m(msg`Months without day ${{ day: draft.day }} are skipped.`);
   if (draft.kind == "custom")

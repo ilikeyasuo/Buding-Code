@@ -11,7 +11,6 @@ import {
 import { Atom, AsyncResult } from "effect/reactivity";
 
 import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
-import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -94,13 +93,6 @@ export function OpenBotBotModelPickerRouteScreen() {
       ((!own || !sameModel(option.selection, own)) &&
         !runtime.backups.order.some((choice) => sameModel(choice, option.selection))),
   );
-  const selectedOption = models.find(
-    (option) => selectedModel !== null && sameModel(option.selection, selectedModel),
-  );
-  const optionDescriptors = resolveProviderOptionDescriptors({
-    capabilities: selectedOption?.capabilities,
-    selections: selectedModel?.options,
-  });
 
   return (
     <ThreadSettingsPickerScreen
@@ -122,7 +114,6 @@ export function OpenBotBotModelPickerRouteScreen() {
         });
         navigation.goBack();
       }}
-      optionDescriptors={optionDescriptors}
       onUpdateOptionSelections={(options) => {
         if (purpose === "model" && own)
           setBotRuntimePicks(runtime.key, { selection: { ...own, options } });

@@ -70,6 +70,7 @@ export * from "./previewAutomation.ts";
 export * from "./previewCapture.ts";
 export * from "./usage.ts";
 export * from "./scheduledTask.ts";
+export * from "./homeWidget.ts";
 export * from "./openbot.ts";
 export * from "./openbotImport.ts";
 export * from "./openbotMarketplace.ts";

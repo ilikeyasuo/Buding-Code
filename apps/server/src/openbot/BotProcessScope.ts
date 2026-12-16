@@ -8,7 +8,7 @@ import {
   openCodeStatePaths,
   piStatePaths,
 } from "@t3tools/openbot-vendor";
-import type { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { AgentScopeShape } from "@t3tools/shared/AgentScope";
 import * as Effect from "effect/Effect";
 
@@ -29,7 +29,7 @@ export function supportsBotProcessScope(driver: string | undefined) {
 export function botProcessScope(
   scope: AgentScopeShape,
   driver: string,
-  { cwd, workspace }: ProviderAdapterV2RuntimePolicy,
+  { cwd, workspace }: ProviderAdapterRuntimePolicy,
 ): AgentScopeShape | undefined {
   const paths = statePaths.get(driver);
   const excludedFolders = workspace?.writeExclusions;

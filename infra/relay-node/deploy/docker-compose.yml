@@ -1,0 +1,88 @@
+# Self-hosted T3 relay: Logto accounts, the relay API, frps tunnels and Caddy TLS.
+# Run from this directory after filling in .env (copy .env.example).
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: t3
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: relay
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/10-logto.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U t3 -d relay"]
+      interval: 5s
+      retries: 20
+
+  logto:
+    image: ghcr.io/logto-io/logto:1.45.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint:
+      ["sh", "-c", "npm run cli db seed -- --swe && npm run alteration deploy latest && npm start"]
+    environment:
+      TRUST_PROXY_HEADER: 1
+      DB_URL: postgres://t3:${POSTGRES_PASSWORD}@postgres:5432/logto
+      ENDPOINT: https://${AUTH_DOMAIN}
+      ADMIN_ENDPOINT: http://localhost:3002
+    ports:
+      # The admin console stays off the internet; reach it with `ssh -L 3002:127.0.0.1:3002`.
+      - "127.0.0.1:3002:3002"
+
+  relay:
+    build:
+      context: ../../..
+      dockerfile: infra/relay-node/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      RELAY_PUBLIC_URL: https://${RELAY_DOMAIN}
+      DATABASE_URL: postgres://t3:${POSTGRES_PASSWORD}@postgres:5432/relay
+      RELAY_TUNNEL_DOMAIN: ${TUNNEL_DOMAIN}
+      FRPS_PUBLIC_ADDR: ${RELAY_DOMAIN}
+      FRPS_PUBLIC_PORT: 7000
+      FRP_PLUGIN_HOST: 0.0.0.0
+      OIDC_ISSUER: https://${AUTH_DOMAIN}/oidc
+    volumes:
+      - relay-data:/data
+
+  frps:
+    image: snowdreamtech/frps:0.65.0
+    restart: unless-stopped
+    depends_on: [relay]
+    environment:
+      TUNNEL_DOMAIN: ${TUNNEL_DOMAIN}
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+    ports:
+      - "7000:7000"
+
+  caddy:
+    image: caddy:2.10
+    restart: unless-stopped
+    depends_on: [relay, logto, frps]
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN}
+      AUTH_DOMAIN: ${AUTH_DOMAIN}
+      TUNNEL_DOMAIN: ${TUNNEL_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+
+volumes:
+  postgres-data:
+  relay-data:
+  caddy-data:
+  caddy-config:

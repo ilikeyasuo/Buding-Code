@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Slack/WhatsApp webhook HMAC verification requires node:crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- Slack/WhatsApp webhook HMAC verification requires node:crypto.
 import * as NodeCrypto from "node:crypto";
 import {
   OpenBotChannelError,

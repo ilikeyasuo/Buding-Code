@@ -1,8 +1,7 @@
 import type { OpenBotVoiceEvent } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
-import { m } from "../i18n/messages";
+import { getMessages, msg } from "gt-react";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import { requestMicrophone } from "./requestMicrophone";
 
@@ -118,6 +117,8 @@ export function createWebLiveVoice(
     controller = new AbortController();
     const { signal } = controller;
     set({ phase: "starting", error: null });
+    const m = await getMessages();
+    if (signal.aborted) return;
     const fail = (error: unknown) => {
       if (!signal.aborted)
         end(error instanceof Error ? error.message : m(msg("Could not start live voice.")));

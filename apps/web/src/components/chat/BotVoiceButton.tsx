@@ -16,13 +16,12 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { AudioLinesIcon, CircleStopIcon, MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { finalizePromotedDraftThreadByRef } from "../../composerDraftStore";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { m } from "../../i18n/messages";
 import { newMessageId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { followDictatedBotReply } from "../../speech/dictatedBotReply";
@@ -262,6 +261,7 @@ function TranscribedCall({
   readonly close: () => void;
 }) {
   const gt = useGT();
+  const m = useStableCallback(useMessages());
   const environmentId = environmentOf(target);
   const scope = scopeOf(target);
   const settings = useClientSettings((value) => value.readAloud);
@@ -400,6 +400,7 @@ function LiveCall({
   readonly close: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const voice = useClientSettings((value) => value.readAloud.codexLiveVoice);
   const run = useAtomCommand(serverEnvironment.openBotVoiceLive, { reportFailure: false });
   const connect = useStableCallback<

@@ -87,6 +87,7 @@ function MemberRequest(props: { readonly threadRef: ScopedThreadRef; readonly bo
           request={question}
           canOperate={canOperate}
           onStop={null}
+          composerShowsStop={false}
         />
       ) : secret ? (
         <AgentRequestCard environmentId={props.threadRef.environmentId} projectedItem={secret} />

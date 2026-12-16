@@ -444,7 +444,8 @@ export function BotEmailPanel({
   if (AsyncResult.isFailure(emailResult)) {
     return (
       <p className="text-sm text-destructive">
-        {formatEnvironmentQueryError(emailResult.cause) ?? gt`Could not load Email Center.`}
+        {formatEnvironmentQueryError(emailResult.cause, messages) ??
+          gt`Could not load Email Center.`}
       </p>
     );
   }
