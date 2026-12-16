@@ -8,6 +8,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Etag from "effect/http/Etag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -21,6 +22,7 @@ import * as DeliveryAttempts from "t3code-relay/src/agentActivity/DeliveryAttemp
 import * as DpopProofs from "t3code-relay/src/auth/DpopProofs.ts";
 import * as HostRequests from "t3code-relay/src/environments/HostRequests.ts";
 import * as ManagedEndpointReaper from "t3code-relay/src/environments/ManagedEndpointReaper.ts";
+import { isRelayHookPath } from "t3code-relay/src/hooks/HookForwarder.ts";
 import * as RelayHttpApi from "t3code-relay/src/http/Api.ts";
 
 import { loadSettings, type RelayNodeSettings } from "./config.ts";
@@ -28,6 +30,7 @@ import * as RelayNodeDb from "./db.ts";
 import { handlePluginOperation } from "./frp/FrpPlugin.ts";
 import * as FrpTunnels from "./frp/FrpTunnels.ts";
 import { loadOrCreateCloudMintKeyPair } from "./keys.ts";
+import * as OpenBotRoutes from "./openbot/OpenBotRoutes.ts";
 import * as RelayLayers from "./relayLayers.ts";
 
 /** Same sweep the hosted relay runs from its five-minute cron. */
@@ -94,12 +97,49 @@ const layerFrpPluginServer = (settings: RelayNodeSettings) =>
     ),
   );
 
+const relayNodeCorsMiddleware = HttpMiddleware.cors({
+  allowedMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: [
+    "authorization",
+    "b3",
+    "traceparent",
+    "content-type",
+    "dpop",
+    "x-openbot-org-id",
+    "idempotency-key",
+  ],
+  exposedHeaders: ["traceparent", "www-authenticate"],
+  maxAge: 86_400,
+});
+
+const layerRelayNodeCors = HttpRouter.middleware(
+  Effect.fnUntraced(function* <E, R>(
+    httpEffect: Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      E,
+      HttpServerRequest.HttpServerRequest | R
+    >,
+  ) {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (
+      isRelayHookPath(request.url) ||
+      request.url.startsWith("/hooks/openbot/") ||
+      request.url.startsWith("/sites/")
+    ) {
+      return yield* httpEffect;
+    }
+    return yield* relayNodeCorsMiddleware(httpEffect);
+  }),
+  { global: true },
+);
+
 const layerRelayHttpServer = (settings: RelayNodeSettings) =>
   HttpRouter.serve(
     Layer.mergeAll(
       HttpApiBuilder.layer(RelayApi).pipe(Layer.provide(RelayLayers.layerRelayApiGroups)),
+      OpenBotRoutes.layer(settings),
       RelayHttpApi.layerNotFoundRoute,
-    ).pipe(Layer.provide([Etag.layerWeak, RelayHttpApi.layerCors])),
+    ).pipe(Layer.provide([Etag.layerWeak, layerRelayNodeCors])),
     {
       routerConfig: RelayHttpApi.RELAY_HTTP_ROUTER_CONFIG,
       // Caddy terminates TLS (RELAY_PUBLIC_URL is always https), and DPoP proofs sign that URL.
