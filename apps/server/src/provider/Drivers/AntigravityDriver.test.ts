@@ -102,6 +102,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     /** Provider status saved by an earlier server run. */
     readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
     readonly pathRuntime?: boolean;
+    readonly initialSignedOut?: boolean;
     readonly installState?: ProviderInstallState;
     readonly manifestVersion?: string | null;
     /** The states an install started by `start` passes through, the first one included. */
@@ -194,7 +195,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
   } = {
-    selected: options.pathRuntime ? { ...first, source: "path", version: null } : first,
+    selected: options.pathRuntime
+      ? { ...(options.initialSignedOut ? signedOut : first), source: "path", version: null }
+      : options.initialSignedOut
+        ? signedOut
+        : first,
     failResolution: false,
     beforeAcquire: Effect.void,
   };
@@ -203,6 +208,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   }
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
   const releases: Array<string | null> = [];
+  const released = yield* Deferred.make<void>();
   const launches: Array<{
     command: string;
     args: ReadonlyArray<string>;
@@ -274,7 +280,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             releases.push(selected.version);
-          }),
+          }).pipe(Effect.andThen(Deferred.succeed(released, undefined)), Effect.asVoid),
         );
         return selected;
       }),
@@ -386,6 +392,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     updateCheckInvalidations: () => updateCheckInvalidations,
     acquisitions,
     releases,
+    released,
     launches,
     readRequests,
     assertClosed,
@@ -1431,5 +1438,58 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       expect(usageArgs()).toEqual([["usage", "--json"]]);
       yield* h.assertClosed;
     }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "detects an existing PATH agy sign-in on first startup without a cached status",
+    () =>
+      Effect.gen(function* () {
+        const signedIn = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const h = yield* makeHarness({ pathRuntime: true });
+            const pull = yield* Stream.toPull(
+              h.instance.snapshot.streamChanges.pipe(
+                Stream.filter(
+                  (snapshot) =>
+                    snapshot.status === "ready" && snapshot.auth.status === "authenticated",
+                ),
+              ),
+            );
+            const current = yield* h.instance.snapshot.getSnapshot;
+            const ready =
+              current.status === "ready" && current.auth.status === "authenticated"
+                ? current
+                : (yield* pull)[0];
+            expect(ready?.models.map((model) => model.slug)).toEqual([
+              "gemini-test-low",
+              "gemini-test-high",
+            ]);
+            yield* Deferred.await(h.released);
+            return h;
+          }),
+        );
+        yield* signedIn.assertClosed;
+
+        const signedOut = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const h = yield* makeHarness({ pathRuntime: true, initialSignedOut: true });
+            const pullUnauth = yield* Stream.toPull(
+              h.instance.snapshot.streamChanges.pipe(
+                Stream.filter((snapshot) => snapshot.auth.status === "unauthenticated"),
+              ),
+            );
+            const currentUnauth = yield* h.instance.snapshot.getSnapshot;
+            const unauth =
+              currentUnauth.auth.status === "unauthenticated"
+                ? currentUnauth
+                : (yield* pullUnauth)[0];
+            expect(unauth?.auth.status).toBe("unauthenticated");
+            expect(unauth?.models).toEqual([]);
+            yield* Deferred.await(h.released);
+            return h;
+          }),
+        );
+        yield* signedOut.assertClosed;
+      }),
   );
 });

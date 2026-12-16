@@ -22,6 +22,7 @@ import * as AcpErrors from "effect-acp/errors";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityLoginResponse,
+  isAntigravitySignInRequiredError,
   parseAntigravityAuthorizationUrl,
   type AntigravityAuthorizationUrl,
 } from "./antigravityAuthSupport.ts";
@@ -121,6 +122,8 @@ export interface AntigravityAuthOptions<
     AcpErrors.AcpError | ProviderSetupError,
     Scope.Scope
   >;
+  /** When true before code login, try authenticating with an existing CLI sign-in first. */
+  readonly reuseExistingSignIn?: Effect.Effect<boolean>;
 }
 
 function visibleSnapshot(snapshot: AuthSnapshot, ownerSessionId: string): ProviderAuthState {
@@ -338,6 +341,49 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
   const runSignIn = Effect.fn("AntigravityAuth.runSignIn")(
     function* (flow: AuthFlow, stopSessions: Effect.Effect<void, ProviderSetupError>) {
       yield* stopSessions.pipe(Effect.ensuring(stopOwnedProcesses));
+      const authenticateRuntime = Effect.fnUntraced(function* (runtime: Runtime) {
+        const startupHint = yield* publishStartingHint(flow, STARTUP_HINT_MS, NOT_STARTED_MESSAGE);
+        // `start` reuses this memoized handshake.
+        yield* runtime.initialize();
+        flow.initialized = true;
+        yield* Fiber.interrupt(startupHint);
+        const noResponseHint = yield* publishStartingHint(
+          flow,
+          NO_RESPONSE_HINT_MS,
+          NO_RESPONSE_MESSAGE,
+        );
+        const started = yield* runtime.start();
+        yield* Fiber.interrupt(noResponseHint);
+        yield* lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (activeFlow !== flow) return;
+            flow.pending = undefined;
+            yield* publishFlow(flow, {
+              ...flow.state,
+              phase: "verifying",
+              authorizationUrl: null,
+              message: "Checking Antigravity access and models.",
+            });
+          }),
+        );
+        yield* options.onAuthenticated(started, runtime);
+      });
+      if (
+        options.codeLogin !== undefined &&
+        (yield* options.reuseExistingSignIn ?? Effect.succeed(false))
+      ) {
+        const reused = yield* Effect.scoped(
+          options.makeRuntime({}).pipe(Effect.flatMap(authenticateRuntime), Effect.as(true)),
+        ).pipe(
+          Effect.catchIf(isAntigravitySignInRequiredError, () =>
+            Effect.sync(() => {
+              flow.initialized = false;
+              return false;
+            }),
+          ),
+        );
+        if (reused) return;
+      }
       const signedIn = yield* Effect.scoped(
         Effect.gen(function* () {
           const login = yield* (
@@ -356,26 +402,7 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
           ? {}
           : { onAuthorizationUrl: (url) => receiveAuthorizationUrl(flow, url, "loopback") },
       );
-      const startupHint = yield* publishStartingHint(flow, STARTUP_HINT_MS, NOT_STARTED_MESSAGE);
-      // `start` reuses this memoized handshake.
-      yield* runtime.initialize();
-      flow.initialized = true;
-      yield* Fiber.interrupt(startupHint);
-      yield* publishStartingHint(flow, NO_RESPONSE_HINT_MS, NO_RESPONSE_MESSAGE);
-      const started = yield* runtime.start();
-      yield* lock.withPermits(1)(
-        Effect.gen(function* () {
-          if (activeFlow !== flow) return;
-          flow.pending = undefined;
-          yield* publishFlow(flow, {
-            ...flow.state,
-            phase: "verifying",
-            authorizationUrl: null,
-            message: "Checking Antigravity access and models.",
-          });
-        }),
-      );
-      yield* options.onAuthenticated(started, runtime);
+      yield* authenticateRuntime(runtime);
     },
     (effect, flow, _stopSessions) =>
       effect.pipe(

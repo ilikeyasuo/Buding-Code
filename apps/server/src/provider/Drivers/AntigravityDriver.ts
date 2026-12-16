@@ -473,6 +473,11 @@ export const AntigravityDriver: ProviderDriver<
       cachedStatus.auth.type === auth.authMethod
         ? { version: cachedStatus.version, slashCommands: cachedStatus.slashCommands }
         : undefined;
+    const hasCachedAuth =
+      cachedStatus?.instanceId === instanceId &&
+      cachedStatus.driver === DRIVER &&
+      cachedStatus.auth.status === "authenticated" &&
+      cachedStatus.auth.type === auth.authMethod;
     for (const directory of [
       directories.runtimeTemp,
       path.join(profileDirectory, "antigravity-acp", "tmp"),
@@ -925,7 +930,7 @@ export const AntigravityDriver: ProviderDriver<
         AcpSessionRuntime.AcpSessionRuntime["Service"],
         "getEvents" | "drainEvents" | "setModel"
       >,
-    ) {
+    ): Effect.fn.Return<void, never, Scope.Scope> {
       yield* provider.onSessionStarted(started);
       yield* authFlow.onSignedInElsewhere;
       yield* Stream.runForEach(runtime.getEvents(), (event) => {
@@ -965,6 +970,9 @@ export const AntigravityDriver: ProviderDriver<
       onSignedOut: Effect.suspend(() => provider.onSignedOut),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,
+      reuseExistingSignIn: Effect.suspend(() => provider.snapshot.getSnapshot).pipe(
+        Effect.map((snapshot) => snapshot.auth.status !== "authenticated"),
+      ),
     });
 
     // Health checks must not open an ACP session; PATH agy only runs a cached --version / acp --help probe.
@@ -1144,6 +1152,30 @@ export const AntigravityDriver: ProviderDriver<
           Effect.catch(() => Effect.logWarning("Could not save Antigravity permission modes.")),
         ),
       ...(rememberedMetadata ? { rememberedMetadata } : {}),
+      ...(!hasCachedAuth && auth.authMethod === "oauth-personal"
+        ? {
+            probeInitialAuth: Effect.suspend(() =>
+              Effect.gen(function* () {
+                const source = activeObservation?.executable.source;
+                const tokenPath = path.join(
+                  profileDirectory,
+                  "antigravity-acp",
+                  "antigravity-oauth-token",
+                );
+                const hasExistingCliAuth =
+                  source === "path" ||
+                  source === "override" ||
+                  (yield* fileSystem.exists(tokenPath).pipe(Effect.orElseSucceed(() => false)));
+                if (!hasExistingCliAuth) return;
+                yield* discoverCatalog().pipe(
+                  Effect.timeoutOption("90 seconds"),
+                  Effect.asVoid,
+                  Effect.ignore,
+                );
+              }),
+            ),
+          }
+        : {}),
       supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -1212,22 +1244,25 @@ export const AntigravityDriver: ProviderDriver<
         }),
     });
 
+    const discoverCatalog = Effect.fn("AntigravityDriver.discoverCatalog")(function* () {
+      const processScope = yield* Scope.make();
+      yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
+      yield* authFlow
+        .withProcess(
+          Scope.close(processScope, Exit.void),
+          Effect.gen(function* () {
+            const runtime = yield* makeDisposableRuntime({});
+            const started = yield* runtime.start();
+            yield* publishCatalog(started, runtime);
+          }),
+        )
+        .pipe(Effect.provideService(Scope.Scope, processScope));
+    }, Effect.scoped);
+
     const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(
       function* () {
-        const processScope = yield* Scope.make();
-        yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
-        yield* authFlow
-          .withProcess(
-            Scope.close(processScope, Exit.void),
-            Effect.gen(function* () {
-              const runtime = yield* makeDisposableRuntime({});
-              const started = yield* runtime.start();
-              yield* publishCatalog(started, runtime);
-            }),
-          )
-          .pipe(Effect.provideService(Scope.Scope, processScope));
+        yield* discoverCatalog();
       },
-      Effect.scoped,
       Effect.timeoutOrElse({
         duration: "90 seconds",
         orElse: () =>

@@ -63,6 +63,8 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
     readonly beforeInitialize?: Effect.Effect<void>;
     readonly forwardCallback?: Effect.Effect<void, ProviderSetupError>;
     readonly codeLogin?: boolean;
+    readonly reuseExistingSignIn?: boolean;
+    readonly failInitialAuth?: AcpErrors.AcpError;
   } = {},
 ) {
   const loginCodes: string[] = [];
@@ -72,6 +74,7 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
   const closed = yield* Deferred.make<void>();
   const authenticateCalled = yield* Deferred.make<void>();
   const events: string[] = [];
+  let startAttempt = 0;
   let receiveAuthorizationUrl:
     | ((url: string) => Effect.Effect<void, AcpErrors.AcpError>)
     | undefined;
@@ -104,8 +107,12 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
           start: () =>
             Effect.gen(function* () {
               yield* initialize;
+              startAttempt += 1;
               events.push("authenticate");
               yield* Deferred.succeed(authenticateCalled, undefined);
+              if (startAttempt === 1 && options.failInitialAuth !== undefined) {
+                return yield* options.failInitialAuth;
+              }
               if (options.interactive !== false && input.onAuthorizationUrl) {
                 for (const url of options.authorizationUrls ?? [authorizationUrl]) {
                   yield* input.onAuthorizationUrl(url);
@@ -152,6 +159,9 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
           completed: Deferred.await(loginCode),
         };
       }),
+    ...(options.reuseExistingSignIn !== undefined
+      ? { reuseExistingSignIn: Effect.succeed(options.reuseExistingSignIn) }
+      : {}),
   });
   return {
     auth,
@@ -207,6 +217,63 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
         "process-close",
       ]);
     }),
+  );
+
+  it.effect(
+    "reuses an existing CLI sign-in before code login, and falls back when signed out",
+    () =>
+      Effect.gen(function* () {
+        const signedIn = yield* makeHarness({ codeLogin: true, reuseExistingSignIn: true });
+        yield* Deferred.succeed(signedIn.authenticated, undefined);
+        yield* Deferred.succeed(signedIn.discovered, undefined);
+        yield* signedIn.auth.controller.start(owner);
+        yield* phase(signedIn.auth, "succeeded");
+        assert.deepEqual(signedIn.events, [
+          "process-open",
+          "initialize",
+          "authenticate",
+          "session-new",
+          "catalog-published",
+          "process-close",
+        ]);
+
+        const signedOut = yield* makeHarness({
+          codeLogin: true,
+          reuseExistingSignIn: true,
+          failInitialAuth: new AcpErrors.AcpRequestError({
+            operation: "receive-response",
+            method: "authenticate",
+            code: -32603,
+            errorMessage: "No browser is available here",
+          }),
+        });
+        const state = yield* signedOut.auth.controller.start(owner);
+        const waiting = yield* phase(signedOut.auth, "waiting");
+        assert.equal(waiting.authorizationUrl, loginUrl);
+        yield* signedOut.auth.controller.respond!(owner, {
+          instanceId,
+          flowId: state.flowId!,
+          interactionId: state.flowId!,
+          response: { type: "credentials", values: { code: "4/0Ab-code" } },
+        });
+        yield* Deferred.succeed(signedOut.authenticated, undefined);
+        yield* Deferred.succeed(signedOut.discovered, undefined);
+        yield* phase(signedOut.auth, "succeeded");
+        assert.deepEqual(signedOut.events, [
+          "process-open",
+          "initialize",
+          "authenticate",
+          "process-close",
+          "login-open",
+          "login-close",
+          "process-open",
+          "initialize",
+          "authenticate",
+          "session-new",
+          "catalog-published",
+          "process-close",
+        ]);
+      }),
   );
 
   it.effect("keeps a remote flow private and waits for native auth and catalog discovery", () =>

@@ -249,6 +249,8 @@ interface AntigravityProviderOptions {
   readonly rememberRuntimeModes?: (modes: ReadonlyArray<RuntimeMode>) => Effect.Effect<void>;
   /** Last saved values, because passive health checks do not open an ACP session to observe slash commands or unversioned overrides. */
   readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands">;
+  /** One-shot check for an existing CLI sign-in on first startup before auth is known. */
+  readonly probeInitialAuth?: Effect.Effect<void>;
 }
 
 const RUNTIME_MODES_WITHOUT_AUTO = [
@@ -350,6 +352,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   // The quota read can take 30 seconds, so it never blocks readiness or a session start.
   // One read at a time; sign-in, sign-out and revoked access interrupt it, so no stale read lands.
   const usageRead = yield* FiberHandle.make();
+  const initialAuthProbe = yield* FiberHandle.make();
+  let initialAuthChecked = false;
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const applyUsageLimits = yield* Deferred.make<ManagedServerProvider["applyUsageLimits"]>();
   const scope = yield* Effect.scope;
@@ -497,7 +501,21 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
-    if (initialized !== undefined) yield* refreshUsage(true);
+    if (initialized !== undefined) {
+      yield* refreshUsage(true);
+      if (
+        !initialAuthChecked &&
+        next.draft.auth.status === "unknown" &&
+        options.probeInitialAuth !== undefined
+      ) {
+        initialAuthChecked = true;
+        yield* FiberHandle.run(
+          initialAuthProbe,
+          options.probeInitialAuth.pipe(Effect.ignoreCause({ log: true })),
+          { onlyIfMissing: true, startImmediately: false },
+        );
+      }
+    }
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -537,6 +555,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     session?: { readonly resumed?: boolean },
   ) {
     if (!settings.enabled) return;
+    initialAuthChecked = true;
     const authoritative = session?.resumed !== true;
     if (authoritative) {
       const modelSlug = sessionModelSlug(started.sessionSetupResult);
@@ -657,6 +676,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
 
   const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
+    initialAuthChecked = true;
     yield* resetUsage;
     if (!settings.enabled) return;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
@@ -748,7 +768,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     onAvailableCommands,
     // The new sign-in may be another account. Clear and republish its limits so a failed read
     // cannot fall back to them; the session start then reads the new account's limits.
-    onSignedIn: resetUsage.pipe(
+    onSignedIn: Effect.suspend(() => {
+      initialAuthChecked = true;
+      return FiberHandle.clear(initialAuthProbe);
+    }).pipe(
+      Effect.andThen(resetUsage),
       Effect.andThen(
         SubscriptionRef.update(metadata, (state) => {
           const { usageLimits: _previousAccount, ...draft } = state.draft;
@@ -763,7 +787,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
       Effect.asVoid,
     ),
-    onSignedOut: clearAccountMetadata(),
+    onSignedOut: Effect.suspend(() => {
+      initialAuthChecked = true;
+      return FiberHandle.clear(initialAuthProbe);
+    }).pipe(Effect.andThen(clearAccountMetadata())),
     onAuthRequired: clearAccountMetadata(),
     snapshotForCwd,
   };
