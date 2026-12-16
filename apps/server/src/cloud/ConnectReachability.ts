@@ -9,6 +9,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { readTailscaleExitNode, type TailscaleExitNode } from "@t3tools/tailscale";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -29,7 +30,7 @@ import { RuntimeConnectTunnel } from "../serverRuntimeState.ts";
 import { saveUptime } from "./alwaysOn.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
-import { usesSelfHostedRelay } from "./publicConfig.ts";
+import { relayUrlConfig, usesSelfHostedRelay } from "./publicConfig.ts";
 
 // cloudflared finds the edge through the SRV record `_v2-origintunneld._tcp.argotunnel.com`,
 // which names these two hosts on port 7844. QUIC and HTTP/2 both use that port.
@@ -385,9 +386,23 @@ const make = Effect.gen(function* () {
 
   const probeEndpoint = Effect.fn("ConnectReachability.probeEndpoint")(
     function* (hostname: string) {
+      const relayUrl = yield* Config.option(relayUrlConfig).pipe(
+        Effect.orElseSucceed(() => Option.none<string>()),
+      );
+      const port = Option.match(relayUrl, {
+        onNone: () => "",
+        onSome: (url) => {
+          try {
+            const parsed = new URL(url);
+            return parsed.port && parsed.port !== "443" ? `:${parsed.port}` : "";
+          } catch {
+            return "";
+          }
+        },
+      });
       // Like the relay's health check, a redirect is the endpoint's answer, never followed.
       const response = yield* httpClient
-        .get(`https://${hostname}/.well-known/t3/environment`, { acceptJson: true })
+        .get(`https://${hostname}${port}/.well-known/t3/environment`, { acceptJson: true })
         .pipe(
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
           Effect.timeoutOption(ENDPOINT_REQUEST_TIMEOUT),

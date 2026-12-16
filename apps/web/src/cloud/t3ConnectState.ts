@@ -43,13 +43,24 @@ const TUNNEL_HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
  * tunnel hostname; a saved machine's comes from T3 Connect, and only a tunnel counts there,
  * since a publish-only link registers its local address as `manual`.
  */
+function relayHttpsPortSuffix(): string {
+  const raw = (import.meta.env.VITE_T3CODE_RELAY_URL as string | undefined)?.trim();
+  if (!raw) return "";
+  try {
+    const { port } = new URL(raw);
+    return port && port !== "443" ? `:${port}` : "";
+  } catch {
+    return "";
+  }
+}
+
 export function t3ConnectMcpUrl(input: {
   readonly thisMachine: boolean;
   readonly tunnelHostname: string | undefined;
   readonly relayEndpoint: RelayManagedEndpoint | undefined;
 }): string | null {
   const url = input.thisMachine
-    ? parseUrl(`https://${input.tunnelHostname ?? ""}`)
+    ? parseUrl(`https://${input.tunnelHostname ?? ""}${relayHttpsPortSuffix()}`)
     : input.relayEndpoint?.providerKind === "cloudflare_tunnel"
       ? parseUrl(input.relayEndpoint.httpBaseUrl)
       : null;

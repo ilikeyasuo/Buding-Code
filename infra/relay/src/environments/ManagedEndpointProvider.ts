@@ -713,7 +713,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => failed("get-tunnel-token", cause)));
     yield* Effect.annotateCurrentSpan({ "relay.managed_endpoint.reused_ready_tunnel": true });
     return Option.some<ManagedEndpointProvisioningResult>({
-      endpoint: managedEndpointForHostname(allocation.hostname),
+      endpoint: managedEndpointForHostname(allocation.hostname, config.relayIssuer),
       runtime: {
         providerKind: "cloudflare_tunnel",
         connectorToken,
@@ -776,6 +776,7 @@ const make = Effect.gen(function* () {
       const recordedEndpoint = ManagedEndpointAllocations.resolveReadyManagedEndpoint({
         allocation,
         baseDomain: cf.baseDomain,
+        relayOrigin: config.relayIssuer,
       });
       if (
         recordedEndpoint === null ||
@@ -1604,7 +1605,7 @@ const make = Effect.gen(function* () {
       }
 
       return {
-        endpoint: managedEndpointForHostname(hostname),
+        endpoint: managedEndpointForHostname(hostname, config.relayIssuer),
         runtime: {
           providerKind: "cloudflare_tunnel",
           connectorToken,

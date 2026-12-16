@@ -36,6 +36,7 @@ const MANAGED_ENDPOINT_ALLOCATION_LOOKUP_BATCH_SIZE = 500;
 export function resolveReadyManagedEndpoint(input: {
   readonly allocation: ManagedEndpointAllocation;
   readonly baseDomain: string | undefined;
+  readonly relayOrigin?: string;
 }): RelayManagedEndpoint | null {
   if (
     !input.baseDomain ||
@@ -46,7 +47,7 @@ export function resolveReadyManagedEndpoint(input: {
   ) {
     return null;
   }
-  return managedEndpointForHostname(input.allocation.hostname);
+  return managedEndpointForHostname(input.allocation.hostname, input.relayOrigin);
 }
 
 export class ManagedEndpointAllocationPersistenceError extends Schema.TaggedError<ManagedEndpointAllocationPersistenceError>()(

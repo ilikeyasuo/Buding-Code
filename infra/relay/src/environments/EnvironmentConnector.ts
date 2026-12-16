@@ -299,8 +299,9 @@ export function validateManagedEndpoint(input: {
   readonly link: EnvironmentLinks.RelayLinkedEnvironmentRecord;
   readonly allocation: ManagedEndpointAllocations.ManagedEndpointAllocation | null;
   readonly baseDomain: string | undefined;
+  readonly relayOrigin?: string;
 }): Result.Result<RelayManagedEndpoint, ManagedEndpointValidationFailure> {
-  const { link, allocation, baseDomain } = input;
+  const { link, allocation, baseDomain, relayOrigin } = input;
   if (link.endpoint.providerKind !== "cloudflare_tunnel") {
     return Result.fail({
       reason: "endpoint_provider_not_managed",
@@ -344,6 +345,7 @@ export function validateManagedEndpoint(input: {
   const endpoint = ManagedEndpointAllocations.resolveReadyManagedEndpoint({
     allocation,
     baseDomain,
+    ...(relayOrigin ? { relayOrigin } : {}),
   });
   if (
     endpoint === null ||
@@ -391,6 +393,7 @@ const make = Effect.gen(function* () {
         link: input.link,
         allocation: input.allocation,
         baseDomain: settings.managedEndpointBaseDomain,
+        relayOrigin: settings.relayIssuer,
       });
       if (Result.isSuccess(result)) {
         return result.success;
