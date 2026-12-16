@@ -96,7 +96,7 @@ const toPublic = (connection: StoredConnection): OpenBotMessagingConnection => (
   updatedAt: connection.updatedAt,
 });
 
-export const verifySlackSignature = (
+const verifySlackSignature = (
   signingSecret: string,
   timestamp: string | undefined,
   rawBody: Uint8Array,

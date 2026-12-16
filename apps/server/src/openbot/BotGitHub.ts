@@ -38,7 +38,7 @@ const githubHeaders = (token: string) => ({
   "X-GitHub-Api-Version": "2022-11-28",
 });
 
-export const verifyGitHubWebhookSignature = (
+const verifyGitHubWebhookSignature = (
   secret: string,
   body: Uint8Array,
   signatureHeader: string | undefined,
