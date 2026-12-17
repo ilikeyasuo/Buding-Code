@@ -10,6 +10,7 @@ import {
   decideChannelRoute,
   hasExplicitBotMention,
   resolveDecisionModelFromSettings,
+  resolveEffectiveReasoningLevel,
   type DecideChannelRouteInput,
   type DecisionFetcher,
   type DecisionHttpRequest,
@@ -442,6 +443,7 @@ describe("ChannelDecisionRouter", () => {
         apiKey: "secret-key",
         model: "gemini-2.5-flash",
         label: "Gemini Decision",
+        reasoningLevel: "auto",
       });
 
       const disabled = yield* resolveDecisionModelFromSettings({
@@ -460,6 +462,89 @@ describe("ChannelDecisionRouter", () => {
       });
       expect(disabled).toBeNull();
     }),
+  );
+
+  it.effect(
+    "selects minimal/low reasoning effort automatically for Gemini and retries without it on HTTP 400",
+    () =>
+      Effect.gen(function* () {
+        expect(
+          resolveEffectiveReasoningLevel({
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+            model: "models/gemini-3.5-flash-lite",
+            reasoningLevel: "auto",
+          }),
+        ).toBe("minimal");
+        expect(
+          resolveEffectiveReasoningLevel({
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+            model: "models/gemini-4-neon",
+            reasoningLevel: "auto",
+          }),
+        ).toBe("low");
+        expect(
+          resolveEffectiveReasoningLevel({
+            baseUrl: "https://api.openai.com/v1",
+            model: "gpt-4o-mini",
+            reasoningLevel: "auto",
+          }),
+        ).toBeUndefined();
+
+        const bodies: Array<Record<string, unknown>> = [];
+        const fetcher: DecisionFetcher = async (request) => {
+          const parsed = JSON.parse(request.body) as Record<string, unknown>;
+          bodies.push(parsed);
+          if (parsed.reasoning_effort !== undefined) {
+            const payload = { error: { message: "Thinking level not supported" } };
+            return {
+              ok: false,
+              status: 400,
+              json: async () => payload,
+              text: async () => JSON.stringify(payload),
+            };
+          }
+          const okPayload = {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    targetBotIds: ["bot-backend"],
+                    confidence: 96,
+                    reason: "Backend handles database queries.",
+                  }),
+                },
+              },
+            ],
+          };
+          return {
+            ok: true,
+            status: 200,
+            json: async () => okPayload,
+            text: async () => JSON.stringify(okPayload),
+          };
+        };
+
+        const outcome = yield* decideChannelRoute(
+          makeInput({
+            model: {
+              kind: "openaiCompatible",
+              baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+              apiKey: "gemini-key",
+              model: "models/gemini-4-neon",
+              reasoningLevel: "minimal",
+            },
+          }),
+          { fetcher },
+        );
+
+        expect(bodies).toHaveLength(2);
+        expect(bodies[0]?.reasoning_effort).toBe("minimal");
+        expect(bodies[1]?.reasoning_effort).toBeUndefined();
+        expect(outcome.kind).toBe("decision");
+        if (outcome.kind === "decision") {
+          expect(outcome.targetBotIds).toEqual(["bot-backend"]);
+        }
+      }),
   );
 
   it("clamps and normalizes confidence values cleanly", () => {

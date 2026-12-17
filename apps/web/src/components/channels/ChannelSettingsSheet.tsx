@@ -17,7 +17,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -41,6 +41,7 @@ import { ChannelFolders } from "./ChannelFolders";
 import { ChannelMemories } from "./ChannelMemories";
 import { ChannelPictureEditor } from "./ChannelPictureEditor";
 import { ChannelRoutines } from "./ChannelRoutines";
+import { ChannelDecisionReasoningLevelSelect } from "../settings/TextGeneratorsSettings";
 import { closeChannelSettings } from "./channelSettingsStore";
 
 /** The channel's settings beside its conversation, as OpenBot's channel panel. */
@@ -115,6 +116,7 @@ function ChannelSettingsForm(props: {
   const m = useMessages();
   const { environmentId, channel, bots } = props;
   const settings = useEnvironmentSettings(environmentId);
+  const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const canSetRetry = useAtomValue(
     serverEnvironment.setOpenBotChannelRetry.permissionAtom(environmentId),
@@ -309,6 +311,24 @@ function ChannelSettingsForm(props: {
           onCheckedChange={(checked) => void commit({ decisionRoutingEnabled: checked })}
         />
       </div>
+      {decisionModelLabel && decisionRoutingEnabled ? (
+        <div className="flex items-center justify-between gap-4">
+          <div className="grid gap-0.5">
+            <span className="text-sm font-medium">
+              <T>Decision thinking level</T>
+            </span>
+            <p className="text-xs text-muted-foreground">
+              <T>Lower levels route faster; Auto picks Minimal for Flash and Low for Neon.</T>
+            </p>
+          </div>
+          <ChannelDecisionReasoningLevelSelect
+            value={settings.channelDecisionReasoningLevel}
+            onChange={(next) =>
+              void updateEnvironmentSettings({ channelDecisionReasoningLevel: next })
+            }
+          />
+        </div>
+      ) : null}
       <div className="flex items-start justify-between gap-4">
         <div className="grid gap-0.5">
           <Label htmlFor={isolatedId}>

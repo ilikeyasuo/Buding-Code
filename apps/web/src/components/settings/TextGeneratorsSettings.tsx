@@ -1,4 +1,5 @@
 import {
+  type ChannelDecisionReasoningLevel,
   type EnvironmentId,
   isSecretReference,
   type ModelSelection,
@@ -52,6 +53,7 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import {
   Dialog,
@@ -336,6 +338,57 @@ const TASKS = [
 ] as const;
 
 /** Picks which configured text generator model auto-dispatches multi-bot channel messages. */
+const DECISION_REASONING_LEVELS: ReadonlyArray<{
+  readonly value: ChannelDecisionReasoningLevel;
+  readonly label: string;
+}> = [
+  { value: "auto", label: msg("Auto (recommended)") },
+  { value: "none", label: msg("Off (none)") },
+  { value: "minimal", label: msg("Minimal (fastest)") },
+  { value: "low", label: msg("Low") },
+  { value: "medium", label: msg("Medium") },
+  { value: "high", label: msg("High") },
+];
+
+export function ChannelDecisionReasoningLevelSelect({
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly value: ChannelDecisionReasoningLevel;
+  readonly disabled?: boolean | undefined;
+  readonly onChange: (next: ChannelDecisionReasoningLevel) => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const labelFor = (level: string) => {
+    const match = DECISION_REASONING_LEVELS.find((entry) => entry.value === level);
+    return match ? messages(match.label) : level;
+  };
+  return (
+    <Select
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        if (next && DECISION_REASONING_LEVELS.some((entry) => entry.value === next)) {
+          onChange(next as ChannelDecisionReasoningLevel);
+        }
+      }}
+    >
+      <SelectTrigger size="sm" className="w-36" aria-label={gt`Decision thinking level`}>
+        <SelectValue>{(current: string) => labelFor(current)}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup align="end" alignItemWithTrigger={false}>
+        {DECISION_REASONING_LEVELS.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {messages(option.label)}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
 function ChannelDecisionModelRow({
   environmentId,
   providers,
@@ -349,6 +402,7 @@ function ChannelDecisionModelRow({
   const settings = useEnvironmentSettings(environmentId);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const own = settings.channelDecisionModel;
+  const reasoningLevel = settings.channelDecisionReasoningLevel;
   const fallback = settings.textGenerationModelSelection;
   const selection = own ?? fallback;
   const targets = useTextGenerationTargets({
@@ -359,53 +413,69 @@ function ChannelDecisionModelRow({
     selections: own ? [own] : [],
   });
   return (
-    <SettingsRow
-      title={
-        <span className="inline-flex items-center gap-2">
-          <RouteIcon className="size-4 text-primary" aria-hidden />
-          <T>Channel decision model</T>
-        </span>
-      }
-      description={
-        own
-          ? gt`Automatically dispatches multi-bot channel messages without @mentions using ${{ model: own.model }}.`
-          : gt`Not configured. Pick a fast model (such as Gemini Flash) to auto-dispatch multi-bot channel messages.`
-      }
-      control={
-        readOnly ? null : (
-          <div className="flex items-center gap-2">
-            <ProviderModelPicker
-              environmentId={environmentId}
-              activeInstanceId={selection.instanceId}
-              model={selection.model}
-              lockedProvider={null}
-              instanceEntries={targets.entries}
-              modelOptionsByInstance={getTextGenerationModelOptionsByInstance(
-                settings,
-                targets.providers,
-                selection.instanceId,
-                selection.model,
-              )}
-              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-              onInstanceModelChange={(instanceId, model) =>
-                updateSettings({
-                  channelDecisionModel: pickModelSelection(selection, instanceId, model),
-                })
-              }
-            />
-            {own !== null ? (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => updateSettings({ channelDecisionModel: null })}
-              >
-                <T>Clear</T>
-              </Button>
-            ) : null}
-          </div>
-        )
-      }
-    />
+    <>
+      <SettingsRow
+        title={
+          <span className="inline-flex items-center gap-2">
+            <RouteIcon className="size-4 text-primary" aria-hidden />
+            <T>Channel decision model</T>
+          </span>
+        }
+        description={
+          own
+            ? gt`Automatically dispatches multi-bot channel messages without @mentions using ${{ model: own.model }}.`
+            : gt`Not configured. Pick a fast model (such as Gemini Flash) to auto-dispatch multi-bot channel messages.`
+        }
+        control={
+          readOnly ? null : (
+            <div className="flex items-center gap-2">
+              <ProviderModelPicker
+                environmentId={environmentId}
+                activeInstanceId={selection.instanceId}
+                model={selection.model}
+                lockedProvider={null}
+                instanceEntries={targets.entries}
+                modelOptionsByInstance={getTextGenerationModelOptionsByInstance(
+                  settings,
+                  targets.providers,
+                  selection.instanceId,
+                  selection.model,
+                )}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                onInstanceModelChange={(instanceId, model) =>
+                  updateSettings({
+                    channelDecisionModel: pickModelSelection(selection, instanceId, model),
+                  })
+                }
+              />
+              {own !== null ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => updateSettings({ channelDecisionModel: null })}
+                >
+                  <T>Clear</T>
+                </Button>
+              ) : null}
+            </div>
+          )
+        }
+      />
+      {own !== null ? (
+        <SettingsRow
+          title={<T>Decision thinking level</T>}
+          description={gt`Controls reasoning effort during channel routing. Auto uses Minimal for Gemini Flash and Low for other Gemini models.`}
+          control={
+            readOnly ? null : (
+              <ChannelDecisionReasoningLevelSelect
+                value={reasoningLevel}
+                onChange={(next) => updateSettings({ channelDecisionReasoningLevel: next })}
+              />
+            )
+          }
+        />
+      ) : null}
+    </>
   );
 }
 

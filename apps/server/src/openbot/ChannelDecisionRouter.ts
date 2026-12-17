@@ -1,4 +1,5 @@
 import {
+  type ChannelDecisionReasoningLevel,
   type OpenBotChannelDecisionRoute,
   type ServerSettings,
   type SettingsSecretValue,
@@ -42,6 +43,7 @@ export interface DecisionModelEndpoint {
   readonly apiKey: string;
   readonly model: string;
   readonly label?: string | undefined;
+  readonly reasoningLevel?: ChannelDecisionReasoningLevel | undefined;
 }
 
 export interface DecideChannelRouteInput {
@@ -113,7 +115,11 @@ export type DecisionRouteOutcome =
 
 class DecisionRequestFailure extends Schema.TaggedError<DecisionRequestFailure>()(
   "DecisionRequestFailure",
-  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    reason: Schema.String,
+    httpStatus: Schema.optional(Schema.Number),
+    cause: Schema.optional(Schema.Defect()),
+  },
 ) {}
 
 const RawDecisionPayload = Schema.Struct({
@@ -223,6 +229,14 @@ export function clampConfidence(value: number): number {
   return Math.round(Math.min(100, Math.max(0, scaled)));
 }
 
+function isGeminiHost(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname === "generativelanguage.googleapis.com";
+  } catch {
+    return false;
+  }
+}
+
 function isGeminiNativeBaseUrl(baseUrl: string): boolean {
   try {
     const url = new URL(baseUrl);
@@ -231,6 +245,15 @@ function isGeminiNativeBaseUrl(baseUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function resolveEffectiveReasoningLevel(
+  model: Pick<DecisionModelEndpoint, "baseUrl" | "model" | "reasoningLevel">,
+): Exclude<ChannelDecisionReasoningLevel, "auto"> | undefined {
+  const configured = model.reasoningLevel ?? "auto";
+  if (configured !== "auto") return configured;
+  if (!isGeminiHost(model.baseUrl)) return undefined;
+  return /flash/i.test(model.model) ? "minimal" : "low";
 }
 
 function endpointPath(baseUrl: string, suffix: string): string {
@@ -306,12 +329,18 @@ function buildDecisionUserPrompt(input: DecideChannelRouteInput): string {
 function buildProviderRequest(
   model: DecisionModelEndpoint,
   userPrompt: string,
+  omitReasoningEffort = false,
 ): {
   readonly protocol: "openaiCompatible" | "anthropic" | "gemini";
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
+  readonly hasReasoningEffort: boolean;
 } {
+  const effectiveReasoning = omitReasoningEffort
+    ? undefined
+    : resolveEffectiveReasoningLevel(model);
+
   if (model.kind === "anthropic") {
     return {
       protocol: "anthropic",
@@ -328,10 +357,17 @@ function buildProviderRequest(
         system: SYSTEM_PROMPT,
         messages: [{ role: "user", content: userPrompt }],
       }),
+      hasReasoningEffort: false,
     };
   }
 
   if (isGeminiNativeBaseUrl(model.baseUrl)) {
+    const thinkingConfig =
+      effectiveReasoning === undefined
+        ? undefined
+        : effectiveReasoning === "none"
+          ? { thinkingBudget: 0 }
+          : { thinkingLevel: effectiveReasoning.toUpperCase() };
     return {
       protocol: "gemini",
       url: geminiGenerateContentUrl(model.baseUrl, model.model),
@@ -346,8 +382,10 @@ function buildProviderRequest(
           temperature: 0,
           maxOutputTokens: 512,
           responseMimeType: "application/json",
+          ...(thinkingConfig !== undefined ? { thinkingConfig } : {}),
         },
       }),
+      hasReasoningEffort: thinkingConfig !== undefined,
     };
   }
 
@@ -363,11 +401,13 @@ function buildProviderRequest(
       temperature: 0,
       max_tokens: 512,
       response_format: { type: "json_object" },
+      ...(effectiveReasoning !== undefined ? { reasoning_effort: effectiveReasoning } : {}),
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: userPrompt },
       ],
     }),
+    hasReasoningEffort: effectiveReasoning !== undefined,
   };
 }
 
@@ -514,6 +554,7 @@ const executeDefaultHttpRequest = Effect.fn("ChannelDecisionRouter.executeHttp")
     if (response.status < 200 || response.status >= 300) {
       return yield* new DecisionRequestFailure({
         reason: `Decision model returned HTTP ${response.status}.`,
+        httpStatus: response.status,
       });
     }
     return yield* response.json.pipe(
@@ -535,7 +576,8 @@ const executeDefaultHttpRequest = Effect.fn("ChannelDecisionRouter.executeHttp")
 export const resolveDecisionModelFromSettings = Effect.fn(
   "ChannelDecisionRouter.resolveDecisionModelFromSettings",
 )(function* (
-  settings: Pick<ServerSettings, "channelDecisionModel" | "textGenerators">,
+  settings: Pick<ServerSettings, "channelDecisionModel" | "textGenerators"> &
+    Partial<Pick<ServerSettings, "channelDecisionReasoningLevel">>,
   resolveSecret?: (secret: SettingsSecretValue) => Effect.Effect<string>,
 ): Effect.fn.Return<DecisionModelEndpoint | null> {
   const selection = settings.channelDecisionModel;
@@ -553,6 +595,7 @@ export const resolveDecisionModelFromSettings = Effect.fn(
     apiKey,
     model: selection.model,
     label: generator.label,
+    reasoningLevel: settings.channelDecisionReasoningLevel ?? "auto",
   };
 });
 
@@ -585,17 +628,17 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
   const modelLabel = decisionModelLabel(model);
   const timeoutMs = Math.max(1, input.timeoutMs ?? DEFAULT_DECISION_TIMEOUT_MS);
   const customFetcher = options?.fetcher;
-  const requestSpec = buildProviderRequest(model, buildDecisionUserPrompt(input));
+  const userPrompt = buildDecisionUserPrompt(input);
+  const requestSpec = buildProviderRequest(model, userPrompt);
 
-  const callModel = Effect.gen(function* () {
-    let rawBody: unknown;
+  const runRequest = Effect.fnUntraced(function* (spec: ReturnType<typeof buildProviderRequest>) {
     if (customFetcher) {
       const response = yield* Effect.tryPromise({
         try: (signal) =>
           customFetcher({
-            url: requestSpec.url,
-            headers: requestSpec.headers,
-            body: requestSpec.body,
+            url: spec.url,
+            headers: spec.headers,
+            body: spec.body,
             signal,
           }),
         catch: (cause) =>
@@ -607,9 +650,10 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
       if (!response.ok) {
         return yield* new DecisionRequestFailure({
           reason: `Decision model returned HTTP ${response.status}.`,
+          httpStatus: response.status,
         });
       }
-      rawBody = yield* Effect.tryPromise({
+      return yield* Effect.tryPromise({
         try: () => response.json(),
         catch: (cause) =>
           new DecisionRequestFailure({
@@ -617,9 +661,17 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
             cause,
           }),
       });
-    } else {
-      rawBody = yield* executeDefaultHttpRequest(requestSpec);
     }
+    return yield* executeDefaultHttpRequest(spec);
+  });
+
+  const callModel = Effect.gen(function* () {
+    const rawBody = yield* runRequest(requestSpec).pipe(
+      Effect.catchIf(
+        (error) => requestSpec.hasReasoningEffort && error.httpStatus === 400,
+        () => runRequest(buildProviderRequest(model, userPrompt, true)),
+      ),
+    );
 
     const contentText = extractResponseText(requestSpec.protocol, rawBody);
     if (!contentText) {

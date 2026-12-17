@@ -22,6 +22,7 @@ import { Badge } from "../ui/badge";
 import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Spinner } from "../ui/spinner";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { botLook, MemberAvatar } from "./ChannelAvatar";
 import { ChannelQuote } from "./ChannelQuote";
@@ -48,7 +49,9 @@ export function ChannelTimeline(props: {
   readonly waits: ReadonlyMap<string, ReactNode[]>;
   readonly unreadFromId: string | null;
   readonly archived: boolean;
-  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>>;
+  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
+  readonly pendingDecisionIds?: ReadonlySet<string> | undefined;
+  readonly pendingSendingIds?: ReadonlySet<string> | undefined;
   readonly actions: ChannelTimelineActions;
 }) {
   const { rows, bots } = props;
@@ -121,6 +124,8 @@ export function ChannelTimeline(props: {
               bots={bots}
               archived={props.archived}
               decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
+              pendingDecision={props.pendingDecisionIds?.has(row.entry.id) === true}
+              pendingSending={props.pendingSendingIds?.has(row.entry.id) === true}
               actions={props.actions}
             />
           )}
@@ -241,6 +246,8 @@ function MessageRow(props: {
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly archived: boolean;
   readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
+  readonly pendingDecision: boolean;
+  readonly pendingSending: boolean;
   readonly actions: ChannelTimelineActions;
 }) {
   const gt = useGT();
@@ -248,6 +255,7 @@ function MessageRow(props: {
   const { entry, continued } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
+  const isPending = props.pendingDecision || props.pendingSending;
   const text = expandChatTagReferences(message.text);
   const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
   const quoted =
@@ -256,7 +264,7 @@ function MessageRow(props: {
       : undefined;
   const time = formatShortTimestamp(message.createdAt, timestampFormat);
   const streaming = message.status === "streaming";
-  const tools = (
+  const tools = isPending ? null : (
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
       {props.archived ? null : (
         <Button
@@ -331,7 +339,27 @@ function MessageRow(props: {
             />
           </div>
         ) : null}
-        {props.decisionRoute ? (
+        {props.pendingDecision ? (
+          <span
+            role="status"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground"
+          >
+            <Spinner className="size-3 shrink-0" />
+            <span className="truncate">
+              <T>Routing with decision model…</T>
+            </span>
+          </span>
+        ) : props.pendingSending ? (
+          <span
+            role="status"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground"
+          >
+            <Spinner className="size-3 shrink-0" />
+            <span className="truncate">
+              <T>Sending…</T>
+            </span>
+          </span>
+        ) : props.decisionRoute ? (
           <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
         ) : null}
         <div className="flex items-center gap-2 pe-1 text-xs text-muted-foreground tabular-nums">

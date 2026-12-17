@@ -1036,6 +1036,16 @@ export const TextGeneratorPresetId = Schema.Literals([
 ]);
 export type TextGeneratorPresetId = typeof TextGeneratorPresetId.Type;
 
+export const ChannelDecisionReasoningLevel = Schema.Literals([
+  "auto",
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+]);
+export type ChannelDecisionReasoningLevel = typeof ChannelDecisionReasoningLevel.Type;
+
 const TextGeneratorBaseUrl = TrimmedNonEmptyString.check(
   Schema.isMaxLength(2048),
   Schema.makeFilter((value) => {
@@ -1782,6 +1792,10 @@ export const ServerSettings = Schema.Struct({
   channelDecisionModel: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Thinking / reasoning effort for the channel decision model ("auto" picks minimal/low for Gemini). */
+  channelDecisionReasoningLevel: ChannelDecisionReasoningLevel.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto" as const)),
+  ),
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2463,6 +2477,7 @@ export const ServerSettingsPatch = Schema.Struct({
     ),
   ),
   channelDecisionModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  channelDecisionReasoningLevel: Schema.optionalKey(ChannelDecisionReasoningLevel),
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),

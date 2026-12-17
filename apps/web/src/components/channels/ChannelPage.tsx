@@ -6,6 +6,7 @@ import {
   type ChatAttachment,
   type EnvironmentId,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
+  OPENBOT_LOCAL_MEMBER_ID,
   isOwnOpenBotMessage,
   type OpenBotChannelTaskWait,
   type OpenBotBot,
@@ -25,7 +26,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
-import { useClientSettings } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -59,6 +60,74 @@ import {
 
 /** OpenBot's DICTATION_LIFETIME_MS: a reply after this long is not read aloud. */
 const DICTATED_REPLY_LIFETIME_MS = 10 * 60_000;
+
+interface PendingChannelSend {
+  readonly id: string;
+  readonly afterSequence: number;
+  readonly entry: OpenBotChannelMessage;
+  readonly decisionPending: boolean;
+}
+
+let nextPendingSendSequence = 0;
+
+function createPendingChannelSend(input: {
+  readonly channelId: string;
+  readonly afterSequence: number;
+  readonly authorName: string;
+  readonly text: string;
+  readonly replyToMessageId: string | null;
+  readonly decisionPending: boolean;
+}): PendingChannelSend {
+  nextPendingSendSequence += 1;
+  const pendingId = `pending-${Date.now()}-${nextPendingSendSequence}`;
+  const createdAt = new Date().toISOString();
+  return {
+    id: pendingId,
+    afterSequence: input.afterSequence,
+    decisionPending: input.decisionPending,
+    entry: {
+      id: pendingId,
+      channelId: input.channelId,
+      sequence: input.afterSequence + 10_000 + nextPendingSendSequence,
+      author: { kind: "member", id: OPENBOT_LOCAL_MEMBER_ID, name: input.authorName },
+      taskId: null,
+      superseded: false,
+      own: true,
+      message: {
+        id: pendingId,
+        author: "user",
+        source: "user",
+        text: input.text,
+        createdAt,
+        status: "completed",
+        ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+      },
+    },
+  };
+}
+
+const currentTimestampMs = () => Date.now();
+
+const escapeMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+function hasExplicitChannelMention(text: string, members: ReadonlyArray<OpenBotBot>): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  if (leadingAddress(trimmed).mentions.length > 0) return true;
+  if (/(?:^|[\s,，。：:;；(（])@everyone(?=$|[\s,，。：:;；!！?？)）])/iu.test(trimmed)) {
+    return true;
+  }
+  for (const member of members) {
+    const name = member.name.trim();
+    if (name.length === 0) continue;
+    const pattern = new RegExp(
+      `(?:^|[\\s,，。：:;；(（])@${escapeMentionRegExp(name)}(?=$|[\\s,，。：:;；!！?？)）])`,
+      "iu",
+    );
+    if (pattern.test(trimmed)) return true;
+  }
+  return false;
+}
 
 export function ChannelPage(props: {
   readonly environmentId: EnvironmentId;
@@ -146,6 +215,8 @@ function ChannelView(props: {
   });
   const [older, setOlder] = useState<OpenBotChannelPage | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [pendingSends, setPendingSends] = useState<ReadonlyArray<PendingChannelSend>>([]);
+  const environmentSettings = useEnvironmentSettings(environmentId);
   const draftKey = JSON.stringify([environmentId, channel.id]);
   const replyId = useChannelReplyId(draftKey);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -183,12 +254,32 @@ function ChannelView(props: {
   }, [dictatedSentAt, dictatedAnswer, readAloud]);
 
   const history = page.olderCursor == null ? null : older;
-  const allMessages = history
+  const persistedMessages = history
     ? [
         ...history.messages.filter((entry) => entry.sequence < page.messages[0]!.sequence),
         ...page.messages,
       ]
     : page.messages;
+  // Hide an optimistic bubble as soon as the persisted own message arrives on the live stream.
+  const visiblePendingSends = pendingSends.filter(
+    (pending) =>
+      !persistedMessages.some(
+        (entry) =>
+          entry.sequence > pending.afterSequence &&
+          isOwnOpenBotMessage(entry) &&
+          entry.message.text.trim() === pending.entry.message.text.trim(),
+      ),
+  );
+  const allMessages =
+    visiblePendingSends.length > 0
+      ? [...persistedMessages, ...visiblePendingSends.map((pending) => pending.entry)]
+      : persistedMessages;
+  const pendingDecisionIds = new Set(
+    visiblePendingSends.filter((pending) => pending.decisionPending).map((pending) => pending.id),
+  );
+  const pendingSendingIds = new Set(
+    visiblePendingSends.filter((pending) => !pending.decisionPending).map((pending) => pending.id),
+  );
   const reply = allMessages.find((entry) => entry.id == replyId) ?? null;
   const rows = channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks);
   const olderCursor = history ? history.olderCursor : page.olderCursor;
@@ -251,15 +342,34 @@ function ChannelView(props: {
     byDictation: boolean,
   ) => {
     const afterSequence = page.messages.at(-1)?.sequence ?? 0;
+    const recipientAgentId = leadingAddress(text).mentions[0]?.id ?? null;
+    const decisionPending =
+      recipientAgentId === null &&
+      environmentSettings.channelDecisionModel !== null &&
+      channel.decisionRoutingEnabled !== false &&
+      members.length >= 2 &&
+      !hasExplicitChannelMention(text, members);
+    const pending = createPendingChannelSend({
+      channelId: channel.id,
+      afterSequence,
+      authorName: gt`You`,
+      text,
+      replyToMessageId: reply?.id ?? null,
+      decisionPending,
+    });
+    setPendingSends((current) => [...current, pending]);
+
     const result = await send({
       environmentId,
       input: {
         channelId: channel.id,
         text,
-        recipientAgentId: leadingAddress(text).mentions[0]?.id ?? null,
+        recipientAgentId,
         replyToMessageId: reply?.id ?? null,
         attachments,
       },
+    }).finally(() => {
+      setPendingSends((current) => current.filter((item) => item.id !== pending.id));
     });
     if (result._tag !== "Success") {
       reportChannelFailure(gt`Could not send the message.`, result);
@@ -267,7 +377,7 @@ function ChannelView(props: {
     }
     setDictated(
       byDictation && readAloud.readReplies && readAloud.provider !== "off"
-        ? { afterSequence, sentAt: Date.now() }
+        ? { afterSequence, sentAt: currentTimestampMs() }
         : null,
     );
     return true;
@@ -456,6 +566,9 @@ function ChannelView(props: {
               unreadFromId={unreadFromId}
               archived={channel.archived}
               waits={waits}
+              decisionRoutes={page.decisionRoutes}
+              pendingDecisionIds={pendingDecisionIds}
+              pendingSendingIds={pendingSendingIds}
               actions={{
                 onReply: (entry) => {
                   updateChannelDraft(draftKey, () => ({ replyId: entry.id }));
@@ -653,6 +766,7 @@ function ChannelView(props: {
           environmentId={environmentId}
           members={members}
           lead={lead}
+          decisionRoutingEnabled={channel.decisionRoutingEnabled}
           reply={reply}
           draftKey={draftKey}
           inputRef={inputRef}

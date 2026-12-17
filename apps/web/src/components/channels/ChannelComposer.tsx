@@ -174,7 +174,9 @@ export function ChannelComposer(props: {
     if (sending || (draft.body.text.trim().length === 0 && draft.files.length === 0)) return;
     setSending(true);
     const outgoing = draft.files;
-    await awaitAttachmentUploads(outgoing.map((attachment) => attachment.id));
+    if (outgoing.length > 0) {
+      await awaitAttachmentUploads(outgoing.map((attachment) => attachment.id));
+    }
     const attachments = getUploadedAttachments({
       environmentId: props.environmentId,
       images: outgoing,
@@ -187,18 +189,23 @@ export function ChannelComposer(props: {
       });
       return;
     }
-    const sent = await props.onSend(
-      serializeOpenBotMentionDraft(draft.body).trim(),
-      attachments,
-      draft.dictated === true,
-    );
+    const serializedText = serializeOpenBotMentionDraft(draft.body).trim();
+    const dictated = draft.dictated === true;
+    // Clear the composer immediately so optimistic messages feel instant while the server routes.
+    updateChannelDraft(draftKey, (current) => ({
+      body: current.body == draft.body ? emptyOpenBotMentionDraft : current.body,
+      replyId: current.replyId == draft.replyId ? null : current.replyId,
+    }));
+    for (const attachment of outgoing) detach(attachment);
+    inputRef.current?.focus();
+
+    const sent = await props.onSend(serializedText, attachments, dictated);
     setSending(false);
-    if (sent) {
+    if (!sent) {
       updateChannelDraft(draftKey, (current) => ({
-        body: current.body == draft.body ? emptyOpenBotMentionDraft : current.body,
-        replyId: current.replyId == draft.replyId ? null : current.replyId,
+        body: current.body.text.length === 0 ? draft.body : current.body,
+        replyId: current.replyId === null ? draft.replyId : current.replyId,
       }));
-      for (const attachment of outgoing) detach(attachment);
     }
     inputRef.current?.focus();
   };
@@ -485,11 +492,11 @@ export function ChannelComposer(props: {
           <TextFieldSpeechControls speech={speech} disabled={sending} />
           <Button
             size="icon-sm"
-            aria-label={gt`Send`}
+            aria-label={sending ? gt`Sending` : gt`Send`}
             disabled={!canSend}
             onClick={() => speech.submitAfterDictation(() => void send())}
           >
-            <ArrowUpIcon aria-hidden />
+            {sending ? <Spinner /> : <ArrowUpIcon aria-hidden />}
           </Button>
         </div>
       </div>
