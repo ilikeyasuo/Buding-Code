@@ -1174,7 +1174,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
 
   // ── Vendored Remote Desktop Runtime & Manager ─────────────────────────────
   const EMBEDDED_RUNTIME_BASE_URL =
-    "https://github.com/openbot-hub/openbot/releases/download/remote-desktop-runtime-bbb899936a79699677c324f1fbb6501bcb23c2a7e2609bfec77a02760aaabe74";
+    "https://github.com/nightly-labs/openbot/releases/download/remote-desktop-runtime-bbb899936a79699677c324f1fbb6501bcb23c2a7e2609bfec77a02760aaabe74";
   const EMBEDDED_RUNTIME_ARTIFACTS: Readonly<
     Record<string, { readonly asset: string; readonly sha256: string }>
   > = {
@@ -3224,12 +3224,11 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
               platform === "win32" ? ["tar.exe", "tar"] : ["tar"],
               platform === "win32" ? [] : ["/usr/bin/tar", "/bin/tar"],
             )) ?? "tar";
-          const tarRes = yield* runCommandWithOutput(tarExe, [
-            "-xzf",
-            archivePath,
-            "-C",
-            extractDir,
-          ]);
+          const tarArgs =
+            platform === "win32"
+              ? ["-xzf", archivePath, "-C", extractDir]
+              : ["-xzf", archivePath, "-C", extractDir, "--no-same-owner"];
+          const tarRes = yield* runCommandWithOutput(tarExe, tarArgs);
           if (tarRes.code !== 0) {
             return yield* refused(
               tarRes.stderr.trim() ||
@@ -3318,6 +3317,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         changed();
         return yield* refused(message);
       }
+      // Homebrew 4.x+ requires trusting third-party taps before loading their formulas.
+      yield* runCommandWithOutput(brew, ["trust", "lizardbyte/homebrew"]).pipe(Effect.ignore);
       const installRes = yield* runCommandWithOutput(brew, ["install", "sunshine"]);
       if (installRes.code !== 0) {
         const message =

@@ -29,8 +29,10 @@ import {
   HashIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
+  LayoutGridIcon,
   MailIcon,
   PlugIcon,
+  SearchIcon,
   UsersIcon,
   WorkflowIcon,
   MoreHorizontalIcon,
@@ -38,6 +40,7 @@ import {
   PlusIcon,
   ServerIcon,
   SquarePenIcon,
+  XIcon,
 } from "lucide-react";
 import { lazy, Suspense, type MouseEvent, useContext, useEffect, useState } from "react";
 
@@ -88,10 +91,10 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "../ui/menu";
-import { SidebarContent, SidebarGroup, useSidebarMobile } from "../ui/sidebar";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { SidebarContent, SidebarGroup, SidebarInput, useSidebarMobile } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 import {
   type SidebarFolder,
   botItemKey,
@@ -225,6 +228,7 @@ export function BotsSidebar() {
   const environments = useOpenBotEnvironments();
   const [envFilter, setEnvFilter] = useState<EnvironmentId | null>(null);
   const [listFilter, setListFilter] = useState<SidebarFilter>(EMPTY_FILTER);
+  const [searchQuery, setSearchQuery] = useState("");
   const [schedule, setSchedule] = useState(false);
   const [workflows, setWorkflows] = useState(false);
   const [dashboard, setDashboard] = useState(false);
@@ -368,12 +372,14 @@ export function BotsSidebar() {
     return assigned !== undefined && folderById.has(assigned) ? assigned : null;
   };
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const isSearching = normalizedSearch.length > 0;
   const activeFilterCount =
     (listFilter.show !== "all" ? 1 : 0) +
     (listFilter.unread ? 1 : 0) +
     (listFilter.working ? 1 : 0) +
     (listFilter.folders.length > 0 ? 1 : 0);
-  const isFiltered = activeFilterCount > 0;
+  const isFiltered = activeFilterCount > 0 || isSearching;
 
   const matchesFolder = (folderId: string | null) => {
     if (listFilter.folders.length === 0) return true;
@@ -393,6 +399,13 @@ export function BotsSidebar() {
     if (listFilter.show === "channels") return false;
     if (listFilter.unread && !entry.unread) return false;
     if (listFilter.working && !entry.working) return false;
+    if (
+      isSearching &&
+      !entry.bot.name.toLowerCase().includes(normalizedSearch) &&
+      !entry.bot.title.toLowerCase().includes(normalizedSearch)
+    ) {
+      return false;
+    }
     return matchesFolder(folderOf(entry.itemKey));
   });
   const hiddenBots = allBots
@@ -405,6 +418,13 @@ export function BotsSidebar() {
     const unread = openBotChannelIsUnread(entry.channel) || unreadKeys.includes(key);
     if (listFilter.unread && !unread) return false;
     if (listFilter.working && entry.channel.activeTasks === 0) return false;
+    if (
+      isSearching &&
+      !entry.channel.name.toLowerCase().includes(normalizedSearch) &&
+      !entry.channel.title.toLowerCase().includes(normalizedSearch)
+    ) {
+      return false;
+    }
     return matchesFolder(folderOf(key));
   });
 
@@ -750,242 +770,255 @@ export function BotsSidebar() {
       {environments.map(({ environmentId }) => (
         <SidebarPinSync key={environmentId} environmentId={environmentId} />
       ))}
-      <div className="flex flex-col gap-2 px-2 pt-2">
-        <div className="flex items-center gap-1.5">
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button variant="outline" size="sm" className="min-w-0 flex-1 justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <PlusIcon aria-hidden />
-                    <T context="open menu to create a bot, channel or folder">New</T>
-                  </span>
-                  <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                </Button>
-              }
+      <div className="flex flex-col gap-1.5 px-2 pt-2">
+        <div className="isolate flex items-center gap-0.5">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
+            <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" aria-hidden />
+            <SidebarInput
+              nativeInput
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.currentTarget.value)}
+              placeholder={gt({ context: "search field placeholder" })`Search`}
+              aria-label={gt`Search bots and channels`}
+              className="min-w-0 flex-1"
             />
-            <MenuPopup align="start">
-              <MenuItem
-                disabled={createIn === undefined}
-                onClick={() => {
-                  if (createIn !== undefined) {
-                    openBotDialog({ kind: "create", environmentId: createIn.environmentId });
+            {isSearching ? (
+              <Button
+                type="button"
+                size="icon-micro"
+                variant="ghost-muted"
+                className="shrink-0"
+                aria-label={gt`Clear search`}
+                onClick={() => setSearchQuery("")}
+              >
+                <XIcon className="size-3" aria-hidden />
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 items-center">
+            {shown.length > 0 ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <SidebarHeaderIconButton label={gt`Workspace tools`}>
+                      <LayoutGridIcon aria-hidden />
+                    </SidebarHeaderIconButton>
                   }
-                }}
-              >
-                <BotIcon aria-hidden />
-                <T context="create a new bot">New bot</T>
-              </MenuItem>
-              <MenuItem
-                disabled={createIn === undefined}
-                onClick={() => {
-                  if (createIn !== undefined) openChannelDialog(createIn.environmentId);
-                }}
-              >
-                <HashIcon aria-hidden />
-                <T>New channel</T>
-              </MenuItem>
-              <MenuSeparator />
-              {shown.length > 1 ? (
-                <MenuSub>
-                  <MenuSubTrigger>
-                    <FolderPlusIcon aria-hidden />
-                    <T>New folder</T>
-                  </MenuSubTrigger>
-                  <MenuSubPopup>
-                    {shown.map((environment) => (
-                      <MenuItem
-                        key={environment.environmentId}
-                        disabled={!environment.canEditLayout || !environment.layout}
-                        onClick={() => setFolderDialog({ kind: "create", environment })}
-                      >
-                        {environment.label}
-                      </MenuItem>
-                    ))}
-                  </MenuSubPopup>
-                </MenuSub>
-              ) : (
-                <MenuItem
-                  disabled={!createIn?.canEditLayout || !createIn.layout}
-                  onClick={() =>
-                    createIn && setFolderDialog({ kind: "create", environment: createIn })
-                  }
-                >
-                  <FolderPlusIcon aria-hidden />
-                  <T>New folder</T>
-                </MenuItem>
-              )}
-            </MenuPopup>
-          </Menu>
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  variant={isFiltered ? "secondary" : "outline"}
-                  size="icon-sm"
-                  aria-label={
-                    isFiltered
-                      ? gt`Filter chats, ${{ count: activeFilterCount }} set`
-                      : gt`Filter chats`
-                  }
-                >
-                  <FilterIcon aria-hidden />
-                </Button>
-              }
-            />
-            <MenuPopup align="end">
-              <MenuRadioGroup
-                value={listFilter.show}
-                onValueChange={(value) => {
-                  if (value === "all" || value === "bots" || value === "channels") {
-                    setListFilter((current) => ({ ...current, show: value }));
-                  }
-                }}
-              >
-                <MenuRadioItem value="all" closeOnClick={false}>
-                  <T>All chats</T>
-                </MenuRadioItem>
-                <MenuRadioItem value="bots" closeOnClick={false}>
-                  <T>Bots</T>
-                </MenuRadioItem>
-                <MenuRadioItem value="channels" closeOnClick={false}>
-                  <T>Channels</T>
-                </MenuRadioItem>
-              </MenuRadioGroup>
-              <MenuSeparator />
-              <MenuCheckboxItem
-                checked={listFilter.unread}
-                closeOnClick={false}
-                onCheckedChange={(unread) =>
-                  setListFilter((current) => ({ ...current, unread: unread === true }))
-                }
-              >
-                <T>Unread</T>
-              </MenuCheckboxItem>
-              <MenuCheckboxItem
-                checked={listFilter.working}
-                closeOnClick={false}
-                onCheckedChange={(working) =>
-                  setListFilter((current) => ({ ...current, working: working === true }))
-                }
-              >
-                <T>Working</T>
-              </MenuCheckboxItem>
-              {folders.length > 0 ? (
-                <>
+                />
+                <MenuPopup align="end">
+                  <MenuGroup>
+                    <MenuGroupLabel>
+                      <T>Workspace</T>
+                    </MenuGroupLabel>
+                    <MenuItem onClick={() => setDashboard(true)}>
+                      <LayoutDashboardIcon aria-hidden />
+                      <T>Dashboard</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => setSchedule(true)}>
+                      <CalendarDaysIcon aria-hidden />
+                      <T>Schedule</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => setWorkflows(true)}>
+                      <WorkflowIcon aria-hidden />
+                      <T>Workflows</T>
+                    </MenuItem>
+                  </MenuGroup>
                   <MenuSeparator />
                   <MenuGroup>
                     <MenuGroupLabel>
-                      <T>Folders</T>
+                      <T>Tools</T>
                     </MenuGroupLabel>
-                    {folders.map((folder) => (
-                      <MenuCheckboxItem
-                        key={folder.id}
-                        checked={listFilter.folders.includes(folder.id)}
-                        closeOnClick={false}
-                        onCheckedChange={() => toggleFilterFolder(folder.id)}
-                      >
-                        {folder.host ? folder.host.section.path : folder.name}
-                      </MenuCheckboxItem>
-                    ))}
-                    <MenuCheckboxItem
-                      checked={listFilter.folders.includes(UNASSIGNED_FOLDER_FILTER)}
-                      closeOnClick={false}
-                      onCheckedChange={() => toggleFilterFolder(UNASSIGNED_FOLDER_FILTER)}
-                    >
-                      <T>Unassigned</T>
-                    </MenuCheckboxItem>
+                    <MenuItem onClick={() => setEmail(true)}>
+                      <MailIcon aria-hidden />
+                      <T>Email</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => setCrm(true)}>
+                      <UsersIcon aria-hidden />
+                      <T>CRM</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => setVault(true)}>
+                      <KeyRoundIcon aria-hidden />
+                      <T>Vault</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => setIntegrations(true)}>
+                      <PlugIcon aria-hidden />
+                      <T>Connectors</T>
+                    </MenuItem>
                   </MenuGroup>
-                </>
-              ) : null}
-              {isFiltered ? (
-                <>
-                  <MenuSeparator />
-                  <MenuItem onClick={() => setListFilter(EMPTY_FILTER)}>
-                    <T>Clear filters</T>
-                  </MenuItem>
-                </>
-              ) : null}
-            </MenuPopup>
-          </Menu>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            aria-label={gt`Mark all as read`}
-            disabled={unreadChannels.length === 0 && unreadBots.length === 0}
-            onClick={markAllRead}
-          >
-            <CheckCheckIcon aria-hidden />
-          </Button>
-        </div>
-        {shown.length ? (
-          <div className="grid grid-cols-7 gap-1">
-            {[
-              {
-                key: "dashboard",
-                label: gt`Dashboard`,
-                icon: LayoutDashboardIcon,
-                onClick: () => setDashboard(true),
-              },
-              {
-                key: "schedule",
-                label: gt`Schedule`,
-                icon: CalendarDaysIcon,
-                onClick: () => setSchedule(true),
-              },
-              {
-                key: "workflows",
-                label: gt`Workflows`,
-                icon: WorkflowIcon,
-                onClick: () => setWorkflows(true),
-              },
-              {
-                key: "vault",
-                label: gt`Vault`,
-                icon: KeyRoundIcon,
-                onClick: () => setVault(true),
-              },
-              {
-                key: "crm",
-                label: gt`CRM`,
-                icon: UsersIcon,
-                onClick: () => setCrm(true),
-              },
-              {
-                key: "connectors",
-                label: gt`Connectors`,
-                icon: PlugIcon,
-                onClick: () => setIntegrations(true),
-              },
-              {
-                key: "email",
-                label: gt`Email`,
-                icon: MailIcon,
-                onClick: () => setEmail(true),
-              },
-            ].map((action) => {
-              const Icon = action.icon;
-              return (
-                <SharedTooltipTrigger
-                  key={action.key}
-                  label={action.label}
-                  side="bottom"
-                  render={
-                    <Button
-                      variant="outline"
-                      size="icon-sm"
-                      className="w-full"
-                      aria-label={action.label}
-                      onClick={action.onClick}
-                    >
-                      <Icon aria-hidden />
-                    </Button>
+                </MenuPopup>
+              </Menu>
+            ) : null}
+            {unreadChannels.length > 0 || unreadBots.length > 0 ? (
+              <SidebarHeaderIconButton label={gt`Mark all as read`} onClick={markAllRead}>
+                <CheckCheckIcon aria-hidden />
+              </SidebarHeaderIconButton>
+            ) : null}
+            <Menu>
+              <MenuTrigger
+                render={
+                  <SidebarHeaderIconButton
+                    label={
+                      activeFilterCount > 0
+                        ? gt`Filter chats, ${{ count: activeFilterCount }} set`
+                        : gt`Filter chats`
+                    }
+                  >
+                    <FilterIcon aria-hidden />
+                    {activeFilterCount > 0 ? (
+                      <span
+                        aria-hidden
+                        className="absolute top-1 right-1 size-1.5 rounded-full bg-primary"
+                      />
+                    ) : null}
+                  </SidebarHeaderIconButton>
+                }
+              />
+              <MenuPopup align="end">
+                <MenuRadioGroup
+                  value={listFilter.show}
+                  onValueChange={(value) => {
+                    if (value === "all" || value === "bots" || value === "channels") {
+                      setListFilter((current) => ({ ...current, show: value }));
+                    }
+                  }}
+                >
+                  <MenuRadioItem value="all" closeOnClick={false}>
+                    <T>All chats</T>
+                  </MenuRadioItem>
+                  <MenuRadioItem value="bots" closeOnClick={false}>
+                    <T>Bots</T>
+                  </MenuRadioItem>
+                  <MenuRadioItem value="channels" closeOnClick={false}>
+                    <T>Channels</T>
+                  </MenuRadioItem>
+                </MenuRadioGroup>
+                <MenuSeparator />
+                <MenuCheckboxItem
+                  checked={listFilter.unread}
+                  closeOnClick={false}
+                  onCheckedChange={(unread) =>
+                    setListFilter((current) => ({ ...current, unread: unread === true }))
                   }
-                />
-              );
-            })}
+                >
+                  <T>Unread</T>
+                </MenuCheckboxItem>
+                <MenuCheckboxItem
+                  checked={listFilter.working}
+                  closeOnClick={false}
+                  onCheckedChange={(working) =>
+                    setListFilter((current) => ({ ...current, working: working === true }))
+                  }
+                >
+                  <T>Working</T>
+                </MenuCheckboxItem>
+                {folders.length > 0 ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuGroup>
+                      <MenuGroupLabel>
+                        <T>Folders</T>
+                      </MenuGroupLabel>
+                      {folders.map((folder) => (
+                        <MenuCheckboxItem
+                          key={folder.id}
+                          checked={listFilter.folders.includes(folder.id)}
+                          closeOnClick={false}
+                          onCheckedChange={() => toggleFilterFolder(folder.id)}
+                        >
+                          {folder.host ? folder.host.section.path : folder.name}
+                        </MenuCheckboxItem>
+                      ))}
+                      <MenuCheckboxItem
+                        checked={listFilter.folders.includes(UNASSIGNED_FOLDER_FILTER)}
+                        closeOnClick={false}
+                        onCheckedChange={() => toggleFilterFolder(UNASSIGNED_FOLDER_FILTER)}
+                      >
+                        <T>Unassigned</T>
+                      </MenuCheckboxItem>
+                    </MenuGroup>
+                  </>
+                ) : null}
+                {isFiltered ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem
+                      onClick={() => {
+                        setListFilter(EMPTY_FILTER);
+                        setSearchQuery("");
+                      }}
+                    >
+                      <T>Clear filters</T>
+                    </MenuItem>
+                  </>
+                ) : null}
+              </MenuPopup>
+            </Menu>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <SidebarHeaderIconButton
+                    label={gt({ context: "open menu to create a bot, channel or folder" })`New`}
+                  >
+                    <PlusIcon aria-hidden />
+                  </SidebarHeaderIconButton>
+                }
+              />
+              <MenuPopup align="end">
+                <MenuItem
+                  disabled={createIn === undefined}
+                  onClick={() => {
+                    if (createIn !== undefined) {
+                      openBotDialog({ kind: "create", environmentId: createIn.environmentId });
+                    }
+                  }}
+                >
+                  <BotIcon aria-hidden />
+                  <T context="create a new bot">New bot</T>
+                </MenuItem>
+                <MenuItem
+                  disabled={createIn === undefined}
+                  onClick={() => {
+                    if (createIn !== undefined) openChannelDialog(createIn.environmentId);
+                  }}
+                >
+                  <HashIcon aria-hidden />
+                  <T>New channel</T>
+                </MenuItem>
+                <MenuSeparator />
+                {shown.length > 1 ? (
+                  <MenuSub>
+                    <MenuSubTrigger>
+                      <FolderPlusIcon aria-hidden />
+                      <T>New folder</T>
+                    </MenuSubTrigger>
+                    <MenuSubPopup>
+                      {shown.map((environment) => (
+                        <MenuItem
+                          key={environment.environmentId}
+                          disabled={!environment.canEditLayout || !environment.layout}
+                          onClick={() => setFolderDialog({ kind: "create", environment })}
+                        >
+                          {environment.label}
+                        </MenuItem>
+                      ))}
+                    </MenuSubPopup>
+                  </MenuSub>
+                ) : (
+                  <MenuItem
+                    disabled={!createIn?.canEditLayout || !createIn.layout}
+                    onClick={() =>
+                      createIn && setFolderDialog({ kind: "create", environment: createIn })
+                    }
+                  >
+                    <FolderPlusIcon aria-hidden />
+                    <T>New folder</T>
+                  </MenuItem>
+                )}
+              </MenuPopup>
+            </Menu>
           </div>
-        ) : null}
+        </div>
         {environments.length > 1 ? (
           <div className="flex flex-wrap gap-1.5">
             <Button
@@ -1018,7 +1051,14 @@ export function BotsSidebar() {
               <T>No chats match these filters</T>
             </p>
             <div>
-              <Button size="xs" variant="outline" onClick={() => setListFilter(EMPTY_FILTER)}>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  setListFilter(EMPTY_FILTER);
+                  setSearchQuery("");
+                }}
+              >
                 <T>Clear filters</T>
               </Button>
             </div>

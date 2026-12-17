@@ -270,7 +270,8 @@ describe("BotsSidebar", () => {
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     visibility.routine.mockReturnValue(Effect.void);
     await using screen = await renderSidebar();
-    await userEvent.click(screen.getByRole("button", { name: "Schedule", exact: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Workspace tools", exact: true }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "Schedule", exact: true }));
     await userEvent.click(browserPage.getByRole("button", { name: "Month", exact: true }));
     const mobileWidth = window.innerWidth;
     const mobileHeight = window.innerHeight;
@@ -309,7 +310,8 @@ describe("BotsSidebar", () => {
       .mockReturnValueOnce(Effect.succeed({ _tag: "saved", revision: 4 }))
       .mockReturnValue(Effect.succeed({ _tag: "done" }));
     await using screen = await renderSidebar();
-    await userEvent.click(screen.getByRole("button", { name: "Workflows", exact: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Workspace tools", exact: true }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "Workflows", exact: true }));
     await userEvent.click(browserPage.getByRole("button", { name: /Release notes/ }));
     await userEvent.click(browserPage.getByRole("button", { name: "Approval", exact: true }));
     const question = browserPage.getByRole("textbox", { name: "Question", exact: true });
@@ -357,7 +359,8 @@ describe("BotsSidebar", () => {
     vi.mocked(useNewThreadHandler).mockReturnValue(start);
     visibility.dashboard.mockReturnValue(Effect.succeed({ revision: 2, cards: [] }));
     await using screen = await renderSidebar();
-    await userEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    await userEvent.click(screen.getByRole("button", { name: "Workspace tools" }));
+    await userEvent.click(browserPage.getByRole("menuitem", { name: "Dashboard" }));
     await expect.element(browserPage.getByText("Completed", { exact: true })).toBeVisible();
     await expect
       .element(browserPage.getByTitle("Activity", { exact: true }))
