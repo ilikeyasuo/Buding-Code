@@ -1,5 +1,5 @@
 {
-  "upstreamSha": "f8b5756cf9bf1a0982cef07d0e493f7013805780",
+  "upstreamSha": "e9c7c4d382e7ab337f155ef6c400358701b0aba7",
   "entries": [
     "src/backend/channel-service.ts",
     "src/backend/claude-workspace-sandbox.ts",
