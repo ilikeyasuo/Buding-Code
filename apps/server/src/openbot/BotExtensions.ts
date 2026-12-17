@@ -116,6 +116,7 @@ const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown
 const ViewerStateUpdateSchema = Schema.fromJsonString(
   Schema.Struct({
     state: Schema.optionalKey(Schema.String),
+    message: Schema.optionalKey(Schema.String),
     noPicture: Schema.optionalKey(Schema.Boolean),
   }),
 );
@@ -123,6 +124,38 @@ const decodeViewerStateUpdate = Schema.decodeUnknownOption(ViewerStateUpdateSche
 
 const MOONLIGHT_PROXY_USER = "openbot-remote-slot-1";
 const MOONLIGHT_PROXY_MAX_BODY_BYTES = 8 * 1024;
+const MACOS_SCREEN_RECORDING_ERROR =
+  "Screen Recording permission is required on macOS. Allow T3 Code in System Settings -> Privacy & Security -> Screen & System Audio Recording, then retry.";
+const WINDOWS_SCREEN_CAPTURE_ERROR =
+  "Screen capture permission was denied on Windows. Check system privacy settings and retry.";
+
+function classifyRemoteDesktopDiagnostic(
+  source: "sunshine" | "moonlight",
+  text: string,
+  platform: "darwin" | "win32" | "linux",
+): string | null {
+  if (
+    platform === "darwin" &&
+    /Failed to initialize video capture\/encoding|Unable to find display or encoder|Please check that a display is connected|Screen Recording|screen capture/iu.test(
+      text,
+    )
+  ) {
+    return MACOS_SCREEN_RECORDING_ERROR;
+  }
+  if (
+    platform === "win32" &&
+    /Failed to initialize video capture\/encoding|Unable to find display or encoder/iu.test(text)
+  ) {
+    return WINDOWS_SCREEN_CAPTURE_ERROR;
+  }
+  if (source === "moonlight") {
+    const failedMatch = /Failed to start stream[^:]*:\s*(.+)/iu.exec(text);
+    if (failedMatch?.[1]) {
+      return failedMatch[1].trim().slice(0, 240);
+    }
+  }
+  return null;
+}
 
 function allowedMoonlightProxyPath(pathname: string): boolean {
   if (pathname === "/api/authenticate" || pathname === "/api/role") return true;
@@ -1487,15 +1520,24 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         req.once("end", () => {
           if (totalBytes <= MOONLIGHT_PROXY_MAX_BODY_BYTES && chunks.length > 0) {
             const decoded = decodeViewerStateUpdate(Buffer.concat(chunks).toString("utf8"));
-            if (
-              Option.isSome(decoded) &&
-              decoded.value.state === "error" &&
-              decoded.value.noPicture === true &&
-              remoteDesktopManager.list().length === 1
-            ) {
-              const runtime = sunshineMoonlightRuntime;
-              if (runtime) {
-                runFork(runtime.noPictureReceived().pipe(Effect.ignore));
+            if (Option.isSome(decoded)) {
+              if (decoded.value.state === "connected") {
+                if (remoteDesktopLastError !== null) {
+                  remoteDesktopLastError = null;
+                  changed();
+                }
+              } else if (decoded.value.state === "error") {
+                if (decoded.value.noPicture === true && remoteDesktopManager.list().length === 1) {
+                  const runtime = sunshineMoonlightRuntime;
+                  if (runtime) {
+                    runFork(runtime.noPictureReceived().pipe(Effect.ignore));
+                  }
+                }
+                if (!remoteDesktopLastError) {
+                  remoteDesktopLastError =
+                    decoded.value.message?.trim() || "Remote desktop stream failed.";
+                  changed();
+                }
               }
             }
           }
@@ -1729,6 +1771,38 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       credentials: { username: "openbot", password: Hex.encode(nearCipherKey.subarray(0, 16)) },
       getDisplays: () => remoteDesktopDisplays,
       getIceServers: () => Effect.succeed([]),
+      onDiagnostic: (source, text) => {
+        if (runtimePlatform === "darwin" && sunshineMoonlightRuntime?.screenCaptureDenied()) {
+          if (remoteDesktopLastError !== MACOS_SCREEN_RECORDING_ERROR) {
+            remoteDesktopLastError = MACOS_SCREEN_RECORDING_ERROR;
+            changed();
+          }
+          return;
+        }
+        if (runtimePlatform === "win32" && sunshineMoonlightRuntime?.windowsCaptureDenied()) {
+          if (remoteDesktopLastError !== WINDOWS_SCREEN_CAPTURE_ERROR) {
+            remoteDesktopLastError = WINDOWS_SCREEN_CAPTURE_ERROR;
+            changed();
+          }
+          return;
+        }
+        const classified = classifyRemoteDesktopDiagnostic(source, text, runtimePlatform);
+        if (classified && remoteDesktopLastError !== MACOS_SCREEN_RECORDING_ERROR) {
+          if (remoteDesktopLastError !== classified) {
+            remoteDesktopLastError = classified;
+            changed();
+          }
+        }
+      },
+      onExit: (source) => {
+        if (remoteDesktopRunning) {
+          remoteDesktopRunning = false;
+          if (!remoteDesktopLastError) {
+            remoteDesktopLastError = `Remote desktop ${source} process exited unexpectedly.`;
+          }
+          changed();
+        }
+      },
     });
     return sunshineMoonlightRuntime;
   };
@@ -3015,6 +3089,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     const activeScope = remoteDesktopScope;
     remoteDesktopScope = null;
     remoteDesktopRunning = false;
+    remoteDesktopLastError = null;
     yield* remoteDesktopManager.stop().pipe(Effect.ignore);
     yield* closeRemoteDesktopProxy().pipe(Effect.ignore);
     if (sunshineMoonlightRuntime) {
@@ -3422,6 +3497,11 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
           remoteDesktopDisplays = started.success.displays;
           selectedRemoteDisplayId =
             started.success.selectedDisplayId ?? started.success.displays[0]?.id ?? null;
+        }
+        if (runtimePlatform === "darwin" && runtime.screenCaptureDenied()) {
+          remoteDesktopLastError = MACOS_SCREEN_RECORDING_ERROR;
+        } else if (runtimePlatform === "win32" && runtime.windowsCaptureDenied()) {
+          remoteDesktopLastError = WINDOWS_SCREEN_CAPTURE_ERROR;
         }
         if (remoteDesktop.provider !== "sunshine") {
           remoteDesktop = { ...remoteDesktop, provider: "sunshine" };

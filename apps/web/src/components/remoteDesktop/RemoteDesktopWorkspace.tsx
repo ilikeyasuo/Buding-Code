@@ -1,17 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, OpenBotRemoteDesktopSession } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages } from "gt-react";
-import { ArrowLeftIcon, DownloadIcon, MonitorIcon, RefreshCwIcon } from "lucide-react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  ArrowLeftIcon,
+  DownloadIcon,
+  LaptopIcon,
+  MonitorIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 
 import { isElectron } from "../../env";
 import { cn, isMacPlatform } from "../../lib/utils";
+import { useOpenBotEnvironments } from "../../state/botProjects";
+import { useIsClientHostEnvironment } from "../../state/clientHostEnvironment";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -121,10 +132,13 @@ function RemoteDesktopWorkspaceOverlay({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const environments = useOpenBotEnvironments();
+  const isLocalHost = useIsClientHostEnvironment(environmentId);
+  const currentEnv = environments.find((env) => env.environmentId === environmentId) ?? null;
+  const targetLabel = currentEnv?.label ?? gt`Current machine`;
   const live = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
   const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
-  const startedRef = useRef(false);
 
   const [connecting, setConnecting] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -139,11 +153,25 @@ function RemoteDesktopWorkspaceOverlay({
   const selectedDisplayId = snapshot?.selectedDisplayId ?? displays[0]?.id ?? null;
   const activeSession: OpenBotRemoteDesktopSession | null = snapshot?.sessions?.[0] ?? null;
 
-  const connectSession = async () => {
+  const connectSession = async (restartRuntime = false) => {
     setConnecting(true);
     setErrorText(null);
     setViewerState("connecting");
-    if (!snapshot?.running) {
+    if (restartRuntime) {
+      if (activeSession) {
+        await runAction({
+          environmentId,
+          input: { _tag: "closeRemoteSession", sessionId: activeSession.id },
+        });
+      }
+      if (snapshot?.running) {
+        await runAction({
+          environmentId,
+          input: { _tag: "stopRemoteDesktop" },
+        });
+      }
+    }
+    if (restartRuntime || !snapshot?.running) {
       const startRes = await runAction({
         environmentId,
         input: { _tag: "startRemoteDesktop" },
@@ -154,7 +182,7 @@ function RemoteDesktopWorkspaceOverlay({
         return;
       }
     }
-    if (!activeSession) {
+    if (restartRuntime || !activeSession) {
       const sessionRes = await runAction({
         environmentId,
         input: { _tag: "createRemoteSession" },
@@ -167,38 +195,6 @@ function RemoteDesktopWorkspaceOverlay({
     }
     setConnecting(false);
   };
-
-  const startInBackground = useEffectEvent(() => {
-    const startChain = snapshot?.running
-      ? Promise.resolve({ _tag: "Success" as const })
-      : runAction({ environmentId, input: { _tag: "startRemoteDesktop" } });
-    void startChain.then(async (startRes) => {
-      if (startRes._tag !== "Success") {
-        setViewerState("error");
-        return;
-      }
-      if (!activeSession) {
-        const sessionRes = await runAction({
-          environmentId,
-          input: { _tag: "createRemoteSession" },
-        });
-        if (sessionRes._tag !== "Success") {
-          setViewerState("error");
-        }
-      }
-    });
-  });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Opening the workspace auto-starts streaming and attaches a session just like OpenBot.
-  useEffect(() => {
-    if (!snapshot || !runtimeReady || startedRef.current) return;
-    if (activeSession && snapshot.running) {
-      startedRef.current = true;
-      return;
-    }
-    startedRef.current = true;
-    startInBackground();
-  }, [snapshot, runtimeReady, activeSession]);
 
   const handleViewerMessage = useEffectEvent((event: MessageEvent) => {
     if (!activeSession || event.source !== frameRef.current?.contentWindow) return;
@@ -234,13 +230,13 @@ function RemoteDesktopWorkspaceOverlay({
         type: "success",
         title: gt`Remote desktop runtime installed`,
       });
-      startedRef.current = false;
-      void connectSession();
     }
   };
 
   const handleDisconnect = async () => {
     setDisconnecting(true);
+    setErrorText(null);
+    setViewerState("idle");
     if (activeSession) {
       await runAction({
         environmentId,
@@ -255,8 +251,7 @@ function RemoteDesktopWorkspaceOverlay({
   };
 
   const handleRetry = async () => {
-    startedRef.current = true;
-    await connectSession();
+    await connectSession(true);
   };
 
   const handleSelectDisplay = async (displayId: string) => {
@@ -272,6 +267,11 @@ function RemoteDesktopWorkspaceOverlay({
     ? formatEnvironmentQueryError(live.cause, messages)
     : null;
   const effectiveError = errorText ?? queryError ?? snapshot?.lastError ?? null;
+  const isScreenRecordingPermissionError = Boolean(
+    effectiveError &&
+    /Screen Recording|video capture\/encoding|screen capture permission/iu.test(effectiveError),
+  );
+  const hasActiveStream = Boolean(activeSession && snapshot?.running && runtimeReady);
 
   return createPortal(
     <div
@@ -287,12 +287,45 @@ function RemoteDesktopWorkspaceOverlay({
           isElectron && "wco:pr-(--workspace-native-controls-inset)",
         )}
       >
-        <div className="flex items-center gap-2 [-webkit-app-region:no-drag]">
+        <div className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
           <Button type="button" size="sm" variant="ghost" onClick={hideRemoteDesktopWorkspace}>
             <ArrowLeftIcon className="size-3.5" aria-hidden />
             <T>Back</T>
           </Button>
-          {displays.length > 1 ? (
+          {environments.length > 1 ? (
+            <Select
+              value={environmentId}
+              onValueChange={(value) => {
+                if (value) openRemoteDesktopWorkspace(value as EnvironmentId);
+              }}
+            >
+              <SelectTrigger size="xs" aria-label={gt`Target machine`}>
+                <SelectValue>
+                  {(value: string) =>
+                    environments.find((item) => item.environmentId === value)?.label ?? targetLabel
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                {environments.map((env) => (
+                  <SelectItem key={env.environmentId} value={env.environmentId}>
+                    {env.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          ) : (
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <LaptopIcon className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate font-medium text-foreground">{targetLabel}</span>
+              {isLocalHost ? (
+                <Badge variant="outline" size="sm">
+                  <T>This device</T>
+                </Badge>
+              ) : null}
+            </div>
+          )}
+          {hasActiveStream && displays.length > 1 ? (
             <Select
               value={selectedDisplayId ?? ""}
               disabled={switchingDisplay}
@@ -317,20 +350,22 @@ function RemoteDesktopWorkspaceOverlay({
             </Select>
           ) : null}
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="[-webkit-app-region:no-drag]"
-          disabled={disconnecting}
-          onClick={() => void handleDisconnect()}
-        >
-          {disconnecting ? <T>Disconnecting…</T> : <T>Disconnect</T>}
-        </Button>
+        {snapshot?.running || activeSession ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="[-webkit-app-region:no-drag]"
+            disabled={disconnecting}
+            onClick={() => void handleDisconnect()}
+          >
+            {disconnecting ? <T>Disconnecting…</T> : <T>Disconnect</T>}
+          </Button>
+        ) : null}
       </header>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center bg-black">
-        {activeSession && runtimeReady && !effectiveError ? (
+      <div className="relative flex min-h-0 flex-1 items-center justify-center bg-muted/30 p-4">
+        {hasActiveStream && !effectiveError && activeSession ? (
           <iframe
             ref={frameRef}
             title={gt`Remote desktop stream`}
@@ -338,7 +373,10 @@ function RemoteDesktopWorkspaceOverlay({
             // oxlint-disable-next-line react/iframe-missing-sandbox -- Moonlight WebRTC viewer runs on its own localhost port and needs scripts + same-origin for WebRTC and pointer lock.
             sandbox="allow-scripts allow-forms allow-same-origin allow-pointer-lock"
             allow="fullscreen; keyboard-map"
-            className={cn("size-full border-0", viewerState === "connecting" && "opacity-0")}
+            className={cn(
+              "absolute inset-0 size-full border-0 bg-black",
+              (connecting || viewerState === "connecting") && "opacity-0",
+            )}
             onLoad={() => setViewerState("connected")}
             onError={() => {
               setViewerState("error");
@@ -351,7 +389,7 @@ function RemoteDesktopWorkspaceOverlay({
           <div className="flex flex-col items-center gap-2 text-center text-sm text-muted-foreground">
             <MonitorIcon className="size-8" aria-hidden />
             <p>
-              <T>Connecting…</T>
+              <T>Loading remote desktop…</T>
             </p>
           </div>
         ) : !runtimeReady ? (
@@ -365,8 +403,8 @@ function RemoteDesktopWorkspaceOverlay({
               </h2>
               <p className="text-xs text-muted-foreground">
                 <T>
-                  Download Sunshine + Moonlight WebRTC (~65 MB) on demand to stream and control this
-                  desktop at 60 FPS directly inside the app.
+                  Download Sunshine + Moonlight WebRTC (~65 MB) on demand to stream and control{" "}
+                  <Var>{targetLabel}</Var> at 60 FPS directly inside the app.
                 </T>
               </p>
             </div>
@@ -392,21 +430,153 @@ function RemoteDesktopWorkspaceOverlay({
             </div>
           </div>
         ) : effectiveError ? (
-          <div className="max-w-md space-y-3 rounded-xl border border-border bg-background p-6 text-center shadow-lg">
-            <h2 className="text-sm font-semibold">
-              <T>Could not open remote desktop</T>
-            </h2>
-            <p className="text-xs text-muted-foreground">{effectiveError}</p>
-            <Button type="button" size="sm" variant="outline" onClick={() => void handleRetry()}>
-              <RefreshCwIcon className="size-3.5" aria-hidden />
-              <T>Try again</T>
-            </Button>
+          <div
+            role="alert"
+            className="max-w-md space-y-4 rounded-xl border border-border bg-background p-6 shadow-lg"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                <ShieldAlertIcon className="size-5" aria-hidden />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-sm font-semibold">
+                  {isScreenRecordingPermissionError ? (
+                    <T>Screen Recording permission required</T>
+                  ) : (
+                    <T>Could not open remote desktop</T>
+                  )}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {isScreenRecordingPermissionError ? (
+                    <T>
+                      macOS blocked screen capture on <Var>{targetLabel}</Var>. Grant permission to
+                      continue streaming:
+                    </T>
+                  ) : (
+                    effectiveError
+                  )}
+                </p>
+              </div>
+            </div>
+            {isScreenRecordingPermissionError ? (
+              <ol className="list-decimal space-y-1.5 rounded-lg bg-muted/50 py-3 pr-3 pl-7 text-xs text-muted-foreground">
+                <li>
+                  <T>
+                    Open System Settings, go to Privacy &amp; Security, then Screen &amp; System
+                    Audio Recording.
+                  </T>
+                </li>
+                <li>
+                  <T>Enable T3 Code (restart the app if macOS asks you to).</T>
+                </li>
+                <li>
+                  <T>Click Retry below to restart the desktop stream.</T>
+                </li>
+              </ol>
+            ) : null}
+            <div className="flex items-center justify-end gap-2">
+              {snapshot?.running || activeSession ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={disconnecting}
+                  onClick={() => void handleDisconnect()}
+                >
+                  <T>Disconnect</T>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                disabled={connecting}
+                onClick={() => void handleRetry()}
+              >
+                <RefreshCwIcon className="size-3.5" aria-hidden />
+                {connecting ? <T>Retrying…</T> : <T>Retry</T>}
+              </Button>
+            </div>
+          </div>
+        ) : !hasActiveStream && !connecting ? (
+          <div className="max-w-md space-y-4 rounded-xl border border-border bg-background p-6 shadow-lg">
+            <div className="flex items-start gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground">
+                <MonitorIcon className="size-5" aria-hidden />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h2 className="text-sm font-semibold">{targetLabel}</h2>
+                  <Badge variant="outline" size="sm">
+                    {isLocalHost ? <T>This device</T> : <T>Remote machine</T>}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {isLocalHost ? (
+                    <T>
+                      This streams this local computer&apos;s screen. Use it to preview locally, or
+                      open T3 Code from your phone or another device (or link another machine in
+                      Settings) to control a desktop remotely.
+                    </T>
+                  ) : (
+                    <T>
+                      Connect to view and control <Var>{targetLabel}</Var> at 60 FPS inside this
+                      window.
+                    </T>
+                  )}
+                </p>
+              </div>
+            </div>
+            {environments.length > 1 ? (
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-muted-foreground">
+                  <T>Target machine</T>
+                </div>
+                <Select
+                  value={environmentId}
+                  onValueChange={(value) => {
+                    if (value) openRemoteDesktopWorkspace(value as EnvironmentId);
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full" aria-label={gt`Target machine`}>
+                    <SelectValue>
+                      {(value: string) =>
+                        environments.find((item) => item.environmentId === value)?.label ??
+                        targetLabel
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {environments.map((env) => (
+                      <SelectItem key={env.environmentId} value={env.environmentId}>
+                        {env.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" size="sm" variant="ghost" onClick={hideRemoteDesktopWorkspace}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={connecting}
+                onClick={() => void connectSession(false)}
+              >
+                <PlayIcon className="size-3.5" aria-hidden />
+                {isLocalHost ? <T>Start local preview</T> : <T>Connect to desktop</T>}
+              </Button>
+            </div>
           </div>
         ) : connecting || viewerState === "connecting" ? (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background/80 text-sm">
             <MonitorIcon className="size-7 text-muted-foreground" aria-hidden />
             <p className="font-medium">
-              <T>Connecting…</T>
+              <T>
+                Connecting to <Var>{targetLabel}</Var>…
+              </T>
             </p>
           </div>
         ) : null}

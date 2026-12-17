@@ -14715,6 +14715,7 @@
   "8e36744e6d4d7f62": "손을 떼면 열기",
   "505d9581ab75b96e": "Resume remote desktop",
   "feefa28dd83c6c5c": "Open remote desktop",
+  "c93318ee255a7750": "Current machine",
   "3ace3b2c50a33851": "Remote desktop connection failed.",
   "e6dfa63ba9371c48": "Remote desktop runtime installed",
   "8ea93270a64cab1d": "프로젝트 내용 검색…",
@@ -15524,9 +15525,16 @@
   "ee07cdc25d1562d0": "Codex 업데이트",
   "c4e68ca143d1cb28": "계정 변경",
   "d356add77d113720": "연결 끊기",
-  "c404674ac931b4cd": "Connecting…",
   "c22b72f62191b1bf": "Remote desktop runtime required",
-  "8053ce7c3b8f913b": "Download Sunshine + Moonlight WebRTC (~65 MB) on demand to stream and control this desktop at 60 FPS directly inside the app.",
+  "8abcf4b648e34153": [
+    "Download Sunshine + Moonlight WebRTC (~65 MB) on demand to stream and control",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " at 60 FPS directly inside the app."
+  ],
   "a3de0bf51c2bc268": [
     "Account: ",
     {
@@ -17200,7 +17208,41 @@
   "5a306dc320bbf3a8": "Not bundled in the app installer to keep downloads small. Click below to download and verify Sunshine + Moonlight WebRTC (~65 MB) on demand so browsers and mobile devices can view and control this desktop at 60 FPS.",
   "8b078e21f1d41307": "Downloading & installing…",
   "157c7891fb816b53": "Download & install runtime",
+  "7a6fe15d3be94ab2": "Screen Recording permission required",
   "d31e8cef3cc46bb6": "Could not open remote desktop",
+  "6ac58a0b970960ef": [
+    "macOS blocked screen capture on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Grant permission to continue streaming:"
+  ],
+  "807188ac2f626681": "Open System Settings, go to Privacy & Security, then Screen & System Audio Recording.",
+  "1e042418c6d4e8dd": "Enable T3 Code (restart the app if macOS asks you to).",
+  "b83a4b9f29191db1": "Click Retry below to restart the desktop stream.",
+  "53beed0f549fc9e1": "Retrying…",
+  "e512d9c57a5f0e75": "Remote machine",
+  "a892f0eb99917056": "This streams this local computer's screen. Use it to preview locally, or open T3 Code from your phone or another device (or link another machine in Settings) to control a desktop remotely.",
+  "cd59d3219a022465": [
+    "Connect to view and control ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " at 60 FPS inside this window."
+  ],
+  "241ed34cfa3822f0": "Target machine",
+  "43b327f743d80b6b": "Start local preview",
+  "a02db7af79bec149": "Connect to desktop",
+  "90505e142288c159": [
+    "Connecting to ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
   "c84999d4e9eec1f5": "Sunshine/Moonlight runtime ready",
   "6827f2c674fc5eda": "Runtime not installed (fallback mode)",
   "3af39c97a584c755": [
@@ -23684,6 +23726,7 @@
   "94e9a23fb51959a3": "Hosted Sites",
   "b595402997e5c87a": "NEAR Wallet",
   "f13d81f6a7444f13": "Remote Desktop",
+  "5cf52d04c7719d6e": "Target machine",
   "13de75e54231d1f7": "Live",
   "70c17df9b32d39ec": "Background Processes",
   "e4fdf7d52857dcd2": "Organizations",
