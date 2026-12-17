@@ -228,18 +228,12 @@ function defaultLocalRelayNodes(relayInfo: DeviceManagementRelayInfo | null): Re
     return relayInfo.availableRelayNodes.map((node) => ({ ...node }));
   }
   if (relayInfo?.relayUrl) {
-    let hostLabel = relayInfo.relayUrl;
-    try {
-      hostLabel = new URL(relayInfo.relayUrl).hostname;
-    } catch {
-      hostLabel = relayInfo.relayUrl;
-    }
     return [
       {
         id: relayInfo.currentRelayNodeId ?? "relay-primary",
-        name: hostLabel,
-        region: "Configured Relay",
-        url: relayInfo.relayUrl,
+        name: "Primary Relay",
+        region: "Auto-assigned",
+        url: "",
         assigned: true,
         healthy: false,
         latencyMs: null,

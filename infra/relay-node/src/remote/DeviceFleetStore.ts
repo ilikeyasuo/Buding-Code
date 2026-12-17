@@ -605,18 +605,12 @@ function defaultRelayNodes(config: DeviceFleetRelayConfig): ReadonlyArray<RelayN
   if (config.availableRelayNodes && config.availableRelayNodes.length > 0) {
     return config.availableRelayNodes;
   }
-  let hostLabel = config.publicUrl;
-  try {
-    hostLabel = new URL(config.publicUrl).hostname;
-  } catch {
-    hostLabel = config.publicUrl;
-  }
   return [
     {
       id: config.nodeId ?? "relay-primary",
-      name: config.nodeName ?? hostLabel,
-      region: config.region ?? "Self-hosted",
-      url: config.publicUrl,
+      name: config.nodeName ?? "Primary Relay",
+      region: config.region ?? "Auto-assigned",
+      url: "",
       assigned: true,
       healthy: true,
       latencyMs: config.latencyMs ?? null,

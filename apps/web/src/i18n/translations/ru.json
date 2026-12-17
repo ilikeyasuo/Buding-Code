@@ -27590,8 +27590,13 @@
   "fdfc0d61a16dba76": "Connect IMAP/SMTP mailboxes, organize folders, tags, and rules, and manage templates and signatures.",
   "a957a90abafae3f1": "Loading Email Center…",
   "1c1ddbbd4567f2ab": "Disabled",
-  "79f864174db61fe7": "P2P direct ready",
-  "20c502975c84bba2": "Relay only",
+  "3f3a4340b4b764c5": [
+    "P2P direct endpoints: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "60a06793f0d2e843": [
     "Active guests: ",
     {
@@ -28124,6 +28129,8 @@
   "7bc5a28ec60df6c0": "Assigned relay edge routing remote control, tunnel traffic, and device fleet state.",
   "0ec16e33afdd0511": "Server settings",
   "18ffdd9f328f8251": "Assigned relay",
+  "54bae2e977f8d58b": "Primary relay node",
+  "da0d0bf0e8adf11d": "Auto-assigned",
   "1032241751c37825": "Healthy",
   "4080d9d089cbe331": "Degraded",
   "03180c75c662470e": [

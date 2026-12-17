@@ -718,8 +718,22 @@ function DeviceManagementSettingsView({
                   <T>Assigned relay</T>
                 </Badge>
                 <span className="text-sm font-semibold text-foreground">
-                  {snapshot.relayNode.name}
+                  {snapshot.relayNode.name === "Primary Relay" ? (
+                    <T>Primary relay node</T>
+                  ) : (
+                    snapshot.relayNode.name
+                  )}
                 </span>
+                {snapshot.relayNode.region ? (
+                  <span className="text-xs text-muted-foreground">
+                    ·{" "}
+                    {snapshot.relayNode.region === "Auto-assigned" ? (
+                      <T>Auto-assigned</T>
+                    ) : (
+                      snapshot.relayNode.region
+                    )}
+                  </span>
+                ) : null}
                 <Badge variant={snapshot.relayNode.healthy ? "success" : "warning"} size="sm">
                   {snapshot.relayNode.healthy ? <T>Healthy</T> : <T>Degraded</T>}
                 </Badge>
@@ -730,10 +744,6 @@ function DeviceManagementSettingsView({
                     </T>
                   </Badge>
                 ) : null}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                <span>{snapshot.relayNode.region}</span>
-                <span className="truncate font-mono">{snapshot.relayNode.url}</span>
               </div>
             </div>
           ) : (

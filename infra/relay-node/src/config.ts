@@ -8,6 +8,8 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 export interface RelayNodeSettings {
   /** Public HTTPS origin clients and environments use for the relay, e.g. `https://relay.example.com`. */
   readonly publicUrl: string;
+  readonly nodeName: string;
+  readonly nodeRegion: string;
   readonly port: number;
   readonly databaseUrl: Redacted.Redacted<string>;
   /** Directory holding the relay's generated signing keys. */
@@ -49,6 +51,8 @@ export const loadSettings = Effect.gen(function* () {
   );
   return {
     publicUrl,
+    nodeName: yield* Config.String("RELAY_NODE_NAME").pipe(Config.withDefault("Primary Relay")),
+    nodeRegion: yield* Config.String("RELAY_NODE_REGION").pipe(Config.withDefault("Auto-assigned")),
     port: yield* Config.Int("PORT").pipe(Config.withDefault(8787)),
     databaseUrl: yield* Config.Redacted("DATABASE_URL"),
     dataDir: yield* Config.String("RELAY_DATA_DIR").pipe(Config.withDefault("./data")),

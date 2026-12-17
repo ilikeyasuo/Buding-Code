@@ -154,6 +154,8 @@ const migrateDeviceFleet = Effect.gen(function* () {
 const layerDeviceFleetRoutes = (settings: RelayNodeSettings) =>
   DeviceFleetStore.layerRoutesWithServices({
     publicUrl: settings.publicUrl,
+    nodeName: settings.nodeName,
+    region: settings.nodeRegion,
   }).pipe(
     Layer.provide(
       Layer.mergeAll(

@@ -316,15 +316,15 @@ function HostRemoteCodeCard({
             />
             {host.enabled ? <T>Enabled</T> : <T>Disabled</T>}
           </span>
-          {host.enabled ? (
-            <Badge
-              variant="secondary"
-              size="sm"
-              title={host.p2pEndpoints.length > 0 ? host.p2pEndpoints.join(", ") : undefined}
-            >
-              {host.p2pEndpoints.length > 0 ? <T>P2P direct ready</T> : <T>Relay only</T>}
-            </Badge>
-          ) : null}
+          <Badge
+            variant="secondary"
+            size="sm"
+            title={host.p2pEndpoints.length > 0 ? host.p2pEndpoints.join(", ") : undefined}
+          >
+            <T>
+              P2P direct endpoints: <Var>{host.p2pEndpoints.length}</Var>
+            </T>
+          </Badge>
           {host.activeGuestSessions.length > 0 ? (
             <Badge variant="info" size="sm">
               <T>
