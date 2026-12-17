@@ -74,6 +74,8 @@ import {
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
+  resolveSharedAntigravityTokenPath,
+  syncSharedAntigravityOAuthToken,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
 import type { AntigravityAcpRuntimeInput } from "../acp/AntigravityAcpSupport.ts";
@@ -977,6 +979,18 @@ export const AntigravityDriver: ProviderDriver<
       // A new sign-in may be another account; drop any in-flight quota read first.
       onAuthenticated: (started, runtime) =>
         Effect.suspend(() => provider.onSignedIn).pipe(
+          Effect.andThen(
+            auth.authMethod === "oauth-personal"
+              ? syncSharedAntigravityOAuthToken({
+                  acpDirectory: path.join(profileDirectory, "antigravity-acp"),
+                  userHome,
+                  platform: hostPlatform,
+                }).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                )
+              : Effect.void,
+          ),
           Effect.andThen(publishCatalog(started, runtime)),
         ),
       onSignedOut: Effect.suspend(() => provider.onSignedOut),
@@ -1175,10 +1189,14 @@ export const AntigravityDriver: ProviderDriver<
                   "antigravity-acp",
                   "antigravity-oauth-token",
                 );
+                const sharedTokenPath = resolveSharedAntigravityTokenPath(path, userHome);
                 const hasExistingCliAuth =
                   source === "path" ||
                   source === "override" ||
-                  (yield* fileSystem.exists(tokenPath).pipe(Effect.orElseSucceed(() => false)));
+                  (yield* fileSystem.exists(tokenPath).pipe(Effect.orElseSucceed(() => false))) ||
+                  (yield* fileSystem
+                    .exists(sharedTokenPath)
+                    .pipe(Effect.orElseSucceed(() => false)));
                 if (!hasExistingCliAuth) return;
                 yield* discoverCatalog().pipe(
                   Effect.timeoutOption("90 seconds"),

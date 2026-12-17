@@ -54,6 +54,13 @@ const BOTS_EXTRA_ENTRIES = [
   "openbot-dashboard.json",
 ] as const;
 
+// Lightweight Antigravity auth/state files (excludes gigabyte brain/conversations/log caches).
+const ANTIGRAVITY_LIGHTWEIGHT_FILES = [
+  ["t3-runtime-modes.json"],
+  ["antigravity-acp", "antigravity-oauth-token"],
+  ["antigravity-acp", "cache", "acp-auth-state.json"],
+] as const;
+
 export interface T3ImportPaths {
   readonly sourceDir: string;
   readonly targetDir: string;
@@ -120,7 +127,10 @@ export const getT3ImportStatus = Effect.fn("T3Import.getStatus")(function* (
     };
   }
 
-  const settingsCount = yield* countExisting(resolvedSource, SETTINGS_ENTRIES);
+  const settingsBaseCount = yield* countExisting(resolvedSource, SETTINGS_ENTRIES);
+  const antigravitySourceRoot = path.join(resolvedSource, "providers", "antigravity");
+  const hasAntigravityProfiles = yield* existsQuietly(antigravitySourceRoot);
+  const settingsCount = settingsBaseCount + (hasAntigravityProfiles ? 1 : 0);
   const historyCount = yield* countExisting(resolvedSource, [
     ...HISTORY_SQLITE_BASES,
     ...HISTORY_EXTRA_ENTRIES,
@@ -243,6 +253,46 @@ export const importFromT3Code = Effect.fn("T3Import.import")(function* (
       for (const entry of SETTINGS_ENTRIES) {
         if (yield* backupAndReplace(entry)) {
           importedItems.push(entry);
+        }
+      }
+
+      // Copy lightweight Antigravity auth/mode files without copying gigabyte conversation caches.
+      const antigravitySourceRoot = path.join(resolvedSource, "providers", "antigravity");
+      if (yield* existsQuietly(antigravitySourceRoot)) {
+        const profileNames = yield* fs
+          .readDirectory(antigravitySourceRoot)
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+        let copiedAnyAntigravity = false;
+        for (const profileName of profileNames) {
+          for (const segments of ANTIGRAVITY_LIGHTWEIGHT_FILES) {
+            const srcFile = path.join(antigravitySourceRoot, profileName, ...segments);
+            if (!(yield* existsQuietly(srcFile))) continue;
+            const dstFile = path.join(
+              resolvedTarget,
+              "providers",
+              "antigravity",
+              profileName,
+              ...segments,
+            );
+            yield* fs.makeDirectory(path.dirname(dstFile), { recursive: true });
+            yield* fs.copy(srcFile, dstFile, { overwrite: true });
+            copiedAnyAntigravity = true;
+          }
+        }
+        // Also seed sibling caches/antigravity.json when both use standard userdata/caches layout.
+        const sourceCache = path.join(path.dirname(resolvedSource), "caches", "antigravity.json");
+        const targetCache = path.join(path.dirname(resolvedTarget), "caches", "antigravity.json");
+        if (
+          path.basename(resolvedSource) === "userdata" &&
+          path.basename(resolvedTarget) === "userdata" &&
+          (yield* existsQuietly(sourceCache))
+        ) {
+          yield* fs.makeDirectory(path.dirname(targetCache), { recursive: true });
+          yield* fs.copy(sourceCache, targetCache, { overwrite: true });
+          copiedAnyAntigravity = true;
+        }
+        if (copiedAnyAntigravity) {
+          importedItems.push("providers/antigravity");
         }
       }
     }

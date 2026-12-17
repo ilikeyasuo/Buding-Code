@@ -452,6 +452,70 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
   },
 );
 
+export function resolveSharedAntigravityTokenPath(path: Path.Path, userHome: string): string {
+  return path.join(userHome, ".gemini", "antigravity-acp", "antigravity-oauth-token");
+}
+
+/** Shares the Google OAuth token through Google's public ~/.gemini directory, matching ~/.codex. */
+export const syncSharedAntigravityOAuthToken = Effect.fn("syncSharedAntigravityOAuthToken")(
+  function* (input: {
+    readonly acpDirectory: string;
+    readonly userHome: string;
+    readonly platform: NodeJS.Platform;
+  }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const sharedToken = resolveSharedAntigravityTokenPath(path, input.userHome);
+    const localToken = path.join(input.acpDirectory, "antigravity-oauth-token");
+    if (path.resolve(sharedToken) === path.resolve(localToken)) return;
+
+    const sharedExists = yield* fs.exists(sharedToken).pipe(Effect.orElseSucceed(() => false));
+    const localExists = yield* fs.exists(localToken).pipe(Effect.orElseSucceed(() => false));
+
+    yield* Effect.gen(function* () {
+      if (sharedExists && !localExists) {
+        yield* fs.makeDirectory(path.dirname(localToken), { recursive: true, mode: 0o700 });
+        if (input.platform === "win32") {
+          yield* fs.copy(sharedToken, localToken, { overwrite: true });
+        } else {
+          yield* Effect.tryPromise({
+            try: () => NodeFSP.symlink(sharedToken, localToken, "file"),
+            catch: (cause) => new AntigravitySkillLinkError({ link: localToken, cause }),
+          });
+        }
+        return;
+      }
+
+      if (localExists) {
+        const localIsLink = yield* fs.readLink(localToken).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (localIsLink) return;
+        // Mirror a freshly written local token into ~/.gemini so other Bud Code profiles reuse it.
+        yield* fs.makeDirectory(path.dirname(sharedToken), { recursive: true, mode: 0o700 });
+        yield* fs.copy(localToken, sharedToken, { overwrite: true });
+        if (input.platform !== "win32") {
+          yield* fs.chmod(sharedToken, 0o600);
+          yield* fs.remove(localToken, { force: true });
+          yield* Effect.tryPromise({
+            try: () => NodeFSP.symlink(sharedToken, localToken, "file"),
+            catch: (cause) => new AntigravitySkillLinkError({ link: localToken, cause }),
+          });
+        }
+      }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not sync shared Antigravity OAuth token.", {
+          sharedToken,
+          localToken,
+          error,
+        }),
+      ),
+    );
+  },
+);
+
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -578,6 +642,9 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   yield* linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({ profileDirectory: geminiHome, userHome });
+  }
+  if (auth.authMethod === "oauth-personal") {
+    yield* syncSharedAntigravityOAuthToken({ acpDirectory, userHome, platform });
   }
   return profile;
 });

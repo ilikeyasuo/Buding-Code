@@ -459,3 +459,148 @@ export function T3CodeFirstLaunchImportDialog({
   if (disabled || primaryEnvironmentId === null) return null;
   return <T3CodeFirstLaunchImportDialogInner environmentId={primaryEnvironmentId} />;
 }
+
+export function T3CodeWelcomeImportBanner({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const statusAtom = serverEnvironment.t3ImportStatus({ environmentId, input: {} });
+  const statusResult = useAtomValue(statusAtom);
+  const refreshStatus = useAtomRefresh(statusAtom);
+  const canImport = useAtomValue(serverEnvironment.importFromT3.permissionAtom(environmentId));
+  const runImport = useAtomCommand(serverEnvironment.importFromT3, { reportFailure: false });
+  const runDismiss = useAtomCommand(serverEnvironment.dismissT3Import, { reportFailure: false });
+
+  const status = AsyncResult.getOrElse(statusResult, () => null);
+  const [hiddenLocally, setHiddenLocally] = useState(false);
+  const [customSelection, setCustomSelection] = useState<T3ImportSelection | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
+  const [result, setResult] = useState<T3ImportResult | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  if (
+    hiddenLocally ||
+    status === null ||
+    !status.available ||
+    !canImport ||
+    (result === null && (status.alreadyImported || status.dismissed))
+  ) {
+    return null;
+  }
+
+  const selection = customSelection ?? defaultSelectionForStatus(status);
+  const hasSelection =
+    (status.categories.settings.available && selection.includeSettings) ||
+    (status.categories.history.available && selection.includeHistory) ||
+    (status.categories.bots.available && selection.includeBots);
+
+  const handleDismiss = async () => {
+    if (dismissing || importing) return;
+    setDismissing(true);
+    const outcome = await runDismiss({ environmentId, input: {} });
+    if (outcome._tag === "Success") {
+      refreshStatus();
+    }
+    setDismissing(false);
+    setHiddenLocally(true);
+  };
+
+  const handleImport = async () => {
+    if (!hasSelection || importing) return;
+    setImporting(true);
+    setErrorMessage(null);
+    const outcome = await runImport({
+      environmentId,
+      input: {
+        includeSettings: status.categories.settings.available && selection.includeSettings,
+        includeHistory: status.categories.history.available && selection.includeHistory,
+        includeBots: status.categories.bots.available && selection.includeBots,
+      },
+    });
+    if (outcome._tag === "Success") {
+      setResult(outcome.value);
+      refreshStatus();
+    } else {
+      setErrorMessage(
+        formatImportError(
+          squashAtomCommandFailure(outcome),
+          gt`Failed to import data from T3 Code.`,
+        ),
+      );
+    }
+    setImporting(false);
+  };
+
+  return (
+    <section className="mb-8 flex flex-col gap-3 rounded-xl border border-border bg-card/60 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              <T>Import from T3 Code</T>
+            </h2>
+            <Badge variant="outline" size="sm">
+              <T>Read-only copy</T>
+            </Badge>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            <T>
+              Found existing T3 Code data on this computer. Bring your settings, projects, chat
+              history, bots, and channels into Bud Code without changing T3 Code.
+            </T>
+          </p>
+        </div>
+      </div>
+
+      {result ? (
+        <T3ImportResultNotice result={result} />
+      ) : (
+        <T3ImportCategoryList
+          status={status}
+          selection={selection}
+          disabled={importing}
+          onChange={setCustomSelection}
+        />
+      )}
+
+      {errorMessage ? (
+        <p className="text-xs text-destructive" role="alert">
+          {errorMessage}
+        </p>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <span className="truncate font-mono text-xs text-muted-foreground">{status.sourceDir}</span>
+        <div className="flex items-center gap-2">
+          {result ? (
+            <Button size="sm" variant="outline" onClick={() => setHiddenLocally(true)}>
+              <T>Done</T>
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={importing || dismissing}
+                onClick={() => void handleDismiss()}
+              >
+                <T>Not now</T>
+              </Button>
+              <Button
+                size="sm"
+                disabled={!hasSelection || importing || dismissing}
+                onClick={() => void handleImport()}
+              >
+                <DownloadIcon className="size-3.5" />
+                {importing ? <T>Importing…</T> : <T>Import from T3 Code</T>}
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -20,11 +20,42 @@ describe("t3Import", () => {
         yield* fs.makeDirectory(path.join(sourceDir, "themes"), { recursive: true });
         yield* fs.makeDirectory(path.join(sourceDir, "secrets"), { recursive: true });
         yield* fs.makeDirectory(path.join(sourceDir, "bots", "fe"), { recursive: true });
+        yield* fs.makeDirectory(
+          path.join(sourceDir, "providers", "antigravity", "profile-1", "antigravity-acp", "cache"),
+          { recursive: true },
+        );
+        yield* fs.makeDirectory(
+          path.join(sourceDir, "providers", "antigravity", "profile-1", "antigravity-acp", "brain"),
+          { recursive: true },
+        );
         yield* fs.makeDirectory(targetDir, { recursive: true });
 
         yield* fs.writeFileString(path.join(sourceDir, "settings.json"), '{"theme":"ocean"}');
         yield* fs.writeFileString(path.join(sourceDir, "themes", "custom.json"), "{}");
         yield* fs.writeFileString(path.join(sourceDir, "secrets", "key.bin"), "secret");
+        yield* fs.writeFileString(
+          path.join(
+            sourceDir,
+            "providers",
+            "antigravity",
+            "profile-1",
+            "antigravity-acp",
+            "antigravity-oauth-token",
+          ),
+          "oauth-token",
+        );
+        yield* fs.writeFileString(
+          path.join(
+            sourceDir,
+            "providers",
+            "antigravity",
+            "profile-1",
+            "antigravity-acp",
+            "brain",
+            "huge.bin",
+          ),
+          "skip-me",
+        );
         yield* fs.writeFileString(path.join(sourceDir, "statev2.sqlite"), "sqlite-v2");
         yield* fs.writeFileString(path.join(sourceDir, "openbot.db"), "openbot-db");
         yield* fs.writeFileString(path.join(sourceDir, "bots", "fe", "AGENTS.md"), "# FE");
@@ -36,7 +67,7 @@ describe("t3Import", () => {
         expect(before.available).toBe(true);
         expect(before.targetIsFresh).toBe(true);
         expect(before.alreadyImported).toBe(false);
-        expect(before.categories.settings).toEqual({ available: true, itemCount: 3 });
+        expect(before.categories.settings).toEqual({ available: true, itemCount: 4 });
         expect(before.categories.history).toEqual({ available: true, itemCount: 1 });
         expect(before.categories.bots).toEqual({ available: true, itemCount: 2 });
 
@@ -62,6 +93,31 @@ describe("t3Import", () => {
         );
         expect(yield* fs.exists(path.join(targetDir, "server-owner.sqlite"))).toBe(false);
         expect(yield* fs.exists(path.join(targetDir, "environment-id"))).toBe(false);
+        expect(
+          yield* fs.readFileString(
+            path.join(
+              targetDir,
+              "providers",
+              "antigravity",
+              "profile-1",
+              "antigravity-acp",
+              "antigravity-oauth-token",
+            ),
+          ),
+        ).toBe("oauth-token");
+        expect(
+          yield* fs.exists(
+            path.join(
+              targetDir,
+              "providers",
+              "antigravity",
+              "profile-1",
+              "antigravity-acp",
+              "brain",
+              "huge.bin",
+            ),
+          ),
+        ).toBe(false);
         // Source remained intact.
         expect(yield* fs.readFileString(path.join(sourceDir, "environment-id"))).toBe("t3-env-id");
 
