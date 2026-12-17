@@ -11,6 +11,7 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
+import { T3CodeFirstLaunchImportDialog } from "../components/settings/T3CodeImportCard";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
 function ChatRouteLayout() {
@@ -32,6 +33,7 @@ function ChatRouteLayout() {
         <Outlet />
       )}
       {modalOpen ? <Outlet /> : null}
+      <T3CodeFirstLaunchImportDialog disabled={modalOpen} />
       <GlobalVoiceInputIndicator hidden={modalOpen} />
     </>
   );

@@ -137,6 +137,7 @@ import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
+import { T3CodeImportSection } from "./T3CodeImportCard";
 import { BotTransferPanel } from "./BotTransfer";
 import BotPanelSettings from "../desktop/bots/BotPanelSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
@@ -2610,6 +2611,8 @@ export function MaintenanceSettingsPanel() {
         </SettingsSection>
       ) : null}
 
+      <T3CodeImportSection />
+
       <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>
         <SettingsRow
           {...setting("diagnostics")}
@@ -2700,7 +2703,7 @@ export function AboutSettingsPanel() {
           {...setting("privacy-policy")}
           description={
             telemetryOff === undefined
-              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
+              ? gt`How we handle your data, including the pseudonymous product usage data Bud Code collects.`
               : gt`How we handle your data. ${{ telemetryOff }}`
           }
           control={
@@ -2715,7 +2718,7 @@ export function AboutSettingsPanel() {
         />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by T3 Code.`}
+          description={gt`Notices for dependencies, assets, and optional tools used by Bud Code.`}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

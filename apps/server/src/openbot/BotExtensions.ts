@@ -125,7 +125,7 @@ const decodeViewerStateUpdate = Schema.decodeUnknownOption(ViewerStateUpdateSche
 const MOONLIGHT_PROXY_USER = "openbot-remote-slot-1";
 const MOONLIGHT_PROXY_MAX_BODY_BYTES = 8 * 1024;
 const MACOS_SCREEN_RECORDING_ERROR =
-  "Screen Recording permission is required on macOS. Allow T3 Code in System Settings -> Privacy & Security -> Screen & System Audio Recording, then retry.";
+  "Screen Recording permission is required on macOS. Allow Bud Code in System Settings -> Privacy & Security -> Screen & System Audio Recording, then retry.";
 const WINDOWS_SCREEN_CAPTURE_ERROR =
   "Screen capture permission was denied on Windows. Check system privacy settings and retry.";
 

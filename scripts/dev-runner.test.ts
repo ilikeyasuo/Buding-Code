@@ -88,7 +88,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             devUrl: undefined,
           });
           assert.equal(env.T3CODE_DEV_WEB_HOST, "127.0.0.1");
-          assert.equal(env.VITE_DEV_SERVER_URL, "http://127.0.0.1:5733");
+          assert.equal(env.VITE_DEV_SERVER_URL, "http://127.0.0.1:5833");
         }),
     );
 
@@ -138,9 +138,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
 
         assert.equal(env.VITE_HTTP_URL, undefined);
         assert.equal(env.VITE_WS_URL, undefined);
-        assert.equal(env.T3CODE_PORT, "13773");
+        assert.equal(env.T3CODE_PORT, "13873");
         // Vite binds 127.0.0.1; a `localhost` pairing link could open another account's ::1.
-        assert.equal(env.VITE_DEV_SERVER_URL, "http://127.0.0.1:5733");
+        assert.equal(env.VITE_DEV_SERVER_URL, "http://127.0.0.1:5833");
         // Vite binds this even when a HOST from .env would point it elsewhere.
         assert.equal(env.T3CODE_DEV_WEB_HOST, "127.0.0.1");
         assert.equal(env.T3CODE_SINGLE_ORIGIN_DEV, "1");
@@ -163,7 +163,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           devUrl: undefined,
         });
 
-        assert.equal(env.T3CODE_PORT, "13773");
+        assert.equal(env.T3CODE_PORT, "13873");
         assert.equal(env.T3CODE_HOST, undefined);
         assert.equal(env.T3CODE_LAN, undefined);
       }),
@@ -173,7 +173,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
   describe("resolveModePortOffsets", () => {
     it.effect("uses a shared fallback offset for dev mode", () =>
       Effect.gen(function* () {
-        const taken = new Set([13773, 5733]);
+        const taken = new Set([13873, 5833]);
         const offsets = yield* resolveModePortOffsets({
           mode: "dev",
           startOffset: 0,
@@ -216,9 +216,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(yield* homeFor("~someone/t3-dev"), path.resolve("~someone/t3-dev"));
         assert.equal(yield* homeFor("relative/t3-dev"), path.resolve("relative/t3-dev"));
         assert.equal(yield* homeFor("/tmp/t3-dev"), path.resolve("/tmp/t3-dev"));
-        // An explicit ~/.t3 would put state in the live userdata; leaving it implicit selects ~/.t3/dev.
-        assert.equal(yield* homeFor("~/.t3"), undefined);
-        assert.equal(yield* homeFor("/home/dev/.t3/"), undefined);
+        // An explicit ~/.bud would put state in the live userdata; leaving it implicit selects ~/.bud/dev.
+        assert.equal(yield* homeFor("~/.bud"), undefined);
+        assert.equal(yield* homeFor("/home/dev/.bud/"), undefined);
       }),
     );
 
@@ -377,13 +377,13 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         }).pipe(Effect.scoped),
       );
 
-      it.effect("seeds a worktree database from ~/.t3 only when it has none", () =>
+      it.effect("seeds a worktree database from ~/.bud only when it has none", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
           const home = path.join(root, "home");
-          NodeFS.mkdirSync(path.join(home, ".t3", "userdata"), { recursive: true });
-          NodeFS.writeFileSync(path.join(home, ".t3", "userdata", "statev2.sqlite"), "");
+          NodeFS.mkdirSync(path.join(home, ".bud", "userdata"), { recursive: true });
+          NodeFS.writeFileSync(path.join(home, ".bud", "userdata", "statev2.sqlite"), "");
 
           const spawnedArgs = (seed: boolean | undefined) =>
             Effect.gen(function* () {

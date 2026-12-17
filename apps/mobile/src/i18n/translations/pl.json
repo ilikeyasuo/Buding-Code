@@ -201,6 +201,7 @@
   "f5d52ecc6e4e824d": ["Zaloguj się do ", ["product"], ", aby zobaczyć agentów"],
   "48e19f09d546191b": ["Nie udało się połączyć z ", ["product"]],
   "46031a631d8ffd36": "Ładowanie agentów…",
+  "57f397cc81da328f": "Poproś agenta w Bud Code o utworzenie widżetu",
   "715f10c75e69c6df": "Konto",
   "018f9e5edf0f7b0a": ["Otwórz ", ["app"], ", aby odświeżyć"],
   "b41df0905d0e909e": "Brak zgłoszonego limitu sesji",
@@ -290,12 +291,12 @@
   "82bcca755b3375da": "Tunel podglądu jest tam wyłączony, więc jego lokalne serwery otwierają się tylko w przesyłanej przeglądarce.",
   "02149a5e94cf92b9": "To urządzenie nie może otwierać stron localhost",
   "01e9eeba94f16e47": [["reason"], " Nadal możesz używać przesyłanej przeglądarki dla tej karty."],
-  "dfeb121b3d5b58c6": ["Zaktualizuj T3 Code w ", ["environment"]],
+  "6deda48fd89ed7fd": ["Zaktualizuj Bud Code w ", ["environment"]],
   "75468727bc97f171": ["Brak połączenia z ", ["environment"]],
   "ef0966762e0bc8a2": ["Nie można połączyć się z ", ["host"]],
-  "af5b12bdf2165f3d": [
+  "71c3b2caf9082b1c": [
     ["environment"],
-    " uruchamia wersję T3 Code, która nie może otwierać swoich stron localhost na tym urządzeniu. Zaktualizuj ją tam, a następnie spróbuj ponownie."
+    " uruchamia wersję Bud Code, która nie może otwierać swoich stron localhost na tym urządzeniu. Zaktualizuj ją tam, a następnie spróbuj ponownie."
   ],
   "e0024a2eaf9b5531": [
     "Strony na localhoście ",
@@ -354,13 +355,13 @@
       }
     ]
   ],
-  "dc169b011b0738a6": [
+  "32871c9b626f75e1": [
     ["device"],
     " połączyło się przez ",
     ["product"],
-    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w T3 Code na tym komputerze."
+    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w Bud Code na tym komputerze."
   ],
-  "c8b9648b261cadc6": [
+  "1a5283bca2a525ed": [
     [
       "count",
       "plural",
@@ -373,15 +374,15 @@
     ],
     " przez ",
     ["product"],
-    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w T3 Code na tym komputerze."
+    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w Bud Code na tym komputerze."
   ],
-  "264a434905bff2fe": [
+  "f5ae955c0fb7a28f": [
     ["device"],
     " połączyło się przez ",
     ["product"],
-    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w T3 Code na każdym komputerze."
+    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w Bud Code na każdym komputerze."
   ],
-  "6d9f3fb9c7f97392": [
+  "60a11165235f985a": [
     [
       "count",
       "plural",
@@ -394,7 +395,7 @@
     ],
     " przez ",
     ["product"],
-    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w T3 Code na każdym komputerze."
+    ". Jeśli to nie ty, usuń je w Ustawienia → Dostęp w Bud Code na każdym komputerze."
   ],
   "1b724aa461039271": "Odrzuć",
   "24cb27df6ff1c9fc": "Zatwierdź",
@@ -471,6 +472,7 @@
   "803b8be95bc84f86": ["Zapisano w ", ["folder"]],
   "adf5b34fa8c2558e": "Nie udało się zapisać wideo",
   "5d9ec13a4496fad2": "Nie udało się zapisać obrazu",
+  "141e5ff04c1070f5": "Zezwól aplikacji Bud Code na dodawanie zdjęć w Ustawieniach.",
   "02a856cd05be1a3a": "Udostępnij",
   "a2abf7c762846f68": "Obraz",
   "0b303b3ba7026e1f": "Pliki",
@@ -704,10 +706,10 @@
   "20de429f218cecde": [["name"], " jest przeciążona"],
   "cc68f10e6c5a1150": "Agenci ciągle czekają, aż system zwolni pamięć, więc mogą przestać odpowiadać. Zatrzymanie największego agenta pomoże pozostałym.",
   "86bfd4007360f1b2": "Gdy dysk się zapełni, agenci przestaną działać. Usuń niepotrzebne worktree.",
-  "54088d2b7b56b87b": [
+  "a85cc6ffad9d9e4c": [
     "Zostało ",
     ["free"],
-    " tam, gdzie T3 Code trzyma dane i worktree. Gdy miejsce się skończy, agenci przestaną działać. Usuń niepotrzebne worktree."
+    " tam, gdzie Bud Code trzyma dane i worktree. Gdy miejsce się skończy, agenci przestaną działać. Usuń niepotrzebne worktree."
   ],
   "79c1175191d93fb9": "Praca przez większość czasu czeka na wolny procesor, więc agenci i kompilacje działają wolno.",
   "a6932d527b6e3772": "Praca przez większość czasu czeka na odczyty i zapisy dysku, więc agenci działają wolno.",
@@ -894,6 +896,7 @@
   "a8fc51f0b2663813": "Wątek uśpiony",
   "01d4c303ea0528cd": "Wątek odpięty",
   "c9d86f68f5e2e61f": "Cofnij",
+  "b75ba8bfc59c374a": "Trwało to zbyt długo, więc Bud Code tego nie zrobił. Spróbuj ponownie.",
   "dd633616606eb095": "Szukaj etykiet",
   "fc859072a76ba3d6": "Szukaj osób",
   "07c70cd83e3aa30c": "Nie udało się wczytać etykiet",
@@ -973,7 +976,7 @@
   "06f372b474ad4cc7": "Środowisko offline",
   "d499607681259951": "Połącz ponownie, aby wczytać zgłoszenia.",
   "9d4dd7d1d3c2c1bf": "Zgłoszenia niedostępne",
-  "129754340233135d": "Zaktualizuj serwer T3 Code środowiska, aby przeglądać zgłoszenia.",
+  "fd602e66c05e271c": "Zaktualizuj serwer Bud Code środowiska, aby przeglądać zgłoszenia.",
   "a20baba0c6f9c47f": "Połącz środowisko",
   "6302509a41c43566": "Dodaj środowisko w Ustawieniach, aby przeglądać jego zgłoszenia.",
   "ee07a37a7d4fa36f": "Nie udało się wczytać następnej strony.",
@@ -2549,14 +2552,15 @@
   "8a8ff278f0e01f14": "Odśwież środowiska chmurowe",
   "27c4ea0622dd8d08": "Nie połączono jeszcze żadnych środowisk.",
   "20fb17df3ae85930": "Tap + to add one.",
+  "9dd76f898d67be6f": "Poproś agenta o widżet, np. „widżet z moimi otwartymi PR-ami”. Następnie dodaj widżet Bud Code do ekranu początkowego i wybierz go.",
   "30744965b7824336": "Wyłączone",
   "af81a0de26779420": "Emergency Stop active",
   "ae0b062de3ba996e": "All input control, screen capture, keep-awake, target lock, and macOS automation commands are blocked until resumed.",
   "a0027242afc82925": "Agenci nie wysyłają zespołowi T3 żadnych informacji zwrotnych.",
   "67b629d0f2dcabdb": "Kiedy o to poproszę",
   "0c642bfe7530bfda": "Gdy zapytasz, widzisz krótki raport i wysyłasz go po zatwierdzeniu.",
+  "ce6bbea36a613dc1": "Agenci zgłaszają też samodzielnie problemy Bud Code, na które trafiają.",
   "7649181bd2173f19": "Automatyczne",
-  "1c3550ca6f3e631a": "Agenci zgłaszają też samodzielnie problemy T3 Code, na które trafiają.",
   "7f4410b72f4ab572": ["Beta: ", ["feature"]],
   "eaa192350a5a77de": "Szybki checkout worktree",
   "852caba091be79ab": "Na Macu nowe worktree są klonowane z checkoutu przechowywanego w folderze katalogu domowego T3, zamiast zapisywać każdy plik po kolei. Gdy nie jest to możliwe, używany jest zwykły checkout gita. Wyłączenie usuwa ten cache.",
@@ -3880,7 +3884,6 @@
   "08ace06c89b1257e": "Dokończ logowanie",
   "702686f194689cec": "Nie pytaj ponownie",
   "688280f8a1e75025": "Wyłącz",
-  "6a8ce5846e51d3bd": ["Wyłącz ", ["server"], " dla agentów w T3 Code"],
   "2f534072153fe558": "Wyłączony",
   "a10f79215faceff5": [["preview"], ", wyłączony"],
   "9fe86c1eda93d28b": ["Obraz niedostępny. ", ["detail"]],
@@ -3911,7 +3914,7 @@
   "d7fd5405856262ab": "Inbox",
   "6b3afb27e6c97998": "Compose",
   "7ac271fd763812bc": "Wiadomość w kolejce",
-  "202218c66cf95127": "Wysłane przez T3 Code",
+  "c065585108172a6c": "Wysłane przez Bud Code",
   "79dc8f0e03d92a29": "Edytowanie",
   "a4a5a4c55a65e00d": ["Działania dla wiadomości w kolejce ", ["number"]],
   "30acc752519ca54c": "Wyślij teraz",
@@ -4755,10 +4758,10 @@
   "ece7c59acc26a52f": "Rozwiązywanie delt",
   "72ff7998c0bc5796": "Checkout plików",
   "f999afca00c8768e": "Utknął",
-  "1c0b60942485e277": [["organization"], " zarządza aktualizacjami T3 Code."],
-  "3790963245580be2": [
+  "634cc2b5762327b8": [["organization"], " zarządza aktualizacjami Bud Code."],
+  "ab4c79c0c4ba5848": [
     ["organization"],
-    " zarządza aktualizacjami T3 Code. Instalować można tylko wersje stabilne."
+    " zarządza aktualizacjami Bud Code. Instalować można tylko wersje stabilne."
   ],
   "78f24f0bffc911e5": [["organization"], " ogranicza wątki do trybu Nadzorowany."],
   "3d01047596ba4f86": [
@@ -4793,12 +4796,12 @@
     ["organization"],
     " nie pozwala na polecenia układu worktree projektów."
   ],
-  "b13dfb8a465528df": [
+  "27cf3c279b7d8c2c": [
     "Przygotowuj kontekst, gdy agent pracuje z ",
     ["providers"],
     ". W przypadku ",
     ["openCode"],
-    " zmiany zaczną obowiązywać przy następnym uruchomieniu serwera przez T3 Code. W testach Codex przerwy skróciły się z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompakcji v2 i stosuje zmiany od następnej tury."
+    " zmiany zaczną obowiązywać przy następnym uruchomieniu serwera przez Bud Code. W testach Codex przerwy skróciły się z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompakcji v2 i stosuje zmiany od następnej tury."
   ],
   "5d32a2f2dc3fa825": "Użyj domyślnej",
   "9166fb07e13f1ba7": "Gdy wrócisz",
@@ -4807,7 +4810,7 @@
   "173fdc5b4643db9d": "Nie zainstalowano na tym komputerze.",
   "844111bf06abda7b": "Potrzebuje dostępu do Pęku kluczy, aby odczytać swoje pliki cookie.",
   "5200d1e06ba2b6af": "Brak klucza szyfrowania w Twoim Pęku kluczy. Zaloguj się raz w tej przeglądarce, a następnie spróbuj ponownie.",
-  "5ca851d41763ed6e": "Nadaj T3 Code pełny dostęp do dysku w Ustawienia systemowe → Prywatność i ochrona, a następnie spróbuj ponownie.",
+  "b66070ec123b5e6b": "Nadaj Bud Code pełny dostęp do dysku w Ustawienia systemowe → Prywatność i ochrona, a następnie spróbuj ponownie.",
   "0014fd338f658c7e": "Najpierw zamknij przeglądarkę, aby można było odczytać jej bazę plików cookie.",
   "a9c9b92f663fa340": "Import z tej przeglądarki nie jest możliwy na tej platformie.",
   "d8429a8868b599d8": "Nie udało się uzyskać dostępu do systemowego pęku kluczy. Upewnij się, że pęk kluczy pulpitu działa i jest odblokowany, a następnie spróbuj ponownie.",
@@ -4967,11 +4970,11 @@
   "883d489d2c10e9c0": ["Zaakceptowano dla ", ["machine"]],
   "9438f05ee269d191": "Odrzucono",
   "d507ee6caf81d7fd": "Zamknięto",
-  "127f416f5b8ac336": "macOS może wliczać pamięć lokalnych agentów i ich narzędzi do pamięci używanej przez T3 Code.",
-  "0720c6a62e83b5b4": [
+  "dc2b9ddb7e3f19f2": "macOS może wliczać pamięć lokalnych agentów i ich narzędzi do pamięci używanej przez Bud Code.",
+  "a9d2a95b53e11267": [
     "Lokalni agenci i ich narzędzia używają około ",
     ["usage"],
-    ". macOS może wliczać tę pamięć do zużycia T3 Code."
+    ". macOS może wliczać tę pamięć do zużycia Bud Code."
   ],
   "cd1f04ec5213bc69": ["zamknął to jako ", ["reason"]],
   "37e7b53aa3d58048": "zamknął to",
@@ -8088,23 +8091,23 @@
     ["host"],
     "."
   ],
-  "c74f5d4944999841": [
-    "Ten klient wymaga nowszego serwera. Zaktualizuj T3 Code na ",
+  "2f1946ea858fefce": [
+    "Ten klient wymaga nowszego serwera. Zaktualizuj Bud Code na ",
     ["host"],
     ", aby się połączyć."
   ],
   "061db4286660c980": "To urządzenie jest offline",
   "7ada273df5553bca": "To urządzenie nadal ładuje logowanie T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " czeka na zatwierdzenie tego urządzenia"],
-  "48914c27b7c236c1": [["host"], " ma starszą wersję T3 Code"],
+  "6d55c25fbf73f14b": [["host"], " ma starszą wersję Bud Code"],
   "1264a8595d7f54c0": "Zegar tego urządzenia jest źle ustawiony",
   "7f1fbbeca06af652": [["host"], " nie jest powiązany z Twoim kontem T3 Connect"],
   "a74cb03733de05dd": "T3 Connect zwróciło błąd",
   "9cb566bb725d2984": ["Tunel hosta ", ["host"], " jest jeszcze konfigurowany"],
   "57dea97fc7fb406f": ["T3 Connect nie jest włączone na ", ["host"]],
   "ec84381209552a7a": ["Tunel hosta ", ["host"], " jest offline"],
-  "ff7dd3aab2eb7853": ["Tunel działa, ale T3 Code na ", ["host"], " nie odpowiedział"],
-  "d5e292bd317ce0f5": ["T3 Code na ", ["host"], " wysłał nieoczekiwaną odpowiedź"],
+  "6175bfd78d9d20b0": ["Tunel działa, ale Bud Code na ", ["host"], " nie odpowiedział"],
+  "1bcb1a68c185da9f": ["Bud Code na ", ["host"], " wysłał nieoczekiwaną odpowiedź"],
   "1eaee247ae41504e": ["Adres tunelu hosta ", ["host"], " nie mógł zostać rozpoznany"],
   "e10f24b8aaffb6cc": ["Bezpieczne połączenie z tunelem hosta ", ["host"], " nie powiodło się"],
   "89afd6fd3f7e1da0": ["Tunel hosta ", ["host"], " odmówił połączenia"],
@@ -8114,16 +8117,14 @@
   "c987a6d0235cc6c4": "To urządzenie nie może połączyć się z T3 Connect",
   "8f820ec6dbabefd2": ["To urządzenie nie może połączyć się z tunelem hosta ", ["host"]],
   "5ec39810fe974f5c": ["T3 Connect nie mogło połączyć się z tunelem hosta ", ["host"]],
-  "51ae508ed80acee6": ["T3 Code na ", ["host"], " nie zaakceptował tego urządzenia"],
-  "0bdc021cb93821d7": ["T3 Code na ", ["host"], " nie odpowiedział"],
   "bb54c41bcdcd711b": [
     "Na ",
     ["host"],
     " sprawdź Ustawienia > Udostępnianie i dostęp albo uruchom `t3 connect status`."
   ],
-  "b3fb340aca1c3cf1": "Połącz to urządzenie z internetem. T3 Code połączy się ponownie samodzielnie.",
-  "6c121f1343c70355": "Odczekaj chwilę. T3 Code spróbuje ponownie samodzielnie.",
-  "50aa3d832d08ed63": "Jeśli nadal czeka, odśwież lub uruchom ponownie T3 Code na tym urządzeniu.",
+  "2505f8f998999966": "Połącz to urządzenie z internetem. Bud Code połączy się ponownie samodzielnie.",
+  "1087c8e281116423": "Odczekaj chwilę. Bud Code spróbuje ponownie samodzielnie.",
+  "797e8e745f4fb380": "Jeśli nadal czeka, odśwież lub uruchom ponownie Bud Code na tym urządzeniu.",
   "d8acbd125d2486c5": [
     "Na urządzeniu już połączonym z ",
     ["host"],
@@ -8143,7 +8144,7 @@
     ["host"],
     "."
   ],
-  "2cdb53a074eaf3e2": ["Zaktualizuj T3 Code na ", ["host"], "."],
+  "365e2dd515f169f8": ["Zaktualizuj Bud Code na ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Włącz automatyczną datę i godzinę na tym urządzeniu oraz na ",
     ["host"],
@@ -8155,18 +8156,18 @@
     ["host"],
     " otwórz Ustawienia > Udostępnianie i dostęp i włącz T3 Connect."
   ],
-  "5aa542d96a0586e4": "Odczekaj minutę. T3 Code spróbuje ponownie samodzielnie.",
-  "da20a85d67fc4a71": "Odczekaj kilka minut. T3 Code spróbuje ponownie samodzielnie.",
+  "c6ba752c023d3ad6": "Odczekaj minutę. Bud Code spróbuje ponownie samodzielnie.",
+  "d27343aab54fae1a": "Odczekaj kilka minut. Bud Code spróbuje ponownie samodzielnie.",
   "e3f82d69d5f4af68": "Jeśli nadal się nie udaje, skopiuj diagnostykę i zgłoś to.",
-  "22c061bbf746d551": ["Upewnij się, że ", ["host"], " nie śpi i że działa na nim T3 Code."],
+  "042ccaba9a948267": ["Upewnij się, że ", ["host"], " nie śpi i że działa na nim Bud Code."],
   "39eb7a38b5f05efa": [
     "VPN lub węzeł wyjściowy Tailscale na ",
     ["host"],
     " może blokować tunel (port 7844). Wyłącz go lub zezwól na tunel."
   ],
-  "3819e28f9f4791d8": ["Otwórz lub uruchom ponownie T3 Code na ", ["host"], "."],
+  "b5cccb129de190b8": ["Otwórz lub uruchom ponownie Bud Code na ", ["host"], "."],
   "9bf7e48e6694d2cf": ["Upewnij się, że ", ["host"], " nie śpi i jest online."],
-  "66be29976146fa46": "Uruchom ponownie T3 Code na tym urządzeniu.",
+  "cd0486acf965d61e": "Uruchom ponownie Bud Code na tym urządzeniu.",
   "a06bdd94d9a766d7": [
     "Jeśli nadal się nie udaje, usuń ",
     ["host"],
@@ -8184,10 +8185,10 @@
     ["host"],
     "."
   ],
-  "af6e26f55b8534f4": ["Upewnij się, że na ", ["host"], " działa T3 Code."],
+  "fd2f585a1e777f2a": ["Upewnij się, że na ", ["host"], " działa Bud Code."],
   "908211dc25baaa25": "Spróbuj ponownie. Jeśli nadal się nie udaje, skopiuj diagnostykę.",
   "febd60fc49e52e52": ["Tunel ", ["host"]],
-  "77cf0dd437e97fc8": ["T3 Code na ", ["host"]],
+  "57c57350270256bb": ["Bud Code na ", ["host"]],
   "19525502f7f9d83d": "Przyczyna",
   "142615b813f083e3": "Status HTTP",
   "5097e97ca9105f0b": "Próby",
@@ -8201,8 +8202,8 @@
   "1a0b465bc6ae14a6": [["host"], " nie odpowiedział na żadnej zapisanej trasie."],
   "f5ab5f07f6647836": ["Profil połączenia ", ["connectionId"], " jest niedostępny."],
   "1b71a62f4551088c": ["Poświadczenie połączenia ", ["connectionId"], " jest niedostępne."],
-  "14c3786a3f156c23": [
-    "Ten adres prowadzi teraz do innej instalacji T3 Code (",
+  "ed1fcbc62c5173d0": [
+    "Ten adres prowadzi teraz do innej instalacji Bud Code (",
     ["actual"],
     ", nie ",
     ["expected"],
@@ -8231,7 +8232,7 @@
     ],
     ")."
   ],
-  "c8b5aa11f271a13f": ["T3 Code na ", ["host"], " był zbyt zajęty, by odpowiedzieć."],
+  "4d19b4b600c10c54": ["Bud Code na ", ["host"], " był zbyt zajęty, by odpowiedzieć."],
   "8abbb805af80b2a5": "Dane parowania są nieprawidłowe.",
   "f0d1a3ad1f6a872f": [
     "Ten adres prowadzi do ",
@@ -8241,12 +8242,12 @@
   "9e0bfb0117e752dd": "Adres URL środowiska jest nieprawidłowy.",
   "78b74c9039fcde9a": "Edytować można tylko środowiska z zapisanym tokenem bearer.",
   "3aebd53b885b54da": "Zapisane poświadczenie bearer jest niedostępne.",
-  "b621c5f18bf15dbe": [
-    "Zaktualizuj T3 Code na ",
+  "7c6438013adfbdd9": [
+    "Zaktualizuj Bud Code na ",
     ["host"],
     " ręcznie; nie może zaktualizować się samodzielnie."
   ],
-  "eb5348123c451d7e": [["host"], " nie wrócił na zgodną wersję T3 Code."],
+  "0b473ae83e9b8089": [["host"], " nie wrócił na zgodną wersję Bud Code."],
   "967e098b5f1cd486": "Dostępne",
   "e5178e2feb17b236": "Łączenie...",
   "fc6c336587b4276a": "Oczekiwanie na zatwierdzenie na hoście",
@@ -8384,7 +8385,7 @@
   "95690dfe04bff138": ["Relay napotkało błąd wewnętrzny (", ["reason"], ")."],
   "451052f59781a678": "Relay przekroczyło limit czasu, zanim zakończyło żądanie (HTTP 504). Spróbuj ponownie za kilka minut. Jeśli nadal się nie udaje, skopiuj Trace ID podczas zgłaszania.",
   "cd1b7f7fe4209f60": ["Relay zwróciło nieoczekiwany HTTP ", ["status"], "."],
-  "9aaa21da01497d8d": "Było offline przez dłuższy czas, więc jego tunel T3 Connect został usunięty. Uruchom T3 Code na tym komputerze i zaktualizuj go do najnowszej wersji, aby połączyć się ponownie.",
+  "5bb3ddd6cc0c57d5": "Było offline przez dłuższy czas, więc jego tunel T3 Connect został usunięty. Uruchom Bud Code na tym komputerze i zaktualizuj go do najnowszej wersji, aby połączyć się ponownie.",
   "2047a3b7ca77f365": "Nie udało się załadować klucza dowodu DPoP relay.",
   "9516251633488486": "Wymiana tokena dostępu DPoP relay przekroczyła limit czasu.",
   "1860144bdea16f13": "Wyświetlanie listy środowisk relay przekroczyło limit czasu.",
@@ -8785,12 +8786,11 @@
   "94e485621988ab44": ["Ścieżka: ", ["path"]],
   "ff56417bdb195448": ["Środowisko: ", ["environment"]],
   "d4c2ae84e841347e": ["To usuwa ", ["count"], " zgrupowanych wpisów projektów."],
-  "883dcb0264d65bf1": "Te wątki i wszystkie zarchiwizowane wątki zostaną usunięte z T3 Code. Sesje dostawców są zachowywane.",
-  "f8991a490732b907": "Wszystkie zarchiwizowane wątki zostaną usunięte z T3 Code. Sesje dostawców są zachowywane.",
+  "f58b000b8dd2dff1": "Te wątki i wszystkie zarchiwizowane wątki zostaną usunięte z Bud Code. Sesje dostawców są zachowywane.",
+  "26063ca64c7032aa": "Wszystkie zarchiwizowane wątki zostaną usunięte z Bud Code. Sesje dostawców są zachowywane.",
   "bebcd316dae945d9": "To usuwa tylko wpisy projektów, nie pliki na dysku.",
   "35dbd4fa0d95b57e": "Inne wpisy w tym zgrupowanym projekcie pozostają nietknięte.",
   "0e54bead1984a4c7": "Tego działania nie można cofnąć.",
-  "fc2ffe5f298d89fa": "Ta sesja środowiska nie jest już ważna (invalid_credential). Odśwież stronę lub zamknij i otwórz ponownie T3 Code.",
   "f35ed412353e4761": "Środowisko nie odpowiedziało na żądanie PR.",
   "fbd8f6c6e68baa18": "Środowisko zostało usunięte.",
   "d08ccb18ce9f350f": "Połączenie HTTP ze środowiskiem nie jest gotowe.",
@@ -8852,7 +8852,7 @@
     "."
   ],
   "bea831d808c58a30": "Aktualizacja serwera nie powiodła się:",
-  "806f44c2bf6a1aa6": "Narzędzia T3 Code",
+  "cd190df2eb6a3489": "Narzędzia Bud Code",
   "4794fd5ae2302a97": ["Zawsze dozwolone: ", ["count"]],
   "7d58eea9b7b3617b": "Nie udało się zsynchronizować danych środowiska.",
   "1f18ce565b54190e": [
@@ -9076,7 +9076,7 @@
   "86fd5e56fce46f08": "Skonfigurowany hook",
   "983f531acc51c3c2": "Dlaczego dostaję to pytanie?",
   "2f74dfe54d8347e3": "Pełny dostęp pomija zatwierdzenia, ale reguła pytania we własnych ustawieniach agenta pasuje do tej akcji, więc nadal pyta. Usuń lub zawęź tę regułę, aby te monity zniknęły.",
-  "ec72bcb7a2beb08b": "Pełny dostęp pomija zatwierdzenia, ale agent nadal zatrzymuje się na kilka własnych sprawdzeń bezpieczeństwa, których żadne ustawienie nie może pominąć, na przykład usunięcie, którego ścieżki nie może zweryfikować. T3 Code nie może ich wyłączyć, więc sprawdź żądanie i zatwierdź je, jeśli jest takie, jakiego się spodziewasz.",
+  "bd3545922d05faa5": "Pełny dostęp pomija zatwierdzenia, ale agent nadal zatrzymuje się na kilka własnych sprawdzeń bezpieczeństwa, których żadne ustawienie nie może pominąć, na przykład usunięcie, którego ścieżki nie może zweryfikować. Bud Code nie może ich wyłączyć, więc sprawdź żądanie i zatwierdź je, jeśli jest takie, jakiego się spodziewasz.",
   "1c7d050a23500052": [
     [
       "count",
@@ -11138,15 +11138,15 @@
   "b6696b946a92478c": [["name"], " (konfiguracja, po zakończeniu)"],
   "28876a1af0f91aaf": [["name"], " (konfiguracja)"],
   "88cabe9d3d76aa3c": [["name"], " (po zakończeniu)"],
-  "1d532ae8b2574e59": [
+  "ad79d1b833e67c34": [
     "Ten prompt jest dłuższy niż ",
     ["maxLength"],
-    " znaków, więc T3 Code go nie otworzył."
+    " znaków, więc Bud Code go nie otworzył."
   ],
-  "6c259b0d84925fb1": "Ten prompt zawierał tylko ukryte znaki, więc może być złośliwy. T3 Code go nie otworzył.",
-  "5ce2e1997e265e92": "Ten link wskazuje pull request, którego T3 Code nie może odczytać.",
+  "26922cbf8e2b2e8d": "Ten prompt zawierał tylko ukryte znaki, więc może być złośliwy. Bud Code go nie otworzył.",
+  "1c41f68d05ad648b": "Ten link wskazuje pull request, którego Bud Code nie może odczytać.",
   "7e2a2a42f64ae9aa": "Ten link nie ma promptu.",
-  "a1c2c8fb58478ef7": "Ten link wskazuje repozytorium, którego T3 Code nie może odczytać.",
+  "330b78621e7415ef": "Ten link wskazuje repozytorium, którego Bud Code nie może odczytać.",
   "f6dd82054d2c8b75": [
     "Po zatrzymaniu ",
     ["environment"],
@@ -11409,7 +11409,7 @@
   "359a378d204fef31": "Dev",
   "5d4dcc8a1fbee6bf": "Podgląd",
   "72204cfcf2944f48": "Mobilna powierzchnia sterowania dla Twoich środowisk kodowania na żywo",
-  "4dff75c6cde64b6e": "T3 Code, Wątki",
+  "57ab3813409500a7": "Bud Code, Wątki",
   "fef8fba3d31d6e90": ["Ponów wysyłanie ", ["name"]],
   "c487d01b5d9e8bf4": ["Wysyłanie ", ["name"], ", ", ["percent"], "%"],
   "b7fc3c8b11777d62": ["Otwórz ", ["name"]],
@@ -12303,7 +12303,7 @@
   "36039ec59bee02bc": "To urządzenie nie połączy się z Twoimi serwerami przez przekaźnik, dopóki nie zalogujesz się ponownie. Połączenia bezpośrednie nadal działają.",
   "87920c93f60e4a80": "Zaloguj się do przekaźnika",
   "4575c1ce36900f00": "Konto pozwala temu urządzeniu łączyć się z Twoimi serwerami przez przekaźnik, gdy nie jest w tej samej sieci.",
-  "bb42e5259b4a0da4": "Pomaga zespołowi T3 Code naprawiać problemy z połączeniami. Ślady zawierają czasy, typy błędów, identyfikator tej sesji aplikacji i wersję aplikacji, nigdy Twoje wątki, prompty ani kod. Możesz to zmienić w Ustawienia > O T3 Code > Diagnostyka.",
+  "212e98cfadf63d01": "Pomaga zespołowi Bud Code naprawiać problemy z połączeniami. Ślady zawierają czasy, typy błędów, identyfikator tej sesji aplikacji i wersję aplikacji, nigdy Twoje wątki, prompty ani kod. Możesz to zmienić w Ustawienia > O Bud Code > Diagnostyka.",
   "303f9e0e53a6ce33": ["Akcje dla ", ["environment"]],
   "380ac33a4ff9f22e": "Wczytywanie środowisk",
   "5db99c0d6e154509": "Połączenia na tym urządzeniu są zarządzane w Ustawieniach.",
@@ -12466,14 +12466,14 @@
   "7464b878a45eda77": "Zapisy awarii przy uruchamianiu są przechowywane tylko w wersjach ze sklepu i TestFlight.",
   "b769ecfb64585798": "Raporty awarii",
   "dc7bb245682702c3": "Wysyłaj raporty awarii",
-  "e98d7b1583b5057c": [
+  "eaa93bc502f4bdc1": [
     "Gdy aplikacja łączy się z komputerem przez ",
     ["product"],
-    ", wysyła zespołowi T3 Code czas trwania każdego kroku, typy błędów, identyfikator tej sesji aplikacji i wersję aplikacji. Ślady nigdy nie zawierają Twoich wątków, promptów ani kodu."
+    ", wysyła zespołowi Bud Code czas trwania każdego kroku, typy błędów, identyfikator tej sesji aplikacji i wersję aplikacji. Ślady nigdy nie zawierają Twoich wątków, promptów ani kodu."
   ],
   "93eb8ae0bf209025": "Odczytywanie dziennika awarii…",
   "4429ccae147b2b2f": "Wklej raport do zgłoszenia na GitHubie. Zawiera wersję aplikacji, komunikat błędu JavaScript i stos komponentów. Komunikaty błędów mogą cytować wartości z aplikacji, więc przeczytaj go przed udostępnieniem.",
-  "58df920ec2681250": "Gdy aplikacja ulega awarii albo napotyka błąd, wysyła komunikat błędu, ślad stosu, wersję aplikacji oraz model urządzenia i wersję systemu operacyjnego do zespołu T3 Code. Każde uruchomienie wysyła też czasy startu. Raporty zawierają losowy identyfikator tej instalacji.",
+  "4ffa23d2c1ad5255": "Gdy aplikacja ulega awarii albo napotyka błąd, wysyła komunikat błędu, ślad stosu, wersję aplikacji oraz model urządzenia i wersję systemu operacyjnego do zespołu Bud Code. Każde uruchomienie wysyła też czasy startu. Raporty zawierają losowy identyfikator tej instalacji.",
   "1dd993097b000338": "Nie udało się wyświetlić diffu",
   "9f5803fbf9c4c9f2": "Spróbuj ponownie wczytać widok diffu.",
   "6303d25312581389": "Ponów diff",
@@ -13817,6 +13817,7 @@
     " "
   ],
   "22061afc7cad5f74": "Adres strony, którą otworzyła przeglądarka",
+  "6e4af4fc32c68d13": ["Wyłącz ", ["server"], " dla agentów w Bud Code"],
   "8aecbd38f1facf71": "Zatwierdź dostęp w przeglądarce. Następnie otworzy się strona, która może się nie wczytać: skopiuj adres tej strony i wklej go tutaj.",
   "4740c38b2edd194d": "Tylko do odczytu. Te subagenty nie mogą przyjmować wiadomości.",
   "5a0125dd9241cdec": "Wczytywanie…",
@@ -14508,7 +14509,7 @@
   ],
   "1f8486f9b5a75976": "Nie udało się zapisać dostępu do użycia",
   "411d9136c9e0dae3": "Pokazać użycie agentów?",
-  "b8621dc367f22530": "T3 Code odczytuje te dane z każdego agenta w całym systemie. Wybierz, którym agentom na to pozwolić.",
+  "086994dbb6916aff": "Bud Code odczytuje te dane z każdego agenta w całym systemie. Wybierz, którym agentom na to pozwolić.",
   "16d1331d666983ae": "Możesz to zmienić dla każdego agenta w wersji webowej lub desktopowej: Ustawienia → Dostawcy.",
   "20b2af0ee024aed5": [["environment"], " · ", ["detail"]],
   "a4620bf76d66be52": "Zezwól",
@@ -14663,7 +14664,7 @@
   "7b24d6356be51736": "Rozpocznij dyktowanie",
   "6cd19936ba9f9f89": "Ponów dyktowanie",
   "136e886dfbe5951a": "Rejestrator głosu nie jest gotowy. Spróbuj ponownie.",
-  "8aa3e3ac3bbc5255": "Zaktualizuj T3 Code, aby transkrybować na środowisku.",
+  "a76a1a30c7d70d50": "Zaktualizuj Bud Code, aby transkrybować na środowisku.",
   "60fbd9ca94b40a70": ["Powód dla ", ["title"]],
   "5609160185fd6322": [
     "zadane",
@@ -15022,10 +15023,12 @@
   "d026e4c5624bd14c": ["Przypnij ", ["title"]],
   "4b3c32488aeb6888": ["Sesja tego urządzenia na ", ["host"], " wygasła"],
   "4f999b756625e3c9": ["Dostęp tego urządzenia do ", ["host"], " został odwołany"],
-  "2c0262f6931c8c4d": ["T3 Code na ", ["host"], " nie otrzymał logowania tego urządzenia"],
+  "93a55da358cf9521": ["Bud Code na ", ["host"], " nie otrzymał logowania tego urządzenia"],
   "96b19540d3b0d48b": "T3 Connect odrzuciło dowód logowania tego urządzenia",
-  "133b5b6c6db541b9": ["T3 Code na ", ["host"], " odrzucił dowód logowania tego urządzenia"],
+  "6efef5bc8a89f5c8": ["Bud Code na ", ["host"], " odrzucił dowód logowania tego urządzenia"],
   "99764ff16fb386f2": ["To urządzenie nie ma uprawnień do dostępu do ", ["host"]],
+  "84545b5bbba3393a": ["Bud Code na ", ["host"], " nie zaakceptował tego urządzenia"],
+  "0c71b01f97116dd8": ["Bud Code na ", ["host"], " nie odpowiedział"],
   "f121312ffb55e385": [
     "Sesja tego urządzenia na ",
     ["host"],
@@ -15077,8 +15080,8 @@
     ["host"],
     ", który przyznaje potrzebne uprawnienia."
   ],
-  "a424fe10a4cfed9d": [
-    "T3 Code na ",
+  "2e5d1c333598b0c1": [
+    "Bud Code na ",
     ["host"],
     " nie zaakceptował logowania tego urządzenia. Spróbuj ponownie albo wyloguj się z T3 Connect i zaloguj się ponownie."
   ],
@@ -15087,6 +15090,7 @@
   "3db2fe8775c0c11c": "Sesja środowiska została odwołana.",
   "dfed99393c514126": "Ta sesja środowiska wygasła. Odśwież stronę lub sparuj to urządzenie ponownie.",
   "e86e515f1ecc08b7": "Ta sesja środowiska została odwołana. Sparuj to urządzenie ponownie, aby przywrócić dostęp.",
+  "0c6ad5dd69971e53": "Ta sesja środowiska nie jest już ważna (invalid_credential). Odśwież stronę lub zamknij i otwórz ponownie Bud Code.",
   "efe351f7ec99eea8": "Nie udało się odczytać tej odpowiedzi.",
   "15dd6ee655517763": "Nie udało się wznowić mowy.",
   "a64fc1719e73c34e": "Czytaj od tego miejsca",
@@ -15165,7 +15169,7 @@
   "06159fe223ae0433": "Pomijaj bloki kodu",
   "95be9183d2878d55": "Zatrzymaj podgląd",
   "92d17671e6a4dff8": "Odtwórz podgląd",
-  "184c28e16922152d": "To jest T3 Code. Odpowiedź Twojego agenta jest gotowa do przeczytania na głos.",
+  "e08f15dca24a1639": "To jest Bud Code. Odpowiedź Twojego agenta jest gotowa do przeczytania na głos.",
   "8ed56457c94b3078": "Działa w wybranym środowisku, więc odpowiedzi są czytane bez opuszczania go.",
   "635dac88b4f0e978": ["Anuluj pobieranie ", ["name"]],
   "f3df412f1662e110": ["Pobrano ", ["percent"], "%"],
@@ -15437,12 +15441,10 @@
   "3191668c53a48a74": "Zatrzymaj nagrywanie wideo",
   "b3e9819921187846": "Nie udało się otworzyć aparatu.",
   "ee904ce2d9eb12e8": "Nie udało się wczytać tego obrazu.",
-  "3b4425712658dc07": "Zezwól aplikacji T3 Code na dodawanie zdjęć w Ustawieniach.",
   "9cbfb8fc9be6b579": ["Obserwowanie pull requestów ", ["references"]],
   "8aa9ad39cfb09049": "Relay ogranicza aktualizacje aktywności agenta z tego środowiska.",
   "a00650204a67f954": "Bezpośrednio można sparować tylko adres znaleziony przez T3 Connect.",
   "3706b4712aa54731": "Połącz się z tym środowiskiem przed bezpośrednim parowaniem.",
-  "19ec7f443ee94399": "Zaktualizuj T3 Code w tym środowisku, aby sparować bezpośrednio.",
   "2f27f3ecb9bf8c15": ["Środowisko nie mogło wydać kodu parowania: ", ["cause"]],
   "fdf05ae83a79abfe": "To środowisko nie jest już zapisane.",
   "515cd49a93147b17": "To urządzenie nie mogło podpisać żądania parowania.",
@@ -15450,6 +15452,7 @@
   "ef47854ab3206640": "Parowanie…",
   "38d7dab5d4d934bd": "Sparuj bezpośrednio",
   "4d46008614db6682": "Połącz się z tym środowiskiem przez T3 Connect przed bezpośrednim parowaniem.",
+  "dab69f6cfba4d487": "Zaktualizuj Bud Code w tym środowisku, aby sparować bezpośrednio.",
   "392aee0f679754d8": "Wylogowano z T3 Connect podczas parowania.",
   "7277ba8fdbec9bf4": "sparowano bezpośrednio",
   "e5b172ccc7d67441": "Sparowano bezpośrednio",
@@ -15581,8 +15584,8 @@
   "36f90da0385c22bf": ["Łączenie z ", ["target"], "…"],
   "a225a064cdcfc41a": ["Urządzenie nie zostało jeszcze zatwierdzone na ", ["target"], "."],
   "9a0dec0467a9d35e": ["Nie udało się połączyć z ", ["target"], "."],
-  "308d0f4d21435be5": [["target"], " nie jest online w T3 Code."],
-  "8b02d3cdb4d6ac64": "Uruchom tam T3 Code, a następnie połącz się ponownie, aby połączyć bez kodu parowania.",
+  "64adc66f5b07adfe": [["target"], " nie jest online w Bud Code."],
+  "84a7d7c5aaaa1c1d": "Uruchom tam Bud Code, a następnie połącz się ponownie, aby połączyć bez kodu parowania.",
   "652e3e4292197762": "Tylko gdy wątek Cię potrzebuje",
   "c484a6192b725afd": "Zatwierdzenia, pytania i niepowodzenia. Zakończone tury nie wysyłają powiadomień.",
   "733b1f24386eec96": "Nie udało się zaktualizować powiadomień",
@@ -15712,11 +15715,9 @@
       }
     ]
   ],
-  "5743338afcf5b9ca": "Poproś agenta w T3 Code o utworzenie widżetu",
   "16c8e9fab922a117": "Ten widżet został usunięty",
   "78ec8705c8d14b46": "Zaktualizowano {time}",
   "90edb9eecfedfd91": "Widżety na ekranie początkowym",
-  "ae51556a21bc11d2": "Poproś agenta o widżet, np. „widżet z moimi otwartymi PR-ami”. Następnie dodaj widżet T3 Code do ekranu początkowego i wybierz go.",
   "c543325e531ea56f": "Połączenie zostało przerwane przed załadowaniem widżetów.",
   "4d7489f5c0d58939": "Serwer tego środowiska nie obsługuje jeszcze widżetów na ekranie początkowym.",
   "1a6d5148c6afc7b2": "Ładowanie widżetów…",
@@ -15804,6 +15805,7 @@
   "25bccb6a4e3571f5": "Nie udało się wczytać tego wątku. Sprawdź, czy jego środowisko jest połączone.",
   "159da61a487ae4d0": ["Wysłano do ", ["title"], "."],
   "200b4b8a0e780bff": "Nie udało się wczytać tego projektu. Sprawdź, czy jego środowisko jest połączone.",
+  "465d49df2a99d293": "Bud Code nie mógł odczytać gałęzi projektu. Spróbuj ponownie.",
   "bde35a67a94a3e42": [
     "Zapisano czat w ",
     ["project"],
@@ -15811,26 +15813,24 @@
   ],
   "6310de4b0aa9e385": ["Rozpoczęto czat w ", ["project"], "."],
   "af14d98ea14638ce": ["Uruchomiono ", ["title"], "."],
-  "96443cf98fb8d972": "T3 Code nie mógł tego zrobić.",
-  "d1ff4e050cceab22": "Trwało to zbyt długo, więc T3 Code tego nie zrobił. Spróbuj ponownie.",
-  "62fbb03140bb2a52": "T3 Code nie mógł odczytać gałęzi projektu. Spróbuj ponownie.",
+  "f84324a864661fe2": "Bud Code nie mógł tego zrobić.",
   "f4b11cba3f95acdb": "Widżet ekranu głównego",
   "3de27c47288a73e8": "Wczytywanie widżetu…",
   "79660b93d914e497": "Ten widżet został usunięty.",
   "c9dfe145a351c5d0": "Widżet ekranu głównego",
   "2c8c9a369371dbc7": "Widżety ekranu głównego nie są obsługiwane w tej aplikacji.",
   "6759f4c70136add9": "Dodaj do ekranu głównego",
-  "24efeff49e81ac53": [
-    "Przytrzymaj puste miejsce na ekranie głównym, stuknij Edytuj, a potem Dodaj widżet. Wyszukaj T3 Code i dodaj Custom Widget. Następnie przytrzymaj go, stuknij Edytuj widżet i wybierz „",
+  "9ec7e4ced3b3a4a6": [
+    "Przytrzymaj puste miejsce na ekranie głównym, stuknij Widżety i dodaj Custom Widget z Bud Code. Następnie wybierz „",
+    ["title"],
+    "”."
+  ],
+  "338a80c57c721292": [
+    "Przytrzymaj puste miejsce na ekranie głównym, stuknij Edytuj, a potem Dodaj widżet. Wyszukaj Bud Code i dodaj Custom Widget. Następnie przytrzymaj go, stuknij Edytuj widżet i wybierz „",
     ["title"],
     "”."
   ],
   "4db0f99622091c2c": "Nie udało się wczytać tego widżetu. Sprawdź, czy jego środowisko jest połączone.",
-  "443675ffe9650859": [
-    "Przytrzymaj puste miejsce na ekranie głównym, stuknij Widżety i dodaj Custom Widget z T3 Code. Następnie wybierz „",
-    ["title"],
-    "”."
-  ],
   "1d39176684bf17b3": "Nie udało się wstawić instrukcji umiejętności. Wybierz kompletny, czytelny lokalny plik umiejętności.",
   "184a922d82984a2b": "Te instrukcje umiejętności sprawiłyby, że wiadomość byłaby zbyt długa do wysłania. Skróć wersję roboczą lub wybierz krótszą umiejętność.",
   "35b0f785c6ab3c1e": "Unassigned",

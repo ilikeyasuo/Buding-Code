@@ -2051,6 +2051,20 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverReclaimDatabaseSpace,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    t3ImportStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:t3-import-status",
+      tag: WS_METHODS.serverGetT3ImportStatus,
+    }),
+    importFromT3: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:import-from-t3",
+      tag: WS_METHODS.serverImportFromT3,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    dismissT3Import: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:dismiss-t3-import",
+      tag: WS_METHODS.serverDismissT3Import,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     storageCleanupReport: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:storage-cleanup-report",
       tag: WS_METHODS.serverGetStorageCleanupReport,

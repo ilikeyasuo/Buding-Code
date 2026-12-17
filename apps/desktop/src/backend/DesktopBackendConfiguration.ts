@@ -195,6 +195,15 @@ const resolveBundledFrpcPath = Effect.fn("desktop.backendConfiguration.resolveBu
           environment.path.join(environment.rootDir, "apps/desktop/resources/frpc", binaryName),
           environment.path.join(
             environment.homeDirectory,
+            ".bud",
+            "tools",
+            "frpc",
+            BUNDLED_FRPC_VERSION,
+            `${environment.platform}-${environment.processArch}`,
+            binaryName,
+          ),
+          environment.path.join(
+            environment.homeDirectory,
             ".t3",
             "tools",
             "frpc",

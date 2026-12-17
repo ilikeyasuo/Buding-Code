@@ -1291,7 +1291,7 @@ const HistoryReadTool = Tool.make("history_read", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const ListMcpServersTool = Tool.make("list_mcp_servers", {
-  description: "List configured MCP servers on this T3 Code server.",
+  description: "List configured MCP servers on this Bud Code server.",
   parameters: NoUpdateInput,
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,

@@ -579,7 +579,7 @@ function createComputerUseTray(options: {
       },
       { type: "separator" },
       {
-        label: "Open T3 Code",
+        label: "Open Bud Code",
         click: options.onOpenMain,
       },
     ];

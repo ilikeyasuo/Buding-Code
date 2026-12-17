@@ -89,7 +89,9 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
   const detachHandlers: Array<() => void> = [];
 
   function buildContextMenu(): Electron.Menu {
-    const toggleLabel = options.isWindowVisible() ? m(msg("Hide T3 Code")) : m(msg("Show T3 Code"));
+    const toggleLabel = options.isWindowVisible()
+      ? m(msg("Hide Bud Code"))
+      : m(msg("Show Bud Code"));
     const template: Electron.MenuItemConstructorOptions[] = [
       {
         id: "toggle-window",
@@ -129,8 +131,8 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
       const toggleItem = menu.getMenuItemById("toggle-window");
       if (toggleItem) {
         toggleItem.label = options.isWindowVisible()
-          ? m(msg("Hide T3 Code"))
-          : m(msg("Show T3 Code"));
+          ? m(msg("Hide Bud Code"))
+          : m(msg("Show Bud Code"));
       }
       const keepItem = menu.getMenuItemById("keep-running-in-background");
       if (keepItem) {

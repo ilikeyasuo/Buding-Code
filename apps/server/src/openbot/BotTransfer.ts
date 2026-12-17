@@ -43,7 +43,7 @@ const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_FILES_PER_AGENT = 500;
 const REMOTE_COPY_TIMEOUT_MS = 120_000;
-const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".t3"]);
+const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".t3", ".bud"]);
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

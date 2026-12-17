@@ -1240,7 +1240,7 @@ const WebSearchTool = Tool.make("openbot_web_search", {
 
 const ShowSettingTool = Tool.make("openbot_show_setting", {
   description:
-    "Search Buding-Code / T3 Code settings routes and return matching deep links (`id`, `title`, `route`, `description`) so you can point the user directly to the right settings page.",
+    "Search Buding-Code / Bud Code settings routes and return matching deep links (`id`, `title`, `route`, `description`) so you can point the user directly to the right settings page.",
   parameters: Schema.Struct({
     query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
       description: "Setting name, topic, or keyword (e.g. 'theme', 'voice', 'mcp', 'slack').",

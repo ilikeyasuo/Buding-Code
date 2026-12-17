@@ -3443,7 +3443,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         if (req?.created && !conn.readOnly) {
           yield* handle.session
             .send(event.chatJid, {
-              text: `Pairing code: ${req.code}. Ask the owner to approve this request in T3 Code.`,
+              text: `Pairing code: ${req.code}. Ask the owner to approve this request in Bud Code.`,
             })
             .pipe(Effect.ignore);
         }

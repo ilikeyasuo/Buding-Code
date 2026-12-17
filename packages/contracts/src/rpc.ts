@@ -1,4 +1,5 @@
 import { OpenBotImportInput, OpenBotImportResult } from "./openbotImport.ts";
+import { T3ImportError, T3ImportInput, T3ImportResult, T3ImportStatus } from "./t3Import.ts";
 import { OpenBotMarketplaceInput, OpenBotMarketplaceResult } from "./openbotMarketplace.ts";
 import {
   OrchestrationV2SearchThreadError,
@@ -805,6 +806,9 @@ export const WS_METHODS = {
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
+  serverGetT3ImportStatus: "server.getT3ImportStatus",
+  serverImportFromT3: "server.importFromT3",
+  serverDismissT3Import: "server.dismissT3Import",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
   threadHandoffOptions: "threadHandoff.options",
@@ -1355,6 +1359,24 @@ const WsThreadHandoffAdoptRpc = Rpc.make(WS_METHODS.threadHandoffAdopt, {
 const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabaseSpace, {
   payload: Schema.Struct({}),
   error: Schema.Union([DatabaseReclaimError, EnvironmentAuthorizationError]),
+});
+
+const WsServerGetT3ImportStatusRpc = Rpc.make(WS_METHODS.serverGetT3ImportStatus, {
+  payload: Schema.Struct({}),
+  success: T3ImportStatus,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerImportFromT3Rpc = Rpc.make(WS_METHODS.serverImportFromT3, {
+  payload: T3ImportInput,
+  success: T3ImportResult,
+  error: Schema.Union([T3ImportError, EnvironmentAuthorizationError]),
+});
+
+const WsServerDismissT3ImportRpc = Rpc.make(WS_METHODS.serverDismissT3Import, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({}),
+  error: Schema.Union([T3ImportError, EnvironmentAuthorizationError]),
 });
 
 const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
@@ -3631,6 +3653,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
+  WsServerGetT3ImportStatusRpc,
+  WsServerImportFromT3Rpc,
+  WsServerDismissT3ImportRpc,
   WsServerUpdateSettingsRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,

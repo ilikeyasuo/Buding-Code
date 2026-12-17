@@ -2241,7 +2241,7 @@ describe("OpenBot GitHub and External Messaging", () => {
             });
             const reply = yield* messaging.forwardReplyToExternal(
               "chan-wa-agent",
-              "Hello back from T3 Code!",
+              "Hello back from Bud Code!",
             );
             expect(reply).toEqual({
               posted: true,

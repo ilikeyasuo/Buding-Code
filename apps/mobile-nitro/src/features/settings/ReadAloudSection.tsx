@@ -270,7 +270,7 @@ export function ReadAloudSection() {
                 else
                   void readAloudController.start(
                     "preview",
-                    m(msg("This is T3 Code. Your agent’s response is ready to read aloud.")),
+                    m(msg("This is Bud Code. Your agent’s response is ready to read aloud.")),
                     settings,
                   );
               }}
