@@ -29,17 +29,13 @@ import { appAtomRegistry } from "./rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./state/query";
 import { serverEnvironment } from "./state/server";
 
-const DEFAULT_GEMINI_DECISION_MODEL = "gemini-3.5-flash-lite";
-
 export interface TextGeneratorPreset {
   readonly id: TextGeneratorPresetId;
   readonly label: string;
   readonly kind: TextGeneratorKind;
   /** Empty for a custom server, whose URL the user enters. */
   readonly baseUrl: string;
-  /** Recommended fast model when selecting this preset. */
-  readonly defaultModel?: string | undefined;
-  /** True when the preset is tailored for multi-bot channel decision routing. */
+  /** True when the preset is tailored for multi-bot channel decision routing (gemini-decision-2). */
   readonly decisionDedicated?: boolean | undefined;
 }
 
@@ -63,14 +59,12 @@ export const TEXT_GENERATOR_PRESETS: ReadonlyArray<TextGeneratorPreset> = [
     label: "Google Gemini",
     kind: "openaiCompatible",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    defaultModel: DEFAULT_GEMINI_DECISION_MODEL,
   },
   {
     id: "gemini-decision",
     label: msg("Gemini Decision"),
     kind: "openaiCompatible",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    defaultModel: DEFAULT_GEMINI_DECISION_MODEL,
     decisionDedicated: true,
   },
   {
@@ -81,25 +75,17 @@ export const TEXT_GENERATOR_PRESETS: ReadonlyArray<TextGeneratorPreset> = [
   },
 ];
 
-export function pickPreferredDecisionModel(
-  models: ReadonlyArray<TextGeneratorModel>,
-  preferred = DEFAULT_GEMINI_DECISION_MODEL,
-): string {
-  const byId = (target: string) =>
-    models.find((model) => model.id === target || model.id === `models/${target}`)?.id;
-  return (
-    byId(preferred) ??
-    byId("gemini-3.1-flash-lite") ??
-    byId("gemini-flash-lite-latest") ??
-    byId("gemini-flash-latest") ??
-    byId("gemini-3.8-flash") ??
-    byId("gemini-2.5-flash") ??
-    byId("gemini-2.0-flash") ??
-    models.find((model) => /gemini.*flash/i.test(model.id))?.id ??
-    models.find((model) => /flash|mini|haiku|nano/i.test(model.id))?.id ??
-    models[0]?.id ??
-    preferred
-  );
+export function isGeminiDecisionCompatibleGenerator(
+  config: Pick<TextGeneratorConfig, "preset" | "baseUrl">,
+): boolean {
+  if (config.preset === "gemini-decision" || config.preset === "google-gemini") {
+    return true;
+  }
+  try {
+    return new URL(config.baseUrl).hostname === "generativelanguage.googleapis.com";
+  } catch {
+    return false;
+  }
 }
 
 export function textGeneratorDisplayName(

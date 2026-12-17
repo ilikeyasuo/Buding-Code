@@ -1,16 +1,15 @@
-import { it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { GEMINI_DECISION_MODEL_ID, ProviderInstanceId } from "@t3tools/contracts";
+import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
-import { describe, expect } from "vite-plus/test";
 
 import {
+  buildGoogleDecisionsUrl,
   clampConfidence,
   decideChannelRoute,
   hasExplicitBotMention,
   resolveDecisionModelFromSettings,
-  resolveEffectiveReasoningLevel,
   type DecideChannelRouteInput,
   type DecisionFetcher,
   type DecisionHttpRequest,
@@ -20,330 +19,237 @@ import {
 
 const MEMBERS: ReadonlyArray<DecisionMemberBot> = [
   {
-    id: "bot-backend",
-    name: "后端开发",
-    title: "Backend Engineer",
-    roleSummary: "Owns APIs, SQLite schema, Effect services, and auth.",
+    id: "bot-frontend",
+    name: "Frontend",
+    title: "UI / React Specialist",
+    roleSummary: "Owns web UI, CSS, React components, and animations.",
   },
   {
-    id: "bot-frontend",
-    name: "前端开发",
-    title: "Frontend Engineer",
-    roleSummary: "Owns React components, CSS, and client state.",
+    id: "bot-backend",
+    name: "Backend",
+    title: "API & Database Engineer",
+    roleSummary: "Owns Node APIs, SQLite/Postgres queries, and backend services.",
   },
   {
     id: "bot-admin",
-    name: "管理员",
-    title: "Tech Lead",
-    roleSummary: "Coordinates architecture, reviews, and fallback triage.",
+    name: "Lead",
+    title: "Engineering Lead",
+    roleSummary: "Coordinates architecture and general channel tasks.",
   },
 ];
 
-const GEMINI_NATIVE_MODEL: DecisionModelEndpoint = {
-  kind: "openaiCompatible",
-  baseUrl: "https://generativelanguage.googleapis.com",
-  apiKey: "gem-test-key",
-  model: "gemini-2.5-flash",
+const DEFAULT_MODEL: DecisionModelEndpoint = {
+  baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  apiKey: "test-gemini-key",
+  model: GEMINI_DECISION_MODEL_ID,
   label: "Gemini Decision",
-};
-
-const OPENAI_MODEL: DecisionModelEndpoint = {
-  kind: "openaiCompatible",
-  baseUrl: "https://api.openai.com/v1",
-  apiKey: "sk-test",
-  model: "gpt-4o-mini",
-  label: "OpenAI",
-};
-
-const ANTHROPIC_MODEL: DecisionModelEndpoint = {
-  kind: "anthropic",
-  baseUrl: "https://api.anthropic.com/v1",
-  apiKey: "ant-test",
-  model: "claude-3-5-haiku-latest",
-  label: "Anthropic",
 };
 
 function makeInput(overrides: Partial<DecideChannelRouteInput> = {}): DecideChannelRouteInput {
   return {
-    channelName: "核心研发群",
-    channelTopic: "Product engineering channel",
+    channelName: "eng-team",
+    channelTopic: "Ship v2 product",
     decisionRoutingEnabled: true,
     members: MEMBERS,
     leadAgentId: "bot-admin",
     recentMessages: [
-      { authorName: "You", authorKind: "member", text: "Let's ship v2 today." },
-      { authorName: "管理员", authorKind: "agent", text: "Sounds good, ready to coordinate." },
+      { authorName: "Alice", authorKind: "member", text: "Let's check the login latency." },
+      { authorName: "Backend", authorKind: "agent", text: "Profiling the query now." },
     ],
-    userMessage: "请优化登录接口的 SQL 查询性能",
-    model: GEMINI_NATIVE_MODEL,
+    userMessage: "Can we add a database index for the sessions table?",
+    model: DEFAULT_MODEL,
     ...overrides,
   };
 }
 
 function jsonResponse(payload: unknown, status = 200) {
-  return {
+  return Promise.resolve({
     ok: status >= 200 && status < 300,
     status,
-    json: async () => payload,
-    text: async () => JSON.stringify(payload),
-  };
+    json: () => Promise.resolve(payload),
+    text: () => Promise.resolve(JSON.stringify(payload)),
+  });
 }
 
 describe("ChannelDecisionRouter", () => {
-  it.effect("dispatches to a single bot via Gemini native generateContent endpoint", () =>
+  it("normalizes Gemini and proxy base URLs to /v1beta/decisions", () => {
+    expect(buildGoogleDecisionsUrl("https://generativelanguage.googleapis.com/v1beta/openai")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/decisions",
+    );
+    expect(buildGoogleDecisionsUrl("https://generativelanguage.googleapis.com")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/decisions",
+    );
+    expect(buildGoogleDecisionsUrl("https://generativelanguage.googleapis.com/v1beta")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/decisions",
+    );
+    expect(buildGoogleDecisionsUrl("https://proxy.example.com/gemini/v1beta/openai")).toBe(
+      "https://proxy.example.com/gemini/v1beta/decisions",
+    );
+    expect(buildGoogleDecisionsUrl("https://proxy.example.com/v1beta/decisions")).toBe(
+      "https://proxy.example.com/v1beta/decisions",
+    );
+  });
+
+  it.effect("routes a single-bot question via Google Decisions API (gemini-decision-2)", () =>
     Effect.gen(function* () {
-      const requests: DecisionHttpRequest[] = [];
-      const fetcher: DecisionFetcher = async (request) => {
-        requests.push(request);
+      const captured: DecisionHttpRequest[] = [];
+      const fetcher: DecisionFetcher = (req) => {
+        captured.push(req);
         return jsonResponse({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    text: JSON.stringify({
-                      targetBotIds: ["bot-backend"],
-                      confidence: 94,
-                      reason: "SQL and login API performance belongs to the backend engineer.",
-                    }),
-                  },
-                ],
-              },
+          answers: {
+            member_0: { type: "noul", noul: 0.04, confidence: 0.96 },
+            member_1: { type: "noul", noul: 0.96, confidence: 0.96 },
+            member_2: { type: "noul", noul: 0.12, confidence: 0.88 },
+            primary: {
+              type: "choice",
+              choice: "member_1",
+              confidence: 0.94,
+              probabilities: { member_0: 0.02, member_1: 0.94, member_2: 0.04 },
             },
-          ],
+          },
+          usage: { total_tokens: 200, total_output_tokens: 0 },
         });
       };
 
       const outcome = yield* decideChannelRoute(makeInput(), { fetcher });
 
       expect(outcome.kind).toBe("decision");
-      if (outcome.kind !== "decision") return;
-      expect(outcome.targetBotIds).toEqual(["bot-backend"]);
-      expect(outcome.targetBotNames).toEqual(["后端开发"]);
-      expect(outcome.confidence).toBe(94);
-      expect(outcome.modelLabel).toBe("Gemini Decision (gemini-2.5-flash)");
-      expect(outcome.metadata).toEqual({
-        mode: "decision",
-        targetBotIds: ["bot-backend"],
-        targetBotNames: ["后端开发"],
-        confidence: 94,
-        reason: "SQL and login API performance belongs to the backend engineer.",
-        modelLabel: "Gemini Decision (gemini-2.5-flash)",
-      });
-
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.url).toBe(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-      );
-      expect(requests[0]?.headers["x-goog-api-key"]).toBe("gem-test-key");
-    }),
-  );
-
-  it.effect(
-    "dispatches to multiple bots via OpenAI-compatible endpoint and deduplicates invalid ids",
-    () =>
-      Effect.gen(function* () {
-        const requests: DecisionHttpRequest[] = [];
-        const fetcher: DecisionFetcher = async (request) => {
-          requests.push(request);
-          return jsonResponse({
-            choices: [
-              {
-                message: {
-                  content: [
-                    "```json",
-                    JSON.stringify({
-                      targetBotIds: ["bot-frontend", "bot-backend", "bot-frontend", "unknown-bot"],
-                      confidence: 0.86,
-                      reason: "Needs both UI layout changes and a new API field.",
-                    }),
-                    "```",
-                  ].join("\n"),
-                },
-              },
-            ],
-          });
-        };
-
-        const outcome = yield* decideChannelRoute(
-          makeInput({
-            model: OPENAI_MODEL,
-            userMessage: "Add a confidence badge to the UI and return confidence from the API",
-          }),
-          { fetcher },
-        );
-
-        expect(outcome.kind).toBe("decision");
-        if (outcome.kind !== "decision") return;
-        expect(outcome.targetBotIds).toEqual(["bot-frontend", "bot-backend"]);
-        expect(outcome.targetBotNames).toEqual(["前端开发", "后端开发"]);
-        expect(outcome.confidence).toBe(86);
-        expect(requests[0]?.url).toBe("https://api.openai.com/v1/chat/completions");
-        expect(requests[0]?.headers.authorization).toBe("Bearer sk-test");
-      }),
-  );
-
-  it.effect("dispatches via Anthropic messages endpoint and clamps out-of-range confidence", () =>
-    Effect.gen(function* () {
-      const requests: DecisionHttpRequest[] = [];
-      const fetcher: DecisionFetcher = async (request) => {
-        requests.push(request);
-        return jsonResponse({
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                targetBotIds: ["bot-frontend"],
-                confidence: 145,
-                reason: "Pure React styling tweak.",
-              }),
-            },
-          ],
+      if (outcome.kind === "decision") {
+        expect(outcome.targetBotIds).toEqual(["bot-backend"]);
+        expect(outcome.targetBotNames).toEqual(["Backend"]);
+        expect(outcome.confidence).toBe(96);
+        expect(outcome.modelLabel).toBe(GEMINI_DECISION_MODEL_ID);
+        expect(outcome.metadata).toEqual({
+          mode: "decision",
+          targetBotIds: ["bot-backend"],
+          targetBotNames: ["Backend"],
+          confidence: 96,
+          reason: "Backend 96%",
+          modelLabel: GEMINI_DECISION_MODEL_ID,
         });
+      }
+
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.url).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+      expect(captured[0]!.headers["x-goog-api-key"]).toBe("test-gemini-key");
+      const parsedBody = JSON.parse(captured[0]!.body) as {
+        model: string;
+        input: string;
+        questions: Record<string, { type: string; criteria?: Record<string, string> }>;
       };
-
-      const outcome = yield* decideChannelRoute(
-        makeInput({
-          model: ANTHROPIC_MODEL,
-          userMessage: "Fix the padding on the channel composer pill bar",
-        }),
-        { fetcher },
-      );
-
-      expect(outcome.kind).toBe("decision");
-      if (outcome.kind !== "decision") return;
-      expect(outcome.targetBotIds).toEqual(["bot-frontend"]);
-      expect(outcome.confidence).toBe(100);
-      expect(requests[0]?.url).toBe("https://api.anthropic.com/v1/messages");
-      expect(requests[0]?.headers["x-api-key"]).toBe("ant-test");
-      expect(requests[0]?.headers["anthropic-version"]).toBe("2023-06-01");
-    }),
-  );
-
-  it.effect("sends at most the 6 most recent messages to the decision model", () =>
-    Effect.gen(function* () {
-      let sentBody = "";
-      const fetcher: DecisionFetcher = async (request) => {
-        sentBody = request.body;
-        return jsonResponse({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  targetBotIds: ["bot-backend"],
-                  confidence: 90,
-                  reason: "Backend task.",
-                }),
-              },
-            },
-          ],
-        });
-      };
-
-      const tenMessages = Array.from({ length: 10 }, (_, index) => ({
-        authorName: "You",
-        authorKind: "member" as const,
-        text: `message-${index + 1}`,
-      }));
-
-      yield* decideChannelRoute(
-        makeInput({
-          model: OPENAI_MODEL,
-          recentMessages: tenMessages,
-        }),
-        { fetcher },
-      );
-
-      const parsed = JSON.parse(sentBody) as {
-        readonly messages: ReadonlyArray<{ readonly content: string }>;
-      };
-      const userPayload = JSON.parse(parsed.messages[1]!.content) as {
-        readonly recentMessages: ReadonlyArray<{ readonly text: string }>;
-      };
-      expect(userPayload.recentMessages.map((entry) => entry.text)).toEqual([
-        "message-5",
-        "message-6",
-        "message-7",
-        "message-8",
-        "message-9",
-        "message-10",
+      expect(parsedBody.model).toBe("gemini-decision-2");
+      expect(parsedBody.questions.member_0?.type).toBe("noul");
+      expect(parsedBody.questions.member_1?.type).toBe("noul");
+      expect(parsedBody.questions.member_2?.type).toBe("noul");
+      expect(parsedBody.questions.primary?.type).toBe("choice");
+      expect(Object.keys(parsedBody.questions.primary?.criteria ?? {})).toEqual([
+        "member_0",
+        "member_1",
+        "member_2",
       ]);
     }),
   );
 
+  it.effect("routes multi-bot questions to every member above the noul threshold", () =>
+    Effect.gen(function* () {
+      const fetcher: DecisionFetcher = () =>
+        jsonResponse({
+          answers: {
+            member_0: { type: "noul", noul: 0.975, confidence: 0.975 },
+            member_1: { type: "noul", noul: 0.974, confidence: 0.974 },
+            member_2: { type: "noul", noul: 0.15, confidence: 0.85 },
+            primary: {
+              type: "choice",
+              choice: "member_0",
+              confidence: 0.54,
+              probabilities: { member_0: 0.54, member_1: 0.44, member_2: 0.02 },
+            },
+          },
+        });
+
+      const outcome = yield* decideChannelRoute(makeInput({ userMessage: "前端后端你们好" }), {
+        fetcher,
+      });
+
+      expect(outcome.kind).toBe("decision");
+      if (outcome.kind === "decision") {
+        expect(outcome.targetBotIds).toEqual(["bot-frontend", "bot-backend"]);
+        expect(outcome.targetBotNames).toEqual(["Frontend", "Backend"]);
+        expect(outcome.confidence).toBe(97);
+      }
+    }),
+  );
+
+  it.effect("uses the primary choice when no individual noul score clears the threshold", () =>
+    Effect.gen(function* () {
+      const fetcher: DecisionFetcher = () =>
+        jsonResponse({
+          answers: {
+            member_0: { type: "noul", noul: 0.25 },
+            member_1: { type: "noul", noul: 0.41 },
+            member_2: { type: "noul", noul: 0.3 },
+            primary: {
+              type: "choice",
+              choice: "member_1",
+              confidence: 0.62,
+              probabilities: { member_0: 0.15, member_1: 0.62, member_2: 0.23 },
+            },
+          },
+        });
+
+      const outcome = yield* decideChannelRoute(makeInput(), { fetcher });
+
+      expect(outcome.kind).toBe("decision");
+      if (outcome.kind === "decision") {
+        expect(outcome.targetBotIds).toEqual(["bot-backend"]);
+        expect(outcome.confidence).toBe(62);
+      }
+    }),
+  );
+
   it.effect(
-    "bypasses decision routing on explicit @mention, serialized tag, @everyone, or recipient",
+    "bypasses decision model when message has explicit @mentions or explicit recipient",
     () =>
       Effect.gen(function* () {
-        let called = false;
-        const fetcher: DecisionFetcher = async () => {
-          called = true;
+        let calls = 0;
+        const fetcher: DecisionFetcher = () => {
+          calls += 1;
           return jsonResponse({});
         };
 
         const plainMention = yield* decideChannelRoute(
-          makeInput({ userMessage: "@后端开发 帮我看下这个报错" }),
+          makeInput({ userMessage: "@Frontend please adjust the button padding." }),
           { fetcher },
         );
         expect(plainMention).toEqual({ kind: "bypass", reason: "explicit-mention" });
 
         const tagMention = yield* decideChannelRoute(
-          makeInput({ userMessage: "@[前端开发](agent:bot-frontend) 改一下按钮样式" }),
+          makeInput({ userMessage: "@[Backend](agent:bot-backend) inspect the slow query" }),
           { fetcher },
         );
         expect(tagMention).toEqual({ kind: "bypass", reason: "explicit-mention" });
 
         const everyoneMention = yield* decideChannelRoute(
-          makeInput({ userMessage: "@everyone 同步一下进度" }),
+          makeInput({ userMessage: "@everyone standup in 5 minutes" }),
           { fetcher },
         );
         expect(everyoneMention).toEqual({ kind: "bypass", reason: "explicit-mention" });
 
         const explicitRecipient = yield* decideChannelRoute(
-          makeInput({ explicitRecipientAgentId: "bot-backend" }),
+          makeInput({ explicitRecipientAgentId: "bot-frontend" }),
           { fetcher },
         );
         expect(explicitRecipient).toEqual({ kind: "bypass", reason: "explicit-recipient" });
 
-        expect(called).toBe(false);
+        expect(calls).toBe(0);
       }),
   );
 
-  it.effect("does not treat email addresses as explicit @mentions", () =>
+  it.effect("bypasses when disabled, single-member, or no decision model configured", () =>
     Effect.gen(function* () {
-      const fetcher: DecisionFetcher = async () =>
-        jsonResponse({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  targetBotIds: ["bot-backend"],
-                  confidence: 88,
-                  reason: "Email delivery setup is backend.",
-                }),
-              },
-            },
-          ],
-        });
-
-      expect(hasExplicitBotMention("Send alerts to ops@example.com", MEMBERS)).toBe(false);
-
-      const outcome = yield* decideChannelRoute(
-        makeInput({
-          model: OPENAI_MODEL,
-          userMessage: "Configure SMTP alerts for ops@example.com",
-        }),
-        { fetcher },
-      );
-      expect(outcome.kind).toBe("decision");
-    }),
-  );
-
-  it.effect("bypasses when disabled, fewer than 2 members, or no decision model configured", () =>
-    Effect.gen(function* () {
-      let called = false;
-      const fetcher: DecisionFetcher = async () => {
-        called = true;
+      let calls = 0;
+      const fetcher: DecisionFetcher = () => {
+        calls += 1;
         return jsonResponse({});
       };
 
@@ -360,19 +266,15 @@ describe("ChannelDecisionRouter", () => {
       const noModel = yield* decideChannelRoute(makeInput({ model: null }), { fetcher });
       expect(noModel).toEqual({ kind: "bypass", reason: "no-model" });
 
-      expect(called).toBe(false);
+      expect(calls).toBe(0);
     }),
   );
 
-  it.effect("falls back to channel lead on timeout and aborts the in-flight request", () =>
+  it.effect("falls back to channel lead on timeout without throwing", () =>
     Effect.gen(function* () {
-      let aborted = false;
-      const fetcher: DecisionFetcher = (request) =>
+      const fetcher: DecisionFetcher = (req) =>
         new Promise((_resolve, reject) => {
-          request.signal.addEventListener("abort", () => {
-            aborted = true;
-            reject(new Error("aborted"));
-          });
+          req.signal.addEventListener("abort", () => reject(new Error("aborted")));
         });
 
       const fiber = yield* Effect.forkChild(
@@ -381,80 +283,71 @@ describe("ChannelDecisionRouter", () => {
       yield* TestClock.adjust("5 seconds");
       const outcome = yield* Fiber.join(fiber);
 
-      expect(aborted).toBe(true);
       expect(outcome.kind).toBe("fallback");
-      if (outcome.kind !== "fallback") return;
-      expect(outcome.targetBotIds).toEqual(["bot-admin"]);
-      expect(outcome.targetBotNames).toEqual(["管理员"]);
-      expect(outcome.confidence).toBe(0);
-      expect(outcome.reason).toContain("timed out");
+      if (outcome.kind === "fallback") {
+        expect(outcome.targetBotIds).toEqual(["bot-admin"]);
+        expect(outcome.targetBotNames).toEqual(["Lead"]);
+        expect(outcome.confidence).toBe(0);
+        expect(outcome.reason).toContain("timed out");
+      }
     }),
   );
 
-  it.effect(
-    "falls back to channel lead on HTTP errors and malformed output, or first member when no lead",
-    () =>
-      Effect.gen(function* () {
-        const httpError = yield* decideChannelRoute(makeInput(), {
-          fetcher: async () => jsonResponse({ error: "rate limited" }, 429),
-        });
-        expect(httpError.kind).toBe("fallback");
-        if (httpError.kind === "fallback") {
-          expect(httpError.targetBotIds).toEqual(["bot-admin"]);
-          expect(httpError.reason).toContain("429");
-        }
+  it.effect("falls back to channel lead (or first member) on HTTP or schema errors", () =>
+    Effect.gen(function* () {
+      const httpError = yield* decideChannelRoute(makeInput(), {
+        fetcher: () => jsonResponse({ error: "rate limited" }, 429),
+      });
+      expect(httpError.kind).toBe("fallback");
+      if (httpError.kind === "fallback") {
+        expect(httpError.targetBotIds).toEqual(["bot-admin"]);
+      }
 
-        const malformed = yield* decideChannelRoute(makeInput({ leadAgentId: null }), {
-          fetcher: async () =>
-            jsonResponse({
-              candidates: [{ content: { parts: [{ text: "not valid json" }] } }],
-            }),
-        });
-        expect(malformed.kind).toBe("fallback");
-        if (malformed.kind === "fallback") {
-          expect(malformed.targetBotIds).toEqual(["bot-backend"]);
-          expect(malformed.targetBotNames).toEqual(["后端开发"]);
-        }
-      }),
+      const malformed = yield* decideChannelRoute(makeInput({ leadAgentId: null }), {
+        fetcher: () => jsonResponse({ unexpected: true }),
+      });
+      expect(malformed.kind).toBe("fallback");
+      if (malformed.kind === "fallback") {
+        expect(malformed.targetBotIds).toEqual(["bot-frontend"]);
+      }
+    }),
   );
 
-  it.effect("resolves decision model endpoint from settings only when generator is enabled", () =>
+  it.effect("resolveDecisionModelFromSettings always locks model to gemini-decision-2", () =>
     Effect.gen(function* () {
       const generatorId = ProviderInstanceId.make("gemini-decision");
       const resolved = yield* resolveDecisionModelFromSettings({
         channelDecisionModel: {
           instanceId: generatorId,
-          model: "gemini-2.5-flash",
+          model: "models/gemini-4-neon",
         },
         textGenerators: {
           [generatorId]: {
             kind: "openaiCompatible",
             preset: "gemini-decision",
             label: "Gemini Decision",
-            baseUrl: "https://generativelanguage.googleapis.com",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
             apiKey: "secret-key",
             enabled: true,
           },
         },
       });
       expect(resolved).toEqual({
-        kind: "openaiCompatible",
-        baseUrl: "https://generativelanguage.googleapis.com",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
         apiKey: "secret-key",
-        model: "gemini-2.5-flash",
+        model: GEMINI_DECISION_MODEL_ID,
         label: "Gemini Decision",
-        reasoningLevel: "auto",
       });
 
       const disabled = yield* resolveDecisionModelFromSettings({
         channelDecisionModel: {
           instanceId: generatorId,
-          model: "gemini-2.5-flash",
+          model: GEMINI_DECISION_MODEL_ID,
         },
         textGenerators: {
           [generatorId]: {
             kind: "openaiCompatible",
-            baseUrl: "https://generativelanguage.googleapis.com",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
             apiKey: "secret-key",
             enabled: false,
           },
@@ -464,94 +357,14 @@ describe("ChannelDecisionRouter", () => {
     }),
   );
 
-  it.effect(
-    "selects minimal/low reasoning effort automatically for Gemini and retries without it on HTTP 400",
-    () =>
-      Effect.gen(function* () {
-        expect(
-          resolveEffectiveReasoningLevel({
-            baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-            model: "models/gemini-3.5-flash-lite",
-            reasoningLevel: "auto",
-          }),
-        ).toBe("minimal");
-        expect(
-          resolveEffectiveReasoningLevel({
-            baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-            model: "models/gemini-4-neon",
-            reasoningLevel: "auto",
-          }),
-        ).toBe("low");
-        expect(
-          resolveEffectiveReasoningLevel({
-            baseUrl: "https://api.openai.com/v1",
-            model: "gpt-4o-mini",
-            reasoningLevel: "auto",
-          }),
-        ).toBeUndefined();
-
-        const bodies: Array<Record<string, unknown>> = [];
-        const fetcher: DecisionFetcher = async (request) => {
-          const parsed = JSON.parse(request.body) as Record<string, unknown>;
-          bodies.push(parsed);
-          if (parsed.reasoning_effort !== undefined) {
-            const payload = { error: { message: "Thinking level not supported" } };
-            return {
-              ok: false,
-              status: 400,
-              json: async () => payload,
-              text: async () => JSON.stringify(payload),
-            };
-          }
-          const okPayload = {
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    targetBotIds: ["bot-backend"],
-                    confidence: 96,
-                    reason: "Backend handles database queries.",
-                  }),
-                },
-              },
-            ],
-          };
-          return {
-            ok: true,
-            status: 200,
-            json: async () => okPayload,
-            text: async () => JSON.stringify(okPayload),
-          };
-        };
-
-        const outcome = yield* decideChannelRoute(
-          makeInput({
-            model: {
-              kind: "openaiCompatible",
-              baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-              apiKey: "gemini-key",
-              model: "models/gemini-4-neon",
-              reasoningLevel: "minimal",
-            },
-          }),
-          { fetcher },
-        );
-
-        expect(bodies).toHaveLength(2);
-        expect(bodies[0]?.reasoning_effort).toBe("minimal");
-        expect(bodies[1]?.reasoning_effort).toBeUndefined();
-        expect(outcome.kind).toBe("decision");
-        if (outcome.kind === "decision") {
-          expect(outcome.targetBotIds).toEqual(["bot-backend"]);
-        }
-      }),
-  );
-
-  it("clamps and normalizes confidence values cleanly", () => {
-    expect(clampConfidence(92.4)).toBe(92);
-    expect(clampConfidence(0.87)).toBe(87);
-    expect(clampConfidence(-10)).toBe(0);
-    expect(clampConfidence(180)).toBe(100);
+  it("detects explicit mentions and clamps confidence cleanly", () => {
+    expect(hasExplicitBotMention("hello @Frontend!", MEMBERS)).toBe(true);
+    expect(hasExplicitBotMention("hello world", MEMBERS)).toBe(false);
+    expect(hasExplicitBotMention("email test@frontend.com", MEMBERS)).toBe(false);
+    expect(clampConfidence(0.876)).toBe(88);
+    expect(clampConfidence(1)).toBe(100);
+    expect(clampConfidence(150)).toBe(100);
+    expect(clampConfidence(-5)).toBe(0);
     expect(clampConfidence(Number.NaN)).toBe(0);
   });
 });

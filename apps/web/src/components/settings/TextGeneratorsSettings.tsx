@@ -1,6 +1,6 @@
 import {
-  type ChannelDecisionReasoningLevel,
   type EnvironmentId,
+  GEMINI_DECISION_MODEL_ID,
   isSecretReference,
   type ModelSelection,
   type ProviderInstanceId,
@@ -8,9 +8,9 @@ import {
   type ServerProvider,
   TextGeneratorConfig,
   type TextGeneratorModel,
+  type TextGeneratorPresetId,
   type TextGeneratorUpdate,
 } from "@t3tools/contracts";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { AsyncResult } from "effect/reactivity";
 import { formatEnvironmentQueryError } from "~/state/query";
@@ -26,9 +26,9 @@ import { useServerConfigs } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import {
   checkTextGeneratorConfig,
+  isGeminiDecisionCompatibleGenerator,
   rereadTextGeneratorModels,
   nextTextGeneratorId,
-  pickPreferredDecisionModel,
   refreshTextGeneratorModels,
   testTextGeneratorModel,
   useTextGenerationTargets,
@@ -77,7 +77,7 @@ import { SETTINGS_PICKER_TRIGGER_CLASSNAME, SettingsRow, SettingsSection } from 
 const decodeTextGenerator = Schema.decodeUnknownOption(TextGeneratorConfig);
 
 type Saved = { readonly id: ProviderInstanceId; readonly config: TextGeneratorConfig };
-type Editing = Saved | "new";
+type Editing = Saved | { readonly kind: "new"; readonly presetId?: TextGeneratorPresetId };
 
 /** Rows that list, add, edit, and remove one environment's text generators. */
 export function TextGeneratorsSettings({
@@ -107,19 +107,10 @@ export function TextGeneratorsSettings({
   const removingConfig = removing === null ? undefined : settings.textGenerators[removing];
   const decisionSelection = settings.channelDecisionModel;
 
-  const setAsDecisionModel = async (id: ProviderInstanceId, config: TextGeneratorConfig) => {
-    const presetDefault = TEXT_GENERATOR_PRESETS.find(
-      (item) => item.id === config.preset,
-    )?.defaultModel;
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.listTextGeneratorModels,
-      { environmentId, input: { id } },
-      { reportFailure: false },
-    );
-    const models = result._tag === "Success" ? result.value.models : [];
-    const model = pickPreferredDecisionModel(models, presetDefault);
-    updateSettings({ channelDecisionModel: createModelSelection(id, model) });
+  const setAsDecisionModel = (id: ProviderInstanceId) => {
+    updateSettings({
+      channelDecisionModel: createModelSelection(id, GEMINI_DECISION_MODEL_ID),
+    });
   };
 
   return (
@@ -128,7 +119,7 @@ export function TextGeneratorsSettings({
         {...setting("text-generators")}
         headerAction={
           !readOnly ? (
-            <Button size="xs" variant="outline" onClick={() => setEditing("new")}>
+            <Button size="xs" variant="outline" onClick={() => setEditing({ kind: "new" })}>
               <PlusIcon className="size-3" aria-hidden />
               <T>Add generator</T>
             </Button>
@@ -144,6 +135,7 @@ export function TextGeneratorsSettings({
         {generators.map(([id, config]) => {
           const name = textGeneratorDisplayName(config, messages);
           const isDecisionModel = decisionSelection?.instanceId === id;
+          const decisionCompatible = isGeminiDecisionCompatibleGenerator(config);
           return (
             <SettingsRow
               key={id}
@@ -173,9 +165,7 @@ export function TextGeneratorsSettings({
                 <span className="block truncate ps-7.5">
                   {config.enabled ? "" : gt`Off · `}
                   {config.baseUrl.replace(/^https?:\/\//, "")}
-                  {isDecisionModel && decisionSelection?.model
-                    ? ` · ${decisionSelection.model}`
-                    : ""}
+                  {isDecisionModel ? ` · ${GEMINI_DECISION_MODEL_ID}` : ""}
                 </span>
               }
               control={
@@ -207,14 +197,14 @@ export function TextGeneratorsSettings({
                           <MenuItem onClick={() => updateSettings({ channelDecisionModel: null })}>
                             <T>Clear as channel decision model</T>
                           </MenuItem>
-                        ) : (
+                        ) : decisionCompatible ? (
                           <MenuItem
                             disabled={!config.enabled}
-                            onClick={() => void setAsDecisionModel(id, config)}
+                            onClick={() => setAsDecisionModel(id)}
                           >
                             <T>Use as channel decision model</T>
                           </MenuItem>
-                        )}
+                        ) : null}
                         <MenuItem variant="destructive" onClick={() => setRemoving(id)}>
                           <T>Remove</T>
                         </MenuItem>
@@ -236,13 +226,11 @@ export function TextGeneratorsSettings({
             />
           );
         })}
-        {generators.length > 0 || decisionSelection !== null ? (
-          <ChannelDecisionModelRow
-            environmentId={environmentId}
-            providers={providers}
-            readOnly={readOnly}
-          />
-        ) : null}
+        <ChannelDecisionModelRow
+          environmentId={environmentId}
+          readOnly={readOnly}
+          onConfigureGeminiDecision={() => setEditing({ kind: "new", presetId: "gemini-decision" })}
+        />
       </SettingsSection>
       {editing !== null ? (
         <TextGeneratorWizard
@@ -334,148 +322,105 @@ const TASKS = [
     label: msg("Commit messages, pull requests, and branch names"),
   },
   { key: "speechPostProcessingModelSelection", label: msg("Voice transcript cleanup") },
-  { key: "channelDecisionModel", label: msg("Channel decision routing") },
 ] as const;
 
-/** Picks which configured text generator model auto-dispatches multi-bot channel messages. */
-const DECISION_REASONING_LEVELS: ReadonlyArray<{
-  readonly value: ChannelDecisionReasoningLevel;
-  readonly label: string;
-}> = [
-  { value: "auto", label: msg("Auto (recommended)") },
-  { value: "none", label: msg("Off (none)") },
-  { value: "minimal", label: msg("Minimal (fastest)") },
-  { value: "low", label: msg("Low") },
-  { value: "medium", label: msg("Medium") },
-  { value: "high", label: msg("High") },
-];
+const DECISION_OFF_VALUE = "__off__";
 
-export function ChannelDecisionReasoningLevelSelect({
-  value,
-  disabled,
-  onChange,
+/** Controls multi-bot channel auto-dispatch via Google's dedicated gemini-decision-2 model. */
+function ChannelDecisionModelRow({
+  environmentId,
+  readOnly,
+  onConfigureGeminiDecision,
 }: {
-  readonly value: ChannelDecisionReasoningLevel;
-  readonly disabled?: boolean | undefined;
-  readonly onChange: (next: ChannelDecisionReasoningLevel) => void;
+  readonly environmentId: EnvironmentId;
+  readonly readOnly: boolean;
+  readonly onConfigureGeminiDecision: () => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const labelFor = (level: string) => {
-    const match = DECISION_REASONING_LEVELS.find((entry) => entry.value === level);
-    return match ? messages(match.label) : level;
-  };
-  return (
-    <Select
-      value={value}
-      disabled={disabled}
-      onValueChange={(next) => {
-        if (next && DECISION_REASONING_LEVELS.some((entry) => entry.value === next)) {
-          onChange(next as ChannelDecisionReasoningLevel);
-        }
-      }}
-    >
-      <SelectTrigger size="sm" className="w-36" aria-label={gt`Decision thinking level`}>
-        <SelectValue>{(current: string) => labelFor(current)}</SelectValue>
-      </SelectTrigger>
-      <SelectPopup align="end" alignItemWithTrigger={false}>
-        {DECISION_REASONING_LEVELS.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {messages(option.label)}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
-  );
-}
-
-function ChannelDecisionModelRow({
-  environmentId,
-  providers,
-  readOnly,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly providers: ReadonlyArray<ServerProvider>;
-  readonly readOnly: boolean;
-}) {
-  const gt = useGT();
   const settings = useEnvironmentSettings(environmentId);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const own = settings.channelDecisionModel;
-  const reasoningLevel = settings.channelDecisionReasoningLevel;
-  const fallback = settings.textGenerationModelSelection;
-  const selection = own ?? fallback;
-  const targets = useTextGenerationTargets({
-    environmentId,
-    settings,
-    providers: providers.filter((provider) => provider.supportsTextGeneration !== false),
-    projectId: null,
-    selections: own ? [own] : [],
-  });
+  const eligible = (
+    Object.entries(settings.textGenerators) as Array<[ProviderInstanceId, TextGeneratorConfig]>
+  ).filter(([, config]) => config.enabled && isGeminiDecisionCompatibleGenerator(config));
+  const activeEntry = own ? (eligible.find(([id]) => id === own.instanceId) ?? null) : null;
+  const activeName = activeEntry ? textGeneratorDisplayName(activeEntry[1], messages) : null;
+  const firstEligible = eligible[0] ?? null;
+
   return (
-    <>
-      <SettingsRow
-        title={
-          <span className="inline-flex items-center gap-2">
-            <RouteIcon className="size-4 text-primary" aria-hidden />
-            <T>Channel decision model</T>
-          </span>
-        }
-        description={
-          own
-            ? gt`Automatically dispatches multi-bot channel messages without @mentions using ${{ model: own.model }}.`
-            : gt`Not configured. Pick a fast model (such as Gemini Flash) to auto-dispatch multi-bot channel messages.`
-        }
-        control={
-          readOnly ? null : (
-            <div className="flex items-center gap-2">
-              <ProviderModelPicker
-                environmentId={environmentId}
-                activeInstanceId={selection.instanceId}
-                model={selection.model}
-                lockedProvider={null}
-                instanceEntries={targets.entries}
-                modelOptionsByInstance={getTextGenerationModelOptionsByInstance(
-                  settings,
-                  targets.providers,
-                  selection.instanceId,
-                  selection.model,
-                )}
-                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                onInstanceModelChange={(instanceId, model) =>
-                  updateSettings({
-                    channelDecisionModel: pickModelSelection(selection, instanceId, model),
-                  })
-                }
-              />
-              {own !== null ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => updateSettings({ channelDecisionModel: null })}
-                >
-                  <T>Clear</T>
-                </Button>
-              ) : null}
-            </div>
-          )
-        }
-      />
-      {own !== null ? (
-        <SettingsRow
-          title={<T>Decision thinking level</T>}
-          description={gt`Controls reasoning effort during channel routing. Auto uses Minimal for Gemini Flash and Low for other Gemini models.`}
-          control={
-            readOnly ? null : (
-              <ChannelDecisionReasoningLevelSelect
-                value={reasoningLevel}
-                onChange={(next) => updateSettings({ channelDecisionReasoningLevel: next })}
-              />
-            )
-          }
-        />
-      ) : null}
-    </>
+    <SettingsRow
+      title={
+        <span className="inline-flex items-center gap-2">
+          <RouteIcon className="size-4 text-primary" aria-hidden />
+          <T>Channel decision model</T>
+          <Badge size="sm" variant="info">
+            {GEMINI_DECISION_MODEL_ID}
+          </Badge>
+        </span>
+      }
+      description={
+        activeName
+          ? gt`Automatically dispatches multi-bot channel messages without @mentions via ${{ name: activeName }} (Google Decisions API).`
+          : gt`Uses Google Decisions API (gemini-decision-2) to auto-dispatch multi-bot channel messages without @mentions.`
+      }
+      control={
+        readOnly ? null : eligible.length === 0 ? (
+          <Button size="xs" variant="outline" onClick={onConfigureGeminiDecision}>
+            <PlusIcon className="size-3" aria-hidden />
+            <T>Configure Gemini Decision</T>
+          </Button>
+        ) : eligible.length === 1 && firstEligible !== null ? (
+          <Switch
+            checked={activeEntry !== null}
+            onCheckedChange={(enabled) =>
+              updateSettings({
+                channelDecisionModel: enabled
+                  ? createModelSelection(firstEligible[0], GEMINI_DECISION_MODEL_ID)
+                  : null,
+              })
+            }
+            aria-label={gt`Enable channel decision model`}
+          />
+        ) : (
+          <Select
+            value={activeEntry ? activeEntry[0] : DECISION_OFF_VALUE}
+            onValueChange={(next) => {
+              if (!next || next === DECISION_OFF_VALUE) {
+                updateSettings({ channelDecisionModel: null });
+                return;
+              }
+              const target = eligible.find(([id]) => id === next);
+              if (target) {
+                updateSettings({
+                  channelDecisionModel: createModelSelection(target[0], GEMINI_DECISION_MODEL_ID),
+                });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" className="w-44" aria-label={gt`Channel decision API key`}>
+              <SelectValue>
+                {(current: string) => {
+                  if (current === DECISION_OFF_VALUE) return gt`Off`;
+                  const match = eligible.find(([id]) => id === current);
+                  return match ? textGeneratorDisplayName(match[1], messages) : current;
+                }}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value={DECISION_OFF_VALUE}>
+                <T>Off</T>
+              </SelectItem>
+              {eligible.map(([id, config]) => (
+                <SelectItem key={id} value={id}>
+                  {textGeneratorDisplayName(config, messages)}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        )
+      }
+    />
   );
 }
 
@@ -508,10 +453,14 @@ function TextGeneratorWizard({
   const messages = useMessages();
   const gt = useGT();
   const formId = useId();
-  const existing = editing === "new" ? null : editing.config;
+  const existing = "kind" in editing ? null : editing.config;
+  const initialPreset =
+    ("kind" in editing && editing.presetId
+      ? TEXT_GENERATOR_PRESETS.find((candidate) => candidate.id === editing.presetId)
+      : undefined) ?? TEXT_GENERATOR_PRESETS[0]!;
   const [step, setStep] = useState(0);
-  const [preset, setPreset] = useState(TEXT_GENERATOR_PRESETS[0]!);
-  const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? preset.baseUrl);
+  const [preset, setPreset] = useState(initialPreset);
+  const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? initialPreset.baseUrl);
   const [label, setLabel] = useState(existing?.label ?? "");
   const secretSources = useSecretSources(environmentId);
   const [keyDraft, setKeyDraft] = useState<string | SecretReference>(
@@ -523,7 +472,7 @@ function TextGeneratorWizard({
   const [modelCount, setModelCount] = useState(0);
   // Fixed once saved, so editing the form again after Back updates the same generator.
   const [savedId, setSavedId] = useState<ProviderInstanceId | null>(
-    editing === "new" ? null : editing.id,
+    "kind" in editing ? null : editing.id,
   );
 
   // A saved literal key arrives redacted; sending the marker back keeps it.
@@ -570,15 +519,29 @@ function TextGeneratorWizard({
     if (savedId !== null && latest !== null && !Object.hasOwn(latest.textGenerators, savedId)) {
       return;
     }
+    const isDecisionDedicated =
+      existing === null ? preset.decisionDedicated === true : existing.preset === "gemini-decision";
     const decisionModel =
-      existing === null && preset.decisionDedicated
-        ? createModelSelection(id, pickPreferredDecisionModel(result.models, preset.defaultModel))
+      existing === null && isDecisionDedicated
+        ? createModelSelection(id, GEMINI_DECISION_MODEL_ID)
         : undefined;
     onSave(id, savedId === null ? config.value : { update: config.value }, decisionModel);
+    if (isDecisionDedicated) {
+      toastManager.add({
+        type: "success",
+        title: gt`Gemini Decision connected`,
+        description: gt`Multi-bot channels will route messages with gemini-decision-2.`,
+      });
+      onClose();
+      return;
+    }
     setSavedId(id);
     setModelCount(result.models.length);
     setStep(1);
   };
+
+  const isDecisionDedicated =
+    existing === null ? preset.decisionDedicated === true : existing.preset === "gemini-decision";
 
   return (
     <Dialog
@@ -594,14 +557,20 @@ function TextGeneratorWizard({
               ? gt`Edit ${{ name: textGeneratorDisplayName(existing, messages) }}`
               : gt`Add a text generator`
           }
-          description={gt`Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.`}
+          description={
+            isDecisionDedicated
+              ? gt`Routes multi-bot channel messages without @mentions using Google Decisions API (gemini-decision-2). Your API key is stored on this environment.`
+              : gt`Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.`
+          }
         >
-          <WizardSteps
-            steps={STEPS.map((step) => messages(step))}
-            currentStep={step}
-            isStepDisabled={(index) => index > step}
-            onStepChange={setStep}
-          />
+          {isDecisionDedicated ? null : (
+            <WizardSteps
+              steps={STEPS.map((step) => messages(step))}
+              currentStep={step}
+              isStepDisabled={(index) => index > step}
+              onStepChange={setStep}
+            />
+          )}
         </WizardHeader>
         <WizardPanel>
           {step === 0 ? (
@@ -856,11 +825,7 @@ function TextGenerationTaskPicker({
           </span>
         ) : own === null ? (
           <span className="text-xs text-muted-foreground">
-            {settingKey === "channelDecisionModel" ? (
-              <T>Off. Routes to channel lead.</T>
-            ) : (
-              <T>Follows the text generation model</T>
-            )}
+            <T>Follows the text generation model</T>
           </span>
         ) : null}
       </div>

@@ -1,9 +1,8 @@
 import {
-  type ChannelDecisionReasoningLevel,
+  GEMINI_DECISION_MODEL_ID,
   type OpenBotChannelDecisionRoute,
   type ServerSettings,
   type SettingsSecretValue,
-  type TextGeneratorKind,
   textGeneratorForSelection,
 } from "@t3tools/contracts";
 import { leadingAddress } from "@t3tools/shared/chat-tag-references";
@@ -14,10 +13,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
-const DEFAULT_DECISION_TIMEOUT_MS = 10_000;
+const DEFAULT_DECISION_TIMEOUT_MS = 5_000;
 export const DEFAULT_DECISION_RECENT_MESSAGES = 6;
+const MEMBER_ROUTE_THRESHOLD = 0.55;
 
-const ANTHROPIC_VERSION = "2023-06-01";
 const MAX_TOPIC_CHARS = 1_200;
 const MAX_ROLE_CHARS = 400;
 const MAX_RECENT_MESSAGE_CHARS = 400;
@@ -38,12 +37,10 @@ export interface DecisionRecentMessage {
 }
 
 export interface DecisionModelEndpoint {
-  readonly kind: TextGeneratorKind;
   readonly baseUrl: string;
   readonly apiKey: string;
-  readonly model: string;
+  readonly model?: string | undefined;
   readonly label?: string | undefined;
-  readonly reasoningLevel?: ChannelDecisionReasoningLevel | undefined;
 }
 
 export interface DecideChannelRouteInput {
@@ -56,9 +53,9 @@ export interface DecideChannelRouteInput {
   readonly userMessage: string;
   /** Explicit recipient already chosen by the caller, if any. */
   readonly explicitRecipientAgentId?: string | null | undefined;
-  /** Resolved decision model endpoint; null/undefined disables decision calls. */
+  /** Resolved decision endpoint; null/undefined disables decision calls. */
   readonly model: DecisionModelEndpoint | null | undefined;
-  /** Maximum wait before falling back to channel lead (defaults to 10000ms). */
+  /** Maximum wait before falling back to channel lead (defaults to 5000ms). */
   readonly timeoutMs?: number | undefined;
 }
 
@@ -117,71 +114,29 @@ class DecisionRequestFailure extends Schema.TaggedError<DecisionRequestFailure>(
   "DecisionRequestFailure",
   {
     reason: Schema.String,
-    httpStatus: Schema.optional(Schema.Number),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 
-const RawDecisionPayload = Schema.Struct({
-  targetBotIds: Schema.Array(Schema.String),
-  confidence: Schema.Number,
-  reason: Schema.optional(Schema.String),
+const NoulAnswer = Schema.Struct({
+  type: Schema.optional(Schema.String),
+  noul: Schema.Number,
+  confidence: Schema.optional(Schema.Number),
 });
-const decodeRawDecisionPayload = Schema.decodeUnknownOption(RawDecisionPayload);
+const decodeNoulAnswer = Schema.decodeUnknownOption(NoulAnswer);
 
-const OpenAIChatResponse = Schema.Struct({
-  choices: Schema.Array(
-    Schema.Struct({
-      message: Schema.Struct({
-        content: Schema.optional(
-          Schema.NullOr(
-            Schema.Union([
-              Schema.String,
-              Schema.Array(
-                Schema.Struct({
-                  type: Schema.optional(Schema.String),
-                  text: Schema.optional(Schema.String),
-                }),
-              ),
-            ]),
-          ),
-        ),
-      }),
-    }),
-  ),
+const ChoiceAnswer = Schema.Struct({
+  type: Schema.optional(Schema.String),
+  choice: Schema.String,
+  confidence: Schema.optional(Schema.Number),
+  probabilities: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
 });
-const decodeOpenAIChatResponse = Schema.decodeUnknownOption(OpenAIChatResponse);
+const decodeChoiceAnswer = Schema.decodeUnknownOption(ChoiceAnswer);
 
-const AnthropicResponse = Schema.Struct({
-  content: Schema.Array(
-    Schema.Struct({
-      type: Schema.String,
-      text: Schema.optional(Schema.String),
-    }),
-  ),
+const DecisionsApiResponse = Schema.Struct({
+  answers: Schema.Record(Schema.String, Schema.Unknown),
 });
-const decodeAnthropicResponse = Schema.decodeUnknownOption(AnthropicResponse);
-
-const GeminiResponse = Schema.Struct({
-  candidates: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        content: Schema.optional(
-          Schema.Struct({
-            parts: Schema.optional(
-              Schema.Array(
-                Schema.Struct({
-                  text: Schema.optional(Schema.String),
-                }),
-              ),
-            ),
-          }),
-        ),
-      }),
-    ),
-  ),
-});
-const decodeGeminiResponse = Schema.decodeUnknownOption(GeminiResponse);
+const decodeDecisionsApiResponse = Schema.decodeUnknownOption(DecisionsApiResponse);
 
 const AGENT_TAG_PATTERN = /@\[[^\]\r\n]+\]\(agent(?:\+uri)?:[^)\r\n]+\)/u;
 const EVERYONE_MENTION_PATTERN = /(?:^|[\s,，。：:;；(（])@everyone(?![\p{L}\p{N}_'’-])/iu;
@@ -224,275 +179,105 @@ export function hasExplicitBotMention(
 
 export function clampConfidence(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  // Normalize fractional probabilities like 0.85 into 0..100 percentages.
-  const scaled = value > 0 && value < 1 ? value * 100 : value;
+  const scaled = value > 0 && value <= 1 ? value * 100 : value;
   return Math.round(Math.min(100, Math.max(0, scaled)));
 }
 
-function isGeminiHost(baseUrl: string): boolean {
-  try {
-    return new URL(baseUrl).hostname === "generativelanguage.googleapis.com";
-  } catch {
-    return false;
-  }
-}
-
-function isGeminiNativeBaseUrl(baseUrl: string): boolean {
-  try {
-    const url = new URL(baseUrl);
-    if (url.hostname !== "generativelanguage.googleapis.com") return false;
-    return !url.pathname.toLowerCase().includes("/openai");
-  } catch {
-    return false;
-  }
-}
-
-export function resolveEffectiveReasoningLevel(
-  model: Pick<DecisionModelEndpoint, "baseUrl" | "model" | "reasoningLevel">,
-): Exclude<ChannelDecisionReasoningLevel, "auto"> | undefined {
-  const configured = model.reasoningLevel ?? "auto";
-  if (configured !== "auto") return configured;
-  if (!isGeminiHost(model.baseUrl)) return undefined;
-  return /flash/i.test(model.model) ? "minimal" : "low";
-}
-
-function endpointPath(baseUrl: string, suffix: string): string {
+/** Normalizes any Google Gemini or proxy base URL to the native `/v1beta/decisions` endpoint. */
+export function buildGoogleDecisionsUrl(baseUrl: string): string {
   const url = new URL(baseUrl);
   url.search = "";
   url.hash = "";
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}${suffix}`;
+  const stripped = url.pathname
+    .replace(/\/+$/, "")
+    .replace(/(?:\/v1(?:beta)?)?\/openai(?:\/chat\/completions)?$/i, "")
+    .replace(/\/chat\/completions$/i, "")
+    .replace(/(?:\/v1(?:beta)?)?\/decisions$/i, "")
+    .replace(/\/v1(?:beta)?$/i, "");
+  url.pathname = `${stripped}/v1beta/decisions`;
   return url.toString();
 }
 
-function geminiGenerateContentUrl(baseUrl: string, model: string): string {
-  const url = new URL(baseUrl);
-  url.search = "";
-  url.hash = "";
-  const normalizedModel = model.trim().replace(/^models\//, "");
-  const cleanPath = url.pathname.replace(/\/+$/, "");
-  const versionPrefix = /^\/v1(?:beta)?$/i.test(cleanPath) ? cleanPath : "/v1beta";
-  url.pathname = `${versionPrefix}/models/${encodeURIComponent(normalizedModel)}:generateContent`;
-  return url.toString();
+function memberDescription(member: DecisionMemberBot, isLead: boolean): string {
+  const parts: string[] = [];
+  if (member.title?.trim()) parts.push(truncateText(member.title, 120));
+  if (member.roleSummary?.trim()) parts.push(truncateText(member.roleSummary, MAX_ROLE_CHARS));
+  if (isLead) parts.push("channel lead");
+  return parts.join("; ");
 }
 
-function decisionModelLabel(model: DecisionModelEndpoint): string {
-  const label = model.label?.trim();
-  if (label) return `${label} (${model.model})`;
-  try {
-    return `${new URL(model.baseUrl).host} (${model.model})`;
-  } catch {
-    return model.model;
+function buildDecisionInputText(input: DecideChannelRouteInput): string {
+  const lines: string[] = [`Channel: ${truncateText(input.channelName, 120)}`];
+  if (input.channelTopic?.trim()) {
+    lines.push(`Topic: ${truncateText(input.channelTopic, MAX_TOPIC_CHARS)}`);
   }
-}
-
-const SYSTEM_PROMPT = [
-  "You are a fast, accurate multi-bot channel message router.",
-  "Choose which member bot(s) should handle the user's newest message.",
-  "Pick 1 bot for focused tasks, or multiple bots only when the request genuinely needs collaboration across distinct roles.",
-  'Respond with ONLY a single JSON object matching: {"targetBotIds":["<id>"],"confidence":0,"reason":"<brief reason>"}',
-  "Rules:",
-  "- targetBotIds must contain at least 1 valid bot id from the provided member list.",
-  "- confidence must be an integer from 0 to 100.",
-  "- reason must be one short sentence.",
-].join("\n");
-
-function buildDecisionUserPrompt(input: DecideChannelRouteInput): string {
-  const membersPayload = input.members.map((member) => ({
-    id: member.id,
-    name: member.name,
-    ...(member.title?.trim() ? { title: truncateText(member.title, 120) } : {}),
-    ...(member.roleSummary?.trim()
-      ? { roleSummary: truncateText(member.roleSummary, MAX_ROLE_CHARS) }
-      : {}),
-    ...(input.leadAgentId === member.id ? { isChannelLead: true } : {}),
-  }));
-
-  const recentPayload = input.recentMessages
+  lines.push("Channel members:");
+  for (const member of input.members) {
+    const desc = memberDescription(member, input.leadAgentId === member.id);
+    lines.push(
+      desc ? `- ${member.name} (${member.id}): ${desc}` : `- ${member.name} (${member.id})`,
+    );
+  }
+  const recent = input.recentMessages
     .slice(-DEFAULT_DECISION_RECENT_MESSAGES)
-    .map((message) => ({
-      author: message.authorName,
-      kind: message.authorKind,
-      text: truncateText(message.text, MAX_RECENT_MESSAGE_CHARS),
-    }));
-
-  return JSON.stringify({
-    channelName: input.channelName,
-    ...(input.channelTopic?.trim()
-      ? { channelTopic: truncateText(input.channelTopic, MAX_TOPIC_CHARS) }
-      : {}),
-    members: membersPayload,
-    recentMessages: recentPayload,
-    userMessage: truncateText(input.userMessage, MAX_USER_MESSAGE_CHARS),
-  });
+    .filter((message) => message.text.trim().length > 0);
+  if (recent.length > 0) {
+    lines.push("", "Recent messages:");
+    for (const message of recent) {
+      lines.push(
+        `[${message.authorKind}] ${truncateText(message.authorName, 80)}: ${truncateText(message.text, MAX_RECENT_MESSAGE_CHARS)}`,
+      );
+    }
+  }
+  lines.push("", "Latest user message:", truncateText(input.userMessage, MAX_USER_MESSAGE_CHARS));
+  return lines.join("\n");
 }
 
-function buildProviderRequest(
-  model: DecisionModelEndpoint,
-  userPrompt: string,
-  omitReasoningEffort = false,
+function buildDecisionsRequest(
+  input: DecideChannelRouteInput,
+  endpoint: DecisionModelEndpoint,
 ): {
-  readonly protocol: "openaiCompatible" | "anthropic" | "gemini";
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
-  readonly hasReasoningEffort: boolean;
 } {
-  const effectiveReasoning = omitReasoningEffort
-    ? undefined
-    : resolveEffectiveReasoningLevel(model);
+  const questions: Record<string, unknown> = {};
+  const primaryCriteria: Record<string, string> = {};
 
-  if (model.kind === "anthropic") {
-    return {
-      protocol: "anthropic",
-      url: endpointPath(model.baseUrl, "/messages"),
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": model.apiKey,
-        "anthropic-version": ANTHROPIC_VERSION,
-      },
-      body: JSON.stringify({
-        model: model.model,
-        max_tokens: 512,
-        temperature: 0,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: "user", content: userPrompt }],
-      }),
-      hasReasoningEffort: false,
+  for (const [index, member] of input.members.entries()) {
+    const key = `member_${index}`;
+    const desc = memberDescription(member, input.leadAgentId === member.id);
+    const identity = desc ? `${member.name} (${desc})` : member.name;
+    questions[key] = {
+      type: "noul",
+      instructions: `Should member ${identity} directly reply to the latest user message? Answer yes only if the message addresses them, greets them or everyone, or requires their role or expertise.`,
     };
+    primaryCriteria[key] = desc ? `${member.name}: ${desc}` : member.name;
   }
 
-  if (isGeminiNativeBaseUrl(model.baseUrl)) {
-    const thinkingConfig =
-      effectiveReasoning === undefined
-        ? undefined
-        : effectiveReasoning === "none"
-          ? { thinkingBudget: 0 }
-          : { thinkingLevel: effectiveReasoning.toUpperCase() };
-    return {
-      protocol: "gemini",
-      url: geminiGenerateContentUrl(model.baseUrl, model.model),
-      headers: {
-        "content-type": "application/json",
-        ...(model.apiKey ? { "x-goog-api-key": model.apiKey } : {}),
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0,
-          maxOutputTokens: 512,
-          responseMimeType: "application/json",
-          ...(thinkingConfig !== undefined ? { thinkingConfig } : {}),
-        },
-      }),
-      hasReasoningEffort: thinkingConfig !== undefined,
-    };
+  questions.primary = {
+    type: "choice",
+    instructions:
+      "If only one member should handle the latest user message, which member is the single best match?",
+    criteria: primaryCriteria,
+  };
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (endpoint.apiKey.trim()) {
+    headers["x-goog-api-key"] = endpoint.apiKey.trim();
   }
 
   return {
-    protocol: "openaiCompatible",
-    url: endpointPath(model.baseUrl, "/chat/completions"),
-    headers: {
-      "content-type": "application/json",
-      ...(model.apiKey ? { authorization: `Bearer ${model.apiKey}` } : {}),
-    },
+    url: buildGoogleDecisionsUrl(endpoint.baseUrl),
+    headers,
     body: JSON.stringify({
-      model: model.model,
-      temperature: 0,
-      max_tokens: 512,
-      response_format: { type: "json_object" },
-      ...(effectiveReasoning !== undefined ? { reasoning_effort: effectiveReasoning } : {}),
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: userPrompt },
-      ],
+      model: GEMINI_DECISION_MODEL_ID,
+      input: buildDecisionInputText(input),
+      questions,
     }),
-    hasReasoningEffort: effectiveReasoning !== undefined,
   };
-}
-
-function extractResponseText(
-  protocol: "openaiCompatible" | "anthropic" | "gemini",
-  rawBody: unknown,
-): string | null {
-  if (protocol === "anthropic") {
-    const parsed = decodeAnthropicResponse(rawBody);
-    if (Option.isNone(parsed)) return null;
-    const text = parsed.value.content
-      .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
-      .join("")
-      .trim();
-    return text || null;
-  }
-
-  if (protocol === "gemini") {
-    const parsed = decodeGeminiResponse(rawBody);
-    if (Option.isNone(parsed)) return null;
-    const parts = parsed.value.candidates?.[0]?.content?.parts ?? [];
-    const text = parts
-      .flatMap((part) => (part.text ? [part.text] : []))
-      .join("")
-      .trim();
-    return text || null;
-  }
-
-  const parsed = decodeOpenAIChatResponse(rawBody);
-  if (Option.isNone(parsed)) return null;
-  const content = parsed.value.choices[0]?.message.content;
-  if (typeof content === "string") {
-    return content.trim() || null;
-  }
-  if (Array.isArray(content)) {
-    const text = content
-      .flatMap((part) => (part.text ? [part.text] : []))
-      .join("")
-      .trim();
-    return text || null;
-  }
-  return null;
-}
-
-function extractJsonObject(rawText: string): unknown {
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const start = cleaned.indexOf("{");
-    const end = cleaned.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      try {
-        return JSON.parse(cleaned.slice(start, end + 1));
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-}
-
-function resolveMemberTargets(
-  rawIds: ReadonlyArray<string>,
-  members: ReadonlyArray<DecisionMemberBot>,
-): ReadonlyArray<DecisionMemberBot> {
-  const byId = new Map(members.map((member) => [member.id, member]));
-  const byName = new Map(members.map((member) => [member.name.trim().toLowerCase(), member]));
-  const seen = new Set<string>();
-  const resolved: DecisionMemberBot[] = [];
-
-  for (const candidate of rawIds) {
-    const trimmed = candidate.trim();
-    if (!trimmed) continue;
-    const matched = byId.get(trimmed) ?? byName.get(trimmed.toLowerCase());
-    if (matched && !seen.has(matched.id)) {
-      seen.add(matched.id);
-      resolved.push(matched);
-    }
-  }
-  return resolved;
 }
 
 function buildFallbackOutcome(
@@ -554,7 +339,6 @@ const executeDefaultHttpRequest = Effect.fn("ChannelDecisionRouter.executeHttp")
     if (response.status < 200 || response.status >= 300) {
       return yield* new DecisionRequestFailure({
         reason: `Decision model returned HTTP ${response.status}.`,
-        httpStatus: response.status,
       });
     }
     return yield* response.json.pipe(
@@ -571,13 +355,12 @@ const executeDefaultHttpRequest = Effect.fn("ChannelDecisionRouter.executeHttp")
 
 /**
  * Resolves the configured `ServerSettings.channelDecisionModel` against `textGenerators`.
- * Returns `null` when no decision model is configured or its text generator is missing/disabled.
+ * Always targets `gemini-decision-2` via Google's Decisions API.
  */
 export const resolveDecisionModelFromSettings = Effect.fn(
   "ChannelDecisionRouter.resolveDecisionModelFromSettings",
 )(function* (
-  settings: Pick<ServerSettings, "channelDecisionModel" | "textGenerators"> &
-    Partial<Pick<ServerSettings, "channelDecisionReasoningLevel">>,
+  settings: Pick<ServerSettings, "channelDecisionModel" | "textGenerators">,
   resolveSecret?: (secret: SettingsSecretValue) => Effect.Effect<string>,
 ): Effect.fn.Return<DecisionModelEndpoint | null> {
   const selection = settings.channelDecisionModel;
@@ -590,19 +373,17 @@ export const resolveDecisionModelFromSettings = Effect.fn(
       ? generator.apiKey
       : "";
   return {
-    kind: generator.kind,
     baseUrl: generator.baseUrl,
     apiKey,
-    model: selection.model,
+    model: GEMINI_DECISION_MODEL_ID,
     label: generator.label,
-    reasoningLevel: settings.channelDecisionReasoningLevel ?? "auto",
   };
 });
 
 /**
- * Routes a multi-bot channel message through the configured decision model when no explicit
- * `@mention` or recipient is present. Never fails: timeouts and upstream errors safely fall back
- * to the channel lead (or first member bot).
+ * Routes a multi-bot channel message through Google's native `gemini-decision-2` Decisions API
+ * when no explicit `@mention` or recipient is present. Never fails: timeouts and upstream errors
+ * safely fall back to the channel lead (or first member bot).
  */
 export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannelRoute")(function* (
   input: DecideChannelRouteInput,
@@ -624,21 +405,21 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
     return { kind: "bypass", reason: "no-model" };
   }
 
-  const model = input.model;
-  const modelLabel = decisionModelLabel(model);
+  const endpoint = input.model;
+  const modelLabel = GEMINI_DECISION_MODEL_ID;
   const timeoutMs = Math.max(1, input.timeoutMs ?? DEFAULT_DECISION_TIMEOUT_MS);
   const customFetcher = options?.fetcher;
-  const userPrompt = buildDecisionUserPrompt(input);
-  const requestSpec = buildProviderRequest(model, userPrompt);
+  const requestSpec = buildDecisionsRequest(input, endpoint);
 
-  const runRequest = Effect.fnUntraced(function* (spec: ReturnType<typeof buildProviderRequest>) {
+  const callModel = Effect.gen(function* () {
+    let rawBody: unknown;
     if (customFetcher) {
       const response = yield* Effect.tryPromise({
         try: (signal) =>
           customFetcher({
-            url: spec.url,
-            headers: spec.headers,
-            body: spec.body,
+            url: requestSpec.url,
+            headers: requestSpec.headers,
+            body: requestSpec.body,
             signal,
           }),
         catch: (cause) =>
@@ -650,10 +431,9 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
       if (!response.ok) {
         return yield* new DecisionRequestFailure({
           reason: `Decision model returned HTTP ${response.status}.`,
-          httpStatus: response.status,
         });
       }
-      return yield* Effect.tryPromise({
+      rawBody = yield* Effect.tryPromise({
         try: () => response.json(),
         catch: (cause) =>
           new DecisionRequestFailure({
@@ -661,42 +441,68 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
             cause,
           }),
       });
-    }
-    return yield* executeDefaultHttpRequest(spec);
-  });
-
-  const callModel = Effect.gen(function* () {
-    const rawBody = yield* runRequest(requestSpec).pipe(
-      Effect.catchIf(
-        (error) => requestSpec.hasReasoningEffort && error.httpStatus === 400,
-        () => runRequest(buildProviderRequest(model, userPrompt, true)),
-      ),
-    );
-
-    const contentText = extractResponseText(requestSpec.protocol, rawBody);
-    if (!contentText) {
-      return yield* new DecisionRequestFailure({ reason: "Decision model returned empty output." });
+    } else {
+      rawBody = yield* executeDefaultHttpRequest(requestSpec);
     }
 
-    const parsedJson = extractJsonObject(contentText);
-    const decoded = decodeRawDecisionPayload(parsedJson);
+    const decoded = decodeDecisionsApiResponse(rawBody);
     if (Option.isNone(decoded)) {
       return yield* new DecisionRequestFailure({
-        reason: "Decision model response did not match expected JSON schema.",
+        reason: "Decisions API response did not match expected schema.",
       });
     }
 
-    const matchedMembers = resolveMemberTargets(decoded.value.targetBotIds, input.members);
-    if (matchedMembers.length === 0) {
+    const answers = decoded.value.answers;
+    const primaryAnswer = decodeChoiceAnswer(answers.primary);
+    const primaryKey = Option.isSome(primaryAnswer) ? primaryAnswer.value.choice : null;
+
+    const scoredMembers = input.members.flatMap((member, index) => {
+      const key = `member_${index}`;
+      const answer = decodeNoulAnswer(answers[key]);
+      if (Option.isNone(answer)) return [];
+      return [{ member, key, probability: answer.value.noul }];
+    });
+
+    const selectedByNoul = scoredMembers
+      .filter((entry) => entry.probability >= MEMBER_ROUTE_THRESHOLD)
+      .toSorted((left, right) => {
+        const diff = right.probability - left.probability;
+        if (Math.abs(diff) > 0.005) return diff;
+        if (left.key === primaryKey) return -1;
+        if (right.key === primaryKey) return 1;
+        return diff;
+      });
+
+    let chosen: ReadonlyArray<{ readonly member: DecisionMemberBot; readonly score: number }> =
+      selectedByNoul.map((entry) => ({ member: entry.member, score: entry.probability }));
+
+    if (chosen.length === 0 && Option.isSome(primaryAnswer)) {
+      const match = /^member_(\d+)$/.exec(primaryAnswer.value.choice);
+      const idx = match ? Number(match[1]) : -1;
+      const primaryMember = idx >= 0 && idx < input.members.length ? input.members[idx] : undefined;
+      if (primaryMember) {
+        const prob =
+          primaryAnswer.value.probabilities?.[primaryAnswer.value.choice] ??
+          primaryAnswer.value.confidence ??
+          0.5;
+        chosen = [{ member: primaryMember, score: prob }];
+      }
+    }
+
+    if (chosen.length === 0) {
       return yield* new DecisionRequestFailure({
         reason: "Decision model selected no valid channel member bots.",
       });
     }
 
-    const targetBotIds = matchedMembers.map((member) => member.id);
-    const targetBotNames = matchedMembers.map((member) => member.name);
-    const confidence = clampConfidence(decoded.value.confidence);
-    const reason = truncateText(decoded.value.reason ?? "", MAX_REASON_CHARS);
+    const targetBotIds = chosen.map((entry) => entry.member.id);
+    const targetBotNames = chosen.map((entry) => entry.member.name);
+    const avgScore = chosen.reduce((sum, entry) => sum + entry.score, 0) / chosen.length;
+    const confidence = clampConfidence(avgScore);
+    const reason = truncateText(
+      chosen.map((entry) => `${entry.member.name} ${clampConfidence(entry.score)}%`).join(", "),
+      MAX_REASON_CHARS,
+    );
 
     const metadata: OpenBotChannelDecisionRoute = {
       mode: "decision",

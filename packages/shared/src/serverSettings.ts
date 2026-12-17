@@ -676,9 +676,6 @@ export function applyServerSettingsPatch(
     ...(patch.channelDecisionModel !== undefined
       ? { channelDecisionModel: patch.channelDecisionModel }
       : {}),
-    ...(patch.channelDecisionReasoningLevel !== undefined
-      ? { channelDecisionReasoningLevel: patch.channelDecisionReasoningLevel }
-      : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),

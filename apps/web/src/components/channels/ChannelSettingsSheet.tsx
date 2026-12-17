@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthAccessWriteScope,
   type EnvironmentId,
+  GEMINI_DECISION_MODEL_ID,
   OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH,
   OPENBOT_CHANNEL_NAME_MAX_LENGTH,
   OPENBOT_CHANNEL_TITLE_MAX_LENGTH,
@@ -17,7 +18,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
-import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -41,7 +42,6 @@ import { ChannelFolders } from "./ChannelFolders";
 import { ChannelMemories } from "./ChannelMemories";
 import { ChannelPictureEditor } from "./ChannelPictureEditor";
 import { ChannelRoutines } from "./ChannelRoutines";
-import { ChannelDecisionReasoningLevelSelect } from "../settings/TextGeneratorsSettings";
 import { closeChannelSettings } from "./channelSettingsStore";
 
 /** The channel's settings beside its conversation, as OpenBot's channel panel. */
@@ -116,7 +116,6 @@ function ChannelSettingsForm(props: {
   const m = useMessages();
   const { environmentId, channel, bots } = props;
   const settings = useEnvironmentSettings(environmentId);
-  const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const canSetRetry = useAtomValue(
     serverEnvironment.setOpenBotChannelRetry.permissionAtom(environmentId),
@@ -147,11 +146,10 @@ function ChannelSettingsForm(props: {
   const decisionGenerator = decisionModel
     ? textGeneratorForSelection(settings, decisionModel.instanceId)
     : undefined;
-  const decisionModelLabel = decisionModel
-    ? decisionGenerator
-      ? `${textGeneratorDisplayName(decisionGenerator, m)} · ${decisionModel.model}`
-      : decisionModel.model
-    : null;
+  const decisionModelLabel =
+    decisionModel && decisionGenerator?.enabled
+      ? `${textGeneratorDisplayName(decisionGenerator, m)} · ${GEMINI_DECISION_MODEL_ID}`
+      : null;
   const decisionRoutingEnabled = draft.decisionRoutingEnabled !== false;
 
   const onRetryRuleChange = async (value: unknown) => {
@@ -311,24 +309,6 @@ function ChannelSettingsForm(props: {
           onCheckedChange={(checked) => void commit({ decisionRoutingEnabled: checked })}
         />
       </div>
-      {decisionModelLabel && decisionRoutingEnabled ? (
-        <div className="flex items-center justify-between gap-4">
-          <div className="grid gap-0.5">
-            <span className="text-sm font-medium">
-              <T>Decision thinking level</T>
-            </span>
-            <p className="text-xs text-muted-foreground">
-              <T>Lower levels route faster; Auto picks Minimal for Flash and Low for Neon.</T>
-            </p>
-          </div>
-          <ChannelDecisionReasoningLevelSelect
-            value={settings.channelDecisionReasoningLevel}
-            onChange={(next) =>
-              void updateEnvironmentSettings({ channelDecisionReasoningLevel: next })
-            }
-          />
-        </div>
-      ) : null}
       <div className="flex items-start justify-between gap-4">
         <div className="grid gap-0.5">
           <Label htmlFor={isolatedId}>
