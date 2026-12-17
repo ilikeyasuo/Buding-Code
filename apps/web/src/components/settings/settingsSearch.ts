@@ -29,6 +29,7 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/skills"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -38,7 +39,10 @@ export type SettingsPath =
   | "/settings/worktrees"
   | "/settings/connections"
   | "/settings/access"
+  | "/settings/remote-control"
+  | "/settings/channels"
   | "/settings/secrets"
+  | "/settings/platform"
   | "/settings/maintenance"
   | "/settings/labs"
   | "/settings/about"
@@ -111,6 +115,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
+  "/settings/skills": msg("Skills"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
@@ -121,7 +126,10 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
   "/settings/access": msg("Sharing & access"),
-  "/settings/secrets": msg("Secrets"),
+  "/settings/remote-control": msg("Remote control"),
+  "/settings/channels": msg("External channels"),
+  "/settings/secrets": msg("Secrets & Vault"),
+  "/settings/platform": msg("Platform & Workspace"),
   "/settings/maintenance": msg("Maintenance"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
@@ -132,6 +140,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
 export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string | Msg>> = {
   ...SETTINGS_SECTION_LABELS,
+  "/settings/skills": msg({ context: "settings navigation item" })`Skills`,
   "/settings/source-control": msg({ context: "settings navigation item" })`Source control & issues`,
   "/settings/access": msg({ context: "settings navigation item" })`Sharing & access`,
 };
@@ -162,6 +171,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/skills",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -175,12 +185,24 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
   {
     heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+    paths: [
+      "/settings/connections",
+      "/settings/access",
+      "/settings/remote-control",
+      "/settings/channels",
+      "/settings/secrets",
+    ],
   },
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
+    paths: [
+      "/settings/platform",
+      "/settings/maintenance",
+      "/settings/labs",
+      "/settings/about",
+      "/settings/archived",
+    ],
   },
 ];
 
@@ -207,8 +229,8 @@ const navGroupsWithout = (hidden: ReadonlySet<string>) =>
 const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
   "11": navGroupsWithout(new Set()),
   "10": navGroupsWithout(new Set(["/settings/tools"])),
-  "01": navGroupsWithout(new Set(["/settings/secrets"])),
-  "00": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
+  "01": navGroupsWithout(new Set()),
+  "00": navGroupsWithout(new Set(["/settings/tools"])),
 };
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -1712,6 +1734,38 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "platform",
+    title: msg("Platform & Workspace"),
+    to: "/settings/platform",
+    searchTerms: [
+      msg("organizations team enterprise rbac hosted sites background processes near wallet crm"),
+    ],
+  },
+  {
+    id: "remote-control",
+    title: msg("Remote control"),
+    to: "/settings/remote-control",
+    searchTerms: [
+      msg("remote desktop sunshine moonlight screen gateway computer use automation streaming pin"),
+    ],
+  },
+  {
+    id: "external-channels",
+    title: msg("External channels"),
+    to: "/settings/channels",
+    searchTerms: [msg("telegram discord slack whatsapp github connectors email imap smtp")],
+  },
+  {
+    id: "skills",
+    title: msg("Skills"),
+    to: "/settings/skills",
+    searchTerms: [
+      msg(
+        "skill marketplace openbot github import create edit enable disable agent skills learning",
+      ),
+    ],
+  },
+  {
     id: "bots",
     title: msg("Bots"),
     to: "/settings/bots",
@@ -1782,6 +1836,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/skills": null,
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/devices": null,
@@ -1789,7 +1844,10 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/worktrees": "project-defaults",
   "/settings/connections": "connections",
   "/settings/access": "connections",
+  "/settings/remote-control": null,
+  "/settings/channels": null,
   "/settings/secrets": null,
+  "/settings/platform": null,
   "/settings/scheduled-tasks": null,
   "/settings/bots": null,
   "/settings/tools": null,

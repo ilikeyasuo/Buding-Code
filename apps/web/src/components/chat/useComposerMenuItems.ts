@@ -9,9 +9,11 @@ import {
   matchComposerThreadItems,
 } from "@t3tools/client-runtime/composerThreadItems";
 import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 import type {
   EnvironmentId,
+  OpenBotBot,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -36,6 +38,7 @@ import {
   getProviderSlashCommandsForSlashMenu,
 } from "@t3tools/client-runtime/providerSkills";
 import { searchProviderSkills } from "../../providerSkillSearch";
+import { useOpenBotEnvironments } from "~/state/botProjects";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
@@ -66,6 +69,7 @@ const MODEL_COMMAND_DESCRIPTION = msg("Switch response model for this thread");
 const SIDE_COMMAND_DESCRIPTION = msg("Ask a side question in a new side chat");
 const BTW_COMMAND_DESCRIPTION = msg("Same as /side");
 const CLEAR_COMMAND_DESCRIPTION = msg("Start a fresh session; earlier messages stay visible");
+const BOT_MENTION_LABEL = msg("Bot");
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
@@ -136,6 +140,16 @@ export function useComposerMenuItems({
   const isPathTrigger = composerTriggerKind === "path";
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const projects = useProjects();
+  const openBotEnvironments = useOpenBotEnvironments();
+  const botsByItemId = new Map<string, OpenBotBot>();
+  const currentOpenBotEnv = openBotEnvironments.find(
+    (entry) => entry.environmentId === environmentId,
+  );
+  if (currentOpenBotEnv && AsyncResult.isSuccess(currentOpenBotEnv.bots)) {
+    for (const bot of currentOpenBotEnv.bots.value.bots) {
+      botsByItemId.set(`project:${environmentId}:${bot.projectId}`, bot);
+    }
+  }
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
   useThreadSearch(
@@ -255,11 +269,30 @@ export function useComposerMenuItems({
           projects,
           environmentId,
           query: composerTrigger.query,
-        }).map((item) => ({
-          ...item,
-          pathKind: "directory" as const,
-          searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
-        })),
+        }).map((item) => {
+          const bot = botsByItemId.get(item.id);
+          return {
+            ...item,
+            ...(bot
+              ? {
+                  label: bot.name,
+                  description: bot.title
+                    ? `${messages(BOT_MENTION_LABEL)} · ${bot.title}`
+                    : messages(BOT_MENTION_LABEL),
+                  bot: {
+                    id: bot.id,
+                    name: bot.name,
+                    environmentId,
+                    avatarUrl: bot.avatarUrl,
+                    avatarSeed: bot.avatarSeed,
+                    avatarHue: bot.avatarHue,
+                  },
+                }
+              : {}),
+            pathKind: "directory" as const,
+            searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
+          };
+        }),
         ...workspaceEntries.entries.map((entry) => ({
           id: `path:${entry.kind}:${entry.path}`,
           type: "path" as const,

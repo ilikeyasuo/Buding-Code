@@ -586,6 +586,7 @@ import {
   OpenBotComputerUseResult,
   OpenBotComputerUseSnapshot,
 } from "./openbotComputerUse.ts";
+import { AgentSkillsAction, AgentSkillsError, AgentSkillsResult } from "./agentSkills.ts";
 import {
   OpenBotExtensionsAction,
   OpenBotExtensionsResult,
@@ -862,6 +863,7 @@ export const WS_METHODS = {
   openbotComputerUseAction: "openbot.computerUse.action",
   openbotExtensions: "openbot.extensions",
   openbotExtensionsAction: "openbot.extensions.action",
+  agentSkillsAction: "agentSkills.action",
   openbotWebhooks: "openbot.webhooks",
   openbotWebhookChange: "openbot.webhooks.change",
   openbotRoutineFeed: "openbot.routineFeed",
@@ -3154,6 +3156,12 @@ const WsOpenBotExtensionsRpc = Rpc.make(WS_METHODS.openbotExtensions, {
   error: OpenBotChannelRpcError,
   stream: true,
 });
+const AgentSkillsRpcError = Schema.Union([AgentSkillsError, EnvironmentAuthorizationError]);
+const WsAgentSkillsActionRpc = Rpc.make(WS_METHODS.agentSkillsAction, {
+  payload: AgentSkillsAction,
+  success: AgentSkillsResult,
+  error: AgentSkillsRpcError,
+});
 const WsOpenBotExtensionsActionRpc = Rpc.make(WS_METHODS.openbotExtensionsAction, {
   payload: OpenBotExtensionsAction,
   success: OpenBotExtensionsResult,
@@ -3543,6 +3551,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotComputerUseActionRpc,
   WsOpenBotExtensionsRpc,
   WsOpenBotExtensionsActionRpc,
+  WsAgentSkillsActionRpc,
   WsOpenBotWebhooksRpc,
   WsOpenBotWebhookChangeRpc,
   WsOpenBotRoutineFeedRpc,

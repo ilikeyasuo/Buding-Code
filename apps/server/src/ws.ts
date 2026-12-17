@@ -172,6 +172,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as OpenBotVoice from "./openbot/OpenBotVoice.ts";
 import * as OpenBotBots from "./openbot/OpenBotBots.ts";
+import { handleAgentSkillsAction } from "./agentSkills/AgentSkillsService.ts";
 import * as OpenBotChannelsApi from "./openbot/OpenBotChannelsApi.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -4106,6 +4107,7 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotExtensionsAction]: (input) =>
             withChannels((api) => api.extensionsAction(input)),
+          [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)
               ? openbotChannels.value.webhooks(target)

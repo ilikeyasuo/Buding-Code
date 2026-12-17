@@ -257,7 +257,10 @@ function DockSurface({
     const item = node.getBoundingClientRect();
     const bounds = rail.current?.getBoundingClientRect();
     if (bounds)
-      setHint({ label, top: (item.top + (item.height - bounds.height) / 2 - bounds.top) / zoom });
+      setHint({
+        label,
+        top: Math.round((item.top + (item.height - bounds.height) / 2 - bounds.top) / zoom),
+      });
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- In-window mode shares the app's focus, so outside clicks replace native window blur.
@@ -301,7 +304,7 @@ function DockSurface({
     <div
       ref={surface}
       className={cn(
-        "flex w-max items-center gap-1 text-foreground",
+        "pointer-events-none flex w-max items-center gap-1 text-foreground",
         preference.edge == "left" && "flex-row-reverse",
         !display && "fixed top-1/2 z-40 -translate-y-1/2",
         !display && (preference.edge == "left" ? "left-0" : "right-0"),
@@ -312,6 +315,7 @@ function DockSurface({
         setHovered(true);
       }}
       onMouseLeave={() => {
+        setHint(null);
         window.clearTimeout(timer.current);
         timer.current = window.setTimeout(() => setHovered(false), 900);
       }}
@@ -322,7 +326,7 @@ function DockSurface({
       {view && (
         <section
           data-dock-region
-          className="flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-background shadow-lg"
+          className="pointer-events-auto flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-background shadow-lg"
           style={{
             width: Math.min(view.kind == "chat" ? 450 : 300, width),
             height: Math.min(view.kind == "chat" ? 640 : 400, height),
@@ -426,14 +430,24 @@ function DockSurface({
           )}
         </section>
       )}
-      {!view && !collapsed && !drag && hint && (
-        <span
-          role="tooltip"
-          className="pointer-events-none relative max-w-48 truncate rounded-md bg-foreground px-2 py-1 text-xs text-background"
-          style={{ top: hint.top }}
+      {/* Keep a fixed transparent gutter while expanded so hovering never resizes the native window. */}
+      {!view && !collapsed && (
+        <div
+          className={cn(
+            "pointer-events-none flex w-48 shrink-0 items-center",
+            preference.edge == "left" ? "justify-start" : "justify-end",
+          )}
         >
-          {hint.label}
-        </span>
+          {!drag && hint ? (
+            <span
+              role="tooltip"
+              className="pointer-events-none max-w-48 truncate rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-sm"
+              style={{ transform: `translateY(${hint.top}px)` }}
+            >
+              {hint.label}
+            </span>
+          ) : null}
+        </div>
       )}
       {collapsed ? (
         <button
@@ -442,7 +456,7 @@ function DockSurface({
           type="button"
           onClick={() => setHovered(true)}
           className={cn(
-            "flex min-h-20 flex-col items-center justify-center gap-1 overflow-hidden py-2",
+            "pointer-events-auto flex min-h-20 flex-col items-center justify-center gap-1 overflow-hidden py-2",
             preference.edgeStrip ? "w-3 rounded-full border bg-background" : "w-1",
           )}
           style={{ height: Math.min(height, Math.max(80, shown.length * 44)) }}
@@ -462,7 +476,8 @@ function DockSurface({
           role="toolbar"
           aria-label={summary}
           aria-orientation="vertical"
-          className="flex w-13 flex-col items-center gap-1 overflow-hidden rounded-2xl border bg-background p-1 shadow-sm"
+          onPointerLeave={() => setHint(null)}
+          className="pointer-events-auto flex w-13 flex-col items-center gap-1 overflow-hidden rounded-2xl border bg-background p-1 shadow-sm"
           style={{ maxHeight: height }}
         >
           {display && (

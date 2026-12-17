@@ -35,7 +35,7 @@ import {
   WalletIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -47,6 +47,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { openRemoteDesktopWorkspace } from "../remoteDesktop/RemoteDesktopWorkspace";
 
 type ExtensionsTab = "plugins" | "sites" | "near" | "remoteDesktop" | "processes" | "orgs";
 
@@ -91,7 +92,78 @@ function processStatusVariant(
   }
 }
 
-export function BotExtensionsPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
+export function BotRemoteDesktopPanel({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const messages = useMessages();
+  const live = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
+  const canManage = useAtomValue(
+    serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction);
+  const dispatch: DispatchAction = (input) => runAction({ environmentId, input });
+
+  if (AsyncResult.isFailure(live)) {
+    return (
+      <p role="alert" className="text-xs text-destructive">
+        {formatEnvironmentQueryError(live.cause, messages)}
+      </p>
+    );
+  }
+  const snapshot = AsyncResult.getOrElse(live, () => null);
+  if (!snapshot) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        <T>Loading remote desktop…</T>
+      </p>
+    );
+  }
+  return (
+    <RemoteDesktopTab
+      environmentId={environmentId}
+      snapshot={snapshot}
+      canManage={canManage}
+      dispatch={dispatch}
+    />
+  );
+}
+
+export function BotPluginsPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const messages = useMessages();
+  const live = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
+  const canManage = useAtomValue(
+    serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction);
+  const dispatch: DispatchAction = (input) => runAction({ environmentId, input });
+
+  if (AsyncResult.isFailure(live)) {
+    return (
+      <p role="alert" className="text-xs text-destructive">
+        {formatEnvironmentQueryError(live.cause, messages)}
+      </p>
+    );
+  }
+  const snapshot = AsyncResult.getOrElse(live, () => null);
+  if (!snapshot) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        <T>Loading plugins…</T>
+      </p>
+    );
+  }
+  return <PluginsTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />;
+}
+
+export function BotExtensionsPanel({
+  environmentId,
+  excludeTabs = [],
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly excludeTabs?: ReadonlyArray<ExtensionsTab>;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const stateResult = useAtomValue(
@@ -101,7 +173,11 @@ export function BotExtensionsPanel({ environmentId }: { readonly environmentId: 
     serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction);
-  const [tab, setTab] = useState<ExtensionsTab>("plugins");
+  const defaultTab: ExtensionsTab =
+    (["orgs", "sites", "processes", "near", "plugins", "remoteDesktop"] as const).find(
+      (candidate) => !excludeTabs.includes(candidate),
+    ) ?? "plugins";
+  const [tab, setTab] = useState<ExtensionsTab>(defaultTab);
 
   if (AsyncResult.isFailure(stateResult)) {
     return (
@@ -127,21 +203,26 @@ export function BotExtensionsPanel({ environmentId }: { readonly environmentId: 
   ).length;
   const runningProcessCount = snapshot.processes.filter((proc) => proc.status === "running").length;
 
-  const tabs: ReadonlyArray<{
+  const allTabs: ReadonlyArray<{
     readonly id: ExtensionsTab;
     readonly label: string;
     readonly badge?: string | null;
     readonly alert?: boolean;
   }> = [
     {
-      id: "plugins",
-      label: gt`Plugins`,
-      badge: snapshot.plugins.length > 0 ? String(snapshot.plugins.length) : null,
+      id: "orgs",
+      label: gt`Organizations`,
+      badge: snapshot.orgs.length > 0 ? String(snapshot.orgs.length) : null,
     },
     {
       id: "sites",
       label: gt`Hosted Sites`,
       badge: snapshot.sites.length > 0 ? String(snapshot.sites.length) : null,
+    },
+    {
+      id: "processes",
+      label: gt`Background Processes`,
+      badge: runningProcessCount > 0 ? String(runningProcessCount) : null,
     },
     {
       id: "near",
@@ -150,21 +231,17 @@ export function BotExtensionsPanel({ environmentId }: { readonly environmentId: 
       alert: pendingSignCount > 0,
     },
     {
+      id: "plugins",
+      label: gt`Plugins`,
+      badge: snapshot.plugins.length > 0 ? String(snapshot.plugins.length) : null,
+    },
+    {
       id: "remoteDesktop",
       label: gt`Remote Desktop`,
       badge: snapshot.remoteDesktop.running ? gt`Live` : null,
     },
-    {
-      id: "processes",
-      label: gt`Background Processes`,
-      badge: runningProcessCount > 0 ? String(runningProcessCount) : null,
-    },
-    {
-      id: "orgs",
-      label: gt`Organizations`,
-      badge: snapshot.orgs.length > 0 ? String(snapshot.orgs.length) : null,
-    },
   ];
+  const tabs = allTabs.filter((item) => !excludeTabs.includes(item.id));
 
   return (
     <div className="space-y-4">
@@ -196,7 +273,12 @@ export function BotExtensionsPanel({ environmentId }: { readonly environmentId: 
         <NearWalletTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
       ) : null}
       {tab === "remoteDesktop" ? (
-        <RemoteDesktopTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+        <RemoteDesktopTab
+          environmentId={environmentId}
+          snapshot={snapshot}
+          canManage={canManage}
+          dispatch={dispatch}
+        />
       ) : null}
       {tab === "processes" ? (
         <BackgroundProcessesTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
@@ -224,12 +306,27 @@ function PluginsTab({
   const [catalogRelayConnected, setCatalogRelayConnected] = useState(false);
   const [catalogPlugins, setCatalogPlugins] = useState<readonly OpenBotCatalogPlugin[]>([]);
 
-  const [showForm, setShowForm] = useState(false);
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
   const [category, setCategory] = useState("general");
   const [version, setVersion] = useState("1.0.0");
   const [description, setDescription] = useState("");
+
+  const loadInitialCatalog = useEffectEvent(() => {
+    void dispatch({ _tag: "listCatalog" }).then((res) => {
+      if (res._tag === "Success" && res.value._tag === "catalog") {
+        setCatalogPlugins(res.value.plugins);
+        setCatalogRelayConnected(res.value.relayConnected);
+        setCatalogLoaded(true);
+      }
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the plugin store catalog on mount so plugins appear as a browsable store immediately.
+  useEffect(() => {
+    if (!canManage) return;
+    loadInitialCatalog();
+  }, [canManage]);
 
   const handleBrowseCatalog = async () => {
     setBusy(true);
@@ -301,43 +398,176 @@ function PluginsTab({
       setSlug("");
       setName("");
       setDescription("");
-      setShowForm(false);
     }
   };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <PuzzleIcon className="size-4 text-muted-foreground" />
-          <span className="text-sm font-medium">
-            <T>Installed Plugins</T>
-          </span>
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <PuzzleIcon className="size-4 text-muted-foreground" />
+            <span className="text-sm font-medium">
+              <T>Plugin Store</T>
+            </span>
+            {catalogLoaded ? (
+              <Badge size="sm" variant={catalogRelayConnected ? "success" : "outline"}>
+                {catalogRelayConnected ? <T>Online</T> : <T>Local</T>}
+              </Badge>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              size="compact"
+              placeholder={gt`Search plugins…`}
+              aria-label={gt`Filter plugin catalog`}
+              value={catalogQuery}
+              onChange={(event) => setCatalogQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void handleBrowseCatalog();
+                }
+              }}
+            />
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy || !canManage}
+              onClick={() => void handleBrowseCatalog()}
+            >
+              <RefreshCwIcon className="size-3" />
+              <T>Search</T>
+            </Button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy || !canManage}
-            onClick={() => void handleBrowseCatalog()}
-          >
-            <DownloadIcon className="size-3.5" />
-            <T>Browse Relay Catalog</T>
-          </Button>
-          <Button
-            size="xs"
-            variant={showForm ? "secondary" : "outline"}
-            disabled={!canManage}
-            onClick={() => setShowForm((open) => !open)}
-          >
-            <PlusIcon className="size-3.5" />
-            <T>Install / Publish Local</T>
-          </Button>
-        </div>
+        {!catalogLoaded ? (
+          <p className="text-xs text-muted-foreground">
+            <T>Loading plugin catalog…</T>
+          </p>
+        ) : catalogPlugins.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            <T>No matching plugins in catalog.</T>
+          </p>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {catalogPlugins.map((plugin) => (
+              <div
+                key={plugin.id}
+                className="flex flex-col justify-between gap-2 rounded-lg border border-border/70 p-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-medium">{plugin.name}</span>
+                    <Badge size="sm" variant="outline">
+                      v{plugin.version}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge size="sm" variant="secondary">
+                      {plugin.category}
+                    </Badge>
+                  </div>
+                  {plugin.description ? (
+                    <p className="line-clamp-2 text-xs text-muted-foreground">
+                      {plugin.description}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex items-center justify-end">
+                  {plugin.installed ? (
+                    <Badge size="sm" variant="success">
+                      <T>Installed</T>
+                    </Badge>
+                  ) : (
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={busy || !canManage}
+                      onClick={() => void handleInstallCatalog(plugin)}
+                    >
+                      <DownloadIcon className="size-3" />
+                      <T>Install</T>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {showForm ? (
-        <div className="space-y-2.5 rounded-lg border border-border p-3">
+      <div className="space-y-2 border-t border-border pt-3">
+        <span className="text-xs font-medium text-muted-foreground">
+          <T>Installed Plugins</T>
+        </span>
+        {snapshot.plugins.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            <T>No plugins installed yet. Install any plugin from the store above.</T>
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {snapshot.plugins.map((plugin) => (
+              <div
+                key={plugin.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 px-3 py-2"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-medium">{plugin.name}</span>
+                    <Badge size="sm" variant="outline">
+                      v{plugin.version}
+                    </Badge>
+                    {plugin.syncedMcpServers && plugin.syncedMcpServers.length > 0 ? (
+                      <Badge size="sm" variant="success">
+                        <T>
+                          MCP synced (<Var>{plugin.syncedMcpServers.length}</Var>)
+                        </T>
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {plugin.description ? (
+                    <p className="text-xs text-muted-foreground">{plugin.description}</p>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    aria-label={gt`Toggle ${{ plugin: plugin.name }}`}
+                    checked={plugin.enabled}
+                    disabled={busy || !canManage}
+                    onCheckedChange={(enabled) => {
+                      void dispatch({ _tag: "setPluginEnabled", id: plugin.id, enabled });
+                    }}
+                  />
+                  <Button
+                    size="xs"
+                    variant="ghost-destructive"
+                    disabled={busy || !canManage}
+                    aria-label={gt`Uninstall ${{ plugin: plugin.name }}`}
+                    onClick={async () => {
+                      setBusy(true);
+                      const res = await dispatch({ _tag: "uninstallPlugin", id: plugin.id });
+                      setBusy(false);
+                      if (res._tag === "Success") {
+                        toastManager.add({ type: "info", title: gt`Plugin uninstalled` });
+                      }
+                    }}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                    <T>Uninstall</T>
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <details className="rounded-lg border border-border/70 px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+          <T>Developer: Register or publish a local plugin manually</T>
+        </summary>
+        <div className="mt-3 space-y-2.5">
           <div className="grid gap-2 sm:grid-cols-2">
             <Input
               size="compact"
@@ -392,156 +622,9 @@ function PluginsTab({
             >
               <T>Publish to Relay</T>
             </Button>
-            <Button size="xs" variant="ghost" onClick={() => setShowForm(false)}>
-              <T>Cancel</T>
-            </Button>
           </div>
         </div>
-      ) : null}
-
-      {snapshot.plugins.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          <T>No plugins installed yet. Browse the relay catalog or install a local plugin.</T>
-        </p>
-      ) : (
-        <div className="space-y-2">
-          {snapshot.plugins.map((plugin) => (
-            <div
-              key={plugin.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 px-3 py-2"
-            >
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-medium">{plugin.name}</span>
-                  <Badge size="sm" variant="outline">
-                    {plugin.slug}
-                  </Badge>
-                  <Badge size="sm" variant="outline">
-                    v{plugin.version}
-                  </Badge>
-                  <Badge size="sm" variant="secondary">
-                    {plugin.source}
-                  </Badge>
-                  {plugin.syncedMcpServers && plugin.syncedMcpServers.length > 0 ? (
-                    <Badge size="sm" variant="success">
-                      <T>
-                        MCP synced (<Var>{plugin.syncedMcpServers.length}</Var>)
-                      </T>
-                    </Badge>
-                  ) : null}
-                </div>
-                {plugin.description ? (
-                  <p className="text-xs text-muted-foreground">{plugin.description}</p>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
-                <Switch
-                  aria-label={gt`Toggle ${{ plugin: plugin.name }}`}
-                  checked={plugin.enabled}
-                  disabled={busy || !canManage}
-                  onCheckedChange={(enabled) => {
-                    void dispatch({ _tag: "setPluginEnabled", id: plugin.id, enabled });
-                  }}
-                />
-                <Button
-                  size="xs"
-                  variant="ghost-destructive"
-                  disabled={busy || !canManage}
-                  aria-label={gt`Uninstall ${{ plugin: plugin.name }}`}
-                  onClick={async () => {
-                    setBusy(true);
-                    const res = await dispatch({ _tag: "uninstallPlugin", id: plugin.id });
-                    setBusy(false);
-                    if (res._tag === "Success") {
-                      toastManager.add({ type: "info", title: gt`Plugin uninstalled` });
-                    }
-                  }}
-                >
-                  <Trash2Icon className="size-3.5" />
-                  <T>Uninstall</T>
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {catalogLoaded ? (
-        <div className="space-y-2.5 border-t border-border pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium">
-                <T>Relay Plugin Catalog</T>
-              </span>
-              <Badge size="sm" variant={catalogRelayConnected ? "success" : "outline"}>
-                {catalogRelayConnected ? <T>Relay connected</T> : <T>Local catalog</T>}
-              </Badge>
-            </div>
-            <div className="flex items-center gap-2">
-              <Input
-                size="compact"
-                placeholder={gt`Filter catalog…`}
-                aria-label={gt`Filter plugin catalog`}
-                value={catalogQuery}
-                onChange={(event) => setCatalogQuery(event.target.value)}
-              />
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void handleBrowseCatalog()}
-              >
-                <RefreshCwIcon className="size-3" />
-                <T>Search</T>
-              </Button>
-            </div>
-          </div>
-          {catalogPlugins.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              <T>No matching plugins in catalog.</T>
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {catalogPlugins.map((plugin) => (
-                <div
-                  key={plugin.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-medium">{plugin.name}</span>
-                      <Badge size="sm" variant="outline">
-                        {plugin.category}
-                      </Badge>
-                      <Badge size="sm" variant="outline">
-                        v{plugin.version}
-                      </Badge>
-                    </div>
-                    {plugin.description ? (
-                      <p className="text-xs text-muted-foreground">{plugin.description}</p>
-                    ) : null}
-                  </div>
-                  {plugin.installed ? (
-                    <Badge size="sm" variant="success">
-                      <T>Installed</T>
-                    </Badge>
-                  ) : (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={busy || !canManage}
-                      onClick={() => void handleInstallCatalog(plugin)}
-                    >
-                      <DownloadIcon className="size-3.5" />
-                      <T>Install</T>
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : null}
+      </details>
     </div>
   );
 }
@@ -557,12 +640,11 @@ function HostedSitesTab({
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
-  const [showForm, setShowForm] = useState(false);
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
   const [visibility, setVisibility] = useState<OpenBotHostedSiteVisibility>("public");
   const [htmlContent, setHtmlContent] = useState(
-    "<!doctype html><html><body><h1>Hello from OpenBot</h1></body></html>",
+    "<!doctype html><html><body><h1>Hello from Buding Code</h1></body></html>",
   );
 
   const visibilityLabel = (value: OpenBotHostedSiteVisibility): string => {
@@ -593,100 +675,24 @@ function HostedSitesTab({
       toastManager.add({ type: "success", title: gt`Site published` });
       setSlug("");
       setTitle("");
-      setShowForm(false);
     }
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <GlobeIcon className="size-4 text-muted-foreground" />
-          <span className="text-sm font-medium">
-            <T>Hosted Sites</T>
-          </span>
-        </div>
-        <Button
-          size="xs"
-          variant={showForm ? "secondary" : "outline"}
-          disabled={!canManage}
-          onClick={() => setShowForm((open) => !open)}
-        >
-          <PlusIcon className="size-3.5" />
-          <T>Publish Site</T>
-        </Button>
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <GlobeIcon className="size-4 text-muted-foreground" />
+        <span className="text-sm font-medium">
+          <T>Hosted Sites</T>
+        </span>
       </div>
-
-      {showForm ? (
-        <div className="space-y-2.5 rounded-lg border border-border p-3">
-          <div className="grid gap-2 sm:grid-cols-3">
-            <Input
-              size="compact"
-              placeholder={gt`Site slug (e.g. status-page)`}
-              aria-label={gt`Site slug`}
-              value={slug}
-              onChange={(event) => setSlug(event.target.value)}
-            />
-            <Input
-              size="compact"
-              placeholder={gt`Site title`}
-              aria-label={gt`Site title`}
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-            />
-            <Select
-              value={visibility}
-              onValueChange={(value) => {
-                if (value === "public" || value === "org" || value === "private") {
-                  setVisibility(value);
-                }
-              }}
-            >
-              <SelectTrigger size="xs" aria-label={gt`Site visibility`}>
-                <SelectValue>
-                  {(value: string) =>
-                    value === "public" || value === "org" || value === "private"
-                      ? visibilityLabel(value)
-                      : value
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {SITE_VISIBILITIES.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {visibilityLabel(option)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          </div>
-          <Textarea
-            size="sm"
-            rows={4}
-            aria-label={gt`index.html content`}
-            placeholder={gt`HTML content for index.html`}
-            value={htmlContent}
-            onChange={(event) => setHtmlContent(event.target.value)}
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="xs"
-              variant="default"
-              disabled={busy || !canManage || !slug.trim() || !title.trim()}
-              onClick={() => void handlePublish()}
-            >
-              <T>Publish</T>
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => setShowForm(false)}>
-              <T>Cancel</T>
-            </Button>
-          </div>
-        </div>
-      ) : null}
 
       {snapshot.sites.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          <T>No hosted sites published yet.</T>
+          <T>
+            No hosted sites yet. Ask any agent or bot to publish a web page or report and it will
+            appear here.
+          </T>
         </p>
       ) : (
         <div className="space-y-2">
@@ -745,6 +751,71 @@ function HostedSitesTab({
           ))}
         </div>
       )}
+
+      <details className="rounded-lg border border-border/70 px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+          <T>Advanced: Publish HTML site manually</T>
+        </summary>
+        <div className="mt-3 space-y-2.5">
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Input
+              size="compact"
+              placeholder={gt`Site slug (e.g. status-page)`}
+              aria-label={gt`Site slug`}
+              value={slug}
+              onChange={(event) => setSlug(event.target.value)}
+            />
+            <Input
+              size="compact"
+              placeholder={gt`Site title`}
+              aria-label={gt`Site title`}
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+            <Select
+              value={visibility}
+              onValueChange={(value) => {
+                if (value === "public" || value === "org" || value === "private") {
+                  setVisibility(value);
+                }
+              }}
+            >
+              <SelectTrigger size="xs" aria-label={gt`Site visibility`}>
+                <SelectValue>
+                  {(value: string) =>
+                    value === "public" || value === "org" || value === "private"
+                      ? visibilityLabel(value)
+                      : value
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                {SITE_VISIBILITIES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {visibilityLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <Textarea
+            size="sm"
+            rows={4}
+            aria-label={gt`index.html content`}
+            placeholder={gt`HTML content for index.html`}
+            value={htmlContent}
+            onChange={(event) => setHtmlContent(event.target.value)}
+          />
+          <Button
+            size="xs"
+            variant="default"
+            disabled={busy || !canManage || !slug.trim() || !title.trim()}
+            onClick={() => void handlePublish()}
+          >
+            <T>Publish</T>
+          </Button>
+        </div>
+      </details>
     </div>
   );
 }
@@ -991,146 +1062,156 @@ function NearWalletTab({
         </div>
       ) : null}
 
-      <div className="space-y-2.5 rounded-lg border border-border p-3">
-        <span className="text-xs font-medium">
-          {wallet.connected ? <T>Update NEAR Account</T> : <T>Connect NEAR Account</T>}
-        </span>
-        <div className="grid gap-2 sm:grid-cols-3">
-          <Select
-            value={network}
-            onValueChange={(value) => {
-              if (value === "mainnet" || value === "testnet") setNetworkDraft(value);
-            }}
-          >
-            <SelectTrigger size="xs" aria-label={gt`NEAR network`}>
-              <SelectValue>{(value: string) => value}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {NEAR_NETWORKS.map((net) => (
-                <SelectItem key={net} value={net}>
-                  {net}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-          <Input
-            size="compact"
-            placeholder={gt`Account ID (e.g. alice.testnet)`}
-            aria-label={gt`NEAR account ID`}
-            value={accountId}
-            onChange={(event) => setAccountIdDraft(event.target.value)}
-          />
-          <Input
-            size="compact"
-            type="password"
-            placeholder={gt`Private key (optional)`}
-            aria-label={gt`NEAR private key`}
-            value={privateKey}
-            onChange={(event) => setPrivateKey(event.target.value)}
-          />
-        </div>
-        <Button
-          size="xs"
-          variant="default"
-          disabled={busy || !canManage || !accountId.trim()}
-          onClick={() => void handleSave()}
-        >
-          <T>Save NEAR Account</T>
-        </Button>
-      </div>
-
-      <div className="space-y-2.5 rounded-lg border border-border p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-medium">
-            <T>NEAR Intents Quote &amp; Swap</T>
-          </span>
-          {wallet.intentsState ? (
-            <Badge size="sm" variant="outline">
-              {wallet.intentsState}
-            </Badge>
-          ) : null}
-        </div>
-        <div className="grid gap-2 sm:grid-cols-3">
-          <Input
-            size="compact"
-            placeholder={gt`Origin asset`}
-            aria-label={gt`NEAR Intents origin asset`}
-            value={originAsset}
-            onChange={(event) => setOriginAsset(event.target.value)}
-          />
-          <Input
-            size="compact"
-            placeholder={gt`Destination asset`}
-            aria-label={gt`NEAR Intents destination asset`}
-            value={destinationAsset}
-            onChange={(event) => setDestinationAsset(event.target.value)}
-          />
-          <Input
-            size="compact"
-            placeholder={gt`Amount (atomic)`}
-            aria-label={gt`NEAR Intents amount`}
-            value={quoteAmount}
-            onChange={(event) => setQuoteAmount(event.target.value)}
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy || !canManage}
-            onClick={() => void handleQuote(true)}
-          >
-            <T>Get Quote</T>
-          </Button>
-          <Button
-            size="xs"
-            variant="default"
-            disabled={busy || !canManage || !wallet.connected}
-            onClick={() => void handleQuote(false)}
-          >
-            <T>Execute Swap</T>
-          </Button>
-        </div>
-        {lastQuote ? (
-          <div className="space-y-1 rounded-md border border-border/60 bg-muted/30 p-2 text-xs">
-            <div>
-              <T>
-                Estimated out: <Var>{lastQuote.amountOut ?? "-"}</Var>
-                <Var>{lastQuote.amountOutUsd ? ` ($${lastQuote.amountOutUsd})` : ""}</Var>
-              </T>
+      <details className="rounded-lg border border-border/70 px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+          <T>Advanced: Manual NEAR account key &amp; Intents swap</T>
+        </summary>
+        <div className="mt-3 space-y-3">
+          <div className="space-y-2.5 rounded-lg border border-border p-3">
+            <span className="text-xs font-medium">
+              {wallet.connected ? <T>Update NEAR Account</T> : <T>Connect NEAR Account</T>}
+            </span>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Select
+                value={network}
+                onValueChange={(value) => {
+                  if (value === "mainnet" || value === "testnet") setNetworkDraft(value);
+                }}
+              >
+                <SelectTrigger size="xs" aria-label={gt`NEAR network`}>
+                  <SelectValue>{(value: string) => value}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {NEAR_NETWORKS.map((net) => (
+                    <SelectItem key={net} value={net}>
+                      {net}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <Input
+                size="compact"
+                placeholder={gt`Account ID (e.g. alice.testnet)`}
+                aria-label={gt`NEAR account ID`}
+                value={accountId}
+                onChange={(event) => setAccountIdDraft(event.target.value)}
+              />
+              <Input
+                size="compact"
+                type="password"
+                placeholder={gt`Private key (optional)`}
+                aria-label={gt`NEAR private key`}
+                value={privateKey}
+                onChange={(event) => setPrivateKey(event.target.value)}
+              />
             </div>
-            {lastQuote.depositAddress ? (
-              <div className="truncate font-mono text-muted-foreground">
-                <T>
-                  Deposit: <Var>{lastQuote.depositAddress}</Var>
-                </T>
-              </div>
-            ) : null}
-            {lastQuote.txHash ? (
-              <div className="truncate font-mono text-foreground">
-                <T>
-                  Tx hash: <Var>{lastQuote.txHash}</Var>
-                </T>
+            <Button
+              size="xs"
+              variant="default"
+              disabled={busy || !canManage || !accountId.trim()}
+              onClick={() => void handleSave()}
+            >
+              <T>Save NEAR Account</T>
+            </Button>
+          </div>
+
+          <div className="space-y-2.5 rounded-lg border border-border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium">
+                <T>NEAR Intents Quote &amp; Swap</T>
+              </span>
+              {wallet.intentsState ? (
+                <Badge size="sm" variant="outline">
+                  {wallet.intentsState}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Input
+                size="compact"
+                placeholder={gt`Origin asset`}
+                aria-label={gt`NEAR Intents origin asset`}
+                value={originAsset}
+                onChange={(event) => setOriginAsset(event.target.value)}
+              />
+              <Input
+                size="compact"
+                placeholder={gt`Destination asset`}
+                aria-label={gt`NEAR Intents destination asset`}
+                value={destinationAsset}
+                onChange={(event) => setDestinationAsset(event.target.value)}
+              />
+              <Input
+                size="compact"
+                placeholder={gt`Amount (atomic)`}
+                aria-label={gt`NEAR Intents amount`}
+                value={quoteAmount}
+                onChange={(event) => setQuoteAmount(event.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || !canManage}
+                onClick={() => void handleQuote(true)}
+              >
+                <T>Get Quote</T>
+              </Button>
+              <Button
+                size="xs"
+                variant="default"
+                disabled={busy || !canManage || !wallet.connected}
+                onClick={() => void handleQuote(false)}
+              >
+                <T>Execute Swap</T>
+              </Button>
+            </div>
+            {lastQuote ? (
+              <div className="space-y-1 rounded-md border border-border/60 bg-muted/30 p-2 text-xs">
+                <div>
+                  <T>
+                    Estimated out: <Var>{lastQuote.amountOut ?? "-"}</Var>
+                    <Var>{lastQuote.amountOutUsd ? ` ($${lastQuote.amountOutUsd})` : ""}</Var>
+                  </T>
+                </div>
+                {lastQuote.depositAddress ? (
+                  <div className="truncate font-mono text-muted-foreground">
+                    <T>
+                      Deposit: <Var>{lastQuote.depositAddress}</Var>
+                    </T>
+                  </div>
+                ) : null}
+                {lastQuote.txHash ? (
+                  <div className="truncate font-mono text-foreground">
+                    <T>
+                      Tx hash: <Var>{lastQuote.txHash}</Var>
+                    </T>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
-        ) : null}
-      </div>
+        </div>
+      </details>
     </div>
   );
 }
 
 function RemoteDesktopTab({
+  environmentId,
   snapshot,
   canManage,
   dispatch,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly snapshot: OpenBotExtensionsSnapshot;
   readonly canManage: boolean;
   readonly dispatch: DispatchAction;
 }) {
   const gt = useGT();
   const rd = snapshot.remoteDesktop;
+  const runtimeReady = Boolean(rd.remoteDesktopCapabilities?.runtimeResolved);
   const [busy, setBusy] = useState(false);
   const [providerDraft, setProviderDraft] = useState<OpenBotRemoteDesktopProvider | null>(null);
   const [portDraft, setPortDraft] = useState<string | null>(null);
@@ -1184,41 +1265,55 @@ function RemoteDesktopTab({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <MonitorPlayIcon className="size-4 text-muted-foreground" />
           <span className="text-sm font-medium">
-            <T>Remote Desktop Streaming</T>
+            <T>Remote Desktop</T>
           </span>
-          <Badge variant={rd.running ? "success" : "outline"}>
-            {rd.running ? <T>Streaming</T> : <T>Stopped</T>}
-          </Badge>
-          <Badge variant={rd.sunshineInstalled ? "info" : "outline"}>
-            {rd.sunshineInstalled ? <T>Sunshine installed</T> : <T>Sunshine not installed</T>}
+          <Badge variant={rd.running ? "success" : runtimeReady ? "info" : "outline"}>
+            {rd.running ? (
+              <T>Connected</T>
+            ) : runtimeReady ? (
+              <T>Ready</T>
+            ) : (
+              <T>Runtime not installed</T>
+            )}
           </Badge>
         </div>
-        <Button
-          size="xs"
-          variant={rd.running ? "destructive-outline" : "default"}
-          disabled={busy || !canManage}
-          onClick={async () => {
-            setBusy(true);
-            const res = await dispatch({
-              _tag: rd.running ? "stopRemoteDesktop" : "startRemoteDesktop",
-            });
-            setBusy(false);
-            if (res._tag === "Success") {
-              toastManager.add({
-                type: "success",
-                title: rd.running ? gt`Remote desktop stopped` : gt`Remote desktop started`,
-              });
-            }
-          }}
-        >
-          {rd.running ? <SquareIcon className="size-3" /> : <PlayIcon className="size-3" />}
-          {rd.running ? <T>Stop Streaming</T> : <T>Start Streaming</T>}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {rd.running ? (
+            <Button
+              size="xs"
+              variant="destructive-outline"
+              disabled={busy || !canManage}
+              onClick={async () => {
+                setBusy(true);
+                const res = await dispatch({ _tag: "stopRemoteDesktop" });
+                setBusy(false);
+                if (res._tag === "Success") {
+                  toastManager.add({
+                    type: "success",
+                    title: gt`Remote desktop stopped`,
+                  });
+                }
+              }}
+            >
+              <SquareIcon className="size-3" />
+              <T>Disconnect</T>
+            </Button>
+          ) : null}
+          <Button
+            size="xs"
+            variant="default"
+            disabled={busy || !canManage}
+            onClick={() => openRemoteDesktopWorkspace(environmentId)}
+          >
+            <PlayIcon className="size-3" />
+            {rd.running ? <T>Resume Remote Desktop</T> : <T>Open Remote Desktop</T>}
+          </Button>
+        </div>
       </div>
 
       {rd.lastError ? (
@@ -1227,223 +1322,322 @@ function RemoteDesktopTab({
         </p>
       ) : null}
 
-      {rd.remoteDesktopCapabilities ? (
-        <div className="space-y-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge
-              size="sm"
-              variant={rd.remoteDesktopCapabilities.runtimeResolved ? "success" : "outline"}
-            >
-              {rd.remoteDesktopCapabilities.runtimeResolved ? (
-                <T>Sunshine/Moonlight runtime ready</T>
-              ) : (
-                <T>Host fallback mode</T>
-              )}
-            </Badge>
-            <Badge size="sm" variant="outline">
-              <T>
-                Active sessions: <Var>{rd.remoteDesktopCapabilities.activeSessions}</Var>
-              </T>
-            </Badge>
-            {rd.remoteDesktopCapabilities.keyboardScriptReady ? (
-              <Badge size="sm" variant="secondary">
-                <T>Keyboard/Clipboard scripts ready</T>
-              </Badge>
-            ) : null}
+      {!runtimeReady ? (
+        <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+          <div className="font-medium text-foreground">
+            <T>Install Sunshine + Moonlight WebRTC runtime on demand</T>
           </div>
-          {rd.remoteDesktopCapabilities.runtimePath ? (
-            <p className="truncate font-mono text-muted-foreground">
-              {rd.remoteDesktopCapabilities.runtimePath}
-            </p>
-          ) : null}
+          <p className="text-muted-foreground">
+            <T>
+              Not bundled in the app installer to keep downloads small. Click below to download and
+              verify Sunshine + Moonlight WebRTC (~65 MB) on demand so browsers and mobile devices
+              can view and control this desktop at 60 FPS.
+            </T>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="xs"
+              variant="default"
+              disabled={busy || !canManage}
+              onClick={async () => {
+                setBusy(true);
+                const res = await dispatch({ _tag: "installSunshine" });
+                setBusy(false);
+                if (res._tag === "Success") {
+                  toastManager.add({
+                    type: "success",
+                    title: gt`Sunshine/Moonlight runtime installed`,
+                  });
+                }
+              }}
+            >
+              <DownloadIcon className="size-3" />
+              {busy ? <T>Downloading &amp; installing…</T> : <T>Download &amp; install runtime</T>}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy || !canManage}
+              onClick={async () => {
+                setBusy(true);
+                await dispatch({ _tag: "refreshRemoteDesktop" });
+                setBusy(false);
+              }}
+            >
+              <RefreshCwIcon className="size-3" />
+              <T>Re-check</T>
+            </Button>
+            <a
+              href="https://github.com/LizardByte/Sunshine/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground hover:bg-muted"
+            >
+              <ExternalLinkIcon className="size-3" />
+              <T>Manual Sunshine download</T>
+            </a>
+          </div>
         </div>
       ) : null}
 
-      <div className="space-y-2.5 rounded-lg border border-border p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-medium">
-            <T>Remote Sessions &amp; Displays</T>
-          </span>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy || !canManage || (!rd.enabled && !rd.running)}
-            onClick={async () => {
-              setBusy(true);
-              const res = await dispatch({ _tag: "createRemoteSession" });
-              setBusy(false);
-              if (res._tag === "Success") {
-                toastManager.add({ type: "success", title: gt`Remote session created` });
-              }
-            }}
-          >
-            <PlusIcon className="size-3.5" />
-            <T>New Session</T>
-          </Button>
-        </div>
-        {rd.displays && rd.displays.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {rd.displays.map((display) => (
+      <details className="rounded-lg border border-border/70 px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+          <T>Advanced settings (engine, port, quality &amp; Moonlight PIN pairing)</T>
+        </summary>
+        <div className="mt-3 space-y-3">
+          {rd.remoteDesktopCapabilities ? (
+            <div className="space-y-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  size="sm"
+                  variant={rd.remoteDesktopCapabilities.runtimeResolved ? "success" : "outline"}
+                >
+                  {rd.remoteDesktopCapabilities.runtimeResolved ? (
+                    <T>Sunshine/Moonlight runtime ready</T>
+                  ) : (
+                    <T>Runtime not installed (fallback mode)</T>
+                  )}
+                </Badge>
+                <Badge size="sm" variant="outline">
+                  <T>
+                    Active sessions: <Var>{rd.remoteDesktopCapabilities.activeSessions}</Var>
+                  </T>
+                </Badge>
+                {rd.remoteDesktopCapabilities.keyboardScriptReady ? (
+                  <Badge size="sm" variant="secondary">
+                    <T>Keyboard/Clipboard scripts ready</T>
+                  </Badge>
+                ) : null}
+              </div>
+              {rd.remoteDesktopCapabilities.runtimePath ? (
+                <p className="truncate font-mono text-muted-foreground">
+                  {rd.remoteDesktopCapabilities.runtimePath}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="space-y-2.5 rounded-lg border border-border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium">
+                <T>Remote Sessions &amp; Displays</T>
+              </span>
               <Button
-                key={display.id}
                 size="xs"
-                variant={rd.selectedDisplayId === display.id ? "secondary" : "outline"}
-                disabled={busy || !canManage}
+                variant="outline"
+                disabled={busy || !canManage || (!rd.enabled && !rd.running)}
                 onClick={async () => {
                   setBusy(true);
-                  await dispatch({ _tag: "selectRemoteDisplay", displayId: display.id });
+                  const res = await dispatch({ _tag: "createRemoteSession" });
                   setBusy(false);
+                  if (res._tag === "Success") {
+                    toastManager.add({ type: "success", title: gt`Remote session created` });
+                  }
                 }}
               >
-                {display.label} ({display.width}x{display.height})
+                <PlusIcon className="size-3.5" />
+                <T>New Session</T>
               </Button>
-            ))}
-          </div>
-        ) : null}
-        {rd.sessions && rd.sessions.length > 0 ? (
-          <div className="space-y-1.5">
-            {rd.sessions.map((session) => (
-              <div
-                key={session.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 px-2.5 py-1.5 text-xs"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono">{session.id}</span>
-                    <Badge size="sm" variant="success">
-                      {session.phase}
-                    </Badge>
-                    <Badge size="sm" variant="outline">
-                      {session.transport}
-                    </Badge>
+            </div>
+            {rd.displays && rd.displays.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {rd.displays.map((display) => (
+                  <Button
+                    key={display.id}
+                    size="xs"
+                    variant={rd.selectedDisplayId === display.id ? "secondary" : "outline"}
+                    disabled={busy || !canManage}
+                    onClick={async () => {
+                      setBusy(true);
+                      await dispatch({ _tag: "selectRemoteDisplay", displayId: display.id });
+                      setBusy(false);
+                    }}
+                  >
+                    {display.label} ({display.width}x{display.height})
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+            {rd.sessions && rd.sessions.length > 0 ? (
+              <div className="space-y-1.5">
+                {rd.sessions.map((session) => (
+                  <div
+                    key={session.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono">{session.id}</span>
+                        <Badge size="sm" variant="success">
+                          {session.phase}
+                        </Badge>
+                        <Badge size="sm" variant="outline">
+                          {session.transport}
+                        </Badge>
+                      </div>
+                      <p className="truncate font-mono text-muted-foreground">
+                        {session.viewerUrl}
+                      </p>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost-destructive"
+                      disabled={busy || !canManage}
+                      onClick={async () => {
+                        setBusy(true);
+                        await dispatch({ _tag: "closeRemoteSession", sessionId: session.id });
+                        setBusy(false);
+                      }}
+                    >
+                      <XIcon className="size-3.5" />
+                      <T>Close</T>
+                    </Button>
                   </div>
-                  <p className="truncate font-mono text-muted-foreground">{session.viewerUrl}</p>
-                </div>
-                <Button
-                  size="xs"
-                  variant="ghost-destructive"
-                  disabled={busy || !canManage}
-                  onClick={async () => {
-                    setBusy(true);
-                    await dispatch({ _tag: "closeRemoteSession", sessionId: session.id });
-                    setBusy(false);
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                <T>No active remote desktop sessions.</T>
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-2.5 rounded-lg border border-border p-3">
+            <div className="grid gap-2.5 sm:grid-cols-4">
+              <div className="space-y-1">
+                <span className="block text-xs font-medium text-muted-foreground">
+                  <T>Stream engine</T>
+                </span>
+                <Select
+                  value={provider}
+                  onValueChange={(value) => {
+                    if (value === "sunshine" || value === "vnc" || value === "screen-gateway") {
+                      setProviderDraft(value);
+                    }
                   }}
                 >
-                  <XIcon className="size-3.5" />
-                  <T>Close</T>
-                </Button>
+                  <SelectTrigger size="xs" aria-label={gt`Stream engine`}>
+                    <SelectValue>
+                      {(value: string) =>
+                        value === "sunshine"
+                          ? gt`Sunshine / Moonlight`
+                          : value === "screen-gateway"
+                            ? gt`Screen Gateway`
+                            : "VNC"
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {REMOTE_DESKTOP_PROVIDERS.map((item) => (
+                      <SelectItem key={item} value={item}>
+                        {item === "sunshine"
+                          ? gt`Sunshine / Moonlight`
+                          : item === "screen-gateway"
+                            ? gt`Screen Gateway`
+                            : "VNC"}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
               </div>
-            ))}
+              <label className="space-y-1">
+                <span className="block text-xs font-medium text-muted-foreground">
+                  <T>Port</T>
+                </span>
+                <Input
+                  size="compact"
+                  type="number"
+                  placeholder={gt`Port`}
+                  aria-label={gt`Stream port`}
+                  value={port}
+                  onChange={(event) => setPortDraft(event.target.value)}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-xs font-medium text-muted-foreground">
+                  <T>Frame rate (FPS)</T>
+                </span>
+                <Input
+                  size="compact"
+                  type="number"
+                  placeholder={gt`FPS`}
+                  aria-label={gt`Frames per second`}
+                  value={fps}
+                  onChange={(event) => setFpsDraft(event.target.value)}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-xs font-medium text-muted-foreground">
+                  <T>Bitrate (Kbps)</T>
+                </span>
+                <Input
+                  size="compact"
+                  type="number"
+                  placeholder={gt`Bitrate (kbps)`}
+                  aria-label={gt`Bitrate in kbps`}
+                  value={bitrateKbps}
+                  onChange={(event) => setBitrateDraft(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                <T>
+                  Host: <Var>{rd.hostAddress}</Var>:<Var>{rd.port}</Var>
+                </T>
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || !canManage}
+                onClick={() => void handleSaveSettings()}
+              >
+                <T>Save Settings</T>
+              </Button>
+            </div>
           </div>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            <T>No active remote desktop sessions.</T>
-          </p>
-        )}
-      </div>
 
-      <div className="space-y-2.5 rounded-lg border border-border p-3">
-        <div className="grid gap-2 sm:grid-cols-4">
-          <Select
-            value={provider}
-            onValueChange={(value) => {
-              if (value === "sunshine" || value === "vnc" || value === "screen-gateway") {
-                setProviderDraft(value);
-              }
-            }}
-          >
-            <SelectTrigger size="xs" aria-label={gt`Remote desktop provider`}>
-              <SelectValue>{(value: string) => value}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {REMOTE_DESKTOP_PROVIDERS.map((item) => (
-                <SelectItem key={item} value={item}>
-                  {item}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-          <Input
-            size="compact"
-            type="number"
-            placeholder={gt`Port`}
-            aria-label={gt`Stream port`}
-            value={port}
-            onChange={(event) => setPortDraft(event.target.value)}
-          />
-          <Input
-            size="compact"
-            type="number"
-            placeholder={gt`FPS`}
-            aria-label={gt`Frames per second`}
-            value={fps}
-            onChange={(event) => setFpsDraft(event.target.value)}
-          />
-          <Input
-            size="compact"
-            type="number"
-            placeholder={gt`Bitrate (kbps)`}
-            aria-label={gt`Bitrate in kbps`}
-            value={bitrateKbps}
-            onChange={(event) => setBitrateDraft(event.target.value)}
-          />
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">
-            <T>
-              Host: <Var>{rd.hostAddress}</Var>:<Var>{rd.port}</Var>
-            </T>
-          </span>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy || !canManage}
-            onClick={() => void handleSaveSettings()}
-          >
-            <T>Save Settings</T>
-          </Button>
-        </div>
-      </div>
-
-      <div className="space-y-2.5 rounded-lg border border-border p-3">
-        <span className="text-xs font-medium">
-          <T>Pair Moonlight / Remote Client</T>
-        </span>
-        <div className="grid gap-2 sm:grid-cols-3">
-          <Input
-            size="compact"
-            placeholder={gt`4-digit pairing PIN`}
-            aria-label={gt`Client pairing PIN`}
-            value={pin}
-            onChange={(event) => setPin(event.target.value)}
-          />
-          <Input
-            size="compact"
-            placeholder={gt`Client name (optional)`}
-            aria-label={gt`Client name`}
-            value={clientName}
-            onChange={(event) => setClientName(event.target.value)}
-          />
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy || !canManage || !pin.trim()}
-            onClick={() => void handlePair()}
-          >
-            <Link2Icon className="size-3.5" />
-            <T>Pair Client</T>
-          </Button>
-        </div>
-        {rd.pairedClients.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {rd.pairedClients.map((client) => (
-              <Badge key={client.id} size="sm" variant="secondary">
-                {client.name}
-              </Badge>
-            ))}
+          <div className="space-y-2.5 rounded-lg border border-border p-3">
+            <span className="text-xs font-medium">
+              <T>Pair Moonlight / Remote Client</T>
+            </span>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Input
+                size="compact"
+                placeholder={gt`4-digit pairing PIN`}
+                aria-label={gt`Client pairing PIN`}
+                value={pin}
+                onChange={(event) => setPin(event.target.value)}
+              />
+              <Input
+                size="compact"
+                placeholder={gt`Client name (optional)`}
+                aria-label={gt`Client name`}
+                value={clientName}
+                onChange={(event) => setClientName(event.target.value)}
+              />
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || !canManage || !pin.trim()}
+                onClick={() => void handlePair()}
+              >
+                <Link2Icon className="size-3.5" />
+                <T>Pair Client</T>
+              </Button>
+            </div>
+            {rd.pairedClients.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {rd.pairedClients.map((client) => (
+                  <Badge key={client.id} size="sm" variant="secondary">
+                    {client.name}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -1459,7 +1653,6 @@ function BackgroundProcessesTab({
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
-  const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
@@ -1487,7 +1680,6 @@ function BackgroundProcessesTab({
       setCommand("");
       setArgsText("");
       setCwd("");
-      setShowForm(false);
     }
   };
 
@@ -1502,77 +1694,19 @@ function BackgroundProcessesTab({
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <TerminalIcon className="size-4 text-muted-foreground" />
-          <span className="text-sm font-medium">
-            <T>Background Processes</T>
-          </span>
-        </div>
-        <Button
-          size="xs"
-          variant={showForm ? "secondary" : "outline"}
-          disabled={!canManage}
-          onClick={() => setShowForm((open) => !open)}
-        >
-          <PlusIcon className="size-3.5" />
-          <T>Start Process</T>
-        </Button>
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <TerminalIcon className="size-4 text-muted-foreground" />
+        <span className="text-sm font-medium">
+          <T>Background Processes</T>
+        </span>
       </div>
-
-      {showForm ? (
-        <div className="space-y-2.5 rounded-lg border border-border p-3">
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Input
-              size="compact"
-              placeholder={gt`Process name`}
-              aria-label={gt`Process name`}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <Input
-              size="compact"
-              placeholder={gt`Command (e.g. node)`}
-              aria-label={gt`Process command`}
-              value={command}
-              onChange={(event) => setCommand(event.target.value)}
-            />
-            <Input
-              size="compact"
-              placeholder={gt`Arguments (space-separated)`}
-              aria-label={gt`Process arguments`}
-              value={argsText}
-              onChange={(event) => setArgsText(event.target.value)}
-            />
-            <Input
-              size="compact"
-              placeholder={gt`Working directory (optional)`}
-              aria-label={gt`Working directory`}
-              value={cwd}
-              onChange={(event) => setCwd(event.target.value)}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="xs"
-              variant="default"
-              disabled={busy || !canManage || !name.trim() || !command.trim()}
-              onClick={() => void handleStart()}
-            >
-              <PlayIcon className="size-3" />
-              <T>Start</T>
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => setShowForm(false)}>
-              <T>Cancel</T>
-            </Button>
-          </div>
-        </div>
-      ) : null}
 
       {snapshot.processes.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          <T>No supervised background processes.</T>
+          <T>
+            No background processes running. Services started by agents or bots will appear here.
+          </T>
         </p>
       ) : (
         <div className="space-y-2">
@@ -1678,6 +1812,53 @@ function BackgroundProcessesTab({
           })}
         </div>
       )}
+
+      <details className="rounded-lg border border-border/70 px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+          <T>Advanced: Start a background process manually</T>
+        </summary>
+        <div className="mt-3 space-y-2.5">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              size="compact"
+              placeholder={gt`Process name`}
+              aria-label={gt`Process name`}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+            <Input
+              size="compact"
+              placeholder={gt`Command (e.g. node)`}
+              aria-label={gt`Process command`}
+              value={command}
+              onChange={(event) => setCommand(event.target.value)}
+            />
+            <Input
+              size="compact"
+              placeholder={gt`Arguments (space-separated)`}
+              aria-label={gt`Process arguments`}
+              value={argsText}
+              onChange={(event) => setArgsText(event.target.value)}
+            />
+            <Input
+              size="compact"
+              placeholder={gt`Working directory (optional)`}
+              aria-label={gt`Working directory`}
+              value={cwd}
+              onChange={(event) => setCwd(event.target.value)}
+            />
+          </div>
+          <Button
+            size="xs"
+            variant="default"
+            disabled={busy || !canManage || !name.trim() || !command.trim()}
+            onClick={() => void handleStart()}
+          >
+            <PlayIcon className="size-3" />
+            <T>Start</T>
+          </Button>
+        </div>
+      </details>
     </div>
   );
 }

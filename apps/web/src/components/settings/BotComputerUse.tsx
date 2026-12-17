@@ -164,7 +164,13 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
             <T>Enable Host Computer Use</T>
           </span>
           <Badge variant={snapshot.enabled ? "secondary" : "outline"}>
-            <Var>{snapshot.platform}</Var>
+            {snapshot.platform === "darwin"
+              ? "macOS"
+              : snapshot.platform === "win32"
+                ? "Windows"
+                : snapshot.platform === "linux"
+                  ? "Linux"
+                  : snapshot.platform}
           </Badge>
           <Badge
             variant={snapshot.cuaDriverAvailable ? "success" : "outline"}
@@ -172,11 +178,11 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
           >
             <CpuIcon className="size-3" />
             {snapshot.cuaDriverAvailable ? (
-              <T>CUA Driver: native</T>
+              <T>Native desktop driver</T>
             ) : isMac ? (
-              <T>CUA Driver: macOS JXA fallback</T>
+              <T>macOS system script driver (JXA)</T>
             ) : (
-              <T>CUA Driver: fallback</T>
+              <T>Basic fallback driver</T>
             )}
           </Badge>
           {snapshot.emergencyStopped ? (

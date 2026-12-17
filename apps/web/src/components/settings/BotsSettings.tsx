@@ -34,13 +34,6 @@ import { runtimeModeConfig } from "../chat/runtimeModeConfig";
 import type { OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
 import { BotImport } from "./BotImport";
 import { BotMarketplace } from "./BotMarketplace";
-import { BotVaultPanel } from "../sidebar/BotVault";
-import { BotCrmPanel } from "../sidebar/BotCrm";
-import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
-import { BotEmailPanel } from "../sidebar/BotEmail";
-import { BotTransferPanel } from "./BotTransfer";
-import { BotComputerUsePanel } from "./BotComputerUse";
-import { BotExtensionsPanel } from "./BotExtensions";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "./BotMemoriesDialog";
 import { Button } from "../ui/button";
@@ -54,7 +47,6 @@ export function BotsSettingsPanel({
 }: {
   readonly preview?: OpenBotMarketLink | null;
 }) {
-  const gt = useGT();
   const setting = useSearchableSetting();
   const { environment } = useSettingsScope();
   const connected =
@@ -62,93 +54,11 @@ export function BotsSettingsPanel({
   return (
     <SettingsPageContainer>
       {connected ? (
-        <>
-          <EnvironmentBots
-            key={environment.environmentId}
-            environment={environment}
-            preview={preview}
-          />
-          <SettingsSection
-            title={gt`Vault`}
-            description={
-              <T>Encrypted logins, cards, contacts, API keys, and Bitwarden connection.</T>
-            }
-          >
-            <div className="p-4">
-              <BotVaultPanel environmentId={environment.environmentId} />
-            </div>
-          </SettingsSection>
-          <SettingsSection
-            title={gt`CRM`}
-            description={<T>Customers, plans, payments, Stripe sync, and bot proposals.</T>}
-          >
-            <div className="p-4">
-              <BotCrmPanel environmentId={environment.environmentId} />
-            </div>
-          </SettingsSection>
-          <SettingsSection
-            title={gt`Connectors & External Channels`}
-            description={
-              <T>GitHub workflow integration and Telegram, Discord, Slack, and WhatsApp bots.</T>
-            }
-          >
-            <div className="p-4">
-              <BotIntegrationsPanel environmentId={environment.environmentId} />
-            </div>
-          </SettingsSection>
-          <SettingsSection
-            title={gt`Email Center`}
-            description={
-              <T>
-                Connect IMAP/SMTP mailboxes, sync folders, organize tags and rules, and manage
-                templates.
-              </T>
-            }
-          >
-            <div className="p-4">
-              <BotEmailPanel environmentId={environment.environmentId} />
-            </div>
-          </SettingsSection>
-          <SettingsSection
-            title={gt`Instance Transfer`}
-            description={
-              <T>
-                Export or restore a complete OpenBot instance archive including bots, workspace
-                files, memories, routines, channels, and workflows.
-              </T>
-            }
-          >
-            <div className="p-4">
-              <BotTransferPanel environmentId={environment.environmentId} />
-            </div>
-          </SettingsSection>
-          <SettingsSection
-            title={gt`Host Computer Use`}
-            description={
-              <T>
-                Optionally allow bots to inspect host windows, capture screenshots, or automate
-                desktop applications.
-              </T>
-            }
-          >
-            <div className="p-4">
-              <BotComputerUsePanel environmentId={environment.environmentId} />
-            </div>
-          </SettingsSection>
-          <SettingsSection
-            title={gt`Extensions & Platform`}
-            description={
-              <T>
-                Manage plugins, hosted sites, NEAR wallet signing, remote desktop streaming,
-                background processes, and organizations.
-              </T>
-            }
-          >
-            <div className="p-4">
-              <BotExtensionsPanel environmentId={environment.environmentId} />
-            </div>
-          </SettingsSection>
-        </>
+        <EnvironmentBots
+          key={environment.environmentId}
+          environment={environment}
+          preview={preview}
+        />
       ) : (
         <SettingsSection {...setting("bots")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">

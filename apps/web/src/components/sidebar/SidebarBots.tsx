@@ -89,6 +89,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "../ui/sidebar";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
@@ -918,40 +919,71 @@ export function BotsSidebar() {
           </Button>
         </div>
         {shown.length ? (
-          <div className="flex flex-wrap gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="justify-start"
-              onClick={() => setDashboard(true)}
-            >
-              <LayoutDashboardIcon aria-hidden />
-              <T>Dashboard</T>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setSchedule(true)}>
-              <CalendarDaysIcon aria-hidden />
-              <T>Schedule</T>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setWorkflows(true)}>
-              <WorkflowIcon aria-hidden />
-              <T>Workflows</T>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setVault(true)}>
-              <KeyRoundIcon aria-hidden />
-              <T>Vault</T>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setCrm(true)}>
-              <UsersIcon aria-hidden />
-              <T>CRM</T>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setIntegrations(true)}>
-              <PlugIcon aria-hidden />
-              <T>Connectors</T>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setEmail(true)}>
-              <MailIcon aria-hidden />
-              <T>Email</T>
-            </Button>
+          <div className="grid grid-cols-7 gap-1">
+            {[
+              {
+                key: "dashboard",
+                label: gt`Dashboard`,
+                icon: LayoutDashboardIcon,
+                onClick: () => setDashboard(true),
+              },
+              {
+                key: "schedule",
+                label: gt`Schedule`,
+                icon: CalendarDaysIcon,
+                onClick: () => setSchedule(true),
+              },
+              {
+                key: "workflows",
+                label: gt`Workflows`,
+                icon: WorkflowIcon,
+                onClick: () => setWorkflows(true),
+              },
+              {
+                key: "vault",
+                label: gt`Vault`,
+                icon: KeyRoundIcon,
+                onClick: () => setVault(true),
+              },
+              {
+                key: "crm",
+                label: gt`CRM`,
+                icon: UsersIcon,
+                onClick: () => setCrm(true),
+              },
+              {
+                key: "connectors",
+                label: gt`Connectors`,
+                icon: PlugIcon,
+                onClick: () => setIntegrations(true),
+              },
+              {
+                key: "email",
+                label: gt`Email`,
+                icon: MailIcon,
+                onClick: () => setEmail(true),
+              },
+            ].map((action) => {
+              const Icon = action.icon;
+              return (
+                <SharedTooltipTrigger
+                  key={action.key}
+                  label={action.label}
+                  side="bottom"
+                  render={
+                    <Button
+                      variant="outline"
+                      size="icon-sm"
+                      className="w-full"
+                      aria-label={action.label}
+                      onClick={action.onClick}
+                    >
+                      <Icon aria-hidden />
+                    </Button>
+                  }
+                />
+              );
+            })}
           </div>
         ) : null}
         {environments.length > 1 ? (

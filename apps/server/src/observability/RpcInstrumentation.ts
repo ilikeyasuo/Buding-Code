@@ -180,6 +180,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openbotComputerUseAction]: "openbot",
   [WS_METHODS.openbotExtensions]: "openbot",
   [WS_METHODS.openbotExtensionsAction]: "openbot",
+  [WS_METHODS.agentSkillsAction]: "skills",
   [WS_METHODS.openbotWebhooks]: "openbot",
   [WS_METHODS.openbotWebhookChange]: "openbot",
   [WS_METHODS.openbotRoutineFeed]: "openbot",

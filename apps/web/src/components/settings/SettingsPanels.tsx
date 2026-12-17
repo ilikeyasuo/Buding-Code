@@ -137,6 +137,7 @@ import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
+import { BotTransferPanel } from "./BotTransfer";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
@@ -2580,6 +2581,26 @@ export function MaintenanceSettingsPanel() {
       </SettingsSection>
 
       <StorageCleanupSections />
+
+      {environment?.connection.phase === "connected" && environment.serverConfig !== null ? (
+        <SettingsSection
+          id="instance-transfer"
+          title={gt`Instance backup & transfer`}
+          description={
+            <T>
+              Export or restore a complete instance archive including workspaces, bots, memories,
+              routines, channels, and workflows.
+            </T>
+          }
+        >
+          <div className="p-4">
+            <BotTransferPanel
+              key={environment.environmentId}
+              environmentId={environment.environmentId}
+            />
+          </div>
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>
         <SettingsRow

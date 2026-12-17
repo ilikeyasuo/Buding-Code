@@ -1,5 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Supervised background processes and Sunshine remote desktop streaming require node:child_process.
+// oxlint-disable effecttsgo/node-builtin-import -- Supervised background processes and Sunshine remote desktop streaming require node:child_process and node:crypto.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -10,6 +11,8 @@ import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -164,6 +167,8 @@ const encodeStoredOrgs = Schema.encodeSync(StoredOrgsSchema);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isOpenBotChannelError = Schema.is(OpenBotChannelError);
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
@@ -1138,19 +1143,86 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   });
 
   // ── Vendored Remote Desktop Runtime & Manager ─────────────────────────────
+  const EMBEDDED_RUNTIME_BASE_URL =
+    "https://github.com/openbot-hub/openbot/releases/download/remote-desktop-runtime-bbb899936a79699677c324f1fbb6501bcb23c2a7e2609bfec77a02760aaabe74";
+  const EMBEDDED_RUNTIME_ARTIFACTS: Readonly<
+    Record<string, { readonly asset: string; readonly sha256: string }>
+  > = {
+    "darwin-arm64": {
+      asset: "remote-desktop-runtime-darwin-arm64.tar.gz",
+      sha256: "995bd06aa8a73857a618bdf1515beb8070591295cc33512c1e63e3d6223544dc",
+    },
+    "darwin-x64": {
+      asset: "remote-desktop-runtime-darwin-x64.tar.gz",
+      sha256: "b02ea1e56f7969ab4bc66384103183ba1c965c72109a9cf4fac990a5ecba4c59",
+    },
+    "win32-x64": {
+      asset: "remote-desktop-runtime-win32-x64.tar.gz",
+      sha256: "48066b8c3e60c412c0df0e3a52960a902c9fde67365a02ab1e106604bce593e4",
+    },
+    "linux-x64": {
+      asset: "remote-desktop-runtime-linux-x64.tar.gz",
+      sha256: "d00473ceb8d602f20087f041b854ad70c6776315e6626a3c7a09709425fbcfd6",
+    },
+  };
+  const managedRuntimeBaseDir = path.join(stateDir, "remote-desktop-runtime");
   const runtimePlatform: "darwin" | "win32" | "linux" =
     platform === "darwin" || platform === "win32" || platform === "linux" ? platform : "linux";
   const resolveBundledRemoteDesktopRuntime = Effect.fn("OpenBot.extensionsResolveRdRuntime")(
     function* () {
       const overrideRoot = env.OPENBOT_REMOTE_DESKTOP_RUNTIME_DIR?.trim() || undefined;
-      return yield* resolveRemoteDesktopRuntime({
-        isPackaged: false,
-        resourcesPath: stateDir,
-        sourceRoot: path.resolve(stateDir, ".."),
-        platform: runtimePlatform,
-        architecture,
-        overrideRoot,
-      });
+      const electronResourcesPath =
+        typeof (process as NodeJS.Process & { resourcesPath?: unknown }).resourcesPath === "string"
+          ? ((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "")
+          : "";
+      const candidates: Array<{
+        readonly isPackaged: boolean;
+        readonly resourcesPath: string;
+        readonly sourceRoot: string;
+        readonly overrideRoot?: string | undefined;
+      }> = [];
+      if (overrideRoot) {
+        candidates.push({
+          isPackaged: false,
+          resourcesPath: stateDir,
+          sourceRoot: stateDir,
+          overrideRoot,
+        });
+      }
+      if (electronResourcesPath) {
+        candidates.push({
+          isPackaged: true,
+          resourcesPath: electronResourcesPath,
+          sourceRoot: electronResourcesPath,
+        });
+      }
+      candidates.push(
+        {
+          isPackaged: false,
+          resourcesPath: stateDir,
+          sourceRoot: stateDir,
+          overrideRoot: path.join(managedRuntimeBaseDir, runtimePlatform, architecture),
+        },
+        {
+          isPackaged: false,
+          resourcesPath: stateDir,
+          sourceRoot: process.cwd(),
+        },
+        {
+          isPackaged: false,
+          resourcesPath: stateDir,
+          sourceRoot: path.resolve(stateDir, ".."),
+        },
+      );
+      for (const candidate of candidates) {
+        const found = yield* resolveRemoteDesktopRuntime({
+          ...candidate,
+          platform: runtimePlatform,
+          architecture,
+        });
+        if (found) return found;
+      }
+      return null;
     },
   );
   const keyboardScript = remoteDesktopKeyboardScript();
@@ -2668,6 +2740,323 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     },
   );
 
+  const runCommandWithOutput = (
+    command: string,
+    args: ReadonlyArray<string>,
+    timeoutMs = 180_000,
+  ) =>
+    Effect.callback<{ code: number | null; stdout: string; stderr: string }, OpenBotChannelError>(
+      (resume) => {
+        const child = NodeChildProcess.spawn(command, [...args], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.on("data", (chunk: Buffer) => {
+          stdout = (stdout + chunk.toString("utf8")).slice(-8192);
+        });
+        child.stderr?.on("data", (chunk: Buffer) => {
+          stderr = (stderr + chunk.toString("utf8")).slice(-8192);
+        });
+        child.once("error", (error) => {
+          resume(
+            Effect.fail(
+              refused(error instanceof Error ? error.message : "Failed to run Sunshine installer."),
+            ),
+          );
+        });
+        child.once("close", (code) => {
+          resume(Effect.succeed({ code, stdout, stderr }));
+        });
+        return Effect.sync(() => {
+          child.kill("SIGTERM");
+        });
+      },
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: `${timeoutMs} millis`,
+        orElse: () =>
+          Effect.fail(refused(`Command timed out after ${Math.round(timeoutMs / 1000)}s.`)),
+      }),
+    );
+
+  const findExecutable = Effect.fn("OpenBot.extensionsFindExecutable")(function* (
+    names: ReadonlyArray<string>,
+    extraPaths: ReadonlyArray<string> = [],
+  ) {
+    const pathSep = platform === "win32" ? ";" : ":";
+    const envPath = env.PATH ?? "";
+    const candidates: string[] = [...extraPaths];
+    for (const dir of envPath.split(pathSep)) {
+      const trimmed = dir.trim();
+      if (!trimmed) continue;
+      for (const name of names) {
+        candidates.push(path.join(trimmed, name));
+      }
+    }
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+      if (exists) return candidate;
+    }
+    return null;
+  });
+
+  const refreshRemoteDesktopInternal = Effect.fn("OpenBot.extensionsRefreshRemoteDesktop")(
+    function* () {
+      sunshineBinaryPath = yield* detectSunshineBinary();
+      resolvedRemoteRuntime = yield* resolveBundledRemoteDesktopRuntime();
+      if (sunshineBinaryPath || resolvedRemoteRuntime) {
+        remoteDesktopLastError = null;
+      }
+      changed();
+      return remoteDesktopSnapshot();
+    },
+  );
+
+  const downloadBinary = Effect.fn("OpenBot.extensionsDownloadBinary")(
+    function* (url: string) {
+      const client = yield* HttpClient.HttpClient;
+      const request = HttpClientRequest.get(url).pipe(
+        HttpClientRequest.setHeader("user-agent", "Buding-Code-RemoteDesktop/1.0"),
+      );
+      const response = yield* client.execute(request);
+      if (response.status < 200 || response.status >= 300) {
+        return yield* refused(`Runtime download failed with HTTP ${response.status}.`);
+      }
+      const buffer = yield* response.arrayBuffer;
+      return new Uint8Array(buffer);
+    },
+    Effect.timeoutOrElse({
+      duration: "300 seconds",
+      orElse: () => Effect.fail(refused("Runtime download timed out after 300s.")),
+    }),
+    Effect.provide(FetchHttpClient.layer),
+    Effect.mapError((cause) =>
+      isOpenBotChannelError(cause)
+        ? cause
+        : refused(
+            cause instanceof Error
+              ? `Could not download embedded runtime: ${cause.message}`
+              : "Could not download embedded runtime.",
+          ),
+    ),
+  );
+
+  const installSunshineInternal = Effect.fn("OpenBot.extensionsInstallSunshine")(function* () {
+    resolvedRemoteRuntime = yield* resolveBundledRemoteDesktopRuntime();
+    if (resolvedRemoteRuntime) {
+      remoteDesktopLastError = null;
+      if (remoteDesktop.provider !== "sunshine") {
+        remoteDesktop = { ...remoteDesktop, provider: "sunshine" };
+        yield* persistRemoteDesktop();
+      }
+      changed();
+      return remoteDesktopSnapshot();
+    }
+    remoteDesktopLastError = null;
+
+    const targetKey = `${runtimePlatform}-${architecture}`;
+    const embeddedArtifact = EMBEDDED_RUNTIME_ARTIFACTS[targetKey];
+    if (embeddedArtifact) {
+      const archiveUrl = `${EMBEDDED_RUNTIME_BASE_URL}/${embeddedArtifact.asset}`;
+      const bytes = yield* downloadBinary(archiveUrl).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            remoteDesktopLastError = error.message;
+            changed();
+          }),
+        ),
+      );
+      const actualSha = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+      if (actualSha !== embeddedArtifact.sha256) {
+        const message = `Embedded runtime checksum mismatch (expected ${embeddedArtifact.sha256.slice(0, 12)}, got ${actualSha.slice(0, 12)}).`;
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+
+      const stageNow = yield* Clock.currentTimeMillis;
+      const stageDir = path.join(stateDir, `remote-desktop-runtime-stage-${stageNow}`);
+      const archivePath = path.join(stageDir, embeddedArtifact.asset);
+      const extractDir = path.join(stageDir, "extracted");
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* fs
+            .makeDirectory(extractDir, { recursive: true })
+            .pipe(Effect.mapError((cause) => refused(String(cause))));
+          yield* fs
+            .writeFile(archivePath, bytes)
+            .pipe(Effect.mapError((cause) => refused(String(cause))));
+          const tarExe =
+            (yield* findExecutable(
+              platform === "win32" ? ["tar.exe", "tar"] : ["tar"],
+              platform === "win32" ? [] : ["/usr/bin/tar", "/bin/tar"],
+            )) ?? "tar";
+          const tarRes = yield* runCommandWithOutput(tarExe, [
+            "-xzf",
+            archivePath,
+            "-C",
+            extractDir,
+          ]);
+          if (tarRes.code !== 0) {
+            return yield* refused(
+              tarRes.stderr.trim() ||
+                tarRes.stdout.trim() ||
+                "Failed to extract embedded Sunshine/Moonlight runtime archive.",
+            );
+          }
+          const extractedPlatformRoot = path.join(
+            extractDir,
+            "remote-desktop-runtime",
+            runtimePlatform,
+            architecture,
+          );
+          const hasExtracted = yield* fs
+            .exists(extractedPlatformRoot)
+            .pipe(Effect.orElseSucceed(() => false));
+          if (!hasExtracted) {
+            return yield* refused(
+              `Extracted archive did not contain remote-desktop-runtime/${runtimePlatform}/${architecture}.`,
+            );
+          }
+          const targetDest = path.join(managedRuntimeBaseDir, runtimePlatform, architecture);
+          const hadTarget = yield* fs.exists(targetDest).pipe(Effect.orElseSucceed(() => false));
+          if (hadTarget) {
+            yield* fs
+              .remove(targetDest, { recursive: true })
+              .pipe(Effect.mapError((cause) => refused(String(cause))));
+          }
+          yield* fs
+            .makeDirectory(path.dirname(targetDest), { recursive: true })
+            .pipe(Effect.mapError((cause) => refused(String(cause))));
+          yield* fs
+            .copy(extractedPlatformRoot, targetDest, { overwrite: true })
+            .pipe(Effect.mapError((cause) => refused(String(cause))));
+        }),
+        fs.remove(stageDir, { recursive: true }).pipe(Effect.ignore),
+      ).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            remoteDesktopLastError = error.message;
+            changed();
+          }),
+        ),
+      );
+
+      sunshineBinaryPath = yield* detectSunshineBinary();
+      resolvedRemoteRuntime = yield* resolveBundledRemoteDesktopRuntime();
+      if (!resolvedRemoteRuntime) {
+        const message =
+          "Embedded runtime was extracted but Sunshine/Moonlight binaries could not be verified.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+      if (remoteDesktop.provider !== "sunshine") {
+        remoteDesktop = { ...remoteDesktop, provider: "sunshine" };
+        yield* persistRemoteDesktop();
+      }
+      changed();
+      return remoteDesktopSnapshot();
+    }
+
+    sunshineBinaryPath = yield* detectSunshineBinary();
+    if (sunshineBinaryPath) {
+      remoteDesktopLastError = null;
+      changed();
+      return remoteDesktopSnapshot();
+    }
+    if (platform === "darwin") {
+      const brew = yield* findExecutable(
+        ["brew"],
+        ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"],
+      );
+      if (!brew) {
+        const message =
+          "Homebrew was not found. Install Homebrew from https://brew.sh or download Sunshine from https://github.com/LizardByte/Sunshine/releases.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+      const tapRes = yield* runCommandWithOutput(brew, ["tap", "LizardByte/homebrew"]);
+      if (tapRes.code !== 0) {
+        const message =
+          tapRes.stderr.trim() || tapRes.stdout.trim() || "Failed to tap LizardByte/homebrew.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+      const installRes = yield* runCommandWithOutput(brew, ["install", "sunshine"]);
+      if (installRes.code !== 0) {
+        const message =
+          installRes.stderr.trim() ||
+          installRes.stdout.trim() ||
+          "Failed to install Sunshine via Homebrew.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+    } else if (platform === "win32") {
+      const winget = yield* findExecutable(["winget.exe", "winget"]);
+      if (!winget) {
+        const message =
+          "winget was not found. Download Sunshine installer from https://github.com/LizardByte/Sunshine/releases.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+      const installRes = yield* runCommandWithOutput(winget, [
+        "install",
+        "--id",
+        "LizardByte.Sunshine",
+        "-e",
+        "--accept-source-agreements",
+        "--accept-package-agreements",
+      ]);
+      if (installRes.code !== 0) {
+        const message =
+          installRes.stderr.trim() ||
+          installRes.stdout.trim() ||
+          "Failed to install Sunshine via winget.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+    } else {
+      const flatpak = yield* findExecutable(["flatpak"], ["/usr/bin/flatpak"]);
+      if (!flatpak) {
+        const message =
+          "Flatpak was not found. Download Sunshine from https://github.com/LizardByte/Sunshine/releases.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+      const installRes = yield* runCommandWithOutput(flatpak, [
+        "install",
+        "-y",
+        "flathub",
+        "dev.lizardbyte.app.Sunshine",
+      ]);
+      if (installRes.code !== 0) {
+        const message =
+          installRes.stderr.trim() ||
+          installRes.stdout.trim() ||
+          "Failed to install Sunshine via Flatpak.";
+        remoteDesktopLastError = message;
+        changed();
+        return yield* refused(message);
+      }
+    }
+
+    sunshineBinaryPath = yield* detectSunshineBinary();
+    resolvedRemoteRuntime = yield* resolveBundledRemoteDesktopRuntime();
+    changed();
+    return remoteDesktopSnapshot();
+  });
+
   const startRemoteDesktopInternal = Effect.fn("OpenBot.extensionsStartRemoteDesktop")(
     function* () {
       sunshineBinaryPath = yield* detectSunshineBinary();
@@ -3356,6 +3745,8 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   const configureRemoteDesktop = (input: ConfigureRemoteDesktopInput) =>
     lock.withPermit(configureRemoteDesktopInternal(input));
   const startRemoteDesktop = () => lock.withPermit(startRemoteDesktopInternal());
+  const installSunshine = () => lock.withPermit(installSunshineInternal());
+  const refreshRemoteDesktop = () => lock.withPermit(refreshRemoteDesktopInternal());
   const stopRemoteDesktop = () => lock.withPermit(stopRemoteDesktopInternal());
   const pairRemoteDesktop = (pin: string, clientName?: string) =>
     lock.withPermit(pairRemoteDesktopInternal(pin, clientName));
@@ -3531,6 +3922,14 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
       }
       case "stopRemoteDesktop": {
         yield* stopRemoteDesktop();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "installSunshine": {
+        yield* installSunshine();
+        return { _tag: "snapshot" as const, snapshot: snapshot() };
+      }
+      case "refreshRemoteDesktop": {
+        yield* refreshRemoteDesktop();
         return { _tag: "snapshot" as const, snapshot: snapshot() };
       }
       case "pairRemoteDesktop": {

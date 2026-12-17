@@ -37,12 +37,12 @@ export function BotSkills({ environmentId, botId }: Props) {
       <summary className="cursor-pointer text-sm font-medium">
         <T>Local skills</T>
       </summary>
-      {opened ? <SkillLibrary environmentId={environmentId} botId={botId} /> : null}
+      {opened ? <BotSkillLibrary environmentId={environmentId} botId={botId} /> : null}
     </details>
   );
 }
 
-function SkillLibrary({ environmentId, botId }: Props) {
+export function BotSkillLibrary({ environmentId, botId }: Props) {
   const gt = useGT();
   const query = useEnvironmentQuery(
     serverEnvironment.openbotSkillsLive({ environmentId, input: { botId } }),

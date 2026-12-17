@@ -132,6 +132,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotTransfer]: AuthAccessWriteScope,
   [WS_METHODS.openbotComputerUseAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotExtensionsAction]: AuthAccessWriteScope,
+  [WS_METHODS.agentSkillsAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotWebhookChange]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineAutomation]: AuthAccessWriteScope,
   [WS_METHODS.openbotDeleteSharedTable]: AuthOrchestrationOperateScope,

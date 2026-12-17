@@ -2421,6 +2421,12 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    agentSkillsAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:agent-skills.action",
+      tag: WS_METHODS.agentSkillsAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     openbotWebhooks: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:openbot-webhooks",
       tag: WS_METHODS.openbotWebhooks,

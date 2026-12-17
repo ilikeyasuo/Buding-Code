@@ -355,6 +355,8 @@ export const OpenBotExtensionsAction = Schema.Union([
   }),
   Schema.TaggedStruct("startRemoteDesktop", {}),
   Schema.TaggedStruct("stopRemoteDesktop", {}),
+  Schema.TaggedStruct("installSunshine", {}),
+  Schema.TaggedStruct("refreshRemoteDesktop", {}),
   Schema.TaggedStruct("pairRemoteDesktop", {
     pin: Schema.NonEmptyString,
     clientName: Schema.optionalKey(Schema.String),

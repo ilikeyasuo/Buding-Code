@@ -103,9 +103,12 @@ export function BotPanelWindow({
     const content = panel.chat.firstElementChild;
     if (!content) return;
     const x11 = surface == "dock" && window.desktopBridge?.getClientPlatform() == "linux";
+    let lastLayoutKey = "";
     const position = () => {
       const rect = content.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
+      const width = Math.min(1024, Math.ceil(rect.width));
+      const height = Math.min(1200, Math.ceil(rect.height));
       const regions = x11
         ? [...content.querySelectorAll("[data-dock-region]")]
             .map((node) => {
@@ -119,14 +122,17 @@ export function BotPanelWindow({
             })
             .filter((area) => area.width > 0 && area.height > 0)
         : [];
+      const nextLayoutKey = `${edge}:${offset}:${keyboard}:${width}:${height}:${JSON.stringify(regions)}`;
+      if (nextLayoutKey == lastLayoutKey) return;
+      lastLayoutKey = nextLayoutKey;
       void window.desktopBridge?.botPanels?.command({
         type: "layout",
         name: panel.name,
         edge,
         offset,
         keyboard,
-        width: Math.min(1024, Math.ceil(rect.width)),
-        height: Math.min(1200, Math.ceil(rect.height)),
+        width,
+        height,
         regions,
       });
     };

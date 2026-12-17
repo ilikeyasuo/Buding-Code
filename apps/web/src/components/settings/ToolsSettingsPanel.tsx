@@ -55,6 +55,7 @@ import { toastManager } from "../ui/toast";
 import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { BotPluginsPanel } from "./BotExtensions";
 import {
   classifyMcpServerGroup,
   configOf,
@@ -395,6 +396,17 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
           </div>
         </FoldedSettingsSection>
       ) : null}
+      <SettingsSection
+        id="plugins"
+        title={gt`Plugins`}
+        description={
+          <T>Install community plugins, sync their MCP servers, and manage extensions.</T>
+        }
+      >
+        <div className="p-4">
+          <BotPluginsPanel environmentId={environmentId} />
+        </div>
+      </SettingsSection>
       {servers.dialog}
     </SettingsPageContainer>
   );

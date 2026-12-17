@@ -7,6 +7,7 @@ import {
 import {
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type OpenBotBot,
   type ProjectEntry,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -34,6 +35,7 @@ import { Badge } from "../ui/badge";
 import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import { MemberAvatar } from "../channels/ChannelAvatar";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
@@ -48,6 +50,14 @@ export type ComposerCommandItem =
       searchTarget: ComposerPathSearchTarget;
       label: string;
       description: string;
+      bot?: {
+        readonly id: string;
+        readonly name: string;
+        readonly environmentId: EnvironmentId;
+        readonly avatarUrl?: string | null | undefined;
+        readonly avatarSeed?: string | undefined;
+        readonly avatarHue?: OpenBotBot["avatarHue"] | undefined;
+      };
     }
   | {
       id: string;
@@ -342,11 +352,23 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       }}
     >
       {props.item.type === "path" ? (
-        <PierreEntryIcon
-          pathValue={props.item.path}
-          kind={props.item.pathKind}
-          theme={props.resolvedTheme}
-        />
+        props.item.bot ? (
+          <MemberAvatar
+            id={props.item.bot.id}
+            name={props.item.bot.name}
+            environmentId={props.item.bot.environmentId}
+            avatarUrl={props.item.bot.avatarUrl}
+            avatarSeed={props.item.bot.avatarSeed}
+            avatarHue={props.item.bot.avatarHue}
+            className="size-4"
+          />
+        ) : (
+          <PierreEntryIcon
+            pathValue={props.item.path}
+            kind={props.item.pathKind}
+            theme={props.resolvedTheme}
+          />
+        )
       ) : null}
       {props.item.type === "thread" ? (
         <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
