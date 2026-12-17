@@ -26059,13 +26059,8 @@
   "fdfc0d61a16dba76": "Connect IMAP/SMTP mailboxes, organize folders, tags, and rules, and manage templates and signatures.",
   "a957a90abafae3f1": "Loading Email Center…",
   "1c1ddbbd4567f2ab": "Disabled",
-  "3f3a4340b4b764c5": [
-    "P2P direct endpoints: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "79f864174db61fe7": "P2P direct ready",
+  "20c502975c84bba2": "Relay only",
   "60a06793f0d2e843": [
     "Active guests: ",
     {

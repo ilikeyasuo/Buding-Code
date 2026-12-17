@@ -270,6 +270,15 @@ const isLinkLocalIpv6 = (address: string): boolean => {
   );
 };
 
+const isNonRoutableVirtualIpv4 = (address: string): boolean => {
+  const parts = address.split(".");
+  if (parts.length !== 4) return false;
+  const first = Number(parts[0]);
+  const second = Number(parts[1]);
+  // Skip link-local (169.254.0.0/16) and RFC 2544 / proxy TUN fake-IP range (198.18.0.0/15).
+  return (first === 169 && second === 254) || (first === 198 && (second === 18 || second === 19));
+};
+
 const isLoopbackAddress = (address: string): boolean =>
   address === "::1" || address.startsWith("127.");
 
@@ -294,6 +303,9 @@ export function discoverNetworkEndpoints(
       }
       if (entry.family === "IPv4" || entry.family === "IPv6") {
         if (entry.family === "IPv6" && isLinkLocalIpv6(address)) {
+          continue;
+        }
+        if (entry.family === "IPv4" && isNonRoutableVirtualIpv4(address)) {
           continue;
         }
         const formatted = entry.family === "IPv6" ? `[${address}]` : address;

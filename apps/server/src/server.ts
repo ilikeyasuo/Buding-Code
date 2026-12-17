@@ -40,6 +40,7 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
@@ -1184,6 +1185,16 @@ const layerRemoteDesktopAndDeviceManagement = Layer.unwrap(
           })),
         })),
     });
+
+    // Auto-register the 9-digit remote desktop code and device fleet heartbeat on startup,
+    // then renew every 60s before the relay's 120s host TTL expires.
+    yield* remoteDesktop
+      .syncRelayRegistration()
+      .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(Duration.seconds(60))), Effect.forkScoped);
+
+    yield* deviceManagement
+      .heartbeat()
+      .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(Duration.seconds(60))), Effect.forkScoped);
 
     return Layer.mergeAll(
       Layer.succeed(NativeRemoteDesktop.NativeRemoteDesktop, remoteDesktop),
