@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
-const DEFAULT_DECISION_TIMEOUT_MS = 4_000;
+const DEFAULT_DECISION_TIMEOUT_MS = 10_000;
 export const DEFAULT_DECISION_RECENT_MESSAGES = 6;
 
 const ANTHROPIC_VERSION = "2023-06-01";
@@ -56,7 +56,7 @@ export interface DecideChannelRouteInput {
   readonly explicitRecipientAgentId?: string | null | undefined;
   /** Resolved decision model endpoint; null/undefined disables decision calls. */
   readonly model: DecisionModelEndpoint | null | undefined;
-  /** Maximum wait before falling back to channel lead (defaults to 4000ms). */
+  /** Maximum wait before falling back to channel lead (defaults to 10000ms). */
   readonly timeoutMs?: number | undefined;
 }
 

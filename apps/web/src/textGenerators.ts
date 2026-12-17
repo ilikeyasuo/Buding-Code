@@ -29,7 +29,7 @@ import { appAtomRegistry } from "./rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./state/query";
 import { serverEnvironment } from "./state/server";
 
-const DEFAULT_GEMINI_DECISION_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_DECISION_MODEL = "gemini-3.5-flash-lite";
 
 export interface TextGeneratorPreset {
   readonly id: TextGeneratorPresetId;
@@ -89,6 +89,10 @@ export function pickPreferredDecisionModel(
     models.find((model) => model.id === target || model.id === `models/${target}`)?.id;
   return (
     byId(preferred) ??
+    byId("gemini-3.1-flash-lite") ??
+    byId("gemini-flash-lite-latest") ??
+    byId("gemini-flash-latest") ??
+    byId("gemini-3.8-flash") ??
     byId("gemini-2.5-flash") ??
     byId("gemini-2.0-flash") ??
     models.find((model) => /gemini.*flash/i.test(model.id))?.id ??
