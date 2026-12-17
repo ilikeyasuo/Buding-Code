@@ -141,6 +141,19 @@ function Cards({ environmentId, bots, menu }: Props) {
                   </Text>
                 ) : null}
               </View>
+            ) : body.kind == "numbers" ? (
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                {body.items.map((item) => (
+                  <View key={`${item.label}:${item.value}`} layout={{ gap: 2 }}>
+                    <Text fontSize={20} fontWeight="semibold" color={theme.foreground}>
+                      {item.value}
+                    </Text>
+                    <Text fontSize={12} color={theme.secondary}>
+                      {item.label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
             ) : body.kind == "text" ? (
               <Text fontSize={15} color={theme.foreground}>
                 {body.text}

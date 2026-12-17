@@ -1,4 +1,7 @@
-import type { WebhookSignatureFormat } from "@openbot/contracts/signal-protocol/webhook-route";
+import type {
+  WebhookBodyType,
+  WebhookSignatureFormat,
+} from "@openbot/contracts/signal-protocol/webhook-route";
 
 export interface WebhookIngressDelivery {
   routeId: string;
@@ -7,4 +10,5 @@ export interface WebhookIngressDelivery {
   signature: string;
   body: Uint8Array;
   format?: WebhookSignatureFormat;
+  bodyType?: WebhookBodyType;
 }

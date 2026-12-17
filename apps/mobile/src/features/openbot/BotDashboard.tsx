@@ -129,6 +129,17 @@ function Cards({ environmentId, bots, menu }: Props) {
                   <Text className="text-sm text-foreground-muted">{body.caption}</Text>
                 ) : null}
               </View>
+            ) : body.kind == "numbers" ? (
+              <View className="flex-row flex-wrap gap-3">
+                {body.items.map((item) => (
+                  <View key={`${item.label}:${item.value}`} className="min-w-[44%]">
+                    <Text selectable className="font-t3-semibold text-xl text-foreground">
+                      {item.value}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">{item.label}</Text>
+                  </View>
+                ))}
+              </View>
             ) : body.kind == "text" ? (
               <Text selectable className="text-base text-foreground">
                 {body.text}

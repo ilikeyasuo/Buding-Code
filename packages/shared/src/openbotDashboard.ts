@@ -30,8 +30,17 @@ export function dashboardActions(cards: readonly Card[], card: Card, m: M) {
       label: m(msg("Move down")),
       input: { type: "move", cardId, beforeCardId: cards[index + 2]?.id ?? null },
     });
+  const bodyForSize =
+    card.body.kind == "numbers"
+      ? { kind: "numbers" as const, items: [...card.body.items] }
+      : card.body.kind == "stat"
+        ? (() => {
+            const { trend, ...rest } = card.body;
+            return trend ? { ...rest, trend: [...trend] } : rest;
+          })()
+        : card.body;
   for (const { cols, rows } of DASHBOARD_SIZES) {
-    if ((card.cols != cols || card.rows != rows) && dashboardSizeFits(card.body, cols, rows)) {
+    if ((card.cols != cols || card.rows != rows) && dashboardSizeFits(bodyForSize, cols, rows)) {
       items.push({
         label: m(msg("Resize")) + " · " + cols + " × " + rows,
         input: { type: "resize", cardId, cols, rows },

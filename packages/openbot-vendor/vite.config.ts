@@ -40,6 +40,8 @@ export default defineConfig({
       { find: "@openbot/logging", replacement: here("./packages/logging/src/index.ts") },
       { find: "@openbot/telemetry", replacement: here("./packages/telemetry/src/index.ts") },
       { find: /^@openbot\/team-client\/(.*)$/, replacement: here("./packages/team-client/src/$1") },
+      { find: /^@openbot\/user-errors\/(.*)$/, replacement: here("./packages/user-errors/src/$1") },
+      { find: /^@openbot\/user-errors$/, replacement: here("./packages/user-errors/src/index.ts") },
       { find: /^@noble\/curves\/(.*)$/, replacement: here("./node_modules/noble-curves-v2/$1") },
       { find: /^@noble\/hashes\/(.*)$/, replacement: here("./node_modules/noble-hashes-v2/$1") },
       {

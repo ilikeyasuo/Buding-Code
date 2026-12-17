@@ -15,7 +15,6 @@ import {
   RoutineStore,
   type UpdateChannelRoutineInput,
   channelRunStatusForTasks,
-  collapseMissedOccurrences,
   quietRoutineRun,
 } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
@@ -137,14 +136,19 @@ export class ChannelRoutineStore extends RoutineStore {
     return toChannelRun(this.createRunRow(runSource(routine), triggerId, start, scheduledFor));
   }
 
-  skipOccurrences(
+  recordDue(
     { channelId, ...fields }: ChannelRoutine,
-    due: Date,
-    scheduledFor: Date,
-    nextRunAt: Date,
-    reason: string,
-  ): void {
-    this.skipOccurrenceRow({ ...fields, ownerId: channelId }, due, scheduledFor, nextRunAt, reason);
+    now: Date,
+    skipReason: string | null,
+    requestMessageId: string,
+  ): ChannelRoutineRun | null {
+    const run = this.recordDueRun(
+      { ...fields, ownerId: channelId },
+      now,
+      skipReason,
+      requestMessageId,
+    );
+    return run ? toChannelRun(run) : null;
   }
 
   attachRequest(runId: string, requestMessageId: string): ChannelRoutineRun {
@@ -349,7 +353,7 @@ export class ChannelRoutines {
       const dueList = yield* step(() => this.#store.due(instant, excluded));
       for (const due of dueList) {
         if (excluded.has(due.routine.channelId)) continue;
-        const fire = yield* step(() => {
+        const run = yield* step(() => {
           const current = this.#store.get(due.routine.channelId, due.routine.id);
           if (
             !current?.active ||
@@ -359,39 +363,15 @@ export class ChannelRoutines {
             return null;
           }
           changed.add(due.routine.channelId);
-          if (due.schedule.kind == "once") {
-            this.#store.completeTrigger(due.routine.id, due.triggerId, instant);
-            return this.#skipReason(current)
-              ? null
-              : { routine: current, scheduledFor: due.nextRunAt };
-          }
-          const dueAt = DateTime.toDateUtc(DateTime.makeUnsafe(due.nextRunAt));
-          const occurrence = collapseMissedOccurrences(
-            current.trigger.schedule,
-            current.timezone,
-            dueAt,
+          return this.#store.recordDue(
+            current,
             instant,
+            this.#skipReason(current),
+            this.#host.randomUuid(),
           );
-          const skipReason = this.#skipReason(current);
-          if (skipReason) {
-            this.#store.skipOccurrences(
-              current,
-              dueAt,
-              occurrence.scheduledFor,
-              occurrence.nextRunAt,
-              skipReason,
-            );
-            return null;
-          }
-          this.#store.advanceTrigger(
-            due.routine.id,
-            due.triggerId,
-            occurrence.nextRunAt.toISOString(),
-          );
-          return { routine: current, scheduledFor: occurrence.scheduledFor.toISOString() };
         });
-        if (!fire) continue;
-        yield* this.#fire(fire.routine, due.triggerId, fire.scheduledFor);
+        if (!run) continue;
+        yield* this.#issue(run);
       }
     }).pipe(
       Effect.ensuring(

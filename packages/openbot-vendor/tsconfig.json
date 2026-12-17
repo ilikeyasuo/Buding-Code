@@ -25,6 +25,8 @@
       "@openbot/logging": ["./packages/logging/src/index.ts"],
       "@openbot/telemetry": ["./packages/telemetry/src/index.ts"],
       "@openbot/team-client/*": ["./packages/team-client/src/*"],
+      "@openbot/user-errors": ["./packages/user-errors/src/index.ts"],
+      "@openbot/user-errors/*": ["./packages/user-errors/src/*"],
       "@noble/curves/*": ["./node_modules/noble-curves-v2/*"],
       "@noble/hashes/*": ["./node_modules/noble-hashes-v2/*"],
       "@openbot/whatsapp/auth-store": ["./packages/whatsapp/src/auth-store.ts"],

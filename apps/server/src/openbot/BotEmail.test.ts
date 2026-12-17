@@ -61,8 +61,14 @@ describe("OpenBot Email Center", () => {
               });
 
               const initial = yield* email.snapshot();
-              expect(initial.enabled).toBe(false);
+              expect(initial.enabled).toBe(true);
               expect(initial.signatureCards).toEqual([]);
+
+              const disabled = yield* email.action({ _tag: "setSettings", enabled: false });
+              expect(disabled._tag).toBe("snapshot");
+              if (disabled._tag === "snapshot") {
+                expect(disabled.snapshot.enabled).toBe(false);
+              }
 
               const enabled = yield* email.action({ _tag: "setSettings", enabled: true });
               expect(enabled._tag).toBe("snapshot");

@@ -122,6 +122,30 @@ const dashboardCard = Schema.Struct({
       kind: Schema.Literal("stat"),
       value: Schema.String,
       caption: Schema.optionalKey(Schema.String),
+      change: Schema.optionalKey(
+        Schema.Struct({
+          text: Schema.String,
+          direction: Schema.Literals(["up", "down", "flat"]),
+          tone: Schema.Literals(["good", "bad", "neutral"]),
+        }),
+      ),
+      trend: Schema.optionalKey(Schema.Array(Schema.Number)),
+      progress: Schema.optionalKey(
+        Schema.Struct({
+          value: Schema.Number,
+          max: Schema.Number,
+          shape: Schema.Literals(["bar", "ring"]),
+        }),
+      ),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("numbers"),
+      items: Schema.Array(
+        Schema.Struct({
+          value: Schema.String,
+          label: Schema.String,
+        }),
+      ),
     }),
     Schema.Struct({ kind: Schema.Literal("text"), text: Schema.String }),
   ]),

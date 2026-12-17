@@ -5,7 +5,6 @@ import {
   AgentWaits,
   channelFailure,
   deliveryPromptInput,
-  collapseMissedOccurrences,
   redactRoutineError,
   routineListInstruction,
   ROUTINE_LIST_TRUNCATION_NOTE,
@@ -481,28 +480,16 @@ export class BotRoutines extends AgentRoutineStore {
     this: BotRoutines,
     now: Date,
   ) {
-    for (const { routine, triggerId, nextRunAt, schedule } of this.due(now)) {
+    for (const { routine } of this.due(now)) {
       const id = routine.agentId;
       if (!this.#host.known(id)) continue;
-      if (schedule.kind == "once") {
-        this.createRun(routine, triggerId, "scheduled", nextRunAt);
-        this.completeTrigger(routine.id, triggerId, now);
-      } else {
-        const due = DateTime.toDateUtc(DateTime.makeUnsafe(nextRunAt));
-        const occurrence = collapseMissedOccurrences(schedule, routine.timezone, due, now);
-        const reason =
-          this.activeRuns(id, routine.id).length > 0
-            ? "A previous run is still active."
-            : routine.limitPolicy == "skip" && this.#host.limited(id)
-              ? "The bot has reached its usage limit."
-              : null;
-        if (reason)
-          this.skipOccurrences(routine, due, occurrence.scheduledFor, occurrence.nextRunAt, reason);
-        else {
-          this.createRun(routine, triggerId, "scheduled", occurrence.scheduledFor.toISOString());
-          this.advanceTrigger(routine.id, triggerId, occurrence.nextRunAt.toISOString());
-        }
-      }
+      const reason =
+        this.activeRuns(id, routine.id).length > 0
+          ? "A previous run is still active."
+          : routine.limitPolicy == "skip" && this.#host.limited(id)
+            ? "The bot has reached its usage limit."
+            : null;
+      this.recordDue(routine, now, reason);
       this.#host.changed(id);
     }
     // Runs without a delivery survive a restart. The mailbox key makes re-enqueueing safe.

@@ -218,11 +218,37 @@ function DashboardBody({
         {body.text}
       </p>
     );
+  if (body.kind == "numbers")
+    return (
+      <div className="grid min-h-0 flex-1 grid-cols-2 gap-3 overflow-auto">
+        {body.items.map((item) => (
+          <div key={`${item.label}:${item.value}`} className="min-w-0">
+            <div className="text-xl font-semibold tracking-tight wrap-anywhere tabular-nums">
+              {item.value}
+            </div>
+            <div className="text-xs text-muted-foreground wrap-anywhere">{item.label}</div>
+          </div>
+        ))}
+      </div>
+    );
   return (
     <div className="min-h-0 flex-1 overflow-auto">
       <div className="text-2xl font-semibold tracking-tight wrap-anywhere tabular-nums">
         {body.value}
       </div>
+      {body.change ? (
+        <div
+          className={
+            body.change.tone == "good"
+              ? "text-xs font-medium text-success-foreground"
+              : body.change.tone == "bad"
+                ? "text-xs font-medium text-destructive"
+                : "text-xs text-muted-foreground"
+          }
+        >
+          {body.change.text}
+        </div>
+      ) : null}
       <div className="text-xs text-muted-foreground">{body.caption}</div>
     </div>
   );

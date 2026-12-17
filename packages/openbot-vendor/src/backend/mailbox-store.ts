@@ -20,6 +20,7 @@ export interface DeliveryContext {
   resumeAfterUsageLimit?: UsageLimitContinuation;
   delivery: QueueDelivery;
   managedAttachments: Array<AttachmentSummary & { path: string }>;
+  voiceMessage?: AttachmentSummary & { path: string };
   channelId?: string;
   taskId?: string;
   senderTaskId?: string;
