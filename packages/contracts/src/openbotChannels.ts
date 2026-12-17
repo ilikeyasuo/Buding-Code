@@ -12,6 +12,9 @@ export const OPENBOT_CHANNEL_NAME_MAX_LENGTH = 80;
 export const OPENBOT_CHANNEL_TITLE_MAX_LENGTH = 120;
 export const OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH = 32_000;
 export const OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH = 100_000;
+export const OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN = 1;
+export const OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX = 8;
+export const OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT = 2;
 /** The error OpenBot stops a task with when members kept handing it to each other. */
 export const OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR =
   "The automatic assignment limit was reached. Continue or reassign this task.";
@@ -42,6 +45,13 @@ export const OpenBotChannelDraft = Schema.Struct({
   icon: Schema.optional(Schema.NullOr(OpenBotChannelIcon)),
   /** Auto-route messages without explicit @mentions through the configured decision model. */
   decisionRoutingEnabled: Schema.optional(Schema.Boolean),
+  /** Max bots allowed to run concurrently in this channel (default 2, range 1..8). */
+  parallelLimit: Schema.optional(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN),
+      Schema.isLessThanOrEqualTo(OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX),
+    ),
+  ),
 });
 export type OpenBotChannelDraft = typeof OpenBotChannelDraft.Type;
 

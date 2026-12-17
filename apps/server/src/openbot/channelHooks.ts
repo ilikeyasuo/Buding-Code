@@ -139,6 +139,7 @@ export interface ChannelHookInputs {
   readonly delivery: () => DeliveryPort;
   readonly routines?: ChannelRoutineToolPort;
   readonly quietRoutineRequest?: (requestMessageId: string) => boolean;
+  readonly channelParallelLimit?: (channelId: string) => number;
   readonly emit: (event: ChannelEvent) => void;
   readonly logError: (message: string, error: unknown) => void;
 }
@@ -153,6 +154,7 @@ export const makeChannelHooks = ({
   delivery,
   routines,
   quietRoutineRequest,
+  channelParallelLimit,
   emit,
   logError,
 }: ChannelHookInputs): ChannelHooks & {
@@ -273,6 +275,7 @@ export const makeChannelHooks = ({
     interrupt: (agentId, turnId, threadId) => delivery().interrupt(agentId, turnId, threadId),
     channelTurnLimit: (agentId) =>
       Math.max(1, bots.taskLimit(agentId) - delivery().runningTasks(agentId)),
+    ...(channelParallelLimit ? { channelParallelLimit } : {}),
     usageLimited: (agentId) => choiceOf(agentId)._tag === "held",
     usageLimitBackup: (agentId) => {
       const choice = choiceOf(agentId);

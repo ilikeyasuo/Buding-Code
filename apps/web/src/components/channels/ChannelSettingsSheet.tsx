@@ -5,6 +5,9 @@ import {
   GEMINI_DECISION_MODEL_ID,
   OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH,
   OPENBOT_CHANNEL_NAME_MAX_LENGTH,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
   OPENBOT_CHANNEL_TITLE_MAX_LENGTH,
   type OpenBotBot,
   type OpenBotChannel,
@@ -100,11 +103,17 @@ const RETRY_OPTIONS: ReadonlyArray<{
   },
 ];
 
+const PARALLEL_LIMIT_OPTIONS = Array.from(
+  { length: OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX - OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN + 1 },
+  (_, index) => OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN + index,
+);
+
 const channelDraftOf = (channel: OpenBotChannel): OpenBotChannelDraft => ({
   ...draftOf(channel),
   ...(channel.decisionRoutingEnabled !== undefined
     ? { decisionRoutingEnabled: channel.decisionRoutingEnabled }
     : {}),
+  ...(channel.parallelLimit !== undefined ? { parallelLimit: channel.parallelLimit } : {}),
 });
 
 function ChannelSettingsForm(props: {
@@ -151,6 +160,7 @@ function ChannelSettingsForm(props: {
       ? `${textGeneratorDisplayName(decisionGenerator, m)} · ${GEMINI_DECISION_MODEL_ID}`
       : null;
   const decisionRoutingEnabled = draft.decisionRoutingEnabled !== false;
+  const parallelLimit = draft.parallelLimit ?? OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT;
 
   const onRetryRuleChange = async (value: unknown) => {
     if (value !== "wait" && value !== "backup" && value !== "lead") return;
@@ -308,6 +318,52 @@ function ChannelSettingsForm(props: {
           checked={decisionRoutingEnabled}
           onCheckedChange={(checked) => void commit({ decisionRoutingEnabled: checked })}
         />
+      </div>
+      <div className="flex items-start justify-between gap-4">
+        <div className="grid gap-0.5">
+          <span className="text-sm font-medium">
+            <T>Max concurrent bots</T>
+          </span>
+          <p className="text-xs text-muted-foreground">
+            <T>
+              How many bots can work at the same time in this channel. Extra bots queue until a slot
+              frees up.
+            </T>
+          </p>
+        </div>
+        <Select
+          value={String(parallelLimit)}
+          onValueChange={(value) => {
+            const parsed = Number(value);
+            if (
+              Number.isInteger(parsed) &&
+              parsed >= OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN &&
+              parsed <= OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX &&
+              parsed !== parallelLimit
+            ) {
+              void commit({ parallelLimit: parsed });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-28" aria-label={gt`Max concurrent bots`}>
+            <SelectValue>
+              {(value: string) =>
+                Number(value) === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                  ? gt`${{ count: value }} (default)`
+                  : value
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {PARALLEL_LIMIT_OPTIONS.map((option) => (
+              <SelectItem key={option} value={String(option)}>
+                {option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                  ? gt`${{ count: String(option) }} (default)`
+                  : String(option)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
       </div>
       <div className="flex items-start justify-between gap-4">
         <div className="grid gap-0.5">

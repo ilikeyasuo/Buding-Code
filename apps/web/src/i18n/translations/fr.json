@@ -25433,6 +25433,8 @@
   "4a631fbeac8a4fa7": "Hand off to channel lead",
   "f3b7f94f4af2f6e8": "Could not update automatic retries.",
   "055397924b82a7fb": "Could not update the channel.",
+  "5a8c89a6aa405cce": "Max concurrent bots",
+  "540dcf087f8165fe": [["count"], " (default)"],
   "a80f74a7d7b1c09d": "Who may use the browser",
   "3574d9bb808c0b57": "Every member",
   "1e73afc36187f37c": "Nobody",
@@ -25465,6 +25467,8 @@
       "c": "Configure in Text Generators"
     }
   ],
+  "6f29e72df4b2bf97": "Max concurrent bots",
+  "c7f8dbfbcb9972de": "How many bots can work at the same time in this channel. Extra bots queue until a slot frees up.",
   "96d8520d795d14e8": "Keep memories in this channel",
   "f6d24a2fefdab6dd": "What bots learn here is saved as channel memories, which their other chats cannot see.",
   "7f293b2001d3c37d": "Browser",

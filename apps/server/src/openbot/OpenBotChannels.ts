@@ -35,6 +35,9 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import {
   McpServerName,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
   OpenBotChannelError,
   ProjectId,
   type ServerSettingsError,
@@ -115,6 +118,9 @@ export class OpenBotChannels extends Context.Service<
     readonly sidebar: SidebarLayoutStore;
     readonly sidebarChatIds: () => Set<string>;
     readonly service: ChannelService;
+    readonly channelParallelLimit: (channelId: string) => number;
+    readonly setChannelParallelLimit: (channelId: string, limit: number) => number;
+    readonly deleteChannelParallelLimit: (channelId: string) => void;
     readonly routines: ChannelRoutines;
     readonly agentRoutines: BotRoutines;
     readonly returns: ChannelRequestReturns;
@@ -271,6 +277,42 @@ const make = Effect.gen(function* () {
     randomUuid: () => runSync(random.uuidV4()),
   });
 
+  const parallelLimitDb = database.connection;
+  parallelLimitDb.exec(
+    "CREATE TABLE IF NOT EXISTS t3_channel_parallel_config (channel_id TEXT PRIMARY KEY, parallel_limit INTEGER NOT NULL)",
+  );
+  const clampParallelLimit = (value: number): number => {
+    if (!Number.isFinite(value)) return OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT;
+    return Math.min(
+      OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
+      Math.max(OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN, Math.round(value)),
+    );
+  };
+  const parallelLimits = new Map<string, number>();
+  for (const row of parallelLimitDb
+    .prepare("SELECT channel_id, parallel_limit FROM t3_channel_parallel_config")
+    .all()) {
+    parallelLimits.set(String(row.channel_id), clampParallelLimit(Number(row.parallel_limit)));
+  }
+  const channelParallelLimit = (channelId: string): number =>
+    parallelLimits.get(channelId) ?? OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT;
+  const setChannelParallelLimit = (channelId: string, limit: number): number => {
+    const normalized = clampParallelLimit(limit);
+    parallelLimits.set(channelId, normalized);
+    parallelLimitDb
+      .prepare(
+        "INSERT OR REPLACE INTO t3_channel_parallel_config(channel_id, parallel_limit) VALUES(?, ?)",
+      )
+      .run(channelId, normalized);
+    return normalized;
+  };
+  const deleteChannelParallelLimit = (channelId: string): void => {
+    parallelLimits.delete(channelId);
+    parallelLimitDb
+      .prepare("DELETE FROM t3_channel_parallel_config WHERE channel_id=?")
+      .run(channelId);
+  };
+
   const hooks = makeChannelHooks({
     bots,
     limits,
@@ -281,6 +323,7 @@ const make = Effect.gen(function* () {
     routines: routines.toolPort,
     skipAtLimit: (task) => routines.skipAtLimit(task.channelId, task.requestMessageId),
     quietRoutineRequest: (requestMessageId) => routines.quietRun(requestMessageId),
+    channelParallelLimit,
     emit: (event) => runSync(PubSub.publish(events, event)),
     logError,
   });
@@ -1378,6 +1421,9 @@ const make = Effect.gen(function* () {
     sidebarChatIds,
     generateProfile: hooks.generateProfile,
     service,
+    channelParallelLimit,
+    setChannelParallelLimit,
+    deleteChannelParallelLimit,
     agentRoutines,
     routines,
     returns,

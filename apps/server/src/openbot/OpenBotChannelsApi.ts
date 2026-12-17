@@ -603,6 +603,7 @@ const make = Effect.gen(function* () {
       channel: {
         ...page.channel,
         decisionRoutingEnabled,
+        parallelLimit: channels.channelParallelLimit(channelId),
       },
       messages: page.messages.map((entry) => {
         const route = routes.get(entry.id);
@@ -991,6 +992,7 @@ const make = Effect.gen(function* () {
               channels: service.store.list(viewer.id).map((summary) => ({
                 ...summary,
                 decisionRoutingEnabled: decisionConfigs.get(summary.id) ?? true,
+                parallelLimit: channels.channelParallelLimit(summary.id),
                 ...(reminders.has(summary.id)
                   ? { manualUnreadToken: reminders.get(summary.id) }
                   : {}),
@@ -1033,9 +1035,25 @@ const make = Effect.gen(function* () {
         ...(input.channelId === undefined ? {} : { update: true }),
       }));
       const channel = saved ?? service.store.get(channelId);
+      let metadataChanged = false;
+      let parallelLimitChanged = false;
       if (input.draft.decisionRoutingEnabled !== undefined) {
         const enabled = input.draft.decisionRoutingEnabled;
         yield* attempt(() => writeDecisionRoutingEnabled(channelId, enabled));
+        metadataChanged = true;
+      }
+      if (input.draft.parallelLimit !== undefined) {
+        const nextLimit = input.draft.parallelLimit;
+        const previousLimit = channels.channelParallelLimit(channelId);
+        const appliedLimit = yield* attempt(() =>
+          channels.setChannelParallelLimit(channelId, nextLimit),
+        );
+        if (appliedLimit !== previousLimit) {
+          metadataChanged = true;
+          parallelLimitChanged = true;
+        }
+      }
+      if (metadataChanged) {
         yield* PubSub.publish(channels.events, {
           type: "changed",
           channelId,
@@ -1043,8 +1061,12 @@ const make = Effect.gen(function* () {
           messagesOnly: false,
         });
       }
+      if (parallelLimitChanged) {
+        yield* service.wake(channelId).pipe(Effect.mapError(failed));
+      }
       const decisionRoutingEnabled = yield* attempt(() => readDecisionRoutingEnabled(channelId));
-      return { ...channel, decisionRoutingEnabled };
+      const parallelLimit = channels.channelParallelLimit(channelId);
+      return { ...channel, decisionRoutingEnabled, parallelLimit };
     }),
     archive: Effect.fn("OpenBotChannelsApi.archive")(function* (channelId) {
       yield* requireAdmin;
@@ -1064,6 +1086,7 @@ const make = Effect.gen(function* () {
         db.prepare("DELETE FROM t3_channel_unread WHERE channel_id=?").run(channelId);
         db.prepare("DELETE FROM t3_channel_decision_config WHERE channel_id=?").run(channelId);
         db.prepare("DELETE FROM t3_channel_decision_routes WHERE channel_id=?").run(channelId);
+        channels.deleteChannelParallelLimit(channelId);
       });
       yield* channels.sidebar.removeAgent(channelId).pipe(Effect.mapError(failed));
     }),

@@ -1759,4 +1759,77 @@ describe("OpenBotChannelsApi", () => {
         expect(owners).toEqual([backendBot.id, designBot.id]);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("per-channel parallelLimit persists and controls how many bots run concurrently", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+      const threads = fakeThreads();
+      const backendBot = { ...designBot, id: "bot-backend", name: "Backend" };
+      const qaBot = { ...designBot, id: "bot-qa", name: "QA" };
+
+      const result = yield* Effect.gen(function* () {
+        yield* startRunner(threads);
+        const { bots } = yield* OpenBotChannels;
+        const api = yield* OpenBotChannelsApi;
+        bots.upsert(designBot);
+        bots.upsert(backendBot);
+        bots.upsert(qaBot);
+
+        const channel = yield* api.save({
+          draft: {
+            ...draft,
+            members: [{ agentId: designBot.id }, { agentId: backendBot.id }, { agentId: qaBot.id }],
+            leadAgentId: designBot.id,
+          },
+        });
+        const defaultLimit = channel.parallelLimit;
+
+        const updated = yield* api.save({
+          channelId: channel.id,
+          draft: {
+            ...draft,
+            members: [{ agentId: designBot.id }, { agentId: backendBot.id }, { agentId: qaBot.id }],
+            leadAgentId: designBot.id,
+            parallelLimit: 4,
+          },
+        });
+
+        const page = Option.getOrThrow(yield* Stream.runHead(api.page(channel.id)));
+        const listed = Option.getOrThrow(yield* Stream.runHead(api.list));
+        const summary = listed.channels.find((entry) => entry.id === channel.id);
+
+        yield* api.send({
+          channelId: channel.id,
+          text: "@everyone quick status check",
+          recipientAgentId: null,
+          replyToMessageId: null,
+          attachments: [],
+        });
+        // All three bots must start concurrently without stalling at the default limit of 2.
+        yield* Queue.take(threads.startedTurns);
+        yield* Queue.take(threads.startedTurns);
+        yield* Queue.take(threads.startedTurns);
+        const afterSendPage = Option.getOrThrow(yield* Stream.runHead(api.page(channel.id)));
+
+        return {
+          defaultLimit,
+          updatedLimit: updated.parallelLimit,
+          pageLimit: page.channel.parallelLimit,
+          summaryLimit: summary?.parallelLimit,
+          startedCount: threads.turns.size,
+          channelFullWaits: (afterSendPage.waits ?? []).filter(
+            (wait) => wait.reason === "channel-full",
+          ),
+        };
+      }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
+
+      expect(result.defaultLimit).toBe(2);
+      expect(result.updatedLimit).toBe(4);
+      expect(result.pageLimit).toBe(4);
+      expect(result.summaryLimit).toBe(4);
+      expect(result.startedCount).toBe(3);
+      expect(result.channelFullWaits).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

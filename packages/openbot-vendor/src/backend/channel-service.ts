@@ -102,6 +102,7 @@ export interface ChannelHooks {
   settleUnconfirmedStart?(deliveryId: string): Effect.Effect<void>;
   busy(agentId: string, channelId: string): boolean;
   channelTurnLimit?(agentId: string): number;
+  channelParallelLimit?(channelId: string): number;
   usageLimited?(agentId: string): boolean;
   retry?(agentId: string): void;
   skipAtLimit?(task: ChannelTask): boolean;
@@ -1262,7 +1263,8 @@ export class ChannelService {
           (assignment.agentId === task.ownerAgentId && assignment.channelId === task.channelId),
       ) ||
       (task.ownerAgentId !== null && this.#agentAtChannelLimit(task.ownerAgentId, assignments)) ||
-      assignments.filter((assignment) => assignment.channelId === task.channelId).length >= CHANNEL_PARALLEL_LIMIT ||
+      assignments.filter((assignment) => assignment.channelId === task.channelId).length >=
+        this.#channelParallelLimit(task.channelId) ||
       task.dependencies.some((id) => {
         const dependency = tasks.get(id);
         return !dependency || !settled(dependency);
@@ -1279,6 +1281,13 @@ export class ChannelService {
 
   #channelTurnLimit(agentId: string): number {
     return this.hooks.channelTurnLimit?.(agentId) ?? 1;
+  }
+
+  #channelParallelLimit(channelId: string): number {
+    const configured = this.hooks.channelParallelLimit?.(channelId);
+    return typeof configured === "number" && Number.isInteger(configured) && configured >= 1
+      ? configured
+      : CHANNEL_PARALLEL_LIMIT;
   }
 
   #holdPlace(taskId: string): void {
@@ -2195,7 +2204,7 @@ export class ChannelService {
             channelName: busyIn.channel.name,
           },
         ];
-      if (assignments.length >= CHANNEL_PARALLEL_LIMIT)
+      if (assignments.length >= this.#channelParallelLimit(channelId))
         return [
           {
             taskId: task.id,
