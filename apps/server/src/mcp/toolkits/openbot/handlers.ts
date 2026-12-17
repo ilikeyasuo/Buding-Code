@@ -7,6 +7,7 @@ import {
   INCOGNITO_BROWSER_PROFILE_ID,
   McpServerName,
   type McpServerConfig,
+  OPENBOT_BOT_FOLDER_LIMIT,
   OPENBOT_LOCAL_MEMBER_ID,
   type OpenBotBot,
   type OpenBotClientComputerCommand,
@@ -19,6 +20,9 @@ import {
 } from "@t3tools/contracts";
 import {
   type Channel,
+  CHANNEL_FOLDER_LIMIT,
+  channelFolderCoverage,
+  folderInside,
   parseChannelToolArguments,
   dashboardToolSchema,
   runDashboardTool,
@@ -366,6 +370,55 @@ const botChannelInfo = (channels: OpenBotChannels["Service"], channel: Channel) 
     name: channels.bots.get(member.agentId)?.name ?? member.agentId,
   })),
   instructions: channel.instructions.slice(0, 300),
+  ...(channel.isolated !== undefined ? { isolated: channel.isolated } : {}),
+  ...(channel.folders && channel.folders.length > 0 ? { folders: [...channel.folders] } : {}),
+});
+
+const resolveGrantableFolders = Effect.fn("OpenBotTools.resolveGrantableFolders")(function* (
+  channels: OpenBotChannels["Service"],
+  input: {
+    readonly existing: ReadonlyArray<string>;
+    readonly requested: ReadonlyArray<string>;
+    readonly memberIds: ReadonlyArray<string>;
+    readonly limit: number;
+    readonly workspacePath?: string | undefined;
+  },
+) {
+  let kept = [...input.existing];
+  const granted: string[] = [];
+  const skipped: Array<{ path: string; reason: string }> = [];
+  const workspace =
+    input.workspacePath && input.workspacePath.length > 0
+      ? yield* channels.folders.directory(input.workspacePath)
+      : null;
+  const shared = channels.folders.sharedRoot;
+  for (const rawPath of input.requested) {
+    const resolved = yield* channels.folders.directory(rawPath);
+    if (resolved === null) {
+      skipped.push({ path: rawPath, reason: "Directory not found." });
+      continue;
+    }
+    const covered =
+      (workspace !== null && folderInside(workspace, resolved)) ||
+      (input.workspacePath !== undefined && folderInside(shared, resolved)) ||
+      channelFolderCoverage(resolved, kept) !== null;
+    if (covered) {
+      granted.push(resolved);
+      continue;
+    }
+    if (yield* channels.folders.protected(resolved, input.memberIds)) {
+      skipped.push({ path: rawPath, reason: "Protected directory cannot be granted." });
+      continue;
+    }
+    const next = kept.filter((entry) => !folderInside(resolved, entry));
+    if (next.length >= input.limit) {
+      skipped.push({ path: rawPath, reason: `Folder limit (${input.limit}) reached.` });
+      continue;
+    }
+    kept = [...next, resolved];
+    granted.push(resolved);
+  }
+  return { folders: kept, granted, skipped };
 });
 
 const decodeRecall = Schema.decodeUnknownEffect(Schema.fromJsonString(MemoryRecall));
@@ -2932,6 +2985,44 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   update_bot_profile: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { channels } = yield* currentBot();
+      const applyBotFolders = Effect.fn("OpenBotTools.applyBotFolders")(function* (botId: string) {
+        const current = channels.bots.get(botId);
+        if (!current)
+          return {
+            folders: [] as string[],
+            skippedFolders: [] as Array<{ path: string; reason: string }>,
+          };
+        let nextFolders = [...(current.additionalFolders ?? [])];
+        if (input.removeFolders && input.removeFolders.length > 0) {
+          const removeSet = new Set<string>(input.removeFolders);
+          for (const rawPath of input.removeFolders) {
+            const resolved = yield* channels.folders.directory(rawPath);
+            if (resolved) removeSet.add(resolved);
+          }
+          nextFolders = nextFolders.filter((entry) => !removeSet.has(entry));
+        }
+        let skippedFolders: Array<{ path: string; reason: string }> = [];
+        if (input.addFolders && input.addFolders.length > 0) {
+          const resolved = yield* resolveGrantableFolders(channels, {
+            existing: nextFolders,
+            requested: input.addFolders,
+            memberIds: [botId],
+            limit: OPENBOT_BOT_FOLDER_LIMIT,
+            workspacePath: current.workspacePath,
+          });
+          nextFolders = resolved.folders;
+          skippedFolders = resolved.skipped;
+        }
+        const latest = channels.bots.get(botId);
+        if (latest) {
+          channels.bots.upsert({ ...latest, additionalFolders: nextFolders });
+          yield* PubSub.publish(channels.events, { type: "memberFolders", agentIds: [botId] });
+        }
+        return { folders: nextFolders, skippedFolders };
+      });
+      const foldersRequested =
+        (input.addFolders && input.addFolders.length > 0) ||
+        (input.removeFolders && input.removeFolders.length > 0);
       const botsService = yield* Effect.serviceOption(OpenBotBots);
       if (Option.isSome(botsService)) {
         const updated = yield* botsService.value
@@ -2953,7 +3044,12 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             })
             .pipe(Effect.mapError((error) => invalid(error.message)));
         }
-        return { bot: botView(updated), updatedDuties: input.duties !== undefined };
+        const folderOutcome = foldersRequested ? yield* applyBotFolders(input.botId) : null;
+        return {
+          bot: botView(updated),
+          updatedDuties: input.duties !== undefined,
+          ...(folderOutcome ? folderOutcome : {}),
+        };
       }
       const existing = channels.bots.get(input.botId);
       if (!existing) return yield* invalid(`No bot ${input.botId}.`);
@@ -2963,6 +3059,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         ...(input.title !== undefined ? { title: input.title } : {}),
       };
       channels.bots.upsert(next);
+      const folderOutcome = foldersRequested ? yield* applyBotFolders(input.botId) : null;
       yield* PubSub.publish(channels.events, { type: "bots" });
       return {
         bot: {
@@ -2973,6 +3070,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           workspacePath: next.workspacePath,
         },
         updatedDuties: false,
+        ...(folderOutcome ? folderOutcome : {}),
       };
     }),
   ),
@@ -3665,7 +3763,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       const channelId = `channel-${yield* random.uuidV4()}`;
       const operationId = yield* random.uuidV4();
       const actor = { id: botId, name: channels.bots.get(botId)?.name ?? botId };
-      const channel = yield* channels.service
+      let channel = yield* channels.service
         .command(
           {
             type: "save",
@@ -3677,12 +3775,31 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
               instructions: input.instructions ?? "",
               members: input.memberAgentIds.map((agentId) => ({ agentId })),
               leadAgentId: input.leadAgentId ?? input.memberAgentIds[0] ?? null,
+              ...(input.isolated !== undefined ? { isolated: input.isolated } : {}),
             },
           },
           actor,
         )
         .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
-      return { channel: botChannelInfo(channels, channel) };
+      let skippedFolders: Array<{ path: string; reason: string }> = [];
+      if (input.folders && input.folders.length > 0) {
+        const resolved = yield* resolveGrantableFolders(channels, {
+          existing: [],
+          requested: input.folders,
+          memberIds: channel.members.map((member) => member.agentId),
+          limit: CHANNEL_FOLDER_LIMIT,
+        });
+        skippedFolders = resolved.skipped;
+        if (resolved.folders.length > 0) {
+          channel = yield* channels.service
+            .setFolders(channel.id, resolved.folders)
+            .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+        }
+      }
+      return {
+        channel: botChannelInfo(channels, channel),
+        ...(skippedFolders.length > 0 ? { skippedFolders } : {}),
+      };
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
   ),
   openbot_update_channel: McpToolAccess.actsAsCaller((input) =>
@@ -3702,7 +3819,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
         input.memberAgentIds !== undefined
           ? input.memberAgentIds.map((agentId) => ({ agentId }))
           : existing.members.map((member) => ({ agentId: member.agentId }));
-      const updated = yield* channels.service
+      const nextIsolated = input.isolated !== undefined ? input.isolated : existing.isolated;
+      let updated = yield* channels.service
         .command(
           {
             type: "save",
@@ -3715,7 +3833,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
               members,
               leadAgentId:
                 input.leadAgentId !== undefined ? input.leadAgentId : existing.leadAgentId,
-              ...(existing.isolated === undefined ? {} : { isolated: existing.isolated }),
+              ...(nextIsolated === undefined ? {} : { isolated: nextIsolated }),
               ...(existing.browser === undefined ? {} : { browser: existing.browser }),
               ...(existing.icon === undefined ? {} : { icon: existing.icon }),
             },
@@ -3723,8 +3841,80 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           actor,
         )
         .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
-      return { channel: botChannelInfo(channels, updated) };
+      let skippedFolders: Array<{ path: string; reason: string }> = [];
+      if (input.folders !== undefined) {
+        const resolved = yield* resolveGrantableFolders(channels, {
+          existing: [],
+          requested: input.folders,
+          memberIds: updated.members.map((member) => member.agentId),
+          limit: CHANNEL_FOLDER_LIMIT,
+        });
+        skippedFolders = resolved.skipped;
+        updated = yield* channels.service
+          .setFolders(channelId, resolved.folders)
+          .pipe(Effect.mapError((failure) => invalid(stated(failure.cause))));
+      }
+      return {
+        channel: botChannelInfo(channels, updated),
+        ...(skippedFolders.length > 0 ? { skippedFolders } : {}),
+      };
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+  ),
+  openbot_create_agent: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels, botId } = yield* currentBot();
+      if ((input.providerInstanceId === undefined) !== (input.model === undefined)) {
+        return yield* invalid("Pass both providerInstanceId and model, or omit both to inherit.");
+      }
+      const botsService = yield* openbotBots;
+      const callerProfile = botsService.list().bots.find((candidate) => candidate.id === botId);
+      const modelSelection =
+        input.providerInstanceId !== undefined && input.model !== undefined
+          ? {
+              instanceId: ProviderInstanceId.make(input.providerInstanceId),
+              model: input.model,
+            }
+          : (callerProfile?.modelSelection ?? undefined);
+      const created = yield* botsService
+        .create({
+          name: input.name,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.duties !== undefined ? { duties: input.duties } : {}),
+          ...(modelSelection ? { modelSelection } : {}),
+          ...(callerProfile ? { runtimeMode: callerProfile.runtimeMode } : {}),
+          ...(input.avatarHue !== undefined ? { avatarHue: input.avatarHue } : {}),
+          ...(input.sectionId !== undefined ? { sectionId: input.sectionId } : {}),
+        })
+        .pipe(Effect.mapError((failure) => invalid(failure.message)));
+      let grantedFolders: string[] = [];
+      let skippedFolders: Array<{ path: string; reason: string }> = [];
+      if (input.folders && input.folders.length > 0) {
+        const resolved = yield* resolveGrantableFolders(channels, {
+          existing: [],
+          requested: input.folders,
+          memberIds: [created.id],
+          limit: OPENBOT_BOT_FOLDER_LIMIT,
+          workspacePath: created.workspacePath,
+        });
+        grantedFolders = resolved.folders;
+        skippedFolders = resolved.skipped;
+        if (resolved.folders.length > 0) {
+          const stored = channels.bots.get(created.id);
+          if (stored) {
+            channels.bots.upsert({ ...stored, additionalFolders: resolved.folders });
+            yield* PubSub.publish(channels.events, {
+              type: "memberFolders",
+              agentIds: [created.id],
+            });
+          }
+        }
+      }
+      return {
+        bot: botView(created),
+        grantedFolders,
+        skippedFolders,
+      };
+    }),
   ),
   openbot_read_image: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {

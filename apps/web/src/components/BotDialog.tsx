@@ -18,7 +18,7 @@ import {
   type OpenBotInstructions,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { getMessages, msg, T, useGT, Var } from "gt-react";
+import { getMessages, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   profileAppearance,
   profileDraft,
@@ -50,6 +50,8 @@ import { BotMarketplace } from "./settings/BotMarketplace";
 import { BotSkills } from "./settings/BotSkills";
 import { BotPictureEditor } from "./channels/BotPictureEditor";
 import { useEnvironmentBots } from "./channels/ChannelDialog";
+import { BOT_ROLE_PRESETS, type BotRolePreset } from "./bots/botRolePresets";
+import { useBotDirectMessages } from "./sidebar/botDirectMessages";
 import { BotMemoriesDialogHost } from "./settings/BotMemoriesDialog";
 import { Button } from "./ui/button";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
@@ -70,7 +72,7 @@ import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } fro
 
 const isOpenBotBotError = Schema.is(OpenBotBotError);
 
-function reportBotFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
+export function reportBotFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
   void getMessages().then((m) =>
@@ -130,6 +132,8 @@ const dialogKey = (request: BotDialogRequest) =>
 
 function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const gt = useGT();
+  const m = useMessages();
+  const { open: openDm } = useBotDirectMessages();
   const formId = useId();
   const nameId = useId();
   const titleId = useId();
@@ -274,7 +278,11 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
       });
       setBusy(false);
       if (result._tag === "Success") {
-        return close();
+        close();
+        if (result.value?.projectId) {
+          void openDm(environmentId, result.value, true);
+        }
+        return;
       }
       return reportBotFailure(gt`Could not create ${{ bot: trimmedName }}`, result);
     }
@@ -326,6 +334,14 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
     close();
   };
 
+  const applyRolePreset = (preset: BotRolePreset) => {
+    setName(m(preset.name));
+    setTitle(m(preset.title));
+    setDuties(m(preset.duties));
+    setAppearance({ avatarSeed: preset.avatarSeed, avatarHue: preset.avatarHue });
+    setPreview(null);
+  };
+
   const identityForm = (
     <form
       id={formId}
@@ -335,6 +351,43 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
         void submit();
       }}
     >
+      {editing === null ? (
+        <div className="grid gap-2">
+          <div className="text-xs font-medium text-muted-foreground">
+            <T>Engineering role templates</T>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {BOT_ROLE_PRESETS.map((preset) => {
+              const selected =
+                appearance?.avatarSeed === preset.avatarSeed &&
+                trimmedName === m(preset.name).trim();
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={selected}
+                  onClick={() => applyRolePreset(preset)}
+                  className={
+                    selected
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-primary/10 px-2.5 py-1 text-xs font-medium text-foreground transition-colors"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent/50 hover:text-foreground"
+                  }
+                >
+                  <MemberAvatar
+                    id={preset.avatarSeed}
+                    name={m(preset.name)}
+                    avatarSeed={preset.avatarSeed}
+                    avatarHue={preset.avatarHue}
+                    className="size-4"
+                  />
+                  <span>{m(preset.name)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
       {runtime.selection && (!editing || loaded) ? (
         <details className="grid gap-2">
           <summary className="cursor-pointer text-sm font-medium">

@@ -748,4 +748,33 @@ describe("BotDialog", () => {
     await expect.element(duties).toHaveValue("# Dana\nEdited elsewhere.\n");
     await expect.element(screen.getByText(/changed on disk/)).not.toBeInTheDocument();
   });
+
+  it("fills Boss A engineering preset in one click and creates the bot", async () => {
+    state.create.mockReset().mockReturnValue(Effect.succeed({ ...dana, name: "Boss A" }));
+    await using screen = await render(<BotDialogHost />);
+    openBotDialog({ kind: "create", environmentId });
+
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await userEvent.click(screen.getByRole("button", { name: "Boss A" }));
+
+    await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Boss A");
+    await expect
+      .element(screen.getByRole("textbox", { name: "Duties (optional)" }))
+      .toHaveValue(expect.stringContaining("openbot_create_agent"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await vi.waitFor(() =>
+      expect(state.create).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({
+          environmentId,
+          input: expect.objectContaining({
+            name: "Boss A",
+            avatarSeed: "role-boss-a",
+            avatarHue: 30,
+          }),
+        }),
+      ),
+    );
+  });
 });

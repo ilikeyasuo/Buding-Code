@@ -61,6 +61,7 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTime } from "../../timestampFormat";
+import { useFirstBotOnboardingStore } from "../bots/FirstBotOnboarding";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
 import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
 import { MemberAvatar } from "../channels/ChannelAvatar";
@@ -1217,9 +1218,34 @@ export function BotsSidebar() {
                       </p>
                     ))}
                     {unassignedBots.length === 0 && botFailures.length === 0 ? (
-                      <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
-                        {botsLoading ? <T>Loading bots…</T> : <T>No bots yet.</T>}
-                      </p>
+                      botsLoading ? (
+                        <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
+                          <T>Loading bots…</T>
+                        </p>
+                      ) : allBots.length === 0 && createIn ? (
+                        <div className="mx-1 my-1.5 flex flex-col gap-2 rounded-lg border border-border/70 bg-accent/35 p-2.5">
+                          <p className="text-xs leading-relaxed text-sidebar-muted-foreground">
+                            <T>
+                              No bots yet. Start with Boss A to oversee projects and build your
+                              engineering team.
+                            </T>
+                          </p>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              useFirstBotOnboardingStore.getState().reopen();
+                              if (isFiltered) setListFilter(EMPTY_FILTER);
+                            }}
+                          >
+                            <T>Quick setup</T>
+                          </Button>
+                        </div>
+                      ) : (
+                        <p className="px-2 py-1 text-xs text-sidebar-muted-foreground">
+                          <T>No bots yet.</T>
+                        </p>
+                      )
                     ) : (
                       <ul className="mt-1 flex flex-col gap-0.5">
                         {unassignedBots.map((entry) => renderChat(entry, entry.siblings))}

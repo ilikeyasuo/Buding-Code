@@ -1,5 +1,6 @@
 import {
   OPENBOT_BOT_MEMORY_MAX_LENGTH,
+  OpenBotAvatarHue,
   OpenBotBotMemoryInclusion,
   OrchestratorMcpFailure,
   RuntimeMode,
@@ -162,6 +163,8 @@ const BotChannelInfo = Schema.Struct({
   leadAgentId: Schema.NullOr(Schema.String),
   members: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
   instructions: Schema.String,
+  isolated: Schema.optional(Schema.Boolean),
+  folders: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const BotMemoryInfo = Schema.Struct({
@@ -232,15 +235,22 @@ const SendToChannelTool = Tool.make("openbot_send_to_channel", {
 
 const CreateChannelTool = Tool.make("openbot_create_channel", {
   description:
-    "Create a channel: a shared chat where member bots take requests and work together. Returns the created channel.",
+    "Create a channel: a shared chat where member bots take requests and work together. Pass folders to grant local project directories to every member of the channel, and isolated: true to keep channel memories scoped to this channel. Returns the created channel.",
   parameters: Schema.Struct({
     name: TrimmedNonEmptyString,
     title: Schema.optional(Schema.String),
     instructions: Schema.optional(Schema.String),
     memberAgentIds: Schema.Array(TrimmedNonEmptyString),
     leadAgentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    isolated: Schema.optional(Schema.Boolean),
+    folders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
-  success: Schema.Struct({ channel: BotChannelInfo }),
+  success: Schema.Struct({
+    channel: BotChannelInfo,
+    skippedFolders: Schema.optional(
+      Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
+    ),
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
@@ -253,7 +263,7 @@ const CreateChannelTool = Tool.make("openbot_create_channel", {
 
 const UpdateChannelTool = Tool.make("openbot_update_channel", {
   description:
-    "Change or archive a channel from openbot_list_channels. Pass only the values to change. Returns the updated channel.",
+    "Change or archive a channel from openbot_list_channels. Pass only the values to change. Pass folders to replace the channel's shared project directory grants. Returns the updated channel.",
   parameters: Schema.Struct({
     channelId: TrimmedNonEmptyString,
     name: Schema.optional(TrimmedNonEmptyString),
@@ -261,9 +271,16 @@ const UpdateChannelTool = Tool.make("openbot_update_channel", {
     instructions: Schema.optional(Schema.String),
     memberAgentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     leadAgentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    isolated: Schema.optional(Schema.Boolean),
+    folders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     archive: Schema.optional(Schema.Boolean),
   }),
-  success: Schema.Struct({ channel: BotChannelInfo }),
+  success: Schema.Struct({
+    channel: BotChannelInfo,
+    skippedFolders: Schema.optional(
+      Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
+    ),
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
@@ -273,6 +290,40 @@ const UpdateChannelTool = Tool.make("openbot_update_channel", {
 })
   .annotate(Tool.Title, "Update OpenBot channel")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBotDm);
+
+const CreateAgentTool = Tool.make("openbot_create_agent", {
+  description:
+    "Create a new OpenBot specialist bot with a name, title, and duties (written to its AGENTS.md). Inherits the calling bot's model and runtime mode unless providerInstanceId and model are both passed. Pass folders to grant local project directories (e.g. from t3_project_list) so the new bot can read and edit that codebase.",
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString,
+    title: Schema.optional(Schema.String),
+    duties: Schema.optional(Schema.String),
+    providerInstanceId: Schema.optional(TrimmedNonEmptyString),
+    model: Schema.optional(TrimmedNonEmptyString),
+    avatarHue: Schema.optional(Schema.NullOr(OpenBotAvatarHue)),
+    sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    folders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  }),
+  success: Schema.Struct({
+    bot: Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      title: Schema.String,
+      projectId: Schema.String,
+      workspacePath: Schema.String,
+    }),
+    grantedFolders: Schema.Array(Schema.String),
+    skippedFolders: Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Create OpenBot bot")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const ListAgentsTool = Tool.make("openbot_list_agents", {
   description: "List active OpenBot teammates and the agent ids to use for direct messages.",
@@ -1329,12 +1380,15 @@ const AgentFoldersTool = Tool.make("agent_folders", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
 const UpdateBotProfileTool = Tool.make("update_bot_profile", {
-  description: "Update a bot's name, title, or duties instructions.",
+  description:
+    "Update a bot's name, title, duties instructions, or granted local project folders (addFolders / removeFolders).",
   parameters: Schema.Struct({
     botId: TrimmedNonEmptyString,
     name: Schema.optional(TrimmedNonEmptyString),
     title: Schema.optional(Schema.String),
     duties: Schema.optional(Schema.String),
+    addFolders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    removeFolders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
   success: Schema.Unknown,
   failure: OrchestratorMcpFailure,
@@ -1889,6 +1943,7 @@ export const OpenBotBotToolkit = Toolkit.make(
   SendToChannelTool,
   CreateChannelTool,
   UpdateChannelTool,
+  CreateAgentTool,
   RememberTool,
   ForgetMemoryTool,
   SearchMemoriesTool,

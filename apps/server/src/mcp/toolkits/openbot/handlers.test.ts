@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/crypto/SecureRandom";
@@ -16,6 +16,7 @@ import { McpSchema } from "effect/ai";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import { createEmailTools, type AgentEmail } from "../../../openbot/BotEmail.ts";
+import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { channelBrowserAllowed, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import {
   actor,
@@ -1936,6 +1937,146 @@ echo '{"wakeAgent": false}'
             });
             expect(sentLetters).toHaveLength(2);
           }).pipe(Effect.provideService(OpenBotChannels, channelsWithFakeEmail));
+        }),
+      ),
+  );
+
+  it.effect(
+    "boss bot creates specialist agents, grants project folders, and builds isolated project channels",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const channels = yield* OpenBotChannels;
+          const projectDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-boss-repo-" });
+          const realProjectDir = yield* fs.realPath(projectDir);
+          const createdInputs: Array<{
+            name: string;
+            title?: string | undefined;
+            duties?: string | undefined;
+            modelSelection?: { instanceId: string; model: string } | undefined;
+          }> = [];
+          const inheritedModel = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+          };
+          const fakeBots = {
+            list: () => ({
+              bots: [
+                {
+                  id: designBot.id,
+                  name: designBot.name,
+                  title: designBot.title,
+                  projectId: ProjectId.make(designBot.projectId),
+                  workspacePath: designBot.workspacePath,
+                  modelSelection: inheritedModel,
+                  runtimeMode: "full-access" as const,
+                  avatarUrl: null,
+                  avatarHue: null,
+                  backupModels: { automatic: true, order: [] },
+                },
+              ],
+              removed: [],
+            }),
+            create: (input: {
+              name: string;
+              title?: string | undefined;
+              duties?: string | undefined;
+              modelSelection?: { instanceId: string; model: string } | undefined;
+            }) =>
+              Effect.sync(() => {
+                createdInputs.push(input);
+                const id = `bot-${input.name.toLowerCase().replace(/[^a-z0-9]+/gu, "-")}`;
+                const projectId = ProjectId.make(`project-${id}`);
+                channels.bots.upsert({
+                  id,
+                  name: input.name,
+                  title: input.title ?? "",
+                  avatarUrl: null,
+                  avatarHue: null,
+                  projectId,
+                  workspacePath: "",
+                });
+                return {
+                  id,
+                  name: input.name,
+                  title: input.title ?? "",
+                  projectId,
+                  workspacePath: "",
+                  modelSelection: input.modelSelection ?? null,
+                  runtimeMode: "full-access" as const,
+                  avatarUrl: null,
+                  avatarHue: null,
+                  backupModels: { automatic: true, order: [] },
+                };
+              }),
+            update: (input: { botId: string; name?: string; title?: string }) =>
+              Effect.sync(() => {
+                const existing = channels.bots.get(input.botId)!;
+                const next = {
+                  ...existing,
+                  ...(input.name !== undefined ? { name: input.name } : {}),
+                  ...(input.title !== undefined ? { title: input.title } : {}),
+                };
+                channels.bots.upsert(next);
+                return {
+                  id: next.id,
+                  name: next.name,
+                  title: next.title,
+                  projectId: ProjectId.make(next.projectId),
+                  workspacePath: next.workspacePath,
+                  modelSelection: inheritedModel,
+                  runtimeMode: "full-access" as const,
+                  avatarUrl: null,
+                  avatarHue: null,
+                  backupModels: { automatic: true, order: [] },
+                };
+              }),
+          } as unknown as OpenBotBots["Service"];
+
+          channels.bots.upsert(designBot);
+          const runBot = yield* botToolRunner().pipe(Effect.provideService(OpenBotBots, fakeBots));
+
+          const createdAgent = yield* runBot("openbot_create_agent", {
+            name: "Backend",
+            title: "Server Engineer",
+            duties: "Own API contracts and database migrations.",
+            folders: [projectDir, "/path/does/not/exist"],
+          });
+
+          expect(createdAgent.isFailure).toBe(false);
+          expect(createdAgent.result).toMatchObject({
+            bot: { id: "bot-backend", name: "Backend", title: "Server Engineer" },
+            grantedFolders: [realProjectDir],
+            skippedFolders: [{ path: "/path/does/not/exist" }],
+          });
+          expect(createdInputs[0]?.modelSelection).toEqual(inheritedModel);
+          expect(channels.bots.get("bot-backend")?.additionalFolders).toEqual([realProjectDir]);
+
+          const createdChannel = yield* runBot("openbot_create_channel", {
+            name: "Project Alpha",
+            title: "Core engineering",
+            instructions: "Collaborate on Project Alpha.",
+            memberAgentIds: [designBot.id, "bot-backend"],
+            leadAgentId: designBot.id,
+            isolated: true,
+            folders: [projectDir],
+          });
+          expect(createdChannel.isFailure).toBe(false);
+          expect(createdChannel.result).toMatchObject({
+            channel: {
+              name: "Project Alpha",
+              isolated: true,
+              folders: [realProjectDir],
+            },
+          });
+
+          const updatedProfile = yield* runBot("update_bot_profile", {
+            botId: "bot-backend",
+            removeFolders: [projectDir],
+          });
+          expect(updatedProfile.isFailure).toBe(false);
+          expect(channels.bots.get("bot-backend")?.additionalFolders).toEqual([]);
         }),
       ),
   );
