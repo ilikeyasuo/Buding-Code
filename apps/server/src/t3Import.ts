@@ -96,10 +96,10 @@ export const getT3ImportStatus = Effect.fn("T3Import.getStatus")(function* (
   const alreadyImported = yield* existsQuietly(path.join(resolvedTarget, IMPORTED_MARKER));
   const dismissed = yield* existsQuietly(path.join(resolvedTarget, DISMISSED_MARKER));
 
+  // Server creates an empty openbot.db on boot, so check user-created files for freshness.
   const targetHasSettings = yield* existsQuietly(path.join(resolvedTarget, "settings.json"));
-  const targetHasOpenBot = yield* existsQuietly(path.join(resolvedTarget, "openbot.db"));
   const targetHasBots = yield* existsQuietly(path.join(resolvedTarget, "bots"));
-  const targetIsFresh = !targetHasSettings && !targetHasOpenBot && !targetHasBots;
+  const targetIsFresh = !targetHasSettings && !targetHasBots;
 
   const emptyCategories = {
     settings: { available: false, itemCount: 0 },
