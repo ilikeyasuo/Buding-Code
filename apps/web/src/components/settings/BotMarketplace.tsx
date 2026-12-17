@@ -9,6 +9,7 @@ import {
   type MarketplaceState,
 } from "@t3tools/shared/openbotMarketplace";
 import { useMessages, T } from "gt-react";
+import { StoreIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -92,16 +93,36 @@ export function BotMarketplace(
   if (!allowed) return null;
 
   const isListingPage = state?.page._tag === "skills" || state?.page._tag === "agents";
+  const isSignedOut = state?.page._tag === "account" && !state.page.email;
   const allItems = state ? marketplaceItems(state, props, m) : [];
   const { controls, cards } = splitMarketplaceItems(allItems, isListingPage);
 
   return (
-    <section className="grid min-w-0 gap-2" aria-busy={busy}>
-      <div className="flex items-center justify-between gap-2">
+    <section
+      className="grid min-w-0 gap-2 rounded-lg border border-border/70 bg-muted/20 p-3"
+      aria-busy={busy}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+            <StoreIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <span>
+              <T>OpenBot marketplace</T>
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {props.botId ? (
+              <T>Optional: install marketplace skills, share a template, or publish this bot.</T>
+            ) : (
+              <T>Optional: install ready-made bot templates or import a shared template link.</T>
+            )}
+          </p>
+        </div>
         <Button
           type="button"
           variant="outline"
-          size="sm"
+          size="xs"
+          className="shrink-0"
           disabled={busy}
           onClick={() => (state ? setState(null) : void run({ _tag: "account" }))}
         >
@@ -111,8 +132,23 @@ export function BotMarketplace(
       {state ? (
         <div
           key={state.page._tag}
-          className="grid max-h-[28rem] min-w-0 gap-3 overflow-auto rounded-lg border border-border p-3"
+          className="grid max-h-[28rem] min-w-0 gap-3 overflow-auto rounded-lg border border-border bg-background p-3"
         >
+          {isSignedOut ? (
+            <p className="text-xs text-muted-foreground">
+              {props.botId ? (
+                <T>
+                  Sign in with your OpenBot account email to install marketplace skills, share
+                  templates, or publish this bot.
+                </T>
+              ) : (
+                <T>
+                  Not required for creating a local bot. Sign in with your OpenBot account email
+                  only if you want to browse or import marketplace templates.
+                </T>
+              )}
+            </p>
+          ) : null}
           {controls.length > 0 ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {controls.map((item) => {
@@ -120,6 +156,7 @@ export function BotMarketplace(
                   return (
                     <Input
                       key={item.type}
+                      className="min-w-48 flex-1"
                       aria-label={item.label}
                       placeholder={item.label}
                       value={state.value}
