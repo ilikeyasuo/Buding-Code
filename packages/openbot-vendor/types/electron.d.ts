@@ -16,4 +16,26 @@ declare module "electron" {
   export interface BrowserWindow {
     webContents: WebContents;
   }
+  export interface NativeImage {
+    isEmpty(): boolean;
+    getSize(): { width: number; height: number };
+    toPNG(): Buffer;
+    toJPEG(quality: number): Buffer;
+    resize(options: { width?: number; height?: number; quality?: string }): NativeImage;
+  }
+  export const nativeImage: {
+    createFromBuffer(buffer: Buffer): NativeImage;
+    createFromPath(path: string): NativeImage;
+    createEmpty(): NativeImage;
+  };
+  export interface Dialog {
+    showMessageBox(
+      options: Record<string, unknown>,
+    ): Promise<{ response: number; checkboxChecked: boolean }>;
+  }
+  export interface Shell {
+    openPath(path: string): Promise<string>;
+    openExternal(url: string): Promise<void>;
+    showItemInFolder(fullPath: string): void;
+  }
 }

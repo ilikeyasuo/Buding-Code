@@ -39,6 +39,7 @@ import {
   ReplyIcon,
   SearchIcon,
   SendIcon,
+  SettingsIcon,
   SmileIcon,
   StarIcon,
   TagIcon,
@@ -98,12 +99,50 @@ function nextClientId(): string {
 const FOLDER_ICON_PRESETS = ["📁", "💼", "🧾", "📬", "⭐", "🚀", "🔔", "📌"] as const;
 
 const MAX_SEND_FILES = 10;
+const MAX_SEND_RECIPIENTS = 50;
 const MAX_SEND_BYTES = 25 * 1024 * 1024;
 const MAX_PICTURE_BYTES = 700_000;
 const ADDRESS_PATTERN = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/u;
 const URL_SCHEME = /^(?:(?:mailto|tel):|[a-z][a-z0-9+.-]*:\/\/)/iu;
 const SIMPLE_EMAIL = /^[^\s@]+@[^\s@]+$/u;
 const SIMPLE_PHONE = /^\+?\(?[0-9][0-9 ().-]*$/u;
+
+function parseAddressList(value: string): string[] {
+  return value
+    .split(/[,;\s]+/u)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function sameAddress(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+function hasAddress(list: readonly string[], address: string): boolean {
+  return list.some((entry) => sameAddress(entry, address));
+}
+
+function computeReplyAllCcAddresses(
+  account: OpenBotEmailAccount,
+  messages: readonly OpenBotEmailMessage[],
+  skip: readonly string[],
+): string[] {
+  const ownAddresses = new Set(
+    [account.address, ...account.aliases].map((addr) => addr.trim().toLowerCase()),
+  );
+  const source = [...messages].reverse().find((entry) => !entry.outgoing) ?? messages.at(-1);
+  if (!source) return [];
+  const seen = new Set(skip.map((addr) => addr.trim().toLowerCase()));
+  const addresses: string[] = [];
+  for (const person of [...source.to, ...source.cc]) {
+    const trimmed = person.address.trim();
+    const key = trimmed.toLowerCase();
+    if (seen.has(key) || !ADDRESS_PATTERN.test(key) || ownAddresses.has(key)) continue;
+    seen.add(key);
+    addresses.push(trimmed);
+  }
+  return addresses.slice(0, MAX_SEND_RECIPIENTS);
+}
 
 // Sanitized HTML email pipeline ported 1:1 from OpenBot's email-html.ts
 const DROPPED_ELEMENTS = [
@@ -431,12 +470,14 @@ export function BotEmailPanel({
   const gt = useGT();
   const messages = useMessages();
   const emailResult = useAtomValue(serverEnvironment.openbotEmail({ environmentId, input: {} }));
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const canManage = useAtomValue(
     serverEnvironment.openbotEmailAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotEmailAction);
 
-  const [tab, setTab] = useState<"mail" | "rules" | "templates">("mail");
+  const [tab, setTab] = useState<"mail" | "rules" | "templates" | "settings">("mail");
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [selectedFolder, setSelectedFolder] = useState<string>("INBOX");
   const [filterFlag, setFilterFlag] = useState<"starred" | "unread" | undefined>(undefined);
@@ -491,11 +532,16 @@ export function BotEmailPanel({
   const [composeFrom, setComposeFrom] = useState("");
   const [composeTo, setComposeTo] = useState("");
   const [composeCc, setComposeCc] = useState("");
+  const [composeCcShown, setComposeCcShown] = useState(false);
+  const [composeBcc, setComposeBcc] = useState("");
+  const [composeBccShown, setComposeBccShown] = useState(false);
   const [composeSubject, setComposeSubject] = useState("");
   const [composeText, setComposeText] = useState("");
   const [composeUndoText, setComposeUndoText] = useState<string | null>(null);
   const [composeReplyTo, setComposeReplyTo] = useState<OpenBotEmailMessageRef | null>(null);
   const [composeReplyRefs, setComposeReplyRefs] = useState<readonly OpenBotEmailMessageRef[]>([]);
+  const [composeReplyAllCandidates, setComposeReplyAllCandidates] = useState<readonly string[]>([]);
+  const [composeDraftRef, setComposeDraftRef] = useState<OpenBotEmailMessageRef | null>(null);
   const [composeSignature, setComposeSignature] = useState("");
   const [composeTemplate, setComposeTemplate] = useState<OpenBotEmailTemplateStyle | undefined>(
     undefined,
@@ -505,6 +551,8 @@ export function BotEmailPanel({
   );
   const [aiPolishing, setAiPolishing] = useState(false);
   const composeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const composeCcInputRef = useRef<HTMLInputElement | null>(null);
+  const composeBccInputRef = useRef<HTMLInputElement | null>(null);
 
   // Rules & Tags form state
   const [newTagName, setNewTagName] = useState("");
@@ -679,7 +727,12 @@ export function BotEmailPanel({
     setBusy(true);
     const res = await runAction({
       environmentId,
-      input: { _tag: "thread", accountId: thread.accountId, refs: [...thread.refs] },
+      input: {
+        _tag: "thread",
+        accountId: thread.accountId,
+        refs: [...thread.refs],
+        drafts: true,
+      },
     });
     setBusy(false);
     if (res._tag === "Success" && res.value._tag === "thread") {
@@ -821,58 +874,125 @@ export function BotEmailPanel({
   const openComposer = (opts?: {
     readonly replyTo?: OpenBotEmailMessage;
     readonly replyAll?: boolean;
+    readonly draft?: OpenBotEmailMessage;
     readonly prefillText?: string;
     readonly threadRefs?: readonly OpenBotEmailMessageRef[];
+    readonly messages?: readonly OpenBotEmailMessage[];
   }) => {
     if (!activeAccount) return;
+    const draft = opts?.draft;
     const replyTo = opts?.replyTo;
-    setComposeFrom(activeAccount.address);
-    if (replyTo) {
-      const ownAddresses = new Set(
-        [activeAccount.address, ...activeAccount.aliases].map((addr) => addr.toLowerCase()),
-      );
-      if (opts?.replyAll) {
-        const toList = [replyTo.from, ...replyTo.to]
-          .map((p) => p.address)
-          .filter((addr) => !ownAddresses.has(addr.toLowerCase()));
-        const uniqueTo = [...new Set(toList)];
-        const ccList = replyTo.cc
-          .map((p) => p.address)
-          .filter(
-            (addr) =>
-              !ownAddresses.has(addr.toLowerCase()) &&
-              !uniqueTo.some((existing) => existing.toLowerCase() === addr.toLowerCase()),
-          );
-        setComposeTo(uniqueTo.join(", ") || replyTo.from.address);
-        setComposeCc([...new Set(ccList)].join(", "));
+    if (draft) {
+      setComposeFrom(draft.from.address || activeAccount.address);
+      setComposeTo(draft.to.map((p) => p.address).join(", "));
+      const draftCc = draft.cc.map((p) => p.address);
+      const draftBcc = (draft.bcc ?? []).map((p) => p.address);
+      setComposeCc(draftCc.join(", "));
+      setComposeCcShown(draftCc.length > 0);
+      setComposeBcc(draftBcc.join(", "));
+      setComposeBccShown(draftBcc.length > 0);
+      setComposeSubject(draft.subject);
+      setComposeText(draft.text);
+      setComposeReplyTo(null);
+      setComposeReplyRefs([]);
+      setComposeReplyAllCandidates([]);
+      setComposeDraftRef(draft.ref);
+    } else if (replyTo) {
+      const fromAddr = activeAccount.address;
+      setComposeFrom(fromAddr);
+      const sourceMessages = opts?.messages && opts.messages.length > 0 ? opts.messages : [replyTo];
+      const incoming = [...sourceMessages].reverse().find((entry) => !entry.outgoing);
+      const primaryTo = incoming
+        ? incoming.from.address
+        : (replyTo.to[0]?.address ?? replyTo.from.address);
+      const candidates = computeReplyAllCcAddresses(activeAccount, sourceMessages, [
+        primaryTo,
+        fromAddr,
+      ]);
+      setComposeTo(primaryTo);
+      setComposeReplyAllCandidates(candidates);
+      if (opts?.replyAll && candidates.length > 0) {
+        setComposeCc(candidates.join(", "));
+        setComposeCcShown(true);
       } else {
-        setComposeTo(replyTo.from.address);
         setComposeCc("");
+        setComposeCcShown(false);
       }
+      setComposeBcc("");
+      setComposeBccShown(false);
       setComposeSubject(
         replyTo.subject.toLowerCase().startsWith("re:")
           ? replyTo.subject
           : `Re: ${replyTo.subject}`,
       );
+      setComposeText(opts?.prefillText ?? "");
       setComposeReplyTo(replyTo.ref);
       setComposeReplyRefs(opts?.threadRefs ? [...opts.threadRefs] : [replyTo.ref]);
+      setComposeDraftRef(null);
     } else {
+      setComposeFrom(activeAccount.address);
       setComposeTo("");
       setComposeCc("");
+      setComposeCcShown(false);
+      setComposeBcc("");
+      setComposeBccShown(false);
       setComposeSubject("");
+      setComposeText(opts?.prefillText ?? "");
       setComposeReplyTo(null);
       setComposeReplyRefs([]);
+      setComposeReplyAllCandidates([]);
+      setComposeDraftRef(null);
     }
-    setComposeText(opts?.prefillText ?? "");
     setComposeUndoText(null);
     setComposeTemplate(undefined);
     setComposeAttachments([]);
     const defSigId = snapshot?.templates.defaults.find(
       (d) => d.accountId === activeAccount.id,
     )?.signatureId;
-    setComposeSignature(defSigId ?? "");
+    setComposeSignature(draft ? "" : (defSigId ?? ""));
     setComposing(true);
   };
+
+  const currentComposeCcList = composeCcShown ? parseAddressList(composeCc) : [];
+  const replyAllAdded =
+    composeReplyAllCandidates.length > 0 &&
+    composeReplyAllCandidates.every((address) => hasAddress(currentComposeCcList, address));
+
+  const showComposeCc = () => {
+    setComposeCcShown(true);
+    queueMicrotask(() => composeCcInputRef.current?.focus());
+  };
+
+  const showComposeBcc = () => {
+    setComposeBccShown(true);
+    queueMicrotask(() => composeBccInputRef.current?.focus());
+  };
+
+  const toggleComposeReplyAll = () => {
+    if (composeReplyAllCandidates.length === 0) return;
+    if (replyAllAdded) {
+      const kept = currentComposeCcList.filter(
+        (address) => !hasAddress(composeReplyAllCandidates, address),
+      );
+      setComposeCc(kept.join(", "));
+      setComposeCcShown(kept.length > 0);
+    } else {
+      const added = [
+        ...currentComposeCcList,
+        ...composeReplyAllCandidates.filter(
+          (address) => !hasAddress(currentComposeCcList, address),
+        ),
+      ];
+      setComposeCc(added.join(", "));
+      setComposeCcShown(true);
+    }
+  };
+
+  const composeRecipientCount =
+    parseAddressList(composeTo).length +
+    (composeCcShown ? parseAddressList(composeCc).length : 0) +
+    (composeBccShown ? parseAddressList(composeBcc).length : 0);
+  const tooManyComposeRecipients = composeRecipientCount > MAX_SEND_RECIPIENTS;
 
   const attachComposeFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -949,14 +1069,9 @@ export function BotEmailPanel({
 
   const sendOrDraft = async (asDraft: boolean) => {
     if (!activeAccount) return;
-    const to = composeTo
-      .split(/[,;\s]+/u)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const cc = composeCc
-      .split(/[,;\s]+/u)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const to = parseAddressList(composeTo);
+    const cc = composeCcShown ? parseAddressList(composeCc) : [];
+    const bcc = composeBccShown ? parseAddressList(composeBcc) : [];
     const selectedSig = snapshot?.templates.signatures.find((s) => s.id === composeSignature);
     const textWithSignature =
       !asDraft && selectedSig && !composeText.includes(selectedSig.text)
@@ -972,10 +1087,11 @@ export function BotEmailPanel({
             from: composeFrom || activeAccount.address,
             to,
             cc,
+            ...(bcc.length > 0 ? { bcc } : {}),
             subject: composeSubject,
             text: composeText,
             replyTo: composeReplyTo,
-            replaces: null,
+            replaces: composeDraftRef,
           }
         : {
             _tag: "send",
@@ -983,6 +1099,7 @@ export function BotEmailPanel({
             from: composeFrom || activeAccount.address,
             to,
             cc,
+            ...(bcc.length > 0 ? { bcc } : {}),
             subject: composeSubject,
             text: textWithSignature,
             replyTo: composeReplyTo,
@@ -997,12 +1114,14 @@ export function BotEmailPanel({
                   })),
                 }
               : {}),
+            ...(composeDraftRef ? { draft: composeDraftRef } : {}),
           },
     });
     setBusy(false);
     if (res._tag === "Success") {
       if ((res.value._tag === "sent" || res.value._tag === "draft") && res.value.ok) {
         setComposing(false);
+        setComposeDraftRef(null);
         setComposeAttachments([]);
         toastManager.add({
           type: "success",
@@ -1189,6 +1308,9 @@ export function BotEmailPanel({
   }
 
   const defaultAccountId = snapshot.overview.defaultAccountId ?? null;
+  const activeFolderRole =
+    accountFolders.find((folder) => folder.path === selectedFolder)?.role ?? null;
+  const agentSendModes = snapshot.agentSendModes ?? {};
   const activeAccountDefaultSigId = activeAccount
     ? (snapshot.templates.defaults.find((d) => d.accountId === activeAccount.id)?.signatureId ??
       null)
@@ -1263,6 +1385,14 @@ export function BotEmailPanel({
               >
                 <FileTextIcon className="size-3.5" />
                 <T>Templates & Signatures</T>
+              </Button>
+              <Button
+                size="xs"
+                variant={tab === "settings" ? "secondary" : "ghost"}
+                onClick={() => setTab("settings")}
+              >
+                <SettingsIcon className="size-3.5" />
+                <T>Settings</T>
               </Button>
             </div>
             {accounts.length > 0 ? (
@@ -1631,11 +1761,15 @@ export function BotEmailPanel({
                               size="xs"
                               variant="outline"
                               onClick={() => {
-                                const last = threadMessages[threadMessages.length - 1];
+                                const nonDrafts = threadMessages.filter((entry) => !entry.draft);
+                                const last =
+                                  nonDrafts[nonDrafts.length - 1] ??
+                                  threadMessages[threadMessages.length - 1];
                                 if (last) {
                                   openComposer({
                                     replyTo: last,
                                     threadRefs: selectedThread.refs,
+                                    messages: nonDrafts,
                                   });
                                 }
                               }}
@@ -1647,12 +1781,16 @@ export function BotEmailPanel({
                               size="xs"
                               variant="outline"
                               onClick={() => {
-                                const last = threadMessages[threadMessages.length - 1];
+                                const nonDrafts = threadMessages.filter((entry) => !entry.draft);
+                                const last =
+                                  nonDrafts[nonDrafts.length - 1] ??
+                                  threadMessages[threadMessages.length - 1];
                                 if (last) {
                                   openComposer({
                                     replyTo: last,
                                     replyAll: true,
                                     threadRefs: selectedThread.refs,
+                                    messages: nonDrafts,
                                   });
                                 }
                               }}
@@ -1781,12 +1919,18 @@ export function BotEmailPanel({
                                   size="xs"
                                   variant="secondary"
                                   onClick={() => {
-                                    const last = threadMessages[threadMessages.length - 1];
+                                    const nonDrafts = threadMessages.filter(
+                                      (entry) => !entry.draft,
+                                    );
+                                    const last =
+                                      nonDrafts[nonDrafts.length - 1] ??
+                                      threadMessages[threadMessages.length - 1];
                                     if (last) {
                                       openComposer({
                                         replyTo: last,
                                         prefillText: reply.text,
                                         threadRefs: selectedThread.refs,
+                                        messages: nonDrafts,
                                       });
                                     }
                                   }}
@@ -1830,9 +1974,56 @@ export function BotEmailPanel({
                                       </T>
                                     </div>
                                   ) : null}
+                                  {(entry.bcc?.length ?? 0) > 0 ? (
+                                    <div className="truncate text-2xs">
+                                      <T>
+                                        Bcc:{" "}
+                                        <Var>
+                                          {(entry.bcc ?? []).map((p) => p.address).join(", ")}
+                                        </Var>
+                                      </T>
+                                    </div>
+                                  ) : null}
                                 </div>
                                 <div className="flex items-center gap-1.5">
+                                  {entry.draft || activeFolderRole === "drafts" ? (
+                                    <Badge variant="outline">
+                                      <T>Draft</T>
+                                    </Badge>
+                                  ) : null}
                                   <span>{entry.at}</span>
+                                  {canManage && (entry.draft || activeFolderRole === "drafts") ? (
+                                    <>
+                                      <Button
+                                        size="xs"
+                                        variant="outline"
+                                        onClick={() => openComposer({ draft: entry })}
+                                      >
+                                        <PencilIcon className="size-3" />
+                                        <T>Edit draft</T>
+                                      </Button>
+                                      <Button
+                                        size="icon-xs"
+                                        variant="ghost"
+                                        aria-label={gt`Delete draft`}
+                                        onClick={async () => {
+                                          await runAction({
+                                            environmentId,
+                                            input: {
+                                              _tag: "deleteDraft",
+                                              accountId: selectedThread.accountId,
+                                              ref: entry.ref,
+                                            },
+                                          });
+                                          setThreadMessages((prev) =>
+                                            prev.filter((item) => messageKey(item.ref) !== key),
+                                          );
+                                        }}
+                                      >
+                                        <Trash2Icon className="size-3" />
+                                      </Button>
+                                    </>
+                                  ) : null}
                                   {entry.html ? (
                                     <Button
                                       size="xs"
@@ -2090,7 +2281,7 @@ export function BotEmailPanel({
                 ))}
               </div>
             </div>
-          ) : (
+          ) : tab === "templates" ? (
             <div className="grid gap-4 md:grid-cols-2">
               {/* Templates */}
               <div className="space-y-2 rounded-lg border border-border p-3">
@@ -2579,6 +2770,75 @@ export function BotEmailPanel({
                 })}
               </div>
             </div>
+          ) : (
+            <div className="space-y-3 rounded-lg border border-border p-3">
+              <div className="space-y-1">
+                <h4 className="text-xs font-medium uppercase text-muted-foreground">
+                  <T>Send email without asking</T>
+                </h4>
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    The agent sends email from your accounts without a confirmation card. You see
+                    each sent email in the chat.
+                  </T>
+                </p>
+              </div>
+              {bots.length === 0 ? (
+                <p className="rounded border border-dashed border-border p-3 text-xs text-muted-foreground">
+                  <T>No bots configured in this environment yet.</T>
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {bots.map((bot) => {
+                    const isAuto = (agentSendModes[bot.id] ?? "ask") === "auto";
+                    return (
+                      <div
+                        key={bot.id}
+                        className="flex items-center justify-between gap-3 rounded border border-border/60 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-medium">
+                            <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{bot.name}</span>
+                            <Badge variant={isAuto ? "secondary" : "outline"}>
+                              {isAuto ? <T>Auto-send</T> : <T>Ask first</T>}
+                            </Badge>
+                          </div>
+                          {bot.title ? (
+                            <div className="truncate text-2xs text-muted-foreground">
+                              {bot.title}
+                            </div>
+                          ) : null}
+                        </div>
+                        <Switch
+                          checked={isAuto}
+                          disabled={!canManage || busy}
+                          aria-label={gt`Send email without asking for ${bot.name}`}
+                          onCheckedChange={async (checked) => {
+                            setBusy(true);
+                            const res = await runAction({
+                              environmentId,
+                              input: {
+                                _tag: "setAgentSendMode",
+                                agentId: bot.id,
+                                mode: checked ? "auto" : "ask",
+                              },
+                            });
+                            setBusy(false);
+                            if (res._tag === "Failure") {
+                              toastManager.add({
+                                type: "error",
+                                title: gt`Could not change the email setting. Try again.`,
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
         </>
       )}
@@ -3016,7 +3276,13 @@ export function BotEmailPanel({
           <DialogPopup className="sm:max-w-xl">
             <DialogHeader>
               <DialogTitle>
-                <T>Compose email</T>
+                {composeDraftRef ? (
+                  <T>Edit draft</T>
+                ) : composeReplyTo ? (
+                  <T>Reply</T>
+                ) : (
+                  <T>Compose email</T>
+                )}
               </DialogTitle>
             </DialogHeader>
             <DialogPanel>
@@ -3040,16 +3306,57 @@ export function BotEmailPanel({
                     ))}
                   </div>
                 ) : null}
-                <Input
-                  value={composeTo}
-                  onChange={(e) => setComposeTo(e.target.value)}
-                  placeholder={gt`To (comma-separated)`}
-                />
-                <Input
-                  value={composeCc}
-                  onChange={(e) => setComposeCc(e.target.value)}
-                  placeholder={gt`Cc (optional)`}
-                />
+                <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <Input
+                      value={composeTo}
+                      onChange={(e) => setComposeTo(e.target.value)}
+                      placeholder={gt`To (comma-separated)`}
+                    />
+                  </div>
+                  {!composeReplyTo && !composeCcShown ? (
+                    <Button size="xs" variant="ghost" onClick={showComposeCc}>
+                      <T>Add Cc</T>
+                    </Button>
+                  ) : null}
+                  {!composeReplyTo && !composeBccShown ? (
+                    <Button size="xs" variant="ghost" onClick={showComposeBcc}>
+                      <T>Add Bcc</T>
+                    </Button>
+                  ) : null}
+                </div>
+                {composeCcShown ? (
+                  <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <Input
+                        ref={composeCcInputRef}
+                        value={composeCc}
+                        onChange={(e) => setComposeCc(e.target.value)}
+                        placeholder={gt`Cc (comma-separated)`}
+                      />
+                    </div>
+                    {composeReplyTo && !composeBccShown ? (
+                      <Button size="xs" variant="ghost" onClick={showComposeBcc}>
+                        <T>Add Bcc</T>
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {composeBccShown ? (
+                  <Input
+                    ref={composeBccInputRef}
+                    value={composeBcc}
+                    onChange={(e) => setComposeBcc(e.target.value)}
+                    placeholder={gt`Bcc (comma-separated)`}
+                  />
+                ) : null}
+                {tooManyComposeRecipients ? (
+                  <p className="text-xs text-destructive" role="alert">
+                    <T>
+                      You can send to at most <Var>{MAX_SEND_RECIPIENTS}</Var> recipients.
+                    </T>
+                  </p>
+                ) : null}
                 <Input
                   value={composeSubject}
                   onChange={(e) => setComposeSubject(e.target.value)}
@@ -3062,8 +3369,34 @@ export function BotEmailPanel({
                   rows={6}
                 />
 
-                {/* AI Polish & Rewrite toolbar */}
+                {/* Reply bar & AI Polish / Rewrite toolbar */}
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {composeReplyTo && composeReplyAllCandidates.length > 0 ? (
+                    <Button
+                      size="xs"
+                      variant={replyAllAdded ? "secondary" : "ghost"}
+                      aria-pressed={replyAllAdded}
+                      onClick={toggleComposeReplyAll}
+                    >
+                      <ReplyAllIcon className="size-3.5" />
+                      <T>Reply all</T>
+                    </Button>
+                  ) : null}
+                  {composeReplyTo && !composeCcShown ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label={gt`Add Cc`}
+                      onClick={showComposeCc}
+                    >
+                      <T>Cc</T>
+                    </Button>
+                  ) : null}
+                  {composeReplyTo && !composeBccShown ? (
+                    <Button size="xs" variant="ghost" onClick={showComposeBcc}>
+                      <T>Add Bcc</T>
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
                     variant="outline"
@@ -3205,7 +3538,10 @@ export function BotEmailPanel({
               <Button variant="outline" disabled={busy} onClick={() => void sendOrDraft(true)}>
                 <T>Save draft</T>
               </Button>
-              <Button disabled={busy || !composeTo.trim()} onClick={() => void sendOrDraft(false)}>
+              <Button
+                disabled={busy || !composeTo.trim() || tooManyComposeRecipients}
+                onClick={() => void sendOrDraft(false)}
+              >
                 <T>Send</T>
               </Button>
             </DialogFooter>

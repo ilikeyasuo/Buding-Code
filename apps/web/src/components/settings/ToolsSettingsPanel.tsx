@@ -56,6 +56,7 @@ import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { BotPluginsPanel } from "./BotExtensions";
+import { OpenBotMcpAccessSettings } from "./OpenBotMcpAccessSettings";
 import {
   classifyMcpServerGroup,
   configOf,
@@ -396,6 +397,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
           </div>
         </FoldedSettingsSection>
       ) : null}
+      <OpenBotMcpAccessSettings environmentId={environmentId} />
       <SettingsSection
         id="plugins"
         title={gt`Plugins`}

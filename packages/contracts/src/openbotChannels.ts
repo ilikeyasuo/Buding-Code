@@ -43,6 +43,17 @@ export const OpenBotChannelDraft = Schema.Struct({
 });
 export type OpenBotChannelDraft = typeof OpenBotChannelDraft.Type;
 
+export const OpenBotChannelRetryRule = Schema.Literals(["wait", "backup", "lead"]);
+export type OpenBotChannelRetryRule = typeof OpenBotChannelRetryRule.Type;
+
+export const OpenBotChannelRetry = Schema.Struct({
+  attempt: Schema.Number,
+  limit: Schema.Number,
+  at: Schema.NullOr(Schema.Number),
+  fallback: Schema.optional(Schema.Literals(["backup", "lead"])),
+});
+export type OpenBotChannelRetry = typeof OpenBotChannelRetry.Type;
+
 export const OpenBotChannel = Schema.Struct({
   ...OpenBotChannelDraft.fields,
   name: Schema.String,
@@ -53,6 +64,7 @@ export const OpenBotChannel = Schema.Struct({
   imageUrl: Schema.optional(Schema.NullOr(Schema.String)),
   /** Host folders every member may change, as OpenBot mounts them. */
   folders: Schema.optional(Schema.Array(Schema.String)),
+  retryRule: Schema.optional(OpenBotChannelRetryRule),
 });
 export type OpenBotChannel = typeof OpenBotChannel.Type;
 
@@ -344,6 +356,7 @@ export const OpenBotChannelTask = Schema.Struct({
   revision: Schema.Number,
   assignmentCount: Schema.Number,
   error: Schema.NullOr(Schema.String),
+  retry: Schema.optional(OpenBotChannelRetry),
 });
 export type OpenBotChannelTask = typeof OpenBotChannelTask.Type;
 
@@ -805,6 +818,18 @@ export const OpenBotRoutineCalendar = Schema.Struct({
       status: Schema.Union([OpenBotChannelRoutineRunStatus, Schema.Literal("scheduled")]),
     }),
   ),
+  workflows: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        workflowId: Schema.String,
+        nodeId: Schema.String,
+        name: Schema.String,
+        timezone: Schema.String,
+        schedule: OpenBotRoutineSchedule,
+        runs: Schema.Array(Schema.String),
+      }),
+    ),
+  ),
 });
 export type OpenBotRoutineCalendar = typeof OpenBotRoutineCalendar.Type;
 
@@ -941,6 +966,8 @@ export const OpenBotWebhookResult = Schema.Union([
     ...WebhookRef,
     /** Only returned once on creation or rotation. */
     secret: Schema.NullOr(Schema.String),
+    urlToken: Schema.optional(Schema.String),
+    urlWithSecret: Schema.optional(Schema.String),
   }),
   Schema.TaggedStruct("given", { name: Schema.String }),
   Schema.TaggedStruct("tested", WebhookReceipt),
@@ -1026,7 +1053,14 @@ export const OpenBotChannelContextInput = Schema.Struct({
 });
 export type OpenBotChannelContextInput = typeof OpenBotChannelContextInput.Type;
 
-export const OpenBotChannelTaskAction = Schema.Literals(["stop", "resume", "reassign", "cancel"]);
+export const OpenBotChannelTaskAction = Schema.Literals([
+  "stop",
+  "resume",
+  "reassign",
+  "cancel",
+  "retry-now",
+  "pause-retry",
+]);
 export type OpenBotChannelTaskAction = typeof OpenBotChannelTaskAction.Type;
 
 export const OpenBotChannelTaskInput = Schema.Struct({
@@ -1034,8 +1068,15 @@ export const OpenBotChannelTaskInput = Schema.Struct({
   taskId: TrimmedNonEmptyString,
   action: OpenBotChannelTaskAction,
   recipientAgentId: Schema.NullOr(TrimmedNonEmptyString),
+  revision: Schema.optional(Schema.Number),
 });
 export type OpenBotChannelTaskInput = typeof OpenBotChannelTaskInput.Type;
+
+export const OpenBotChannelRetryInput = Schema.Struct({
+  channelId: TrimmedNonEmptyString,
+  rule: OpenBotChannelRetryRule,
+});
+export type OpenBotChannelRetryInput = typeof OpenBotChannelRetryInput.Type;
 
 export const OpenBotChannelReadInput = Schema.Union([
   Schema.Struct({

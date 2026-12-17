@@ -116,6 +116,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotChannelDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelSend]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openbotChannelRetry]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelContext]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelImage]: AuthOrchestrationOperateScope,
   [WS_METHODS.openbotChannelMemory]: AuthOrchestrationOperateScope,
@@ -132,6 +133,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openbotTransfer]: AuthAccessWriteScope,
   [WS_METHODS.openbotComputerUseAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotExtensionsAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotDashboardPagesAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotWidgetsAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotAgentExtrasAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotMcpAccessAction]: AuthAccessWriteScope,
+  [WS_METHODS.openbotClientComputerAction]: AuthAccessWriteScope,
   [WS_METHODS.agentSkillsAction]: AuthAccessWriteScope,
   [WS_METHODS.openbotWebhookChange]: AuthAccessWriteScope,
   [WS_METHODS.openbotRoutineAutomation]: AuthAccessWriteScope,
@@ -206,6 +212,16 @@ export function clientRpcRequiredScopes(
     method == WS_METHODS.openbotComputerUseAction ||
     method == WS_METHODS.openbotExtensions ||
     method == WS_METHODS.openbotExtensionsAction ||
+    method == WS_METHODS.openbotDashboardPages ||
+    method == WS_METHODS.openbotDashboardPagesAction ||
+    method == WS_METHODS.openbotWidgets ||
+    method == WS_METHODS.openbotWidgetsAction ||
+    method == WS_METHODS.openbotAgentExtras ||
+    method == WS_METHODS.openbotAgentExtrasAction ||
+    method == WS_METHODS.openbotMcpAccess ||
+    method == WS_METHODS.openbotMcpAccessAction ||
+    method == WS_METHODS.openbotClientComputer ||
+    method == WS_METHODS.openbotClientComputerAction ||
     method == WS_METHODS.openbotWebhooks ||
     method == WS_METHODS.openbotWebhookChange ||
     method == WS_METHODS.openbotRoutineAutomation ||

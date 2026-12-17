@@ -52,6 +52,12 @@
     "near.ts",
     "plugins.ts",
     "remote-desktop.ts",
+    "dashboard-pages.ts",
+    "mcp-access.ts",
+    "widgets.ts",
+    "client-computer.ts",
+    "gemini-live.ts",
+    "agent-extras.ts",
     "database-host.ts",
     "tool-schemas.ts"
   ]

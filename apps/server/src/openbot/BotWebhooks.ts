@@ -222,7 +222,7 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
           (!routineId || routines.get(owner, routineId)?.trigger.kind != "webhook")
         )
           return yield* refused("Select a webhook to change to a schedule.");
-        const { routine, secret } = yield* apply(
+        const { routine, secret, urlToken } = yield* apply(
           events.saveRoutine({
             ...fields,
             owner,
@@ -236,7 +236,17 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
                 : { kind: "schedule", schedule: trigger.schedule as RoutineSchedule },
           }),
         );
-        return { _tag: "saved", routineId: routine.id, secret };
+        const routineUrl = routine.trigger.kind == "webhook" ? routine.trigger.url : null;
+        const urlWithSecret =
+          routineUrl && urlToken
+            ? WebhookProtocol.webhookUrlWithToken(routineUrl, urlToken)
+            : undefined;
+        const credentials = {
+          secret,
+          ...(urlToken === undefined ? {} : { urlToken }),
+          ...(urlWithSecret === undefined ? {} : { urlWithSecret }),
+        };
+        return { _tag: "saved", routineId: routine.id, ...credentials };
       }
       const ref = { owner, id: change.routineId };
       if (routines.get(owner, ref.id)?.trigger.kind != "webhook")
@@ -247,8 +257,20 @@ export const makeBotWebhooks = Effect.fn("OpenBot.webhooks")(function* (
             _tag: "activity",
             receipts: yield* apply(events.listActivity({ owner, routineId: ref.id })),
           };
-        case "rotate":
-          return { _tag: "saved", routineId: ref.id, ...(yield* apply(events.rotateSecret(ref))) };
+        case "rotate": {
+          const rotated = yield* apply(events.rotateSecret(ref));
+          const current = routines.get(owner, ref.id);
+          const routineUrl = current?.trigger.kind == "webhook" ? current.trigger.url : null;
+          const urlWithSecret =
+            routineUrl && rotated.urlToken
+              ? WebhookProtocol.webhookUrlWithToken(routineUrl, rotated.urlToken)
+              : undefined;
+          const credentials = {
+            ...rotated,
+            ...(urlWithSecret === undefined ? {} : { urlWithSecret }),
+          };
+          return { _tag: "saved", routineId: ref.id, ...credentials };
+        }
         case "give":
           return { _tag: "given", ...(yield* apply(events.giveSecretToAgent(ref))) };
         case "setSecret":

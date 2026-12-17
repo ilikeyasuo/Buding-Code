@@ -2,6 +2,10 @@ import * as Schema from "effect/Schema";
 
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 
+export const OPENBOT_VAULT_NOTES_LIMIT = 4096;
+export const OPENBOT_VAULT_PASSWORD_LIMIT = 1024;
+export const OPENBOT_VAULT_API_KEY_LIMIT = 8192;
+
 export const OpenBotVaultStatus = Schema.Literals(["ready", "unavailable", "unreadable"]);
 export type OpenBotVaultStatus = typeof OpenBotVaultStatus.Type;
 

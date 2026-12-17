@@ -50,6 +50,11 @@ import { makeBotMessaging } from "./BotMessaging.ts";
 import { makeBotEmail } from "./BotEmail.ts";
 import { makeBotComputerUse } from "./BotComputerUse.ts";
 import { makeBotExtensions } from "./BotExtensions.ts";
+import { makeBotDashboardPages } from "./BotDashboardPages.ts";
+import { makeBotWidgets } from "./BotWidgets.ts";
+import { makeBotAgentExtras } from "./BotAgentExtras.ts";
+import { makeBotMcpAccess } from "./BotMcpAccess.ts";
+import { makeBotClientComputer } from "./BotClientComputer.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -78,6 +83,11 @@ export class OpenBotChannels extends Context.Service<
     readonly email: Effect.Success<ReturnType<typeof makeBotEmail>>;
     readonly computerUse: Effect.Success<ReturnType<typeof makeBotComputerUse>>;
     readonly extensions: Effect.Success<ReturnType<typeof makeBotExtensions>>;
+    readonly dashboardPages: Effect.Success<ReturnType<typeof makeBotDashboardPages>>;
+    readonly widgets: Effect.Success<ReturnType<typeof makeBotWidgets>>;
+    readonly agentExtras: Effect.Success<ReturnType<typeof makeBotAgentExtras>>;
+    readonly mcpAccess: Effect.Success<ReturnType<typeof makeBotMcpAccess>>;
+    readonly clientComputer: Effect.Success<ReturnType<typeof makeBotClientComputer>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -411,14 +421,48 @@ const make = Effect.gen(function* () {
   const crm = yield* makeBotCrm(database, config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "crm" })),
   );
-  const email = yield* makeBotEmail(config.stateDir, () =>
-    runSync(PubSub.publish(events, { type: "email" })),
+  const email = yield* makeBotEmail(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "email" })),
+    { agentIds: () => bots.all().map((bot) => bot.id) },
   );
   const computerUse = yield* makeBotComputerUse(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "computerUse" })),
   );
   const extensions = yield* makeBotExtensions(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "extensions" })),
+  );
+  const dashboardPages = yield* makeBotDashboardPages({
+    stateDir: config.stateDir,
+    knownAgentIds: () => new Set(bots.all().map((bot) => bot.id)),
+    changed: () => runSync(PubSub.publish(events, { type: "dashboardPages" })),
+  });
+  const widgets = yield* Effect.acquireRelease(
+    makeBotWidgets({
+      stateDir: config.stateDir,
+      knownAgentIds: () => new Set(bots.all().map((bot) => bot.id)),
+      workspaceForAgent: (agentId) => bots.get(agentId)?.workspacePath,
+      changed: () => runSync(PubSub.publish(events, { type: "widgets" })),
+    }),
+    (created) => created.close(),
+  );
+  const agentExtras = yield* Effect.acquireRelease(
+    makeBotAgentExtras({
+      stateDir: config.stateDir,
+      changed: () => runSync(PubSub.publish(events, { type: "agentExtras" })),
+    }),
+    (created) => created.close(),
+  );
+  const mcpAccess = yield* makeBotMcpAccess(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "mcpAccess" })),
+    {
+      listAgents: () => bots.all().map((bot) => ({ id: bot.id, name: bot.name })),
+      mailbox,
+    },
+  );
+  const clientComputer = yield* makeBotClientComputer(() =>
+    runSync(PubSub.publish(events, { type: "clientComputer" })),
   );
   const webhooks = yield* makeBotWebhooks(
     database,
@@ -536,6 +580,11 @@ const make = Effect.gen(function* () {
     email,
     computerUse,
     extensions,
+    dashboardPages,
+    widgets,
+    agentExtras,
+    mcpAccess,
+    clientComputer,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,

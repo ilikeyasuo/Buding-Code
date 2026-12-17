@@ -69,7 +69,9 @@ export { RoutineFeedServer } from "./src/main/routine-feed-server";
 import {
   localRoutineFeedDocument as feedDocument,
   localRoutineCalendarSource as calendarSource,
+  localWorkflowCalendar,
 } from "./src/main/local-routine-calendar";
+export { localWorkflowCalendar };
 import type { AgentService, RoutineCalendarHost } from "./src/backend/agent-service";
 
 // The calendar only needs the read side of OpenBot's combined AgentService.

@@ -9,6 +9,7 @@ import {
 import {
   channelFailure,
   createWorkflows,
+  localWorkflowCalendar,
   parseWorkflowFolderAction,
   WORKFLOW_FOLDERS_FILE,
   WorkflowFoldersStore,
@@ -62,6 +63,7 @@ export interface BotWorkflowIntegrations {
   readonly telegramSend?: WorkflowsDependencies["telegramSend"];
   readonly discordSend?: WorkflowsDependencies["discordSend"];
   readonly slackSend?: WorkflowsDependencies["slackSend"];
+  readonly emailSend?: WorkflowsDependencies["emailSend"];
 }
 
 export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
@@ -172,6 +174,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
       ...(integrations?.telegramSend ? { telegramSend: integrations.telegramSend } : {}),
       ...(integrations?.discordSend ? { discordSend: integrations.discordSend } : {}),
       ...(integrations?.slackSend ? { slackSend: integrations.slackSend } : {}),
+      ...(integrations?.emailSend ? { emailSend: integrations.emailSend } : {}),
       notify: (event) => {
         notice = { ...event, id: String(++sequence) };
         changed(event.workflowId);
@@ -208,6 +211,8 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     runtime
       .runs({ workflowId, limit: 10, ...(before ? { before } : {}) })
       .pipe(Effect.mapError(failure));
+  const scheduledCalendar = (input: { from: string; to: string }) =>
+    localWorkflowCalendar(runtime, input).pipe(Effect.mapError(failure));
 
   const action = (webhooks: Webhooks) =>
     Effect.fn("OpenBot.workflowAction")(function* (
@@ -319,6 +324,43 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
             ...(yield* events.rotateWorkflowSecret(input).pipe(Effect.mapError(failure))),
           };
         }
+        case "setConcurrency": {
+          const summary = yield* runtime
+            .setConcurrency(yield* parse(() => inputs.parseSetWorkflowConcurrency(input)))
+            .pipe(Effect.mapError(failure));
+          return {
+            _tag: "concurrency",
+            concurrency: summary.concurrency ?? { mode: "skip" },
+          };
+        }
+        case "stopAllRuns": {
+          const { stopped } = yield* runtime
+            .stopAllRuns(input.workflowId)
+            .pipe(Effect.mapError(failure));
+          return { _tag: "stoppedAll", stopped };
+        }
+        case "queue": {
+          const queuePage = yield* runtime
+            .queue(yield* parse(() => inputs.parseWorkflowQueue(input)))
+            .pipe(Effect.mapError(failure));
+          return { _tag: "queue", page: queuePage };
+        }
+        case "runQueued":
+          yield* runtime
+            .runQueued(yield* parse(() => inputs.parseRunWorkflowQueued(input)))
+            .pipe(Effect.mapError(failure));
+          break;
+        case "removeQueued":
+          yield* runtime
+            .removeQueued(yield* parse(() => inputs.parseRemoveWorkflowQueued(input)))
+            .pipe(Effect.mapError(failure));
+          break;
+        case "clearQueue": {
+          const { cleared } = yield* runtime
+            .clearQueue(input.workflowId)
+            .pipe(Effect.mapError(failure));
+          return { _tag: "clearedQueue", cleared };
+        }
       }
       return { _tag: "done" };
     });
@@ -327,6 +369,7 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
     detail,
     action,
     runs: page,
+    scheduledCalendar,
     runtime,
     triggers,
     saveAnswer(deliveryId: string, botId: string, turnId: string, text: string) {

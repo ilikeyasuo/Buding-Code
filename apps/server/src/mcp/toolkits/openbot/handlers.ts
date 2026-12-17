@@ -2,7 +2,9 @@ import {
   CommandId,
   McpServerName,
   type McpServerConfig,
+  OPENBOT_LOCAL_MEMBER_ID,
   type OpenBotBot,
+  type OpenBotClientComputerCommand,
   OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
@@ -29,8 +31,8 @@ import {
   webhookRoutineToolResult,
   routineToolSchedule,
   routineToolSchema,
-  type OpenBotToolResponse,
 } from "@t3tools/openbot-vendor";
+import { CustomWidgetInputFailed } from "@t3tools/openbot-vendor/widgets";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -41,9 +43,12 @@ import * as Schema from "effect/Schema";
 import * as PubSub from "effect/PubSub";
 
 import * as ServerConfig from "../../../config.ts";
+import type { ApiReferenceClient } from "../../../openbot/BotAgentExtras.ts";
+import { emailSendCardSpec, type EmailToolContext } from "../../../openbot/BotEmail.ts";
 import { OpenBotChannelsApi } from "../../../openbot/OpenBotChannelsApi.ts";
 import { OpenBotBots } from "../../../openbot/OpenBotBots.ts";
 import { currentBotChannel, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -418,6 +423,9 @@ const markMessage = Effect.fn("OpenBotTools.markMessage")(function* (
     .pipe(Effect.mapError((error) => invalid(error.message)));
 });
 
+const CODE_CALLER_ID = "code";
+const CODE_CALLER_NAME = "Code";
+
 const currentBot = Effect.fn("OpenBotTools.currentBot")(function* () {
   const { channels, botId, threadId, inChannel } = yield* requireBotScope(false);
   if (inChannel) {
@@ -429,18 +437,215 @@ const currentBot = Effect.fn("OpenBotTools.currentBot")(function* () {
   return { channels, botId };
 });
 
+const currentThreadCaller = Effect.fn("OpenBotTools.currentThreadCaller")(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const channels = yield* openbotChannels;
+  if (scope.thread === undefined) {
+    return yield* invalid("This tool works only inside an active thread.");
+  }
+  const threadId = scope.thread.threadId;
+  if (scope.openbotBotId) {
+    const bot = channels.bots.get(scope.openbotBotId);
+    if (!bot) {
+      return yield* invalid(
+        channels.bots.has(scope.openbotBotId)
+          ? "This bot was removed."
+          : `Bot ${scope.openbotBotId} is not registered.`,
+      );
+    }
+    if (scope.openbotChannel === true) {
+      const link = channels.links.byT3Thread(threadId);
+      if (!link || link.agentId !== bot.id || !currentBotChannel(channels, link)) {
+        return yield* invalid("This channel is no longer available.");
+      }
+    }
+    return {
+      channels,
+      scope,
+      callerId: bot.id,
+      callerName: bot.name,
+      threadId,
+      turnId: scope.openbotRunId ?? scope.requestNamespace,
+      workspacePath: bot.workspacePath,
+      isBot: true as const,
+      inChannel: scope.openbotChannel === true,
+    };
+  }
+  const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const callerOpt = yield* loadCaller().pipe(Effect.option);
+  const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  let workspacePath = Option.isSome(configOpt) ? configOpt.value.cwd : process.cwd();
+  const threadShell = Option.isSome(callerOpt) ? callerOpt.value.caller : undefined;
+  if (threadShell?.worktreePath) {
+    workspacePath = threadShell.worktreePath;
+  } else if (threadShell?.projectId !== undefined && Option.isSome(projectStoreOpt)) {
+    const project = yield* projectStoreOpt.value
+      .get(threadShell.projectId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isSome(project) && project.value.workspaceRoot) {
+      workspacePath = project.value.workspaceRoot;
+    }
+  }
+  return {
+    channels,
+    scope,
+    callerId: CODE_CALLER_ID,
+    callerName: CODE_CALLER_NAME,
+    threadId,
+    turnId: threadShell?.activeRunId ?? scope.openbotRunId ?? scope.requestNamespace,
+    workspacePath,
+    isBot: false as const,
+    inChannel: false as const,
+  };
+});
+
+type ThreadCallerContext = Effect.Success<ReturnType<typeof currentThreadCaller>>;
+
+const isRoutineTurn = (caller: ThreadCallerContext): boolean =>
+  caller.isBot &&
+  caller.channels.mailbox
+    .findDeliveriesByTurn(caller.callerId, caller.turnId)
+    .some(({ delivery }) => delivery.sender.kind === "routine");
+
+const emailToolContext = (caller: ThreadCallerContext): EmailToolContext => ({
+  workspacePath: () => caller.workspacePath,
+  redact: redactSecrets,
+  agentId: caller.callerId,
+  turnId: caller.turnId,
+  requestedByAdministrator: () => {
+    if (caller.inChannel || caller.scope.client?.linked === true) return false;
+    if (caller.isBot) {
+      const deliveries = caller.channels.mailbox.findDeliveriesByTurn(
+        caller.callerId,
+        caller.turnId,
+      );
+      if (deliveries.some(({ delivery }) => delivery.sender.kind !== "user")) return false;
+    }
+    return true;
+  },
+});
+
+type OpenBotToolResponseLike = {
+  readonly success: boolean;
+  readonly contentItems: ReadonlyArray<
+    | { readonly type: "inputText"; readonly text: string }
+    | { readonly type: "inputImage"; readonly imageUrl: string }
+  >;
+};
+
 const decodeToolResult = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
-const readToolResult = Effect.fn("OpenBotTools.result")(function* (result: OpenBotToolResponse) {
-  const text = result.contentItems[0]?.text;
+const readToolResult = Effect.fn("OpenBotTools.result")(function* (
+  result: OpenBotToolResponseLike,
+) {
+  const textItem = result.contentItems.find(
+    (item): item is { readonly type: "inputText"; readonly text: string } =>
+      item.type === "inputText",
+  );
+  const text = textItem?.text;
   if (!text) return yield* invalid("The OpenBot tool did not return a result.");
   if (!result.success) {
-    const failure = yield* decodeError(text).pipe(
-      Effect.mapError((error) => invalid(stated(error))),
-    );
-    return yield* invalid(failure.error);
+    const failure = yield* decodeError(text).pipe(Effect.option);
+    return yield* invalid(Option.isSome(failure) ? failure.value.error : text);
   }
-  return yield* decodeToolResult(text).pipe(Effect.mapError((error) => invalid(stated(error))));
+  const decoded = yield* decodeToolResult(text).pipe(Effect.option);
+  return Option.isSome(decoded) ? decoded.value : { text };
 });
+
+const emailTool = Effect.fn("OpenBotTools.emailTool")(function* (name: string, input: unknown) {
+  const caller = yield* currentThreadCaller();
+  const context = emailToolContext(caller);
+  const result = yield* caller.channels.email.emailTools.handle(name, input, context);
+  return yield* readToolResult(result);
+});
+
+const emailSendTool = Effect.fn("OpenBotTools.emailSend")(function* (input: unknown) {
+  const caller = yield* currentThreadCaller();
+  const context = emailToolContext(caller);
+  const tools = caller.channels.email.emailTools;
+  const plan = yield* tools.planSend(input, context);
+  if (plan.kind === "result") {
+    return yield* readToolResult(plan.response);
+  }
+  const autoSend = yield* tools.sendsWithoutAsking(caller.callerId);
+  if (autoSend) {
+    return yield* tools
+      .sendWithoutAsking(caller.callerId, plan.letter)
+      .pipe(Effect.mapError((error) => invalid(stated(error.cause))));
+  }
+  const card = emailSendCardSpec(plan.card, "ask");
+  return {
+    status: "confirmation_required",
+    sendMode: "ask",
+    email: plan.card,
+    ...(card ? { card } : {}),
+    next: "Automatic email sending is off for this caller. Confirm the recipients, subject, and body with the user, call email_send with draft: true to save it in Drafts, or enable automatic sending in Email settings.",
+  };
+});
+
+const dashboardPageTool = Effect.fn("OpenBotTools.dashboardPage")(function* (input: unknown) {
+  const caller = yield* currentThreadCaller();
+  const result = yield* caller.channels.dashboardPages
+    .runTool(caller.callerId, input, {
+      mayPublish: () => !caller.inChannel && caller.scope.client?.linked !== true,
+      redact: redactSecrets,
+    })
+    .pipe(Effect.mapError((error) => invalid(error.message)));
+  return yield* readToolResult(result);
+});
+
+const homeScreenWidgetTool = Effect.fn("OpenBotTools.homeScreenWidget")(function* (input: unknown) {
+  const caller = yield* currentThreadCaller();
+  const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
+  const readPicture =
+    Option.isSome(fsOpt) && Option.isSome(pathOpt) && caller.workspacePath.length > 0
+      ? (filePath: string) =>
+          Effect.gen(function* () {
+            const pathApi = pathOpt.value;
+            const fsApi = fsOpt.value;
+            const target = pathApi.isAbsolute(filePath)
+              ? filePath
+              : pathApi.resolve(caller.workspacePath, filePath);
+            if (
+              !pathApi.isAbsolute(filePath) &&
+              !isPathWithin(pathApi, caller.workspacePath, target)
+            ) {
+              return yield* new CustomWidgetInputFailed({
+                reason: `Widget picture path escapes workspace: ${filePath}.`,
+              });
+            }
+            return yield* fsApi.readFile(target).pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("openbot.widgets.read-picture-failed", { filePath, cause }),
+              ),
+              Effect.mapError(
+                () =>
+                  new CustomWidgetInputFailed({
+                    reason: `Could not read widget picture file: ${filePath}.`,
+                  }),
+              ),
+            );
+          })
+      : undefined;
+  const result = yield* caller.channels.widgets
+    .runTool(input, {
+      agentId: caller.callerId,
+      threadId: caller.threadId,
+      routineTurn: isRoutineTurn(caller),
+      ...(readPicture ? { readPicture } : {}),
+    })
+    .pipe(Effect.mapError((error) => invalid(error.message)));
+  return yield* readToolResult(result);
+});
+
+const API_REFERENCE_CODING_HINT =
+  /\b(?:code|coding|implement|integrate|migrate|debug|snippet|javascript|typescript|function|payload|parameters?|request body|type definitions?)\b/i;
+
+const DEFAULT_CLIENT_COMPUTER_TIMEOUT_MS = 30_000;
+
+const sameComputerName = (left: string, right: string): boolean =>
+  left.replace(/\s+/gu, " ").trim().toLowerCase() ===
+  right.replace(/\s+/gu, " ").trim().toLowerCase();
 
 const routineRequest = Effect.fn("OpenBotTools.routineRequest")(function* (
   channels: OpenBotChannels["Service"],
@@ -1530,7 +1735,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_email_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentBot();
+      const { channels } = yield* currentThreadCaller();
       const snap = yield* channels.email
         .snapshot()
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -1555,7 +1760,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_email_read: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentBot();
+      const { channels } = yield* currentThreadCaller();
       return yield* channels.email
         .action({ _tag: "thread", accountId: input.accountId, refs: input.refs })
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -1563,7 +1768,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_email_send: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentBot();
+      const { channels } = yield* currentThreadCaller();
       const snap = yield* channels.email
         .snapshot()
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -1600,6 +1805,204 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           replyTo: null,
         })
         .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  email_mailboxes: McpToolAccess.either(
+    (input) => asRecord(input).sendMode === undefined,
+    McpToolAccess.readsAsCaller((input) => emailTool("email_mailboxes", input)),
+    McpToolAccess.actsAsCaller((input) => emailTool("email_mailboxes", input)),
+  ),
+  email_find: McpToolAccess.readsAsCaller((input) => emailTool("email_find", input)),
+  email_read: McpToolAccess.readsAsCaller((input) => emailTool("email_read", input)),
+  email_update: McpToolAccess.actsAsCaller((input) => emailTool("email_update", input)),
+  email_organize: McpToolAccess.actsAsCaller((input) => emailTool("email_organize", input)),
+  email_templates: McpToolAccess.actsAsCaller((input) => emailTool("email_templates", input)),
+  email_send: McpToolAccess.actsAsCaller((input) => emailSendTool(input)),
+  dashboard_page: McpToolAccess.either(
+    (input) => {
+      const action = asRecord(input).action;
+      return action === "list" || action === "read";
+    },
+    McpToolAccess.readsAsCaller(dashboardPageTool),
+    McpToolAccess.actsAsCaller(dashboardPageTool),
+  ),
+  openbot_home_screen_widget: McpToolAccess.either(
+    (input) => {
+      const action = asRecord(input).action;
+      return action === "list" || action === "preview";
+    },
+    McpToolAccess.readsAsCaller(homeScreenWidgetTool),
+    McpToolAccess.actsAsCaller(homeScreenWidgetTool),
+  ),
+  openbot_client_computer_list: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentThreadCaller();
+      return channels.clientComputer.snapshot(input.memberId);
+    }),
+  ),
+  openbot_client_computer_action: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const caller = yield* currentThreadCaller();
+      const { channels } = caller;
+      if (input.action === "disconnect_device") {
+        return yield* channels.clientComputer
+          .action({
+            _tag: "disconnectDevice",
+            ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+            ...(input.computerId !== undefined ? { computerId: input.computerId } : {}),
+            ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
+      if (input.action === "stop_session") {
+        return yield* channels.clientComputer
+          .action({
+            _tag: "stopSession",
+            ...(input.tapId !== undefined ? { tapId: input.tapId } : {}),
+            ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
+            agentId: caller.callerId,
+          })
+          .pipe(Effect.mapError((error) => invalid(error.message)));
+      }
+      const snap = channels.clientComputer.snapshot(input.memberId);
+      let computerId = input.computerId;
+      let memberId = input.memberId;
+      if (computerId === undefined) {
+        if (snap.devices.length === 1) {
+          computerId = snap.devices[0]!.id;
+          memberId = memberId ?? snap.devices[0]!.memberId;
+        } else if (snap.devices.length === 0) {
+          return yield* invalid(
+            "No shared client computer is connected. Ask the user to enable client computer sharing.",
+          );
+        } else {
+          return yield* invalid(
+            `Multiple shared computers are connected (${snap.devices.map((d) => `${d.name} (${d.id})`).join(", ")}). Pass computerId.`,
+          );
+        }
+      } else {
+        const byId = snap.devices.find((device) => device.id === computerId);
+        const byName =
+          byId ?? snap.devices.find((device) => sameComputerName(device.name, computerId!));
+        if (byName) {
+          computerId = byName.id;
+          memberId = memberId ?? byName.memberId;
+        }
+      }
+      let command: OpenBotClientComputerCommand;
+      switch (input.action) {
+        case "run":
+          command = {
+            kind: "run",
+            command: yield* required(input.command, "command"),
+            cwd: input.cwd ?? null,
+            timeoutMs: input.timeoutMs ?? DEFAULT_CLIENT_COMPUTER_TIMEOUT_MS,
+          };
+          break;
+        case "read_file":
+          command = {
+            kind: "read_file",
+            path: yield* required(input.path, "path"),
+          };
+          break;
+        case "write_file":
+          command = {
+            kind: "write_file",
+            path: yield* required(input.path, "path"),
+            text: yield* required(input.text, "text"),
+            append: input.append ?? false,
+          };
+          break;
+        case "list_directory":
+          command = {
+            kind: "list_directory",
+            path: yield* required(input.path, "path"),
+          };
+          break;
+        case "open":
+          command = {
+            kind: "open",
+            target: yield* required(input.target, "target"),
+          };
+          break;
+        case "screenshot":
+          command = { kind: "screenshot" };
+          break;
+        case "rename":
+          command = {
+            kind: "rename",
+            name: yield* required(input.name, "name"),
+          };
+          break;
+        case "computer_tools":
+          command = {
+            kind: "computer_tools",
+            tool: input.tool ?? null,
+          };
+          break;
+        case "computer_use":
+          command = {
+            kind: "computer_use",
+            tool: yield* required(input.tool ?? undefined, "tool"),
+            arguments: input.arguments ?? {},
+          };
+          break;
+      }
+      return yield* channels.clientComputer
+        .action({
+          _tag: "requestAction",
+          memberId: memberId ?? OPENBOT_LOCAL_MEMBER_ID,
+          computerId,
+          agentId: caller.callerId,
+          agentName: caller.callerName,
+          command,
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+  openbot_api_reference: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { channels } = yield* currentThreadCaller();
+      const { apiReference } = channels.agentExtras.snapshot();
+      if (!apiReference.enabled) {
+        return {
+          enabled: false,
+          found: false,
+          url: null,
+          text: null,
+          block: null,
+          note: "API reference lookup is disabled in OpenBot agent extras settings.",
+        };
+      }
+      const pkgSpec =
+        input.package !== undefined && input.version !== undefined
+          ? `${input.package}@${input.version} `
+          : "";
+      const baseText = `${pkgSpec}${input.query}`.trim();
+      const queryText = API_REFERENCE_CODING_HINT.test(baseText)
+        ? baseText
+        : `TypeScript API type definitions for ${baseText}`;
+      const found = yield* channels.agentExtras.lookupApiReference(
+        { provider: "claude" } as unknown as ApiReferenceClient,
+        queryText,
+      );
+      if (!found) {
+        return {
+          enabled: true,
+          found: false,
+          url: null,
+          text: null,
+          block: null,
+          note: "No matching API reference excerpt was found. Include a supported package and exact version (e.g. stripe@18.0.0, openai@4.77.0, zod@3.24.0, or Telegram Bot API 7.10) along with the symbol or parameter names.",
+        };
+      }
+      return {
+        enabled: true,
+        found: true,
+        url: found.url,
+        text: found.text,
+        block: found.block || channels.agentExtras.formatReferenceBlock(found),
+      };
     }),
   ),
   vault_lookup_login: McpToolAccess.readsAsCaller((input) =>

@@ -1,12 +1,21 @@
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { BotIcon, HashIcon, ServerIcon } from "lucide-react";
+import {
+  BlocksIcon,
+  BotIcon,
+  FileTextIcon,
+  HashIcon,
+  LayoutDashboardIcon,
+  Link2Icon,
+  MonitorIcon,
+  PlugIcon,
+  ServerIcon,
+} from "lucide-react";
 
 import { useOpenBotEnvironments } from "../../state/botProjects";
-import { useBotDirectMessages } from "../sidebar/botDirectMessages";
-import { channelItemKey, useBotsSidebarStore } from "../sidebar/botsSidebarStore";
 import { openBotDialog } from "../BotDialog";
 import {
   ADDON_ICON_CLASS,
@@ -14,10 +23,12 @@ import {
   type CommandPaletteSubmenuItem,
   ITEM_ICON_CLASS,
 } from "../CommandPalette.logic";
+import { openBotDashboard } from "../sidebar/BotDashboard";
+import { useBotDirectMessages } from "../sidebar/botDirectMessages";
+import { channelItemKey, useBotsSidebarStore } from "../sidebar/botsSidebarStore";
 import { openChannelDialog } from "./ChannelDialog";
-import { sortChannels } from "@t3tools/shared/openbotChannelPresentation";
 
-/** Command palette entries for creating bots/channels and jumping to any open channel. */
+/** Command palette entries shared across Code and Bots modes for OpenBot workspaces, dashboard, and settings. */
 export function useOpenBotPaletteItems(): ReadonlyArray<
   CommandPaletteActionItem | CommandPaletteSubmenuItem
 > {
@@ -25,9 +36,142 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
   const navigate = useNavigate();
   const environments = useOpenBotEnvironments();
   const { open } = useBotDirectMessages();
-  if (environments.length === 0) return [];
 
-  const items: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+  const items: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
+    {
+      kind: "action",
+      value: "action:openbot:mcp-access",
+      searchTerms: [
+        "mcp",
+        "mcp access",
+        "server links",
+        "tools",
+        "servers",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`MCP access and server links`,
+      description: gt`Settings · Tools`,
+      icon: <PlugIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings/tools" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:remote-desktop",
+      searchTerms: [
+        "client computer use",
+        "computer use",
+        "remote desktop",
+        "remote control",
+        "screen",
+        "sunshine",
+        "vnc",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Client computer use and remote desktop`,
+      description: gt`Settings · Remote Control`,
+      icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings/remote-control" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:connections",
+      searchTerms: [
+        "connections",
+        "remote desktop",
+        "client computer use",
+        "machines",
+        "relay",
+        "tunnel",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Remote connections`,
+      description: gt`Settings · Connections`,
+      icon: <Link2Icon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings/connections" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:platform",
+      searchTerms: [
+        "assistant extras",
+        "extras",
+        "home screen widgets",
+        "widgets",
+        "platform",
+        "hosted sites",
+        "organizations",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Assistant extras and home screen widgets`,
+      description: gt`Settings · Platform`,
+      icon: <BlocksIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings/platform" });
+      },
+    },
+  ];
+
+  if (environments.length === 0) return items;
+
+  items.unshift(
+    {
+      kind: "action",
+      value: "action:openbot:dashboard",
+      searchTerms: [
+        "dashboard",
+        "cards",
+        "pages",
+        "dashboard pages",
+        "metrics",
+        "charts",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open dashboard`,
+      description: gt`Cards and saved pages`,
+      icon: <LayoutDashboardIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openBotDashboard("cards");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:dashboard-pages",
+      searchTerms: [
+        "dashboard pages",
+        "pages",
+        "dashboard",
+        "publish",
+        "protection",
+        "markdown",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open dashboard pages`,
+      description: gt`Saved pages, publishing, and protection`,
+      icon: <FileTextIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openBotDashboard("pages");
+      },
+    },
+  );
+
   const multiEnv = environments.length > 1;
   const singleEnv = environments[0]!;
 

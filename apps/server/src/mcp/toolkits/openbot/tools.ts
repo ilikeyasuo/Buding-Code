@@ -12,9 +12,20 @@ import {
   INPUT_LIMITS,
   LOCAL_SKILL_TOOL_DEFINITIONS,
 } from "@t3tools/openbot-vendor";
+import {
+  DASHBOARD_PAGE_TOOL_DESCRIPTION,
+  dashboardPageToolSchema,
+} from "@t3tools/openbot-vendor/dashboard-pages";
+import {
+  CUSTOM_WIDGET_TOOL_DESCRIPTION,
+  customWidgetToolSchema,
+} from "@t3tools/openbot-vendor/widgets";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
+import { z } from "zod";
 
+import { DASHBOARD_PAGE_TOOL_NAME } from "../../../openbot/BotDashboardPages.ts";
+import { EMAIL_TOOL_DEFINITIONS } from "../../../openbot/BotEmail.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -480,6 +491,37 @@ const openBotTool = <Name extends string>(name: Name) =>
     McpInvocationContext.hiddenUnlessOpenBotBot,
   );
 
+const zodInputSchema = (schema: { readonly _zod: unknown }): Record<string, unknown> => {
+  const { $schema: _dialect, ...inputSchema } = z.toJSONSchema(schema as unknown as z.ZodType, {
+    io: "input",
+    unrepresentable: "any",
+  });
+  return inputSchema;
+};
+
+const sharedBotTool = <const Name extends string>(
+  name: Name,
+  description: string,
+  inputSchema: Record<string, unknown>,
+  title?: string,
+) =>
+  botTool(name, { name, description, inputSchema })
+    .annotate(Tool.Title, title ?? name.replaceAll("_", " "))
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+type EmailToolName = (typeof EMAIL_TOOL_DEFINITIONS)[number]["name"];
+
+const emailTool = <const Name extends EmailToolName>(name: Name) => {
+  const definition = EMAIL_TOOL_DEFINITIONS.find((entry) => entry.name === name);
+  if (!definition) throw new Error(`Unknown OpenBot email tool: ${name}`);
+  const tool = sharedBotTool(
+    name,
+    definition.description,
+    zodInputSchema(z.strictObject(definition.shape)),
+  );
+  return name === "email_find" || name === "email_read" ? tool.annotate(Tool.Readonly, true) : tool;
+};
+
 const ListExternalConnectionsTool = Tool.make("openbot_list_external_connections", {
   description:
     "List connected external messaging platforms (Telegram, Discord, Slack, WhatsApp) so you can send updates to a connected channel or chat.",
@@ -547,7 +589,7 @@ const EmailListTool = Tool.make("openbot_email_list", {
 })
   .annotate(Tool.Title, "List emails")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const EmailReadTool = Tool.make("openbot_email_read", {
   description: "Read the full messages in an email thread returned by openbot_email_list.",
@@ -565,7 +607,7 @@ const EmailReadTool = Tool.make("openbot_email_read", {
 })
   .annotate(Tool.Title, "Read email thread")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const EmailSendTool = Tool.make("openbot_email_send", {
   description:
@@ -587,7 +629,7 @@ const EmailSendTool = Tool.make("openbot_email_send", {
   ],
 })
   .annotate(Tool.Title, "Send or draft email")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const VaultLookupLoginTool = Tool.make("vault_lookup_login", {
   description:
@@ -1401,6 +1443,111 @@ const LibraryFoldersTool = Tool.make("library_folders", {
   .annotate(Tool.Title, "Manage library folders")
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
 
+const DashboardPageTool = sharedBotTool(
+  DASHBOARD_PAGE_TOOL_NAME,
+  DASHBOARD_PAGE_TOOL_DESCRIPTION,
+  zodInputSchema(dashboardPageToolSchema),
+  "Dashboard pages",
+);
+
+const HomeScreenWidgetTool = sharedBotTool(
+  "openbot_home_screen_widget",
+  CUSTOM_WIDGET_TOOL_DESCRIPTION,
+  zodInputSchema(customWidgetToolSchema),
+  "OpenBot Home Screen widget",
+);
+
+const ClientComputerListTool = Tool.make("openbot_client_computer_list", {
+  description:
+    "List shared client computers connected to this server and any active remote Computer Use sessions.",
+  parameters: Schema.Struct({
+    memberId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List shared client computers")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ClientComputerActionTool = Tool.make("openbot_client_computer_action", {
+  description:
+    "Run a command, read/write files, list directories, open targets, capture a screenshot, rename a machine, use Computer Use tools, disconnect a device, or stop a session on a shared client computer.",
+  parameters: Schema.Struct({
+    action: Schema.Literals([
+      "run",
+      "read_file",
+      "write_file",
+      "list_directory",
+      "open",
+      "screenshot",
+      "rename",
+      "computer_tools",
+      "computer_use",
+      "disconnect_device",
+      "stop_session",
+    ]),
+    computerId: Schema.optional(TrimmedNonEmptyString),
+    memberId: Schema.optional(TrimmedNonEmptyString),
+    command: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(Schema.NullOr(Schema.String)),
+    timeoutMs: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 600_000 })),
+    ),
+    path: Schema.optional(TrimmedNonEmptyString),
+    text: Schema.optional(Schema.String),
+    append: Schema.optional(Schema.Boolean),
+    target: Schema.optional(TrimmedNonEmptyString),
+    name: Schema.optional(TrimmedNonEmptyString),
+    tool: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    arguments: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    sessionId: Schema.optional(TrimmedNonEmptyString),
+    tapId: Schema.optional(TrimmedNonEmptyString),
+    serverId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Run client computer action")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ApiReferenceTool = Tool.make("openbot_api_reference", {
+  description:
+    "Look up exact TypeScript/API declaration excerpts for supported SDK versions (openai, stripe, @anthropic-ai/sdk, @slack/web-api, @octokit/rest, @supabase/supabase-js, discord.js, zod, viem, ethers, or Telegram Bot API) when API reference lookup is enabled.",
+  parameters: Schema.Struct({
+    query: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
+    package: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+    version: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
+  }),
+  success: Schema.Struct({
+    enabled: Schema.Boolean,
+    found: Schema.Boolean,
+    url: Schema.NullOr(Schema.String),
+    text: Schema.NullOr(Schema.String),
+    block: Schema.NullOr(Schema.String),
+    note: Schema.optional(Schema.String),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Look up API reference")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("list_routines").annotate(Tool.Readonly, true),
   openBotTool("list_api_keys").annotate(Tool.Readonly, true),
@@ -1465,6 +1612,18 @@ export const OpenBotBotToolkit = Toolkit.make(
   EmailListTool,
   EmailReadTool,
   EmailSendTool,
+  emailTool("email_mailboxes"),
+  emailTool("email_find"),
+  emailTool("email_read"),
+  emailTool("email_update"),
+  emailTool("email_organize"),
+  emailTool("email_templates"),
+  emailTool("email_send"),
+  DashboardPageTool,
+  HomeScreenWidgetTool,
+  ClientComputerListTool,
+  ClientComputerActionTool,
+  ApiReferenceTool,
   VaultLookupLoginTool,
   VaultTwoStepCodeTool,
   SubmitSecretTool,

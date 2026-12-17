@@ -1,0 +1,202 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+
+import { makeBotWidgets } from "./BotWidgets.ts";
+
+const ONE_PIXEL_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8m0AAAAASUVORK5CYII=";
+
+const sampleDesign = () => ({
+  background: { light: "#FFFFFF", dark: "#111827" },
+  families: {
+    small: {
+      type: "vstack",
+      children: [{ type: "text", text: "{metric}", style: "title", color: "primary" }],
+    },
+    medium: {
+      type: "vstack",
+      children: [{ type: "text", text: "{metric}", style: "title", color: "primary" }],
+    },
+    large: {
+      type: "vstack",
+      children: [{ type: "text", text: "{metric}", style: "title", color: "primary" }],
+    },
+    extraLarge: {
+      type: "vstack",
+      children: [{ type: "text", text: "{metric}", style: "title", color: "primary" }],
+    },
+  },
+  values: { metric: "42" },
+});
+
+describe("BotWidgets", () => {
+  it.effect(
+    "creates, updates, renames, reads pictures, refreshes, and removes custom widgets",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-widgets-" });
+          let changedCount = 0;
+
+          const widgets = yield* makeBotWidgets({
+            stateDir,
+            runCommand: async () => '{"values":{"metric":"99"}}',
+            changed: () => {
+              changedCount += 1;
+            },
+          });
+
+          try {
+            expect(widgets.snapshot().widgets).toEqual([]);
+
+            const created = yield* widgets.action({
+              _tag: "create",
+              agentId: "bot-alpha",
+              threadId: "thread-1",
+              name: "Daily Revenue",
+              accent: "blue",
+              body: {
+                layout: "number",
+                value: "$1,240",
+                caption: "Today",
+                trend: { points: [800, 950, 1240], labels: ["Mon", "Tue", "Wed"] },
+              },
+            });
+            expect(created._tag).toBe("widget");
+            if (created._tag !== "widget") return;
+
+            const widgetId = created.widget.id;
+            expect(created.snapshot.widgets).toHaveLength(1);
+            expect(changedCount).toBeGreaterThan(0);
+
+            const renamed = yield* widgets.action({
+              _tag: "rename",
+              widgetId,
+              name: "Revenue",
+            });
+            expect(renamed._tag).toBe("snapshot");
+            expect(widgets.snapshot().widgets[0]?.name).toBe("Revenue");
+
+            const updated = yield* widgets.action({
+              _tag: "update",
+              widgetId,
+              accent: "green",
+              body: {
+                layout: "design",
+                design: sampleDesign(),
+              },
+              pictures: [
+                {
+                  key: "hero",
+                  type: "image/png",
+                  dataBase64: ONE_PIXEL_PNG_BASE64,
+                },
+              ],
+              refresh: {
+                source: "command",
+                command: "echo refreshed",
+                everyMinutes: 60,
+                on: true,
+              },
+            });
+            expect(updated._tag).toBe("widget");
+
+            const picture = yield* widgets.action({
+              _tag: "readPicture",
+              widgetId,
+              key: "hero",
+            });
+            expect(picture._tag).toBe("picture");
+            if (picture._tag === "picture") {
+              expect(picture.picture?.key).toBe("hero");
+              expect(picture.picture?.type).toBe("image/png");
+              expect(picture.picture?.data).toBe(ONE_PIXEL_PNG_BASE64);
+            }
+
+            const refreshed = yield* widgets.action({
+              _tag: "refresh",
+              widgetId,
+            });
+            expect(refreshed._tag).toBe("refreshed");
+            if (refreshed._tag === "refreshed") {
+              expect(refreshed.result._tag).toBe("refreshed");
+              if (refreshed.result._tag === "refreshed") {
+                expect(refreshed.result.widget.body.layout).toBe("design");
+                if (refreshed.result.widget.body.layout === "design") {
+                  expect(refreshed.result.widget.body.design.values?.metric).toBe("99");
+                }
+              }
+            }
+
+            const removed = yield* widgets.action({ _tag: "remove", widgetId });
+            expect(removed._tag).toBe("snapshot");
+            if (removed._tag === "snapshot") {
+              expect(removed.snapshot.widgets).toHaveLength(0);
+            }
+          } finally {
+            yield* widgets.close();
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("runs the home_screen_widget agent tool and persists across reloads", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-widgets-tool-" });
+        const saved: string[] = [];
+
+        const widgets = yield* makeBotWidgets({ stateDir });
+        try {
+          const created = yield* widgets.runTool(
+            {
+              action: "create",
+              name: "Sprint Goal",
+              accent: "purple",
+              layout: "progress",
+              value: 7,
+              max: 10,
+              caption: "Tasks done",
+            },
+            {
+              agentId: "bot-alpha",
+              threadId: "thread-2",
+              onSaved: (kind, widget) => {
+                saved.push(`${kind}:${widget.id}`);
+              },
+            },
+          );
+          expect(created.success).toBe(true);
+          expect(saved).toHaveLength(1);
+          expect(saved[0]?.startsWith("created:")).toBe(true);
+
+          const listed = yield* widgets.runTool(
+            { action: "list" },
+            { agentId: "bot-alpha", threadId: "thread-2" },
+          );
+          expect(listed.success).toBe(true);
+
+          const invalid = yield* widgets.runTool(
+            { action: "invalid" },
+            { agentId: "bot-alpha", threadId: "thread-2" },
+          );
+          expect(invalid.success).toBe(false);
+        } finally {
+          yield* widgets.close();
+        }
+
+        const reloaded = yield* makeBotWidgets({ stateDir });
+        try {
+          expect(reloaded.snapshot().widgets).toHaveLength(1);
+          expect(reloaded.snapshot().widgets[0]?.name).toBe("Sprint Goal");
+        } finally {
+          yield* reloaded.close();
+        }
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

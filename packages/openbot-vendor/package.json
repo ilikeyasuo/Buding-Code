@@ -71,6 +71,30 @@
     "./remote-desktop": {
       "types": "./dist/remote-desktop.d.mts",
       "import": "./dist/remote-desktop.mjs"
+    },
+    "./dashboard-pages": {
+      "types": "./dist/dashboard-pages.d.mts",
+      "import": "./dist/dashboard-pages.mjs"
+    },
+    "./mcp-access": {
+      "types": "./dist/mcp-access.d.mts",
+      "import": "./dist/mcp-access.mjs"
+    },
+    "./widgets": {
+      "types": "./dist/widgets.d.mts",
+      "import": "./dist/widgets.mjs"
+    },
+    "./client-computer": {
+      "types": "./dist/client-computer.d.mts",
+      "import": "./dist/client-computer.mjs"
+    },
+    "./gemini-live": {
+      "types": "./dist/gemini-live.d.mts",
+      "import": "./dist/gemini-live.mjs"
+    },
+    "./agent-extras": {
+      "types": "./dist/agent-extras.d.mts",
+      "import": "./dist/agent-extras.mjs"
     }
   },
   "scripts": {

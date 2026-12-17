@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { OpenBotWorkflowDetail, OpenBotWorkflowRuns } from "@t3tools/contracts";
 import {
   addWorkflowStep,
@@ -27,6 +28,7 @@ import { PauseIcon, PlayIcon, PlusIcon, RedoIcon, UndoIcon } from "lucide-react"
 import { useState } from "react";
 import { randomUUID } from "../../lib/utils";
 import type { OpenBotEnvironment } from "../../state/botProjects";
+import { serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import type { LocalWorkflow } from "./BotWorkflows";
@@ -71,6 +73,13 @@ export function WorkflowEditor({
   const channels =
     AsyncResult.getOrElse(environment.channels, () => null)?.channels.filter((c) => !c.archived) ??
     [];
+  const emailSnapshot = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotEmail({ environmentId, input: {} })),
+    () => null,
+  );
+  const emailAccounts = emailSnapshot?.overview.accounts ?? [];
+  const emailFolders = emailSnapshot?.overview.folders ?? [];
+  const emailAccountNames = new Map(emailAccounts.map((a) => [a.id, a.address]));
   const dirty = local?.dirty ?? false;
   const draft =
     local && (dirty || local.draft.baseRevision >= detail.revision)
@@ -312,6 +321,7 @@ export function WorkflowEditor({
           locked={busy}
           steps={current?.steps ?? page.soloSteps}
           names={new Map(bots.map((b) => [b.id, b.name]))}
+          emailAccounts={emailAccountNames}
         />
         <div className="flex min-h-0 min-w-0 flex-col gap-3">
           <div className="flex items-center gap-1 border-b pb-2">
@@ -340,6 +350,8 @@ export function WorkflowEditor({
             {panel == "runs" ? (
               <WorkflowRuns
                 workflowId={workflowId}
+                concurrency={summary.concurrency}
+                paused={summary.paused === true}
                 page={page}
                 graph={graph}
                 act={act}
@@ -356,6 +368,8 @@ export function WorkflowEditor({
                 detail={detail}
                 bots={bots}
                 channels={channels}
+                emailAccounts={emailAccounts}
+                emailFolders={emailFolders}
                 dirty={dirty}
                 change={change}
                 select={select}

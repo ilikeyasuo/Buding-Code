@@ -4,6 +4,7 @@ import {
   type OpenBotEmailAction,
   type OpenBotEmailAttachmentUpload,
   type OpenBotEmailResult,
+  type OpenBotEmailSendMode,
   type OpenBotEmailSnapshot,
 } from "@t3tools/contracts";
 import {
@@ -16,11 +17,34 @@ import {
   type EmailServiceOptions,
   createEmailService,
 } from "@t3tools/openbot-vendor";
+import {
+  AgentEmailTools,
+  EMAIL_TOOL_DEFINITIONS,
+  emailSendCardSpec,
+  type AgentEmail,
+  type AgentEmailFailure,
+  type EmailSendCard,
+  type EmailToolContext,
+} from "@t3tools/openbot-vendor/agent-extras";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+
+export {
+  AgentEmailTools,
+  EMAIL_TOOL_DEFINITIONS,
+  emailSendCardSpec,
+  type AgentEmail,
+  type AgentEmailFailure,
+  type EmailSendCard,
+  type EmailToolContext,
+};
+
+export function createEmailTools(email: () => AgentEmail | null): AgentEmailTools {
+  return new AgentEmailTools(email);
+}
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -29,6 +53,13 @@ import { ANSWER_FRAME } from "./channelHooks.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 const isEmailError = Schema.is(EmailError);
+
+const EmailPreferencesFile = Schema.Struct({
+  agentsSendWithoutAsking: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+const decodeEmailPreferencesFile = Schema.decodeUnknownOption(
+  Schema.fromJsonString(EmailPreferencesFile),
+);
 
 const emailFailure = (error: unknown): OpenBotChannelError => {
   if (isEmailError(error)) {
@@ -48,9 +79,14 @@ interface StagedDraftFile {
   readonly size: number;
 }
 
+export interface BotEmailOptions {
+  readonly agentIds?: () => readonly string[];
+}
+
 export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
   stateDir: string,
   changed: () => void,
+  options?: BotEmailOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -65,6 +101,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     decrypt: baseCipher.decrypt,
   };
   const emailDir = path.join(stateDir, "openbot-email");
+  const preferencesFilePath = path.join(emailDir, "email-preferences.json");
   const draftFilesDir = path.join(emailDir, "draft-files");
   yield* fs.makeDirectory(draftFilesDir, { recursive: true });
 
@@ -153,6 +190,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           read: (id) => Effect.sync(() => draftFiles.get(id) ?? null),
           discard: discardDraftFiles,
         },
+        ...(options?.agentIds ? { agentIds: options.agentIds } : {}),
       });
       instance.start();
       return instance;
@@ -163,6 +201,39 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         Effect.ignore,
       ),
   );
+
+  const emailTools = createEmailTools(() => service);
+
+  const readAgentSendModes = Effect.fn("OpenBot.emailReadAgentSendModes")(function* () {
+    const raw = yield* fs.readFileString(preferencesFilePath).pipe(Effect.orElseSucceed(() => ""));
+    const modes: Record<string, OpenBotEmailSendMode> = {};
+    if (!raw) return modes;
+    const decoded = decodeEmailPreferencesFile(raw);
+    if (Option.isNone(decoded)) return modes;
+    for (const agentId of decoded.value.agentsSendWithoutAsking ?? []) {
+      if (agentId.length > 0) {
+        modes[agentId] = "auto";
+      }
+    }
+    return modes;
+  });
+
+  const agentSendMode = Effect.fn("OpenBot.emailAgentSendMode")(function* (
+    agentId: string,
+  ): Effect.fn.Return<OpenBotEmailSendMode, OpenBotChannelError> {
+    const allowed = yield* service.sendsWithoutAsking(agentId).pipe(Effect.mapError(emailFailure));
+    return allowed ? "auto" : "ask";
+  });
+
+  const setAgentSendMode = Effect.fn("OpenBot.emailSetAgentSendMode")(function* (
+    agentId: string,
+    mode: OpenBotEmailSendMode,
+  ): Effect.fn.Return<void, OpenBotChannelError> {
+    yield* service
+      .setSendsWithoutAsking(agentId, mode === "auto")
+      .pipe(Effect.mapError(emailFailure));
+    changed();
+  });
 
   const snapshot = Effect.fn("OpenBot.emailSnapshot")(function* (): Effect.fn.Return<
     OpenBotEmailSnapshot,
@@ -183,12 +254,14 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         },
         templates: { templates: [], signatures: [], defaults: [] },
         signatureCards: [],
+        agentSendModes: {},
       };
     }
     const overview = yield* service.overview();
     const templates = yield* service.templates();
     const cards = yield* service.signatureCards();
-    return { enabled: true, overview, templates, signatureCards: cards.cards };
+    const agentSendModes = yield* readAgentSendModes();
+    return { enabled: true, overview, templates, signatureCards: cards.cards, agentSendModes };
   }, Effect.mapError(emailFailure));
 
   const action = Effect.fn("OpenBot.emailAction")(function* (
@@ -198,6 +271,10 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       case "setSettings": {
         yield* service.setSettings({ enabled: input.enabled }).pipe(Effect.mapError(emailFailure));
         changed();
+        return { _tag: "snapshot" as const, snapshot: yield* snapshot() };
+      }
+      case "setAgentSendMode": {
+        yield* setAgentSendMode(input.agentId, input.mode);
         return { _tag: "snapshot" as const, snapshot: yield* snapshot() };
       }
       case "detect": {
@@ -289,6 +366,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           from: input.from,
           to: [...input.to],
           cc: [...input.cc],
+          ...(input.bcc && input.bcc.length > 0 ? { bcc: [...input.bcc] } : {}),
           subject: input.subject,
           text: input.text,
           replyTo: input.replyTo,
@@ -315,6 +393,7 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
             from: input.from,
             to: [...input.to],
             cc: [...input.cc],
+            ...(input.bcc && input.bcc.length > 0 ? { bcc: [...input.bcc] } : {}),
             subject: input.subject,
             text: input.text,
             replyTo: input.replyTo,
@@ -476,7 +555,10 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
 
   return {
     service,
+    emailTools,
     snapshot,
     action,
+    agentSendMode,
+    setAgentSendMode,
   };
 });

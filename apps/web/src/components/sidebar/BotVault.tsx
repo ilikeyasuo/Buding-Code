@@ -1,12 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  OpenBotBot,
-  OpenBotVaultItemSummary,
-  OpenBotVaultSecretField,
-  OpenBotVaultSecretRequest,
-  OpenBotVaultSnapshot,
-  OpenBotVaultTwoStepCode,
+import {
+  OPENBOT_VAULT_API_KEY_LIMIT,
+  OPENBOT_VAULT_NOTES_LIMIT,
+  OPENBOT_VAULT_PASSWORD_LIMIT,
+  type EnvironmentId,
+  type OpenBotBot,
+  type OpenBotVaultItemSummary,
+  type OpenBotVaultSecretField,
+  type OpenBotVaultSecretRequest,
+  type OpenBotVaultSnapshot,
+  type OpenBotVaultTwoStepCode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -30,7 +33,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ClipboardEvent, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
@@ -55,6 +58,109 @@ import { toastManager } from "../ui/toast";
 
 type FilterKind = "all" | "login" | "card" | "contact" | "apiKey";
 type ItemKind = "login" | "card" | "contact" | "apiKey";
+
+const LINE_BREAK = /[\r\n]/u;
+
+function VaultSecretInput({
+  value,
+  onChange,
+  placeholder,
+  maxLength,
+  allowMultiline = false,
+  saved = false,
+  onReveal,
+  showLabel,
+  hideLabel,
+}: {
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly placeholder: string;
+  readonly maxLength: number;
+  readonly allowMultiline?: boolean;
+  readonly saved?: boolean;
+  readonly onReveal?: (() => Promise<string | null>) | undefined;
+  readonly showLabel: string;
+  readonly hideLabel: string;
+}) {
+  const [shown, setShown] = useState(false);
+  const [revealing, setRevealing] = useState(false);
+  const isMultiline = allowMultiline && LINE_BREAK.test(value);
+
+  const toggle = () => {
+    if (shown) {
+      setShown(false);
+      return;
+    }
+    if (saved && value === "" && onReveal) {
+      setRevealing(true);
+      void onReveal()
+        .then((revealed) => {
+          if (revealed !== null) {
+            onChange(revealed);
+            setShown(true);
+          }
+        })
+        .finally(() => setRevealing(false));
+      return;
+    }
+    setShown(true);
+  };
+
+  const pasteLines = (event: ClipboardEvent<HTMLInputElement>) => {
+    const text = (event.clipboardData?.getData("text") ?? "").replace(/\r\n?/gu, "\n");
+    if (!allowMultiline || !LINE_BREAK.test(text)) return;
+    event.preventDefault();
+    const input = event.currentTarget;
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    const next = isMultiline ? text : input.value.slice(0, start) + text + input.value.slice(end);
+    onChange(next.slice(0, maxLength));
+  };
+
+  return (
+    <div className="flex items-start gap-1.5">
+      <div className="min-w-0 flex-1">
+        {isMultiline && shown ? (
+          <Textarea
+            rows={6}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={maxLength}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        ) : (
+          <Input
+            type={shown ? "text" : "password"}
+            font={allowMultiline ? "mono" : "default"}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={maxLength}
+            readOnly={isMultiline}
+            placeholder={placeholder}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onPaste={pasteLines}
+          />
+        )}
+      </div>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        disabled={revealing}
+        aria-label={shown ? hideLabel : showLabel}
+        onClick={toggle}
+      >
+        {shown ? (
+          <EyeOffIcon className="size-3.5" aria-hidden />
+        ) : (
+          <EyeIcon className="size-3.5" aria-hidden />
+        )}
+      </Button>
+    </div>
+  );
+}
 
 interface VaultDraft {
   readonly id: string | null;
@@ -215,7 +321,7 @@ const toSavePayload = (draft: VaultDraft): Record<string, unknown> => {
         id: draft.id,
         name: draft.name.trim().toUpperCase(),
         notes: draft.notes,
-        key: draft.id !== null && draft.key.length === 0 ? null : draft.key,
+        key: draft.id !== null && draft.key.trim().length === 0 ? null : draft.key,
         ...scope,
       };
   }
@@ -736,15 +842,22 @@ function VaultEnvironmentPanel({
                           placeholder={gt`Username or email (optional)`}
                         />
                       ) : null}
-                      <Input
-                        type="password"
+                      <VaultSecretInput
                         value={reqDraft.manualSecret}
-                        onChange={(event) =>
-                          updateSecretDraft(req, { manualSecret: event.target.value })
+                        onChange={(manualSecret) => updateSecretDraft(req, { manualSecret })}
+                        maxLength={
+                          req.kind === "login"
+                            ? OPENBOT_VAULT_PASSWORD_LIMIT
+                            : OPENBOT_VAULT_API_KEY_LIMIT
                         }
+                        allowMultiline={req.kind !== "login"}
                         placeholder={
-                          req.kind === "login" ? gt`One-time password` : gt`One-time secret value`
+                          req.kind === "login"
+                            ? gt`One-time password`
+                            : gt`One-time secret value or SSH private key`
                         }
+                        showLabel={gt`Show secret`}
+                        hideLabel={gt`Hide secret`}
                       />
                       <label className="flex items-center gap-2 text-xs text-muted-foreground">
                         <Checkbox
@@ -938,7 +1051,9 @@ function VaultEnvironmentPanel({
                       </p>
                     ) : null}
                     {revealedValue !== undefined ? (
-                      <p className="font-mono text-xs break-all text-foreground">{revealedValue}</p>
+                      <p className="font-mono text-xs whitespace-pre-wrap wrap-anywhere text-foreground">
+                        {revealedValue}
+                      </p>
                     ) : null}
                     {liveCode ? (
                       <p className="font-mono text-xs text-primary">
@@ -1471,15 +1586,36 @@ function VaultEnvironmentPanel({
                       onChange={(event) => setDraft({ ...draft, name: event.target.value })}
                       placeholder={gt`OPENAI_API_KEY`}
                     />
-                    <Input
-                      type="password"
+                    <VaultSecretInput
+                      key={`apiKey:${draft.id ?? "new"}`}
                       value={draft.key}
-                      onChange={(event) => setDraft({ ...draft, key: event.target.value })}
-                      placeholder={
-                        draft.id ? gt`Leave blank to keep existing key` : gt`Secret key value`
+                      onChange={(key) => setDraft({ ...draft, key })}
+                      maxLength={OPENBOT_VAULT_API_KEY_LIMIT}
+                      allowMultiline
+                      saved={draft.id !== null}
+                      onReveal={
+                        draft.id !== null
+                          ? async () => {
+                              const res = await runAction({
+                                environmentId,
+                                input: { _tag: "reveal", id: draft.id!, field: "key" },
+                              });
+                              return res._tag === "Success" && res.value._tag === "secret"
+                                ? res.value.value
+                                : null;
+                            }
+                          : undefined
                       }
+                      placeholder={
+                        draft.id
+                          ? gt`Leave blank to keep existing key`
+                          : gt`API key or SSH private key`
+                      }
+                      showLabel={gt`Show key`}
+                      hideLabel={gt`Hide key`}
                     />
                     <Textarea
+                      maxLength={OPENBOT_VAULT_NOTES_LIMIT}
                       value={draft.notes}
                       onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
                       placeholder={gt`Notes (optional)`}
@@ -1499,13 +1635,30 @@ function VaultEnvironmentPanel({
                       onChange={(event) => setDraft({ ...draft, username: event.target.value })}
                       placeholder={gt`Username or email`}
                     />
-                    <Input
-                      type="password"
+                    <VaultSecretInput
+                      key={`login:${draft.id ?? "new"}`}
                       value={draft.password}
-                      onChange={(event) => setDraft({ ...draft, password: event.target.value })}
+                      onChange={(password) => setDraft({ ...draft, password })}
+                      maxLength={OPENBOT_VAULT_PASSWORD_LIMIT}
+                      saved={draft.id !== null}
+                      onReveal={
+                        draft.id !== null
+                          ? async () => {
+                              const res = await runAction({
+                                environmentId,
+                                input: { _tag: "reveal", id: draft.id!, field: "password" },
+                              });
+                              return res._tag === "Success" && res.value._tag === "secret"
+                                ? res.value.value
+                                : null;
+                            }
+                          : undefined
+                      }
                       placeholder={
                         draft.id ? gt`Leave blank to keep existing password` : gt`Password`
                       }
+                      showLabel={gt`Show password`}
+                      hideLabel={gt`Hide password`}
                     />
                     <Input
                       value={draft.twoStepKey}
@@ -1513,6 +1666,7 @@ function VaultEnvironmentPanel({
                       placeholder={gt`2FA authenticator key or otpauth:// URL (optional)`}
                     />
                     <Textarea
+                      maxLength={OPENBOT_VAULT_NOTES_LIMIT}
                       value={draft.notes}
                       onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
                       placeholder={gt`Notes (optional)`}

@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as Crypto from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -11,8 +12,10 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import { McpSchema } from "effect/ai";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { createEmailTools, type AgentEmail } from "../../../openbot/BotEmail.ts";
 import { channelBrowserAllowed, OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
 import {
   actor,
@@ -111,6 +114,39 @@ const botToolRunner = (threadId = "dm-thread-design", runId = "run-design") =>
       client: undefined,
       openbotBotId: designBot.id,
       openbotRunId: runId,
+    };
+
+    const built = yield* OpenBotBotToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(botLayer)),
+    );
+    const runTool = <N extends keyof typeof OpenBotBotToolkit.tools>(
+      name: N,
+      params: Record<string, unknown>,
+    ) =>
+      built
+        .handle(name, params as never)
+        .pipe(
+          Stream.unwrap,
+          Stream.run(Sink.last()),
+          Effect.flatMap(Effect.fromOption),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+    return runTool;
+  });
+
+const codeToolRunner = (threadId = "code-thread-1") =>
+  Effect.gen(function* () {
+    const scope: McpInvocationContext.McpInvocationScope = {
+      environmentId: EnvironmentId.make("env-local"),
+      capabilities: new Set(),
+      issuedAt: 0,
+      requestNamespace: "test-code",
+      thread: {
+        threadId: ThreadId.make(threadId),
+        providerSessionId: "sess-code",
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      },
+      client: undefined,
     };
 
     const built = yield* OpenBotBotToolkit.pipe(
@@ -1450,6 +1486,449 @@ echo '{"wakeAgent": false}'
             isFailure: false,
             result: { folders: [] },
           });
+        }),
+      ),
+  );
+
+  it.effect(
+    "v0.88-v0.91.1 tools are exposed to both Bot and Code threads and handle dashboard pages, widgets, client computer, email, and API reference",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+
+          const sharedTools = [
+            "email_mailboxes",
+            "email_find",
+            "email_read",
+            "email_update",
+            "email_organize",
+            "email_templates",
+            "email_send",
+            "dashboard_page",
+            "openbot_home_screen_widget",
+            "openbot_client_computer_list",
+            "openbot_client_computer_action",
+            "openbot_api_reference",
+          ] as const;
+
+          for (const toolName of sharedTools) {
+            const tool = OpenBotBotToolkit.tools[toolName];
+            expect(tool).toBeDefined();
+            expect(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen)).toBe(
+              McpInvocationContext.hiddenFromOutsideClients,
+            );
+          }
+
+          const runBot = yield* botToolRunner();
+          const runCode = yield* codeToolRunner();
+
+          // Dashboard pages: both Bot and Code threads create, list, read, and own their pages.
+          const botPage = yield* runBot("dashboard_page", {
+            action: "write",
+            title: "Bot Ops Report",
+            icon: "chart",
+            markdown: "## Status\nGreen",
+          });
+          expect(botPage).toMatchObject({ isFailure: false, result: { created: true } });
+          const botPageId = (botPage.result as { pageId: string }).pageId;
+
+          const codePage = yield* runCode("dashboard_page", {
+            action: "write",
+            title: "Code Build Report",
+            icon: "code",
+            markdown: "## Build\nPassing",
+          });
+          expect(codePage).toMatchObject({ isFailure: false, result: { created: true } });
+          const codePageId = (codePage.result as { pageId: string }).pageId;
+
+          const codeListedPages = yield* runCode("dashboard_page", { action: "list" });
+          expect(codeListedPages.isFailure).toBe(false);
+          const listedPages = (
+            codeListedPages.result as { pages: Array<{ pageId: string; madeByYou: boolean }> }
+          ).pages;
+          expect(listedPages).toHaveLength(2);
+          expect(listedPages.find((p) => p.pageId === codePageId)?.madeByYou).toBe(true);
+          expect(listedPages.find((p) => p.pageId === botPageId)?.madeByYou).toBe(false);
+
+          // Code thread can read Bot's page, cannot remove Bot's page, and can remove its own page.
+          expect(
+            (yield* runCode("dashboard_page", { action: "read", pageId: botPageId })).isFailure,
+          ).toBe(false);
+          expect(
+            (yield* runCode("dashboard_page", { action: "remove", pageId: botPageId })).isFailure,
+          ).toBe(true);
+          expect(
+            yield* runCode("dashboard_page", { action: "remove", pageId: codePageId }),
+          ).toMatchObject({ isFailure: false, result: { pageId: codePageId, removed: true } });
+
+          // Home Screen widgets: both Bot and Code threads create, list, and remove custom widgets.
+          const botWidget = yield* runBot("openbot_home_screen_widget", {
+            action: "create",
+            name: "Bot Sprint",
+            accent: "purple",
+            layout: "progress",
+            value: 4,
+            max: 5,
+            caption: "Done",
+          });
+          expect(botWidget).toMatchObject({ isFailure: false, result: { status: "created" } });
+          const botWidgetId = (botWidget.result as { widget: { widgetId: string } }).widget
+            .widgetId;
+
+          const codeWidget = yield* runCode("openbot_home_screen_widget", {
+            action: "create",
+            name: "Code Coverage",
+            accent: "blue",
+            layout: "number",
+            value: "94%",
+            caption: "Lines",
+          });
+          expect(codeWidget).toMatchObject({ isFailure: false, result: { status: "created" } });
+          const codeWidgetId = (codeWidget.result as { widget: { widgetId: string } }).widget
+            .widgetId;
+
+          const codeWidgetsList = yield* runCode("openbot_home_screen_widget", { action: "list" });
+          expect(codeWidgetsList).toMatchObject({
+            isFailure: false,
+            result: { widgets: [{ widgetId: codeWidgetId, name: "Code Coverage" }] },
+          });
+          expect(
+            (yield* runBot("openbot_home_screen_widget", {
+              action: "remove",
+              widgetId: botWidgetId,
+            })).isFailure,
+          ).toBe(false);
+          expect(
+            (yield* runCode("openbot_home_screen_widget", {
+              action: "remove",
+              widgetId: codeWidgetId,
+            })).isFailure,
+          ).toBe(false);
+
+          // Client computer: list and dispatch actions from both Bot and Code threads.
+          yield* channels.clientComputer.setPresence("local", "sess-mac-mcp", {
+            sharing: true,
+            computer: {
+              id: "comp-mac-mcp",
+              name: "Studio Mac",
+              platform: "darwin",
+              home: "/Users/dev",
+              shell: "/bin/zsh",
+              access: "full",
+              computerUse: true,
+            },
+          });
+          const observedAgents: string[] = [];
+          const unsubscribe = channels.clientComputer.subscribe((memberId, sessionId, event) => {
+            if ("cancel" in event) return true;
+            observedAgents.push(event.agentId);
+            channels.clientComputer.resolveAnswer(memberId, sessionId, {
+              id: event.id,
+              ok: true,
+              result: {
+                text: `ran:${event.command.kind}:${event.agentId}`,
+                image: null,
+              },
+            });
+            return true;
+          });
+          try {
+            expect(yield* runBot("openbot_client_computer_list", {})).toMatchObject({
+              isFailure: false,
+              result: { devices: [{ id: "comp-mac-mcp", name: "Studio Mac" }] },
+            });
+            expect(yield* runCode("openbot_client_computer_list", {})).toMatchObject({
+              isFailure: false,
+              result: { devices: [{ id: "comp-mac-mcp", name: "Studio Mac" }] },
+            });
+            expect(
+              yield* runBot("openbot_client_computer_action", {
+                action: "run",
+                command: "echo bot",
+              }),
+            ).toMatchObject({
+              isFailure: false,
+              result: {
+                _tag: "actionResult",
+                result: { text: `ran:run:${designBot.id}`, image: null },
+              },
+            });
+            expect(
+              yield* runCode("openbot_client_computer_action", {
+                action: "read_file",
+                path: "/Users/dev/README.md",
+              }),
+            ).toMatchObject({
+              isFailure: false,
+              result: {
+                _tag: "actionResult",
+                result: { text: "ran:read_file:code", image: null },
+              },
+            });
+            expect(observedAgents).toEqual([designBot.id, "code"]);
+          } finally {
+            unsubscribe();
+          }
+
+          // Email tools: respect Email Center enabled state and sendsWithoutAsking mode from both callers.
+          yield* channels.email.action({ _tag: "setSettings", enabled: false });
+          const emailOffBot = yield* runBot("email_mailboxes", {});
+          expect(emailOffBot.isFailure).toBe(true);
+          expect(JSON.stringify(emailOffBot.result)).toContain("Email is off");
+
+          const emailOffCode = yield* runCode("email_find", { query: "invoice" });
+          expect(emailOffCode.isFailure).toBe(true);
+          expect(JSON.stringify(emailOffCode.result)).toContain("Email is off");
+
+          yield* channels.email.action({ _tag: "setSettings", enabled: true });
+          const noMailboxCode = yield* runCode("email_send", {
+            to: ["alice@example.com"],
+            subject: "Hi",
+            text: "Hello",
+          });
+          expect(noMailboxCode.isFailure).toBe(true);
+          expect(JSON.stringify(noMailboxCode.result)).toContain("no mailbox");
+
+          // Verify sendsWithoutAsking toggle persists per caller id (bot id & "code").
+          expect(yield* channels.email.emailTools.sendsWithoutAsking("code")).toBe(false);
+          yield* channels.email.setAgentSendMode("code", "auto");
+          expect(yield* channels.email.emailTools.sendsWithoutAsking("code")).toBe(true);
+          yield* channels.email.setAgentSendMode("code", "ask");
+          expect(yield* channels.email.emailTools.sendsWithoutAsking("code")).toBe(false);
+
+          // API Reference tool: works from both Bot and Code threads and honors the enabled setting.
+          const originalFetch = globalThis.fetch;
+          globalThis.fetch = (async () =>
+            new Response(
+              "<html><body><strong>Bot API 7.10</strong><h4><a name='sendmessage'></a>sendMessage</h4><p>Use this method to send text messages. Parameters: chat_id, message_thread_id, parse_mode, business_connection_id.</p></body></html>",
+              { status: 200, headers: { "content-type": "text/html" } },
+            )) as typeof fetch;
+          try {
+            const botRef = yield* runBot("openbot_api_reference", {
+              query: "Telegram Bot API 7.10 sendMessage parameters chat_id parse_mode",
+            });
+            expect(botRef).toMatchObject({
+              isFailure: false,
+              result: {
+                enabled: true,
+                found: true,
+                url: "https://core.telegram.org/bots/api",
+              },
+            });
+            expect((botRef.result as { block: string }).block).toContain("<openbot_api_reference>");
+
+            const codeRef = yield* runCode("openbot_api_reference", {
+              query: "Telegram Bot API 7.10 sendMessage business_connection_id",
+            });
+            expect(codeRef).toMatchObject({
+              isFailure: false,
+              result: {
+                enabled: true,
+                found: true,
+                url: "https://core.telegram.org/bots/api",
+              },
+            });
+            expect((codeRef.result as { text: string }).text).toContain("business_connection_id");
+
+            yield* channels.agentExtras.action({ _tag: "setApiReference", enabled: false });
+            const disabledRef = yield* runCode("openbot_api_reference", {
+              query: "Telegram Bot API 7.10 sendMessage parameters",
+            });
+            expect(disabledRef).toMatchObject({
+              isFailure: false,
+              result: {
+                enabled: false,
+                found: false,
+                url: null,
+                text: null,
+                block: null,
+              },
+            });
+          } finally {
+            globalThis.fetch = originalFetch;
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "email_send respects draft, ask confirmation, and sendsWithoutAsking auto-send for both Bot and Code callers",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const baseChannels = yield* OpenBotChannels;
+          baseChannels.bots.upsert(designBot);
+
+          const autoCallers = new Set<string>();
+          const sentLetters: Array<{ to: readonly string[]; subject: string; text: string }> = [];
+          const savedDrafts: Array<{ to: readonly string[]; subject: string; text: string }> = [];
+
+          const fakeEmail: AgentEmail = {
+            settings: () => Effect.succeed({ enabled: true }),
+            overview: () =>
+              Effect.succeed({
+                accounts: [
+                  {
+                    id: "acct-1",
+                    address: "team@example.com",
+                    name: "Team",
+                    hue: 210,
+                    aliases: [],
+                    catchAll: false,
+                    imap: { host: "imap.example.com", port: 993, security: "tls" },
+                    smtp: { host: "smtp.example.com", port: 465, security: "tls" },
+                    username: "team@example.com",
+                    providerId: null,
+                    savesSent: true,
+                    state: "ok",
+                    errorCode: null,
+                  },
+                ],
+                defaultAccountId: "acct-1",
+                folders: [
+                  {
+                    accountId: "acct-1",
+                    path: "INBOX",
+                    name: "Inbox",
+                    parentPath: null,
+                    role: "inbox",
+                    unread: 1,
+                    total: 2,
+                    selectable: true,
+                    icon: null,
+                  },
+                ],
+                tags: [],
+                rules: [],
+                domainRules: [],
+                sync: [],
+              }),
+            list: () => Effect.succeed({ threads: [], next: null }),
+            thread: () => Effect.succeed({ messages: [] }),
+            apply: () => Effect.succeed({ ok: true, id: null, refs: [] }),
+            send: (letter) =>
+              Effect.sync(() => {
+                sentLetters.push({ to: letter.to, subject: letter.subject, text: letter.text });
+                return { ok: true as const };
+              }),
+            saveDraft: (draft) =>
+              Effect.sync(() => {
+                savedDrafts.push({ to: draft.to, subject: draft.subject, text: draft.text });
+                return { ok: true as const, ref: { folderPath: "Drafts", uid: 1 } };
+              }),
+            templates: () => Effect.succeed({ templates: [], signatures: [], defaults: [] }),
+            saveTemplate: () =>
+              Effect.succeed({
+                ok: true as const,
+                template: {
+                  id: "tpl-1",
+                  name: "Default",
+                  subject: "",
+                  text: "",
+                  design: "letter" as const,
+                  color: "#2563eb",
+                  logo: null,
+                  picture: null,
+                  updatedAt: 1,
+                },
+              }),
+            removeTemplate: () => Effect.succeed({ ok: true as const }),
+            saveSignature: () =>
+              Effect.succeed({
+                ok: true as const,
+                signature: {
+                  id: "sig-1",
+                  name: "Default",
+                  text: "",
+                  updatedAt: 1,
+                },
+              }),
+            removeSignature: () => Effect.succeed({ ok: true as const }),
+            setDefaultSignature: () => Effect.succeed({ ok: true as const }),
+            signatureCards: () => Effect.succeed({ cards: [] }),
+            saveSignatureCard: () =>
+              Effect.succeed({
+                ok: true as const,
+                signature: {
+                  id: "sig-1",
+                  name: "Card",
+                  text: "",
+                  updatedAt: 1,
+                },
+              }),
+            attachment: () =>
+              Effect.succeed({ name: "file.txt", type: "text/plain", bytes: new Uint8Array() }),
+            sendsWithoutAsking: (agentId) => Effect.sync(() => autoCallers.has(agentId)),
+            setSendsWithoutAsking: (agentId, allowed) =>
+              Effect.sync(() => {
+                if (allowed) autoCallers.add(agentId);
+                else autoCallers.delete(agentId);
+              }),
+          };
+
+          const channelsWithFakeEmail = {
+            ...baseChannels,
+            email: {
+              ...baseChannels.email,
+              emailTools: createEmailTools(() => fakeEmail),
+            },
+          };
+
+          yield* Effect.gen(function* () {
+            const runBot = yield* botToolRunner();
+            const runCode = yield* codeToolRunner();
+
+            // Mailboxes view works from Code thread and reports sendMode: "ask"
+            expect(yield* runCode("email_mailboxes", {})).toMatchObject({
+              isFailure: false,
+              result: { sendMode: "ask", mailboxes: [{ address: "team@example.com" }] },
+            });
+
+            // Draft mode saves draft directly without sending
+            const draftRes = yield* runCode("email_send", {
+              to: ["alice@example.com"],
+              subject: "Draft note",
+              text: "Saving for review",
+              draft: true,
+            });
+            expect(draftRes).toMatchObject({ isFailure: false, result: { status: "draft" } });
+            expect(savedDrafts).toHaveLength(1);
+            expect(sentLetters).toHaveLength(0);
+
+            // Ask mode returns confirmation_required with card details and does not send yet
+            const askRes = yield* runBot("email_send", {
+              to: ["bob@example.com"],
+              subject: "Status update",
+              text: "All tests pass.",
+            });
+            expect(askRes).toMatchObject({
+              isFailure: false,
+              result: {
+                status: "confirmation_required",
+                sendMode: "ask",
+                email: { to: ["bob@example.com"], subject: "Status update" },
+              },
+            });
+            expect(sentLetters).toHaveLength(0);
+
+            // Enabling automatic send mode lets email_send dispatch immediately
+            expect(yield* runCode("email_mailboxes", { sendMode: "automatic" })).toMatchObject({
+              isFailure: false,
+              result: { sendMode: "automatic" },
+            });
+            const autoRes = yield* runCode("email_send", {
+              to: ["carol@example.com"],
+              subject: "Release ready",
+              text: "v1.0 is tagged.",
+            });
+            expect(autoRes).toMatchObject({
+              isFailure: false,
+              result: { status: "sent", from: "team@example.com", to: "carol@example.com" },
+            });
+            expect(sentLetters).toHaveLength(1);
+          }).pipe(Effect.provideService(OpenBotChannels, channelsWithFakeEmail));
         }),
       ),
   );

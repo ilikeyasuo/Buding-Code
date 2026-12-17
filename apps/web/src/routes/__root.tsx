@@ -23,6 +23,7 @@ import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachine
 import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
 import { ThreadGroupDialogHost } from "../components/ThreadGroupDialog";
 import { BotDialogHost } from "../components/BotDialog";
+import { BotDashboardHost } from "../components/sidebar/BotDashboard";
 import { RemoteDesktopWorkspaceHost } from "../components/remoteDesktop/RemoteDesktopWorkspace";
 import { ChannelDialogHost } from "../components/channels/ChannelDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
@@ -218,6 +219,7 @@ function RootRouteBranch() {
       <CustomSnoozeDialogHost />
       <ThreadGroupDialogHost />
       <BotDialogHost />
+      <BotDashboardHost />
       <RemoteDesktopWorkspaceHost />
       <ChannelDialogHost />
       <GuestShareDialogHost />

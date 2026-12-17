@@ -1,6 +1,6 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
-import { useEnvironmentScope } from "../../state/session";
+import { useAtomValue } from "@effect/atom-react";
 import {
+  AuthAccessWriteScope,
   type EnvironmentId,
   OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH,
   OPENBOT_CHANNEL_NAME_MAX_LENGTH,
@@ -8,17 +8,20 @@ import {
   type OpenBotBot,
   type OpenBotChannel,
   type OpenBotChannelDraft,
+  type OpenBotChannelRetryRule,
 } from "@t3tools/contracts";
 import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChannelPresentation";
-import { T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Radio, RadioGroup } from "../ui/radio-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Switch } from "../ui/switch";
@@ -70,23 +73,53 @@ export function ChannelSettingsSheet(props: {
   );
 }
 
+const RETRY_OPTIONS: ReadonlyArray<{
+  readonly value: OpenBotChannelRetryRule;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    value: "wait",
+    label: msg("Wait and retry"),
+    description: msg("Wait and retry up to 3 times"),
+  },
+  {
+    value: "backup",
+    label: msg("Backup model"),
+    description: msg("Fall back to backup model"),
+  },
+  {
+    value: "lead",
+    label: msg("Channel lead"),
+    description: msg("Hand off to channel lead"),
+  },
+];
+
 function ChannelSettingsForm(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: OpenBotChannel;
   readonly bots: ReadonlyArray<OpenBotBot>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { environmentId, channel, bots } = props;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const canSetRetry = useAtomValue(
+    serverEnvironment.setOpenBotChannelRetry.permissionAtom(environmentId),
+  );
   const nameId = useId();
   const titleId = useId();
   const instructionsId = useId();
   const isolatedId = useId();
   const save = useAtomCommand(serverEnvironment.saveOpenBotChannel, { reportFailure: false });
+  const setRetry = useAtomCommand(serverEnvironment.setOpenBotChannelRetry, {
+    reportFailure: false,
+  });
   const lifecycle = useChannelLifecycle();
   const [saved, setSaved] = useState(channel);
   const current = channel.revision >= saved.revision ? channel : saved;
   const [pending, setPending] = useState<ReadonlyArray<Partial<OpenBotChannelDraft>>>([]);
+  const [pendingRetryRule, setPendingRetryRule] = useState<OpenBotChannelRetryRule | null>(null);
   const [editing, setEditing] = useState<
     Partial<Pick<OpenBotChannelDraft, "name" | "title" | "instructions">>
   >({});
@@ -94,6 +127,19 @@ function ChannelSettingsForm(props: {
   for (const patch of pending) Object.assign(draft, patch);
   const members = draft.members.map((member) => member.agentId);
   const memberBots = bots.filter((bot) => members.includes(bot.id));
+  const retryRule: OpenBotChannelRetryRule = pendingRetryRule ?? current.retryRule ?? "wait";
+
+  const onRetryRuleChange = async (value: unknown) => {
+    if (value !== "wait" && value !== "backup" && value !== "lead") return;
+    if (value === retryRule || !canSetRetry) return;
+    setPendingRetryRule(value);
+    const result = await setRetry({
+      environmentId,
+      input: { channelId: channel.id, rule: value },
+    });
+    setPendingRetryRule(null);
+    reportChannelFailure(gt`Could not update automatic retries.`, result);
+  };
 
   // The RPC replaces the whole draft. Serialize blur, member and icon edits against the latest saved revision.
   const saving = useRef<Promise<OpenBotChannel> | null>(null);
@@ -255,6 +301,35 @@ function ChannelSettingsForm(props: {
             ))}
           </SelectPopup>
         </Select>
+      </div>
+      <div className="grid gap-2">
+        <div className="grid gap-0.5">
+          <span className="text-sm font-medium">
+            <T>Automatic retries</T>
+          </span>
+          <p className="text-xs text-muted-foreground">
+            <T>Choose what happens when a member hits a temporary error or rate limit.</T>
+          </p>
+        </div>
+        <RadioGroup
+          aria-label={gt`Automatic retries`}
+          value={retryRule}
+          disabled={!canSetRetry || pendingRetryRule !== null}
+          onValueChange={(value) => void onRetryRuleChange(value)}
+        >
+          {RETRY_OPTIONS.map((option) => (
+            <label
+              key={option.value}
+              className="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card/50 p-2.5 text-sm transition-colors hover:bg-accent/40 has-[data-disabled]:cursor-not-allowed has-[data-disabled]:opacity-64"
+            >
+              <Radio value={option.value} />
+              <span className="grid gap-0.5">
+                <span className="font-medium leading-snug">{m(option.label)}</span>
+                <span className="text-xs text-muted-foreground">{m(option.description)}</span>
+              </span>
+            </label>
+          ))}
+        </RadioGroup>
       </div>
       {channel.archived ? null : (
         <ChannelContextActions environmentId={environmentId} channel={channel} />

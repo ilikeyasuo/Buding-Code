@@ -1,4 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import type {
+  EnvironmentId,
+  OpenBotRoutineCalendar,
+  OpenBotRoutineSchedule,
+} from "@t3tools/contracts";
 import {
   calendarEntries,
   calendarLabels as labels,
@@ -10,26 +15,79 @@ import {
   type CalendarView,
 } from "@t3tools/shared/openbotRoutineCalendar";
 import { routineScheduleSummary } from "@t3tools/shared/openbotRoutineSchedule";
+import type { WorkflowCommand } from "@t3tools/shared/openbotWorkflowDraft";
 import { AsyncResult } from "effect/reactivity";
-import { useLocale, useMessages } from "gt-react";
-import { ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
+import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, WorkflowIcon } from "lucide-react";
 import { useState } from "react";
+import { requestConfirmDialog } from "../../confirmDialog";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { ChannelRoutines } from "../channels/ChannelRoutines";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import type { LocalWorkflow } from "./BotWorkflows";
+import { WorkflowEditor } from "./WorkflowEditor";
+
+export type CalendarWorkflow = {
+  readonly workflowId: string;
+  readonly nodeId: string;
+  readonly name: string;
+  readonly timezone: string;
+  readonly schedule: OpenBotRoutineSchedule;
+  readonly runs: readonly string[];
+};
+
+function calendarWorkflowsOf(
+  calendar: OpenBotRoutineCalendar & { readonly workflows?: readonly CalendarWorkflow[] },
+): readonly CalendarWorkflow[] {
+  return calendar.workflows ?? [];
+}
+
+function localDayOf(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone,
+  }).formatToParts(date);
+  const year = parts.find((part) => part.type == "year")?.value ?? "0000";
+  const month = parts.find((part) => part.type == "month")?.value ?? "01";
+  const day = parts.find((part) => part.type == "day")?.value ?? "01";
+  return `${year}-${month}-${day}`;
+}
+
+type WorkflowScheduleEntry = {
+  readonly kind: "workflow";
+  readonly id: string;
+  readonly at: string;
+  readonly day: string;
+  readonly time: string;
+  readonly workflow: CalendarWorkflow;
+};
+
+type RoutineScheduleEntry = CalendarEntry & {
+  readonly kind: "routine";
+  readonly at: string;
+};
+
+type ScheduleEntry = RoutineScheduleEntry | WorkflowScheduleEntry;
 
 export default function BotSchedule({
   environments,
   close,
+  onOpenWorkflow,
+  workflowsByEnvironment,
 }: {
   environments: readonly OpenBotEnvironment[];
   close: () => void;
+  onOpenWorkflow?: (environmentId: EnvironmentId, workflowId: string) => void;
+  workflowsByEnvironment?: ReadonlyMap<EnvironmentId, readonly CalendarWorkflow[]>;
 }) {
   const m = useMessages();
   const locale = useLocale();
@@ -110,6 +168,8 @@ export default function BotSchedule({
                 minute={minute}
                 today={today}
                 showDay={showDay}
+                onOpenWorkflow={onOpenWorkflow}
+                extraWorkflows={workflowsByEnvironment?.get(environment.environmentId)}
               />
             ))}
           </div>
@@ -126,6 +186,92 @@ const dots = {
   failed: "bg-destructive",
 };
 
+function ScheduleWorkflowDialog({
+  environment,
+  workflowId,
+  onSelectWorkflow,
+  onClose,
+}: {
+  environment: OpenBotEnvironment;
+  workflowId: string;
+  onSelectWorkflow: (id: string) => void;
+  onClose: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId } = environment;
+  const [local, setLocal] = useState<LocalWorkflow | null>(null);
+  const [busy, setBusy] = useState(false);
+  const command = useAtomCommand(serverEnvironment.openbotWorkflowAction);
+  const params = { environmentId, input: { workflowId } };
+  const detail = useAtomValue(serverEnvironment.openbotWorkflowDetail(params));
+  const runs = useAtomValue(serverEnvironment.openbotWorkflowRuns(params));
+  const act: WorkflowCommand = async (input) => {
+    if (busy) return null;
+    setBusy(true);
+    const result = await command({ environmentId, input });
+    setBusy(false);
+    return result._tag == "Success" ? result.value : null;
+  };
+  const leave = async () => {
+    if (
+      busy ||
+      (local?.dirty &&
+        !(await requestConfirmDialog(gt`Discard unsaved workflow changes?`, {
+          variant: "destructive",
+        })))
+    )
+      return;
+    setLocal(null);
+    onClose();
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) void leave();
+      }}
+    >
+      <DialogPopup className="sm:max-w-6xl">
+        <DialogHeader>
+          <DialogTitle>
+            <T>Workflow</T>
+          </DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <fieldset className="min-w-0" disabled={busy} aria-busy={busy}>
+            {AsyncResult.isFailure(detail) ? (
+              <p role="alert">{formatEnvironmentQueryError(detail.cause, m)}</p>
+            ) : AsyncResult.isFailure(runs) ? (
+              <p role="alert">{formatEnvironmentQueryError(runs.cause, m)}</p>
+            ) : !AsyncResult.isSuccess(detail) || !AsyncResult.isSuccess(runs) ? (
+              <T>Loading…</T>
+            ) : detail.value.needsNewerApp ? (
+              <p role="alert">
+                <T>Update the host to edit this workflow.</T>
+              </p>
+            ) : (
+              <WorkflowEditor
+                environment={environment}
+                detail={detail.value}
+                page={runs.value}
+                local={local}
+                update={setLocal}
+                onCreated={(id) => {
+                  setLocal(null);
+                  onSelectWorkflow(id);
+                }}
+                act={act}
+                busy={busy}
+              />
+            )}
+          </fieldset>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
 function ScheduleGrid({
   environment,
   showLabel,
@@ -134,6 +280,8 @@ function ScheduleGrid({
   minute,
   today,
   showDay,
+  onOpenWorkflow,
+  extraWorkflows,
 }: {
   environment: OpenBotEnvironment;
   showLabel: boolean;
@@ -142,7 +290,10 @@ function ScheduleGrid({
   minute: string;
   today: string;
   showDay: (day: string) => void;
+  onOpenWorkflow?: ((environmentId: EnvironmentId, workflowId: string) => void) | undefined;
+  extraWorkflows?: readonly CalendarWorkflow[] | undefined;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
   const { environmentId } = environment;
@@ -152,16 +303,106 @@ function ScheduleGrid({
   const allowed = useAtomValue(
     serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(environmentId),
   );
+  const workflowAllowed = useAtomValue(
+    serverEnvironment.openbotWorkflowAction.permissionAtom(environmentId),
+  );
   const [selection, select] = useState<CalendarSelection | null>(null);
+  const [openedWorkflowId, setOpenedWorkflowId] = useState<string | null>(null);
   if (AsyncResult.isFailure(result))
     return <p role="alert">{formatEnvironmentQueryError(result.cause, m)}</p>;
   if (!AsyncResult.isSuccess(result)) return <p>{m(labels.loading)}</p>;
   const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
   const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];
-  const { byDay, upcoming } = calendarEntries(result.value, bots, channels, minute, locale);
-  const entry = (item: CalendarEntry, compact: boolean, withDay = false) => {
-    const { routine, status, selection } = item;
+  const base = calendarEntries(result.value, bots, channels, minute, locale);
+  const runAtById = new Map(result.value.runs.map((run) => [run.id, run.at]));
+  const byDay = new Map<string, ScheduleEntry[]>();
+  for (const [day, list] of base.byDay) {
+    byDay.set(
+      day,
+      list.map((item) => ({
+        ...item,
+        kind: "routine" as const,
+        at: runAtById.get(item.id) ?? "",
+      })),
+    );
+  }
+  const nowIso = minute + ":00.000Z";
+  const timeFormatter = new Intl.DateTimeFormat(locale, {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: range.zone,
+  });
+  const calendarWorkflows = extraWorkflows ?? calendarWorkflowsOf(result.value);
+  const upcomingCandidates: ScheduleEntry[] = base.upcoming.map((item) => ({
+    ...item,
+    kind: "routine" as const,
+    at: runAtById.get(item.id) ?? "",
+  }));
+  for (const workflow of calendarWorkflows) {
+    for (const at of workflow.runs) {
+      const date = new Date(at);
+      const day = localDayOf(date, range.zone);
+      const item: WorkflowScheduleEntry = {
+        kind: "workflow",
+        id: `workflow:${workflow.workflowId}:${workflow.nodeId}@${at}`,
+        at,
+        day,
+        time: timeFormatter.format(date),
+        workflow,
+      };
+      const group = byDay.get(day);
+      if (group) group.push(item);
+      else byDay.set(day, [item]);
+      if (at >= nowIso) upcomingCandidates.push(item);
+    }
+  }
+  for (const group of byDay.values()) {
+    group.sort((left, right) => left.at.localeCompare(right.at));
+  }
+  const upcoming = upcomingCandidates
+    .toSorted((left, right) => left.at.localeCompare(right.at))
+    .slice(0, 6);
+
+  const entry = (item: ScheduleEntry, compact: boolean, withDay = false) => {
     const time = withDay ? range.date(item.day) + " · " + item.time : item.time;
+    if (item.kind == "workflow") {
+      const workflowLabel = gt`Workflow`;
+      const description = [
+        workflowLabel,
+        time,
+        item.workflow.name,
+        m(labels.active),
+        routineScheduleSummary(item.workflow.schedule, m),
+        item.workflow.timezone,
+      ].join(" · ");
+      const canOpen = Boolean(onOpenWorkflow) || workflowAllowed;
+      return (
+        <Tooltip key={item.id}>
+          <TooltipTrigger
+            render={<button type="button" />}
+            className="flex w-full min-w-0 items-start gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none"
+            disabled={!canOpen}
+            aria-label={description}
+            onClick={() => {
+              if (onOpenWorkflow) onOpenWorkflow(environmentId, item.workflow.workflowId);
+              else setOpenedWorkflowId(item.workflow.workflowId);
+            }}
+          >
+            <WorkflowIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-primary" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate tabular-nums text-muted-foreground">
+                {time}
+                {" · " + workflowLabel}
+                {compact ? "" : " · " + m(labels.active)}
+              </span>
+              <span className="block truncate font-medium">{item.workflow.name}</span>
+            </span>
+          </TooltipTrigger>
+          <TooltipPopup>{description}</TooltipPopup>
+        </Tooltip>
+      );
+    }
+    const { routine, status, selection } = item;
     const description = [
       time,
       selection.name,
@@ -225,7 +466,13 @@ function ScheduleGrid({
                 {Number(day.slice(-2))}
                 <span aria-hidden className="flex h-1.5 gap-0.5">
                   {entries.slice(0, 3).map((item) => (
-                    <span key={item.id} className={"size-1.5 rounded-full " + dots[item.status]} />
+                    <span
+                      key={item.id}
+                      className={
+                        "size-1.5 rounded-full " +
+                        dots[item.kind == "workflow" ? "active" : item.status]
+                      }
+                    />
                   ))}
                 </span>
               </button>
@@ -322,6 +569,15 @@ function ScheduleGrid({
           name={selection.name}
           selection={selection}
           onClose={() => select(null)}
+        />
+      ) : null}
+      {openedWorkflowId && workflowAllowed ? (
+        <ScheduleWorkflowDialog
+          key={openedWorkflowId}
+          environment={environment}
+          workflowId={openedWorkflowId}
+          onSelectWorkflow={setOpenedWorkflowId}
+          onClose={() => setOpenedWorkflowId(null)}
         />
       ) : null}
     </section>

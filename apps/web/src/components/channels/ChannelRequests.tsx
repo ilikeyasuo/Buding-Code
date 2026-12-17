@@ -5,13 +5,17 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type OpenBotBot,
+  type OpenBotChannelRetry,
+  type OpenBotChannelTask,
   type OpenBotChannelThread,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
-import { useGT } from "gt-react";
-import { PaperclipIcon } from "lucide-react";
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { useParams } from "@tanstack/react-router";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { T, useGT, useLocale, Var } from "gt-react";
+import { PaperclipIcon, PauseIcon, RotateCwIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -19,8 +23,11 @@ import { releaseDraftAttachment, startAttachmentUpload } from "../../lib/attachm
 import { questionAttachmentDraftId } from "../../questionAttachments";
 import { useEnvironments } from "../../state/environments";
 import { useQuietThreadProjection } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { BotVaultApprovalCard } from "../chat/BotVaultApprovalCard";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
 import { SecretRequestCard } from "../chat/SecretRequestCard";
@@ -28,26 +35,36 @@ import {
   usePendingThreadRequests,
   usePendingUserInputDraft,
 } from "../chat/usePendingThreadRequests";
+import { BrowserTakeoverCard } from "../preview/BrowserTakeoverCard";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
 import { StagedAttachmentList } from "./ChannelComposer";
+import { reportChannelFailure } from "./ChannelDialog";
 import { stageAttachment, type StagedAttachment } from "./channelDraftStore";
-
-import { BrowserTakeoverCard } from "../preview/BrowserTakeoverCard";
-import { BotVaultApprovalCard } from "../chat/BotVaultApprovalCard";
 
 type Member = Pick<OpenBotBot, "id" | "name" | "workspacePath">;
 
 export function ChannelRequests({
   environmentId,
+  channelId,
+  tasks,
   threads,
   members,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly channelId?: string;
+  readonly tasks?: readonly OpenBotChannelTask[];
   readonly threads: readonly OpenBotChannelThread[];
   readonly members: readonly Member[];
 }) {
+  const routeChannelId = useParams({
+    strict: false,
+    select: (params) =>
+      "channelId" in params && typeof params.channelId === "string" ? params.channelId : undefined,
+  });
+  const resolvedChannelId = channelId ?? routeChannelId;
   // Read only shells until a request needs its conversation. One card owns the keyboard at a time.
   const pending = Atom.make((get) => {
     for (const { agentId, threadId } of threads) {
@@ -61,12 +78,184 @@ export function ChannelRequests({
   const member = request && members.find((bot) => bot.id == request.agentId);
   return (
     <>
+      {tasks !== undefined ? (
+        <ChannelRetryCards environmentId={environmentId} tasks={tasks} members={members} />
+      ) : resolvedChannelId !== undefined ? (
+        <LiveChannelRetryCards
+          environmentId={environmentId}
+          channelId={resolvedChannelId}
+          members={members}
+        />
+      ) : null}
       <BrowserTakeoverCard target={{ environmentId, threads, members }} />
       <BotVaultApprovalCard environmentId={environmentId} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}
     </>
+  );
+}
+
+function formatRetryAt(timestamp: number, locale: string): string {
+  if (!Number.isFinite(timestamp)) return "";
+  return new Intl.DateTimeFormat(locale, {
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(new Date(timestamp));
+}
+
+function LiveChannelRetryCards({
+  environmentId,
+  channelId,
+  members,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly channelId: string;
+  readonly members: readonly Member[];
+}) {
+  const result = useAtomValue(
+    serverEnvironment.openbotChannelLive({ environmentId, input: { channelId } }),
+  );
+  const page = AsyncResult.getOrElse(result, () => null);
+  if (!page || page.channel.archived) return null;
+  return <ChannelRetryCards environmentId={environmentId} tasks={page.tasks} members={members} />;
+}
+
+function ChannelRetryCards({
+  environmentId,
+  tasks,
+  members,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly tasks: readonly OpenBotChannelTask[];
+  readonly members: readonly Member[];
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const canOperate = useAtomValue(
+    serverEnvironment.actOnOpenBotChannelTask.permissionAtom(environmentId),
+  );
+  const actOnTask = useAtomCommand(serverEnvironment.actOnOpenBotChannelTask, {
+    reportFailure: false,
+  });
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const retryingTasks = tasks.filter(
+    (task): task is OpenBotChannelTask & { readonly retry: OpenBotChannelRetry } =>
+      task.retry !== undefined,
+  );
+  if (retryingTasks.length === 0) return null;
+
+  const ownerNameOf = (agentId: string | null) =>
+    agentId === null
+      ? gt`A member`
+      : (members.find((member) => member.id === agentId)?.name ?? agentId);
+
+  const runRetryAction = async (task: OpenBotChannelTask, action: "retry-now" | "pause-retry") => {
+    if (!canOperate || busyTaskId !== null) return;
+    setBusyTaskId(task.id);
+    const result = await actOnTask({
+      environmentId,
+      input: {
+        channelId: task.channelId,
+        taskId: task.id,
+        action,
+        recipientAgentId: null,
+        revision: task.revision,
+      },
+    });
+    setBusyTaskId(null);
+    reportChannelFailure(
+      action === "retry-now"
+        ? gt`Could not retry the task right now.`
+        : gt`Could not pause automatic retries.`,
+      result,
+    );
+  };
+
+  return (
+    <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 py-2">
+      {retryingTasks.map((task) => {
+        const { retry } = task;
+        const ownerName = ownerNameOf(task.ownerAgentId);
+        const canControlRetry =
+          canOperate && busyTaskId === null && task.state === "waiting" && retry.at !== null;
+        return (
+          <section
+            key={task.id}
+            aria-label={gt`Automatic retry status for ${{ name: ownerName }}`}
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-3 py-2"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold">{ownerName}</span>
+                <Badge variant={task.state === "paused" ? "secondary" : "warning"} size="sm">
+                  <RotateCwIcon aria-hidden />
+                  <T>
+                    Attempt <Var>{retry.attempt}</Var> / <Var>{retry.limit}</Var>
+                  </T>
+                </Badge>
+                {task.state === "paused" ? (
+                  <Badge variant="outline" size="sm">
+                    <T>Paused</T>
+                  </Badge>
+                ) : retry.at !== null ? (
+                  <Badge variant="outline" size="sm">
+                    <T>
+                      Scheduled for <Var>{formatRetryAt(retry.at, locale)}</Var>
+                    </T>
+                  </Badge>
+                ) : retry.fallback === "backup" ? (
+                  <Badge variant="info" size="sm">
+                    <T>Backup model</T>
+                  </Badge>
+                ) : retry.fallback === "lead" ? (
+                  <Badge variant="info" size="sm">
+                    <T>Channel lead</T>
+                  </Badge>
+                ) : (
+                  <Badge variant="info" size="sm">
+                    <T>Retrying now</T>
+                  </Badge>
+                )}
+              </div>
+              {task.instruction ? (
+                <p className="truncate text-xs text-muted-foreground">
+                  {expandChatTagReferences(task.instruction)}
+                </p>
+              ) : null}
+              {task.error ? (
+                <p className="truncate text-xs text-muted-foreground">{task.error}</p>
+              ) : null}
+            </div>
+            {canOperate ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={!canControlRetry}
+                  onClick={() => void runRetryAction(task, "retry-now")}
+                >
+                  <RotateCwIcon aria-hidden />
+                  <T>Retry now</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={!canControlRetry}
+                  onClick={() => void runRetryAction(task, "pause-retry")}
+                >
+                  <PauseIcon aria-hidden />
+                  <T>Pause retry</T>
+                </Button>
+              </div>
+            ) : null}
+          </section>
+        );
+      })}
+    </div>
   );
 }
 

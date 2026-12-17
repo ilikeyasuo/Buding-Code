@@ -9,6 +9,8 @@ import { narrationId } from "./conversationSnapshot.ts";
 interface TurnState {
   pending?: { readonly id: string; readonly ordinal: number };
   readonly results: Set<string>;
+  acted: boolean;
+  answered: boolean;
   quiet: boolean;
   failure?: string;
 }
@@ -53,25 +55,32 @@ export class ChannelTurnState {
   #start(turnId: string): TurnState {
     let state = this.#running.get(turnId);
     if (!state) {
-      state = { quiet: false, results: new Set() };
+      state = { quiet: false, acted: false, answered: false, results: new Set() };
       this.#running.set(turnId, state);
     }
     return state;
   }
 
   observe(turnId: string, item: OrchestrationV2TurnItem): void {
-    if (item.type == "assistant_message" && item.phase == "commentary") {
-      const state = this.#start(turnId);
+    if (item.type == "assistant_message") {
+      if (item.phase == "commentary") {
+        const state = this.#start(turnId);
+        if (!item.streaming && item.text.trim()) {
+          state.pending = { id: narrationId(item.messageId), ordinal: item.ordinal };
+        }
+        return;
+      }
       if (!item.streaming && item.text.trim()) {
-        state.pending = { id: narrationId(item.messageId), ordinal: item.ordinal };
+        this.#start(turnId).answered = true;
       }
       return;
     }
-    const state = this.#running.get(turnId);
-    // Completion of an already open tool does not tell us what follows the narration.
-    if (!state?.pending || item.ordinal <= state.pending.ordinal) return;
     const step = noteStep(item);
     if (step === null) return;
+    const state = this.#start(turnId);
+    state.acted = true;
+    // Completion of an already open tool does not tell us what follows the narration.
+    if (!state.pending || item.ordinal <= state.pending.ordinal) return;
     if (step == "result") state.results.add(state.pending.id);
     delete state.pending;
   }
@@ -85,6 +94,34 @@ export class ChannelTurnState {
 
   readonly quietTurn = (turnId: string): boolean =>
     (this.#running.get(turnId) ?? this.#ended.get(turnId))?.quiet == true;
+
+  /** True when the turn produced no final reply, tool action, or routine outcome. */
+  readonly gaveNoReplyBeforeAction = (turnId: string): boolean => {
+    const state = this.#running.get(turnId) ?? this.#ended.get(turnId);
+    if (!state) return true;
+    return !state.answered && !state.acted && !state.quiet && state.failure === undefined;
+  };
+
+  /** Checks whether a completed channel turn is eligible for OpenBot's automatic empty-answer retry. */
+  shouldRetryEmptyTurn(
+    turnId: string,
+    status: TurnEnd["status"],
+    messages: ReadonlyArray<{
+      readonly turnId?: string | undefined;
+      readonly streaming?: boolean | undefined;
+      readonly phase?: string | undefined;
+      readonly text: string;
+    }>,
+  ): boolean {
+    if (status !== "completed" || !this.gaveNoReplyBeforeAction(turnId)) return false;
+    return !messages.some(
+      (message) =>
+        message.turnId === turnId &&
+        !message.streaming &&
+        message.phase !== "commentary" &&
+        message.text.trim().length > 0,
+    );
+  }
 
   readonly routineOutcome = Effect.fn("ChannelTurnState.routineOutcome")(function* (
     this: ChannelTurnState,
@@ -138,7 +175,7 @@ export class ChannelTurnState {
     this.#running.delete(turnId);
     if (status != "completed") state.quiet = false;
     // The final snapshot and late channel events still need the completed turn's classifications.
-    if (state.quiet || state.results.size) {
+    if (state.quiet || state.results.size || state.acted || state.answered) {
       this.#ended.set(turnId, state);
       if (this.#ended.size > 256) {
         const oldest = this.#ended.keys().next().value;

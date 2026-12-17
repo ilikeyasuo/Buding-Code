@@ -548,6 +548,7 @@ import {
   OpenBotChannelSaveInput,
   OpenBotChannelSendInput,
   OpenBotChannelTaskInput,
+  OpenBotChannelRetryInput,
   OpenBotChannelContextInput,
   OpenBotChannelImageInput,
   OpenBotChannelMemories,
@@ -592,6 +593,31 @@ import {
   OpenBotExtensionsResult,
   OpenBotExtensionsSnapshot,
 } from "./openbotExtensions.ts";
+import {
+  OpenBotDashboardPageAction,
+  OpenBotDashboardPageList,
+  OpenBotDashboardPageResult,
+} from "./openbotDashboardPages.ts";
+import {
+  OpenBotCustomWidgetAction,
+  OpenBotCustomWidgetResult,
+  OpenBotCustomWidgetsSnapshot,
+} from "./openbotWidgets.ts";
+import {
+  OpenBotAgentExtrasAction,
+  OpenBotAgentExtrasResult,
+  OpenBotAgentExtrasSnapshot,
+} from "./openbotAgentExtras.ts";
+import {
+  OpenBotMcpAccessAction,
+  OpenBotMcpAccessResult,
+  OpenBotMcpAccessState,
+} from "./openbotMcpAccess.ts";
+import {
+  OpenBotClientComputerAction,
+  OpenBotClientComputerResult,
+  OpenBotClientComputerSnapshot,
+} from "./openbotClientComputer.ts";
 import {
   HomeWidgetApplyEditsInput,
   HomeWidgetApplyEditsResult,
@@ -863,6 +889,16 @@ export const WS_METHODS = {
   openbotComputerUseAction: "openbot.computerUse.action",
   openbotExtensions: "openbot.extensions",
   openbotExtensionsAction: "openbot.extensions.action",
+  openbotDashboardPages: "openbot.dashboardPages",
+  openbotDashboardPagesAction: "openbot.dashboardPages.action",
+  openbotWidgets: "openbot.widgets",
+  openbotWidgetsAction: "openbot.widgets.action",
+  openbotAgentExtras: "openbot.agentExtras",
+  openbotAgentExtrasAction: "openbot.agentExtras.action",
+  openbotMcpAccess: "openbot.mcpAccess",
+  openbotMcpAccessAction: "openbot.mcpAccess.action",
+  openbotClientComputer: "openbot.clientComputer",
+  openbotClientComputerAction: "openbot.clientComputer.action",
   agentSkillsAction: "agentSkills.action",
   openbotWebhooks: "openbot.webhooks",
   openbotWebhookChange: "openbot.webhooks.change",
@@ -886,6 +922,7 @@ export const WS_METHODS = {
   openbotChannelDelete: "openbot.channel.delete",
   openbotChannelSend: "openbot.channel.send",
   openbotChannelTask: "openbot.channel.task",
+  openbotChannelRetry: "openbot.channel.retry",
   openbotChannelContext: "openbot.channel.context",
   openbotChannelImage: "openbot.channel.image",
   openbotChannelMemories: "openbot.channel.memories",
@@ -3150,6 +3187,61 @@ const WsOpenBotComputerUseActionRpc = Rpc.make(WS_METHODS.openbotComputerUseActi
   success: OpenBotComputerUseResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotDashboardPagesRpc = Rpc.make(WS_METHODS.openbotDashboardPages, {
+  payload: Schema.Struct({}),
+  success: OpenBotDashboardPageList,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotDashboardPagesActionRpc = Rpc.make(WS_METHODS.openbotDashboardPagesAction, {
+  payload: OpenBotDashboardPageAction,
+  success: OpenBotDashboardPageResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotWidgetsRpc = Rpc.make(WS_METHODS.openbotWidgets, {
+  payload: Schema.Struct({}),
+  success: OpenBotCustomWidgetsSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotWidgetsActionRpc = Rpc.make(WS_METHODS.openbotWidgetsAction, {
+  payload: OpenBotCustomWidgetAction,
+  success: OpenBotCustomWidgetResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotAgentExtrasRpc = Rpc.make(WS_METHODS.openbotAgentExtras, {
+  payload: Schema.Struct({}),
+  success: OpenBotAgentExtrasSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotAgentExtrasActionRpc = Rpc.make(WS_METHODS.openbotAgentExtrasAction, {
+  payload: OpenBotAgentExtrasAction,
+  success: OpenBotAgentExtrasResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotMcpAccessRpc = Rpc.make(WS_METHODS.openbotMcpAccess, {
+  payload: Schema.Struct({}),
+  success: OpenBotMcpAccessState,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotMcpAccessActionRpc = Rpc.make(WS_METHODS.openbotMcpAccessAction, {
+  payload: OpenBotMcpAccessAction,
+  success: OpenBotMcpAccessResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotClientComputerRpc = Rpc.make(WS_METHODS.openbotClientComputer, {
+  payload: Schema.Struct({}),
+  success: OpenBotClientComputerSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotClientComputerActionRpc = Rpc.make(WS_METHODS.openbotClientComputerAction, {
+  payload: OpenBotClientComputerAction,
+  success: OpenBotClientComputerResult,
+  error: OpenBotChannelRpcError,
+});
 const WsOpenBotExtensionsRpc = Rpc.make(WS_METHODS.openbotExtensions, {
   payload: Schema.Struct({}),
   success: OpenBotExtensionsSnapshot,
@@ -3290,6 +3382,12 @@ const WsOpenBotChannelSendRpc = Rpc.make(WS_METHODS.openbotChannelSend, {
 
 const WsOpenBotChannelTaskRpc = Rpc.make(WS_METHODS.openbotChannelTask, {
   payload: OpenBotChannelTaskInput,
+  success: OpenBotChannelRef,
+  error: OpenBotChannelRpcError,
+});
+
+const WsOpenBotChannelRetryRpc = Rpc.make(WS_METHODS.openbotChannelRetry, {
+  payload: OpenBotChannelRetryInput,
   success: OpenBotChannelRef,
   error: OpenBotChannelRpcError,
 });
@@ -3551,6 +3649,16 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotComputerUseActionRpc,
   WsOpenBotExtensionsRpc,
   WsOpenBotExtensionsActionRpc,
+  WsOpenBotDashboardPagesRpc,
+  WsOpenBotDashboardPagesActionRpc,
+  WsOpenBotWidgetsRpc,
+  WsOpenBotWidgetsActionRpc,
+  WsOpenBotAgentExtrasRpc,
+  WsOpenBotAgentExtrasActionRpc,
+  WsOpenBotMcpAccessRpc,
+  WsOpenBotMcpAccessActionRpc,
+  WsOpenBotClientComputerRpc,
+  WsOpenBotClientComputerActionRpc,
   WsAgentSkillsActionRpc,
   WsOpenBotWebhooksRpc,
   WsOpenBotWebhookChangeRpc,
@@ -3574,6 +3682,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotChannelDeleteRpc,
   WsOpenBotChannelSendRpc,
   WsOpenBotChannelTaskRpc,
+  WsOpenBotChannelRetryRpc,
   WsOpenBotChannelContextRpc,
   WsOpenBotChannelImageRpc,
   WsOpenBotChannelMemoriesRpc,

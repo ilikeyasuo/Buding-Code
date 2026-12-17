@@ -2,6 +2,7 @@ import { T, useGT } from "gt-react";
 
 import { BotComputerUsePanel } from "./BotComputerUse";
 import { BotRemoteDesktopPanel } from "./BotExtensions";
+import { OpenBotClientComputerSettings } from "./OpenBotClientComputerSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -49,6 +50,10 @@ export function RemoteControlSettingsPanel() {
               />
             </div>
           </SettingsSection>
+          <OpenBotClientComputerSettings
+            key={`client-computer:${environment.environmentId}`}
+            environmentId={environment.environmentId}
+          />
         </>
       ) : (
         <SettingsSection {...setting("remote-control")}>

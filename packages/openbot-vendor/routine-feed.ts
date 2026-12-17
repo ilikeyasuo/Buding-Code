@@ -75,18 +75,76 @@ const messages = {
     "routine.feed.eventTimezone": "Tidszon: {timezone}",
   },
 } as const;
-export type AppTranslate = Translate<typeof messages.en>;
-export function routineFeedTranslation(): AppTranslate {
-  const locale = new Intl.Locale(Intl.DateTimeFormat().resolvedOptions().locale).maximize();
-  const language =
-    locale.language === "zh" && locale.script === "Hant" ? "zh-Hant" : locale.language;
+export const TRANSLATED_LOCALES = [
+  "en",
+  "ar",
+  "de",
+  "es",
+  "fr",
+  "he",
+  "it",
+  "ja",
+  "ko",
+  "nl",
+  "pl",
+  "pt",
+  "ru",
+  "th",
+  "tr",
+  "zh",
+  "zh-Hant",
+] as const;
+
+export type TranslatedLocale = (typeof TRANSLATED_LOCALES)[number];
+
+export function localeDirection(locale: string): "ltr" | "rtl" {
+  return locale === "ar" || locale === "he" ? "rtl" : "ltr";
+}
+
+export type AppTranslate = (key: string, params?: Record<string, string | number>) => string;
+
+export function resolveLocale(locale?: string, _fallback?: string): TranslatedLocale {
+  if (!locale) return "en";
+  const normalized = locale.toLowerCase();
+  if (
+    normalized.startsWith("zh-hant") ||
+    normalized.startsWith("zh-tw") ||
+    normalized.startsWith("zh-hk")
+  ) {
+    return "zh-Hant";
+  }
+  const base = normalized.split("-")[0] ?? "en";
+  return (TRANSLATED_LOCALES as readonly string[]).includes(base)
+    ? (base as TranslatedLocale)
+    : "en";
+}
+
+export function translateFor(locale?: string): AppTranslate {
+  const language = resolveLocale(locale);
   const translation = Object.hasOwn(messages, language)
     ? messages[language as keyof typeof messages]
     : undefined;
-  return createTranslate({
+  const base: Translate<typeof messages.en> = createTranslate({
     source: messages.en,
     translation,
     locale: language,
     sourceLocale: "en",
   });
+  return (key, params) => {
+    if (Object.hasOwn(messages.en, key)) {
+      return base(key as keyof typeof messages.en, params as never);
+    }
+    if (!params) return key;
+    return Object.entries(params).reduce(
+      (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
+      key,
+    );
+  };
+}
+
+export function routineFeedTranslation(): AppTranslate {
+  const locale = new Intl.Locale(Intl.DateTimeFormat().resolvedOptions().locale).maximize();
+  return translateFor(
+    locale.language === "zh" && locale.script === "Hant" ? "zh-Hant" : locale.language,
+  );
 }

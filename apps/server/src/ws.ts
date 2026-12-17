@@ -4107,6 +4107,36 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotExtensionsAction]: (input) =>
             withChannels((api) => api.extensionsAction(input)),
+          [WS_METHODS.openbotDashboardPages]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.dashboardPages
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotDashboardPagesAction]: (input) =>
+            withChannels((api) => api.dashboardPagesAction(input)),
+          [WS_METHODS.openbotWidgets]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.widgets
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotWidgetsAction]: (input) =>
+            withChannels((api) => api.widgetsAction(input)),
+          [WS_METHODS.openbotAgentExtras]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.agentExtras
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotAgentExtrasAction]: (input) =>
+            withChannels((api) => api.agentExtrasAction(input)),
+          [WS_METHODS.openbotMcpAccess]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.mcpAccess
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotMcpAccessAction]: (input) =>
+            withChannels((api) => api.mcpAccessAction(input)),
+          [WS_METHODS.openbotClientComputer]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.clientComputer
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotClientComputerAction]: (input) =>
+            withChannels((api) => api.clientComputerAction(input)),
           [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)
@@ -4192,6 +4222,10 @@ const layerWsRpc = (
             ),
           [WS_METHODS.openbotChannelTask]: (input) =>
             withChannels((channels) => channels.task(input)).pipe(
+              Effect.as({ channelId: input.channelId }),
+            ),
+          [WS_METHODS.openbotChannelRetry]: (input) =>
+            withChannels((channels) => channels.setRetry(input)).pipe(
               Effect.as({ channelId: input.channelId }),
             ),
           [WS_METHODS.openbotChannelContext]: (input) =>

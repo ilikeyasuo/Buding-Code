@@ -6,16 +6,26 @@ import {
 } from "@t3tools/openbot-vendor";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-import { HttpIncomingMessage, HttpRouter, HttpServerResponse } from "effect/http";
+import {
+  HttpIncomingMessage,
+  HttpRouter,
+  type HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { OPENBOT_GITHUB_WEBHOOK_PATH } from "./BotGitHub.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
+
+const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
+const BEARER_PATTERN = /^Bearer\s+(\S+)$/iu;
 
 const sets = [
   {
@@ -34,24 +44,47 @@ const sets = [
   ),
 ];
 
+function bearerToken(authorization: string | undefined): string | null {
+  const match = authorization === undefined ? null : BEARER_PATTERN.exec(authorization);
+  return match?.[1] ?? null;
+}
+
 function signedHeaders(
   headers: Readonly<Record<string, string>>,
+  pathToken: string | null,
+  nowSeconds: number,
+  deliveryId: string,
 ): Omit<WebhookIngressDelivery, "body" | "routeId"> | null {
   for (const set of sets) {
     const timestamp = headers[set.timestamp];
-    const deliveryId = headers[set.deliveryId];
+    const headerDeliveryId = headers[set.deliveryId];
     const signature = headers[set.signature];
-    if (timestamp == null && deliveryId == null && signature == null) continue;
+    if (timestamp == null && headerDeliveryId == null && signature == null) continue;
     if (
       !timestamp ||
-      !deliveryId ||
+      !headerDeliveryId ||
       !signature ||
       !protocol.WEBHOOK_TIMESTAMP_PATTERN.test(timestamp) ||
-      !protocol.WEBHOOK_DELIVERY_ID_PATTERN.test(deliveryId) ||
+      !protocol.WEBHOOK_DELIVERY_ID_PATTERN.test(headerDeliveryId) ||
       !set.pattern.test(signature)
     )
       return null;
-    return { timestamp, deliveryId, signature, ...("format" in set ? { format: set.format } : {}) };
+    return {
+      timestamp,
+      deliveryId: headerDeliveryId,
+      signature,
+      ...("format" in set ? { format: set.format } : {}),
+    };
+  }
+  const token = pathToken ?? bearerToken(headers["authorization"]);
+  if (token !== null) {
+    if (!protocol.WEBHOOK_URL_TOKEN_PATTERN.test(token)) return null;
+    return {
+      timestamp: String(nowSeconds),
+      deliveryId,
+      signature: token,
+      format: protocol.URL_TOKEN_WEBHOOK_FORMAT,
+    };
   }
   return null;
 }
@@ -62,6 +95,7 @@ const answer = (status: number) =>
 export const layerBotWebhookRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const { webhooks, github, messaging, workflows, extensions } = yield* OpenBotChannels;
+    const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
     const maybeAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
     const windows = new Map<string, { since: number; count: number }>();
@@ -260,54 +294,80 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
         }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
       { redactedParams: ["connectionId"] },
     );
+    const receiveWebhook = Effect.fn("OpenBotWebhookRoute.receiveWebhook")(
+      function* (
+        request: HttpServerRequest.HttpServerRequest,
+        routeId: string | undefined,
+        pathToken: string | null,
+      ) {
+        if (!routeId || !protocol.WEBHOOK_ROUTE_ID_PATTERN.test(routeId)) return answer(404);
+        const length = Number(request.headers["content-length"] ?? "0");
+        if (!Number.isFinite(length) || length > maxBytes) return answer(413);
+        const mediaType = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+        const form = mediaType === FORM_MEDIA_TYPE;
+        if (mediaType !== "application/json" && !form) return answer(415);
+        const now = yield* Clock.currentTimeMillis;
+        const deliveryId = yield* random.uuidV4();
+        const signed = signedHeaders(
+          request.headers,
+          pathToken,
+          Math.floor(now / 1000),
+          deliveryId,
+        );
+        if (form && signed?.format !== protocol.URL_TOKEN_WEBHOOK_FORMAT) return answer(415);
+        if (!signed) return answer(401);
+        if (!webhooks.enabled) return answer(403);
+        if (!webhooks.routines.routes.find(routeId)) return answer(404);
+
+        const key = `${routeId}:${Option.getOrNull(request.remoteAddress)}`;
+        const current = windows.get(key);
+        if (current && now - current.since < 60_000) {
+          if (++current.count > 600) return answer(429);
+        } else {
+          windows.delete(key);
+          if (windows.size >= 100_000) {
+            const oldest = windows.keys().next();
+            if (!oldest.done) windows.delete(oldest.value);
+          }
+          windows.set(key, { since: now, count: 1 });
+        }
+        const body = yield* request.arrayBuffer.pipe(
+          Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
+          Effect.option,
+        );
+        if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
+        const events = yield* webhooks.open;
+        const { status } = yield* events.receive({
+          routeId,
+          ...signed,
+          body: new Uint8Array(body.value),
+          ...(form ? { bodyType: protocol.WEBHOOK_FORM_BODY } : {}),
+        });
+        return answer(signed.format !== undefined && status == 202 ? 200 : status);
+      },
+      Effect.catchCause(() => Effect.succeed(answer(503))),
+    );
+
     yield* router.add(
       "POST",
       `${protocol.WEBHOOK_EVENTS_PATH}/:routeId`,
       (request) =>
         Effect.gen(function* () {
           const { routeId } = yield* HttpRouter.params;
-          if (!routeId || !protocol.WEBHOOK_ROUTE_ID_PATTERN.test(routeId)) return answer(404);
-          const length = Number(request.headers["content-length"] ?? "0");
-          if (!Number.isFinite(length) || length > maxBytes) return answer(413);
-          if (
-            request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !=
-            "application/json"
-          )
-            return answer(415);
-          const signed = signedHeaders(request.headers);
-          if (!signed) return answer(401);
-          if (!webhooks.enabled) return answer(403);
-          if (!webhooks.routines.routes.find(routeId)) return answer(404);
-
-          const key = `${routeId}:${Option.getOrNull(request.remoteAddress)}`;
-          const now = yield* Clock.currentTimeMillis;
-          const current = windows.get(key);
-          if (current && now - current.since < 60_000) {
-            if (++current.count > 600) return answer(429);
-          } else {
-            windows.delete(key);
-            if (windows.size >= 100_000) {
-              const oldest = windows.keys().next();
-              if (!oldest.done) windows.delete(oldest.value);
-            }
-            windows.set(key, { since: now, count: 1 });
-          }
-          const body = yield* request.arrayBuffer.pipe(
-            Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
-            Effect.option,
-          );
-          if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
-          const events = yield* webhooks.open;
-          const { status } = yield* events.receive({
-            routeId,
-            ...signed,
-            body: new Uint8Array(body.value),
-          });
-          return answer(
-            signed.format == protocol.STANDARD_WEBHOOKS_FORMAT && status == 202 ? 200 : status,
-          );
-        }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+          return yield* receiveWebhook(request, routeId, null);
+        }),
       { redactedParams: ["routeId"] },
     );
+
+    yield* router.add(
+      "POST",
+      `${protocol.WEBHOOK_EVENTS_PATH}/:routeId/:token`,
+      (request) =>
+        Effect.gen(function* () {
+          const { routeId, token } = yield* HttpRouter.params;
+          return yield* receiveWebhook(request, routeId, token ?? null);
+        }),
+      { redactedParams: ["routeId", "token"] },
+    );
   }),
-);
+).pipe(Layer.provide(SecureRandom.layerWebCrypto));

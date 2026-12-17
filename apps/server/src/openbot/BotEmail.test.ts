@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { TextGenerationError } from "@t3tools/contracts";
+import { OpenBotEmailAction, TextGenerationError } from "@t3tools/contracts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -8,11 +8,12 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
-import { makeBotEmail } from "./BotEmail.ts";
+import { emailSendCardSpec, makeBotEmail } from "./BotEmail.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 // Valid 1x1 transparent PNG
@@ -378,6 +379,253 @@ describe("OpenBot Email Center", () => {
           expect(result.defaultSet._tag).toBe("applied");
           expect(result.snap.overview.defaultAccountId).toBe("acc-test-1");
           expect(prompts).toHaveLength(2);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves Bcc and reply Cc fields, persists per-agent send modes, and exposes AgentEmailTools",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-email-bcc-" });
+          const cfgLayer = testLayer("t3-openbot-email-bcc-cfg-");
+
+          // Verify contracts accept bcc on send & saveDraft actions
+          const decodeAction = Schema.decodeUnknownEffect(OpenBotEmailAction);
+          const decodedSend = yield* decodeAction({
+            _tag: "send",
+            accountId: "acc-1",
+            from: "alice@example.com",
+            to: ["bob@example.com"],
+            cc: ["carol@example.com"],
+            bcc: ["secret@example.com"],
+            subject: "Re: Project update",
+            text: "Looks good!",
+            replyTo: { folderPath: "INBOX", uid: 7 },
+          });
+          expect(decodedSend._tag).toBe("send");
+          if (decodedSend._tag === "send") {
+            expect(decodedSend.cc).toEqual(["carol@example.com"]);
+            expect(decodedSend.bcc).toEqual(["secret@example.com"]);
+          }
+
+          const decodedDraft = yield* decodeAction({
+            _tag: "saveDraft",
+            accountId: "acc-1",
+            from: "alice@example.com",
+            to: ["bob@example.com"],
+            cc: ["carol@example.com"],
+            bcc: ["hidden@example.com"],
+            subject: "Draft with Bcc",
+            text: "Work in progress",
+            replyTo: null,
+            replaces: null,
+          });
+          expect(decodedDraft._tag).toBe("saveDraft");
+          if (decodedDraft._tag === "saveDraft") {
+            expect(decodedDraft.bcc).toEqual(["hidden@example.com"]);
+          }
+
+          // Seed an account + cached Sent/Draft thread containing cc & bcc recipients
+          const firstRun = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const secrets = yield* ServerSecretStore.ServerSecretStore;
+              const key = yield* secrets.getOrCreateRandom("openbot-email-key", 32);
+              const cipher = routineCipher(key);
+              const emailDir = path.join(baseDir, "openbot-email");
+              yield* fs.makeDirectory(emailDir, { recursive: true });
+
+              yield* fs.writeFileString(
+                path.join(emailDir, "email-preferences.json"),
+                JSON.stringify({ version: 1, enabled: true }),
+              );
+
+              const accountId = "acc-bcc-1";
+              const accountSecret = cipher.encrypt("secret-pass").toString("base64");
+              yield* fs.writeFileString(
+                path.join(emailDir, "email-accounts.json"),
+                JSON.stringify({
+                  version: 1,
+                  accounts: [
+                    {
+                      id: accountId,
+                      address: "alice@example.com",
+                      name: "Alice",
+                      hue: 155,
+                      username: "alice@example.com",
+                      imap: { host: "127.0.0.1", port: 1, security: "tls" },
+                      smtp: { host: "127.0.0.1", port: 1, security: "tls" },
+                      providerId: null,
+                      savesSent: false,
+                      aliases: [],
+                      aliasesFound: true,
+                      catchAll: false,
+                      secret: accountSecret,
+                    },
+                  ],
+                }),
+              );
+
+              const sentRef = { folderPath: "Sent", uid: 11 };
+              const threadKey = JSON.stringify([accountId, true, [["Sent", 11]]]);
+              const cachedThreadPayload = JSON.stringify({
+                format: 1,
+                threads: [
+                  {
+                    key: threadKey,
+                    accountId,
+                    folders: ["Sent"],
+                    validity: { Sent: "200" },
+                    versions: { Sent: "200:1" },
+                    reads: [
+                      {
+                        messageId: "<sent-11@example.com>",
+                        at: 1797422400000,
+                        message: {
+                          ref: sentRef,
+                          from: { name: "Alice", address: "alice@example.com" },
+                          to: [{ name: "Bob", address: "bob@example.com" }],
+                          cc: [{ name: "Carol", address: "carol@example.com" }],
+                          bcc: [{ name: "Dave", address: "dave@example.com" }],
+                          subject: "Quarterly report",
+                          at: "2026-12-16T14:00:00.000Z",
+                          text: "Sharing the report.",
+                          truncated: false,
+                          unread: false,
+                          starred: false,
+                          outgoing: true,
+                          attachments: [],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              });
+              yield* fs.writeFile(
+                path.join(emailDir, "email-threads.bin"),
+                cipher.encrypt(cachedThreadPayload),
+              );
+
+              const email = yield* makeBotEmail(baseDir, () => {});
+              const initialSnap = yield* email.snapshot();
+              expect(initialSnap.agentSendModes).toEqual({});
+              expect(yield* email.agentSendMode("bot-alpha")).toBe("ask");
+              expect(yield* email.emailTools.sendsWithoutAsking("bot-alpha")).toBe(false);
+
+              const threadRes = yield* email.action({
+                _tag: "thread",
+                accountId,
+                refs: [sentRef],
+                drafts: true,
+              });
+              expect(threadRes._tag).toBe("thread");
+              if (threadRes._tag === "thread") {
+                expect(threadRes.messages).toHaveLength(1);
+                expect(threadRes.messages[0]?.cc).toEqual([
+                  { name: "Carol", address: "carol@example.com" },
+                ]);
+                expect(threadRes.messages[0]?.bcc).toEqual([
+                  { name: "Dave", address: "dave@example.com" },
+                ]);
+              }
+
+              // Passing bcc on send/saveDraft to a non-existent account reaches EmailService cleanly
+              const sendMissing = yield* email.action({
+                _tag: "send",
+                accountId: "acc-missing",
+                from: "alice@example.com",
+                to: ["bob@example.com"],
+                cc: ["carol@example.com"],
+                bcc: ["dave@example.com"],
+                subject: "Hello",
+                text: "Body",
+                replyTo: null,
+              });
+              expect(sendMissing).toEqual({ _tag: "sent", ok: false, error: "missing" });
+
+              const draftMissing = yield* email.action({
+                _tag: "saveDraft",
+                accountId: "acc-missing",
+                from: "alice@example.com",
+                to: ["bob@example.com"],
+                cc: ["carol@example.com"],
+                bcc: ["dave@example.com"],
+                subject: "Draft",
+                text: "Body",
+                replyTo: null,
+                replaces: null,
+              });
+              expect(draftMissing).toEqual({ _tag: "draft", ok: false, error: "missing" });
+
+              // Toggle per-agent send mode via action
+              const autoRes = yield* email.action({
+                _tag: "setAgentSendMode",
+                agentId: "bot-alpha",
+                mode: "auto",
+              });
+              expect(autoRes._tag).toBe("snapshot");
+              if (autoRes._tag === "snapshot") {
+                expect(autoRes.snapshot.agentSendModes).toEqual({ "bot-alpha": "auto" });
+              }
+              expect(yield* email.agentSendMode("bot-alpha")).toBe("auto");
+              expect(yield* email.emailTools.sendsWithoutAsking("bot-alpha")).toBe(true);
+
+              // AgentEmailTools.planSend produces a confirm plan & card spec
+              const plan = yield* email.emailTools.planSend(
+                {
+                  to: ["bob@example.com"],
+                  cc: ["carol@example.com"],
+                  subject: "Quick note",
+                  text: "Hello Bob!",
+                },
+                {
+                  workspacePath: () => baseDir,
+                  redact: (text) => text,
+                  agentId: "bot-alpha",
+                  turnId: "turn-1",
+                  requestedByAdministrator: () => true,
+                },
+              );
+              expect(plan.kind).toBe("confirm");
+              if (plan.kind === "confirm") {
+                expect(plan.card.to).toEqual(["bob@example.com"]);
+                expect(plan.card.cc).toEqual(["carol@example.com"]);
+                const spec = emailSendCardSpec(plan.card, "automatic");
+                expect(spec).not.toBeNull();
+              }
+
+              return true;
+            }),
+          ).pipe(Effect.provide(cfgLayer));
+          expect(firstRun).toBe(true);
+
+          // Restart BotEmail against the same directory and verify agentSendModes persisted
+          const secondRun = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const email = yield* makeBotEmail(baseDir, () => {});
+              const snap = yield* email.snapshot();
+              expect(snap.agentSendModes).toEqual({ "bot-alpha": "auto" });
+              expect(yield* email.agentSendMode("bot-alpha")).toBe("auto");
+
+              // Turning back to "ask" persists and clears from agentSendModes
+              const askRes = yield* email.action({
+                _tag: "setAgentSendMode",
+                agentId: "bot-alpha",
+                mode: "ask",
+              });
+              expect(askRes._tag).toBe("snapshot");
+              if (askRes._tag === "snapshot") {
+                expect(askRes.snapshot.agentSendModes).toEqual({});
+              }
+              expect(yield* email.agentSendMode("bot-alpha")).toBe("ask");
+              expect(yield* email.emailTools.sendsWithoutAsking("bot-alpha")).toBe(false);
+              return true;
+            }),
+          ).pipe(Effect.provide(cfgLayer));
+          expect(secondRun).toBe(true);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

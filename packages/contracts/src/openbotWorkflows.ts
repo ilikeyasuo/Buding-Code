@@ -11,6 +11,38 @@ const Fields = Schema.Record(
   Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]),
 );
 const RunStatus = Schema.Literals(["running", "approval", "stopping", "done", "failed", "stopped"]);
+const ConcurrencyLimit = Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 10 }));
+export const OpenBotWorkflowConcurrencyMode = Schema.Literals(["skip", "queue", "parallel"]);
+export type OpenBotWorkflowConcurrencyMode = typeof OpenBotWorkflowConcurrencyMode.Type;
+export const OpenBotWorkflowConcurrency = Schema.Struct({
+  mode: OpenBotWorkflowConcurrencyMode,
+  limit: Schema.optionalKey(ConcurrencyLimit),
+});
+export type OpenBotWorkflowConcurrency = typeof OpenBotWorkflowConcurrency.Type;
+export const OpenBotWorkflowRunSource = Schema.Literals([
+  "manual",
+  "schedule",
+  "webhook",
+  "email",
+  "github",
+  "discord",
+  "telegram",
+  "slack",
+]);
+export type OpenBotWorkflowRunSource = typeof OpenBotWorkflowRunSource.Type;
+export const OpenBotWorkflowQueuedEvent = Schema.Struct({
+  id: Id,
+  nodeId: Id,
+  source: OpenBotWorkflowRunSource,
+  item: Schema.String,
+  receivedAt: Schema.String,
+});
+export type OpenBotWorkflowQueuedEvent = typeof OpenBotWorkflowQueuedEvent.Type;
+export const OpenBotWorkflowQueuePage = Schema.Struct({
+  items: Schema.Array(OpenBotWorkflowQueuedEvent),
+  total: Schema.Int,
+});
+export type OpenBotWorkflowQueuePage = typeof OpenBotWorkflowQueuePage.Type;
 
 export const OpenBotWorkflowGraph = Schema.Struct({
   /** Executable steps and canvas annotations, in creation order. */
@@ -76,6 +108,7 @@ const Summary = Schema.Struct({
   /** Last attempted run, including a run awaiting a decision. */
   lastRun: Schema.NullOr(Schema.Struct({ status: RunStatus, at: Schema.String })),
   paused: Schema.optionalKey(Schema.Literal(true)),
+  concurrency: Schema.optionalKey(OpenBotWorkflowConcurrency),
 });
 export const OpenBotWorkflows = Schema.Struct({
   /** Only summaries are sent while no canvas is open. */
@@ -163,20 +196,12 @@ export const OpenBotWorkflowRuns = Schema.Struct({
         workflowId: Id,
         number: Schema.Int,
         triggerNodeId: Schema.NullOr(Id),
-        source: Schema.Literals([
-          "manual",
-          "schedule",
-          "webhook",
-          "email",
-          "github",
-          "discord",
-          "telegram",
-          "slack",
-        ]),
+        source: OpenBotWorkflowRunSource,
         status: RunStatus,
         error: Schema.NullOr(Schema.String),
         startedAt: Schema.String,
         endedAt: Schema.NullOr(Schema.String),
+        item: Schema.optionalKey(Schema.String),
       }),
       steps: Schema.Array(Step),
     }),
@@ -184,6 +209,8 @@ export const OpenBotWorkflowRuns = Schema.Struct({
   /** Steps explicitly run outside a full workflow. */
   soloSteps: Schema.Array(Step),
   nextBefore: Schema.NullOr(Schema.String),
+  queued: Schema.optionalKey(Schema.Array(OpenBotWorkflowQueuedEvent)),
+  queuedTotal: Schema.optionalKey(Schema.Int),
 });
 export type OpenBotWorkflowRuns = typeof OpenBotWorkflowRuns.Type;
 
@@ -235,6 +262,21 @@ export const OpenBotWorkflowAction = Schema.Union([
   Schema.TaggedStruct("settings", { stepId: Id }),
   Schema.TaggedStruct("older", { workflowId: Id, before: Schema.String }),
   Schema.TaggedStruct("rotate", { workflowId: Id, nodeId: Id }),
+  Schema.TaggedStruct("setConcurrency", {
+    workflowId: Id,
+    mode: OpenBotWorkflowConcurrencyMode,
+    limit: Schema.optionalKey(ConcurrencyLimit),
+  }),
+  Schema.TaggedStruct("stopAllRuns", { workflowId: Id }),
+  Schema.TaggedStruct("queue", {
+    workflowId: Id,
+    limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
+    offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  }),
+  Schema.TaggedStruct("runQueued", { workflowId: Id, queueId: Id }),
+  Schema.TaggedStruct("removeQueued", { workflowId: Id, queueId: Id }),
+  Schema.TaggedStruct("clearQueue", { workflowId: Id }),
 ]);
 export type OpenBotWorkflowAction = typeof OpenBotWorkflowAction.Type;
 export const OpenBotWorkflowResult = Schema.Union([
@@ -312,5 +354,9 @@ export const OpenBotWorkflowResult = Schema.Union([
   }),
   /** Secrets are returned only by the explicit rotation command. */
   Schema.TaggedStruct("rotated", { secret: Schema.String }),
+  Schema.TaggedStruct("concurrency", { concurrency: OpenBotWorkflowConcurrency }),
+  Schema.TaggedStruct("stoppedAll", { stopped: Schema.Int }),
+  Schema.TaggedStruct("queue", { page: OpenBotWorkflowQueuePage }),
+  Schema.TaggedStruct("clearedQueue", { cleared: Schema.Int }),
 ]);
 export type OpenBotWorkflowResult = typeof OpenBotWorkflowResult.Type;

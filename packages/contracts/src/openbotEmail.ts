@@ -198,11 +198,15 @@ export const OpenBotEmailTemplateStyle = Schema.Struct({
 });
 export type OpenBotEmailTemplateStyle = typeof OpenBotEmailTemplateStyle.Type;
 
+export const OpenBotEmailSendMode = Schema.Literals(["ask", "auto"]);
+export type OpenBotEmailSendMode = typeof OpenBotEmailSendMode.Type;
+
 export const OpenBotEmailMessage = Schema.Struct({
   ref: OpenBotEmailMessageRef,
   from: OpenBotEmailPerson,
   to: Schema.Array(OpenBotEmailPerson),
   cc: Schema.Array(OpenBotEmailPerson),
+  bcc: Schema.optionalKey(Schema.Array(OpenBotEmailPerson)),
   subject: Schema.String,
   at: Schema.String,
   text: Schema.String,
@@ -278,6 +282,7 @@ export const OpenBotEmailSnapshot = Schema.Struct({
   overview: OpenBotEmailOverview,
   templates: OpenBotEmailTemplateLibrary,
   signatureCards: Schema.optionalKey(Schema.Array(OpenBotEmailSignatureCardEntry)),
+  agentSendModes: Schema.optionalKey(Schema.Record(Schema.String, OpenBotEmailSendMode)),
 });
 export type OpenBotEmailSnapshot = typeof OpenBotEmailSnapshot.Type;
 
@@ -306,6 +311,10 @@ export type OpenBotEmailAttachmentUpload = typeof OpenBotEmailAttachmentUpload.T
 export const OpenBotEmailAction = Schema.Union([
   Schema.TaggedStruct("setSettings", {
     enabled: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("setAgentSendMode", {
+    agentId: Id,
+    mode: OpenBotEmailSendMode,
   }),
   Schema.TaggedStruct("detect", {
     address: Schema.NonEmptyString.check(Schema.isMaxLength(320)),
@@ -353,6 +362,7 @@ export const OpenBotEmailAction = Schema.Union([
     from: Schema.String,
     to: Schema.Array(Schema.String),
     cc: Schema.Array(Schema.String),
+    bcc: Schema.optionalKey(Schema.Array(Schema.String)),
     subject: Schema.String.check(Schema.isMaxLength(1000)),
     text: Schema.String.check(Schema.isMaxLength(200_000)),
     replyTo: Schema.NullOr(OpenBotEmailMessageRef),
@@ -366,6 +376,7 @@ export const OpenBotEmailAction = Schema.Union([
     from: Schema.String,
     to: Schema.Array(Schema.String),
     cc: Schema.Array(Schema.String),
+    bcc: Schema.optionalKey(Schema.Array(Schema.String)),
     subject: Schema.String.check(Schema.isMaxLength(1000)),
     text: Schema.String.check(Schema.isMaxLength(200_000)),
     replyTo: Schema.NullOr(OpenBotEmailMessageRef),

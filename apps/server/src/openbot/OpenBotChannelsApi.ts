@@ -38,6 +38,7 @@ import {
   type OpenBotChannelPage,
   type OpenBotChannelSendInput,
   type OpenBotChannelTaskInput,
+  type OpenBotChannelRetryInput,
   type OpenBotChannelContextInput,
   type OpenBotChannelImageInput,
   type OpenBotChannelMemories,
@@ -72,6 +73,21 @@ import {
   type OpenBotExtensionsAction,
   type OpenBotExtensionsResult,
   type OpenBotExtensionsSnapshot,
+  type OpenBotDashboardPageAction,
+  type OpenBotDashboardPageList,
+  type OpenBotDashboardPageResult,
+  type OpenBotCustomWidgetAction,
+  type OpenBotCustomWidgetResult,
+  type OpenBotCustomWidgetsSnapshot,
+  type OpenBotAgentExtrasAction,
+  type OpenBotAgentExtrasResult,
+  type OpenBotAgentExtrasSnapshot,
+  type OpenBotMcpAccessAction,
+  type OpenBotMcpAccessResult,
+  type OpenBotMcpAccessState,
+  type OpenBotClientComputerAction,
+  type OpenBotClientComputerResult,
+  type OpenBotClientComputerSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -204,6 +220,26 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly extensionsAction: (
       input: OpenBotExtensionsAction,
     ) => Effect.Effect<OpenBotExtensionsResult, OpenBotChannelError>;
+    readonly dashboardPages: Stream.Stream<OpenBotDashboardPageList, OpenBotChannelError>;
+    readonly dashboardPagesAction: (
+      input: OpenBotDashboardPageAction,
+    ) => Effect.Effect<OpenBotDashboardPageResult, OpenBotChannelError>;
+    readonly widgets: Stream.Stream<OpenBotCustomWidgetsSnapshot, OpenBotChannelError>;
+    readonly widgetsAction: (
+      input: OpenBotCustomWidgetAction,
+    ) => Effect.Effect<OpenBotCustomWidgetResult, OpenBotChannelError>;
+    readonly agentExtras: Stream.Stream<OpenBotAgentExtrasSnapshot, OpenBotChannelError>;
+    readonly agentExtrasAction: (
+      input: OpenBotAgentExtrasAction,
+    ) => Effect.Effect<OpenBotAgentExtrasResult, OpenBotChannelError>;
+    readonly mcpAccess: Stream.Stream<OpenBotMcpAccessState, OpenBotChannelError>;
+    readonly mcpAccessAction: (
+      input: OpenBotMcpAccessAction,
+    ) => Effect.Effect<OpenBotMcpAccessResult, OpenBotChannelError>;
+    readonly clientComputer: Stream.Stream<OpenBotClientComputerSnapshot, OpenBotChannelError>;
+    readonly clientComputerAction: (
+      input: OpenBotClientComputerAction,
+    ) => Effect.Effect<OpenBotClientComputerResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -251,6 +287,9 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly remove: (channelId: string) => Effect.Effect<void, OpenBotChannelError>;
     readonly send: (input: OpenBotChannelSendInput) => Effect.Effect<void, OpenBotChannelError>;
     readonly task: (input: OpenBotChannelTaskInput) => Effect.Effect<void, OpenBotChannelError>;
+    readonly setRetry: (
+      input: OpenBotChannelRetryInput,
+    ) => Effect.Effect<void, OpenBotChannelError>;
     /** The channel's memories, then again whenever they change. */
     readonly memories: (
       channelId: string,
@@ -558,8 +597,15 @@ const make = Effect.gen(function* () {
           event.type == "routines" ||
           event.type == "botRoutines" ||
           event.type == "bots" ||
+          event.type == "workflow" ||
           (event.type == "changed" && !event.messagesOnly),
-        channels.routineFeed.calendar(DateTime.toDateUtc(from.value), DateTime.toDateUtc(to.value)),
+        Effect.all({
+          calendar: channels.routineFeed.calendar(
+            DateTime.toDateUtc(from.value),
+            DateTime.toDateUtc(to.value),
+          ),
+          workflows: channels.workflows.scheduledCalendar(input),
+        }).pipe(Effect.map(({ calendar, workflows }) => ({ ...calendar, workflows }))),
       );
     },
     workflows: changes((event) => event.type == "workflow", channels.workflows.list),
@@ -574,6 +620,8 @@ const make = Effect.gen(function* () {
             a.revision == b.revision &&
             a.summary.title == b.summary.title &&
             a.summary.paused == b.summary.paused &&
+            a.summary.concurrency?.mode == b.summary.concurrency?.mode &&
+            a.summary.concurrency?.limit == b.summary.concurrency?.limit &&
             a.versions[0]?.id == b.versions[0]?.id &&
             a.versions.length == b.versions.length &&
             a.triggers.length == b.triggers.length &&
@@ -640,6 +688,41 @@ const make = Effect.gen(function* () {
     ),
     extensionsAction: Effect.fn("OpenBotChannelsApi.extensionsAction")((input) =>
       channels.extensions.action(input),
+    ),
+    dashboardPages: changes(
+      (event) => event.type == "dashboardPages",
+      Effect.sync(() => channels.dashboardPages.list()),
+    ),
+    dashboardPagesAction: Effect.fn("OpenBotChannelsApi.dashboardPagesAction")((input) =>
+      channels.dashboardPages.action(input),
+    ),
+    widgets: changes(
+      (event) => event.type == "widgets",
+      Effect.sync(() => channels.widgets.snapshot()),
+    ),
+    widgetsAction: Effect.fn("OpenBotChannelsApi.widgetsAction")((input) =>
+      channels.widgets.action(input),
+    ),
+    agentExtras: changes(
+      (event) => event.type == "agentExtras",
+      Effect.sync(() => channels.agentExtras.snapshot()),
+    ),
+    agentExtrasAction: Effect.fn("OpenBotChannelsApi.agentExtrasAction")((input) =>
+      channels.agentExtras.action(input),
+    ),
+    mcpAccess: changes(
+      (event) => event.type == "mcpAccess",
+      Effect.sync(() => channels.mcpAccess.snapshot()),
+    ),
+    mcpAccessAction: Effect.fn("OpenBotChannelsApi.mcpAccessAction")((input) =>
+      channels.mcpAccess.action(input),
+    ),
+    clientComputer: changes(
+      (event) => event.type == "clientComputer",
+      Effect.sync(() => channels.clientComputer.snapshot()),
+    ),
+    clientComputerAction: Effect.fn("OpenBotChannelsApi.clientComputerAction")((input) =>
+      channels.clientComputer.action(input),
     ),
     webhooks: (target) =>
       changes(
@@ -861,12 +944,34 @@ const make = Effect.gen(function* () {
     }),
     task: Effect.fn("OpenBotChannelsApi.task")(function* (input) {
       yield* known(input.channelId);
+      const action = input.action;
+      if (action === "retry-now" || action === "pause-retry") {
+        const existing = service.store.task(input.channelId, input.taskId);
+        if (!existing) return yield* failure("not-found", "Channel task not found.");
+        yield* command((operationId) => ({
+          type: action,
+          operationId,
+          channelId: input.channelId,
+          taskId: input.taskId,
+          revision: input.revision ?? existing.revision,
+        }));
+        return;
+      }
       yield* command((operationId) => ({
-        type: input.action,
+        type: action,
         operationId,
         channelId: input.channelId,
         taskId: input.taskId,
         recipientAgentId: input.recipientAgentId,
+      }));
+    }),
+    setRetry: Effect.fn("OpenBotChannelsApi.setRetry")(function* (input) {
+      yield* known(input.channelId);
+      yield* command((operationId) => ({
+        type: "set-retry",
+        operationId,
+        channelId: input.channelId,
+        rule: input.rule,
       }));
     }),
     memories: (channelId) =>

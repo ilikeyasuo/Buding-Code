@@ -2,6 +2,7 @@ import { T, useGT } from "gt-react";
 
 import { BotCrmPanel } from "../sidebar/BotCrm";
 import { BotExtensionsPanel } from "./BotExtensions";
+import { OpenBotAgentExtrasSettings } from "./OpenBotAgentExtrasSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -34,6 +35,10 @@ export function PlatformSettingsPanel() {
               />
             </div>
           </SettingsSection>
+          <OpenBotAgentExtrasSettings
+            key={`agent-extras:${environment.environmentId}`}
+            environmentId={environment.environmentId}
+          />
           <SettingsSection
             title={gt`CRM`}
             description={<T>Customers, plans, payments, Stripe sync, and proposals.</T>}

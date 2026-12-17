@@ -461,6 +461,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       yield* failDelivery(context, failure);
       return { _tag: "done" as const };
     }
+    if (turns.shouldRetryEmptyTurn(turn.turnId, ended.status, ended.messages)) {
+      const retry = yield* service.keepForRetry(context.delivery.id, null);
+      if (retry === "scheduled") {
+        mailbox.setStatus(context.delivery.id, "interrupted", { turnId: turn.turnId });
+        return { _tag: "done" as const };
+      }
+      if (retry === "requeue") {
+        mailbox.setStatus(context.delivery.id, "queued", { turnId: turn.turnId });
+        return { _tag: "done" as const };
+      }
+    }
     mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
     service.event({
       type: "turn-completed",

@@ -42,6 +42,11 @@ export type ChannelEvent =
   | { readonly type: "email" }
   | { readonly type: "computerUse" }
   | { readonly type: "extensions" }
+  | { readonly type: "dashboardPages" }
+  | { readonly type: "widgets" }
+  | { readonly type: "agentExtras" }
+  | { readonly type: "mcpAccess" }
+  | { readonly type: "clientComputer" }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }
@@ -266,7 +271,24 @@ export const makeChannelHooks = ({
     channelTurnLimit: (agentId) =>
       Math.max(1, bots.taskLimit(agentId) - delivery().runningTasks(agentId)),
     usageLimited: (agentId) => choiceOf(agentId)._tag === "held",
-    usageLimitBackup: (agentId) => choiceOf(agentId)._tag === "backup",
+    usageLimitBackup: (agentId) => {
+      const choice = choiceOf(agentId);
+      if (choice._tag === "backup") return true;
+      const bot = bots.profile(agentId);
+      if (!bot?.modelSelection) return false;
+      const own = bot.modelSelection;
+      if (
+        bot.backupModels?.automatic &&
+        bot.backupModels.order.some(
+          (backup) =>
+            (backup.instanceId !== own.instanceId || backup.model !== own.model) &&
+            !limits.isLimited(backup),
+        )
+      ) {
+        return true;
+      }
+      return limits.selectHealthyPoolAccount(bot, own, new Set([own.instanceId])) !== null;
+    },
     // OpenBot moves a limited bot to its backup and routes again after the move; here each turn
     // picks its model as it starts, so there is never a move to wait for.
     failedOver: () => false,

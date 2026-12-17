@@ -2421,6 +2421,56 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotDashboardPages: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-dashboard-pages",
+      tag: WS_METHODS.openbotDashboardPages,
+    }),
+    openbotDashboardPagesAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-dashboard-pages.action",
+      tag: WS_METHODS.openbotDashboardPagesAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotWidgets: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-widgets",
+      tag: WS_METHODS.openbotWidgets,
+    }),
+    openbotWidgetsAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-widgets.action",
+      tag: WS_METHODS.openbotWidgetsAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotAgentExtras: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-agent-extras",
+      tag: WS_METHODS.openbotAgentExtras,
+    }),
+    openbotAgentExtrasAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-agent-extras.action",
+      tag: WS_METHODS.openbotAgentExtrasAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotMcpAccess: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-mcp-access",
+      tag: WS_METHODS.openbotMcpAccess,
+    }),
+    openbotMcpAccessAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-mcp-access.action",
+      tag: WS_METHODS.openbotMcpAccessAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotClientComputer: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-client-computer",
+      tag: WS_METHODS.openbotClientComputer,
+    }),
+    openbotClientComputerAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-client-computer.action",
+      tag: WS_METHODS.openbotClientComputerAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     agentSkillsAction: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:agent-skills.action",
       tag: WS_METHODS.agentSkillsAction,
@@ -2988,6 +3038,10 @@ export function createServerEnvironmentAtoms<R, E>(
     actOnOpenBotChannelTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:task",
       tag: WS_METHODS.openbotChannelTask,
+    }),
+    setOpenBotChannelRetry: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-channel:retry",
+      tag: WS_METHODS.openbotChannelRetry,
     }),
     changeOpenBotChannelContext: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:openbot-channel:context",

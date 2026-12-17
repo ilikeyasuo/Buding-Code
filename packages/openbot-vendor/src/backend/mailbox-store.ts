@@ -1,6 +1,6 @@
 // T3's DeliveryRunner drains both channel and teammate deliveries into persisted thread turns.
 import { randomUUID } from "node:crypto";
-import { isTeammateRequest, STORAGE_LIMITS, WORKFLOW_ASSET_TYPES, type AttachmentSummary } from "@openbot/contracts/ipc";
+import { isTeammateRequest, STORAGE_LIMITS, WORKFLOW_ASSET_TYPES, type AttachmentSummary, type ConversationMessageSender } from "@openbot/contracts/ipc";
 import type { QueueDelivery, QueueDeliveryStatus, QueuedMessageReceipt } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
 import { Effect } from "effect";
@@ -25,6 +25,7 @@ export interface DeliveryContext {
   taskId?: string;
   senderTaskId?: string;
   senderChannelId?: string;
+  senderMember?: ConversationMessageSender;
   restartedResult?: true;
   restartedTurnId?: string;
 }
@@ -352,7 +353,7 @@ export class MailboxStore {
   ): Effect.fn.Return<{ path: string; mimeType: string; name: string } | null, StoredStateFailure> {
     const upload = yield* Effect.try({ try: () => this.#upload("attachment_id", id), catch: failure });
     return upload && { path: upload.path, mimeType: upload.mimeType, name: upload.name };
-  });
+  }).bind(this);
 
   keepWorkflowAsset = Effect.fn("MailboxStore.keepWorkflowAsset")(function* (
     this: MailboxStore,
@@ -465,6 +466,52 @@ export class MailboxStore {
   ): Effect.fn.Return<void, StoredStateFailure> {
     // Agent chats are T3 threads; a channel message is never copied into them.
   });
+
+  senderMember(messageId: string): ConversationMessageSender | undefined {
+    const row = this.#rows("WHERE json_extract(delivery_json, '$.context.delivery.messageId') = ?", messageId)[0];
+    return row?.context.senderMember;
+  }
+
+  deliveriesForMember(memberId: string): Array<{
+    id: string;
+    recipientAgentId: string;
+    turnId: string | null;
+    status: QueueDeliveryStatus;
+    createdAt: string;
+  }> {
+    return this.#rows("")
+      .filter((row) => row.context.senderMember?.id === memberId)
+      .map(({ context: { delivery } }) => ({
+        id: delivery.id,
+        recipientAgentId: delivery.recipientAgentId,
+        turnId: delivery.turnId ?? null,
+        status: delivery.status,
+        createdAt: delivery.createdAt,
+      }));
+  }
+
+  prepareImportedAttachments = Effect.fn("MailboxStore.prepareImportedAttachments")(function* (
+    this: MailboxStore,
+    _paths: readonly string[],
+    inline: ReadonlyArray<{ name: string; bytes: Buffer; mimeType?: string }> = [],
+  ): Effect.fn.Return<AttachmentSummary[], StoredStateFailure> {
+    return inline.map((item) => ({
+      id: randomUUID(),
+      name: item.name,
+      mimeType: item.mimeType ?? "application/octet-stream",
+      size: item.bytes.byteLength,
+      kind: "file" as const,
+      previewKind: "none" as const,
+      previewUrl: null,
+    }));
+  }).bind(this);
+
+  discardDraft = Effect.fn("MailboxStore.discardDraft")(function* (
+    this: MailboxStore,
+    _draftId: string,
+  ): Effect.fn.Return<void, StoredStateFailure> {
+    return;
+  }).bind(this);
 
   deleteChannelData = Effect.fn("MailboxStore.deleteChannelData")(function* (
     this: MailboxStore,

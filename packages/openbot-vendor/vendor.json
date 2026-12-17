@@ -208,7 +208,37 @@
     "src/main/remote-desktop-stream-watch.ts",
     "src/main/http-body.ts",
     "src/main/team-api/http-error.ts",
-    "packages/contracts/src/team-protocol/context-reset-v1.ts"
+    "packages/contracts/src/team-protocol/context-reset-v1.ts",
+    "src/backend/dashboard-pages-store.ts",
+    "src/backend/agent/dashboard-page-tools.ts",
+    "src/main/dashboard-pages-service.ts",
+    "src/main/dashboard-page-chart.ts",
+    "src/main/dashboard-page-protection.ts",
+    "src/main/dashboard-page-publisher.ts",
+    "src/main/dashboard-page-static.ts",
+    "src/main/openbot-mcp-access.ts",
+    "src/main/openbot-mcp-actions.ts",
+    "src/main/openbot-mcp-remote.ts",
+    "src/main/openbot-mcp-server.ts",
+    "src/main/openbot-mcp-tools.ts",
+    "src/backend/agent/mcp-task-access.ts",
+    "src/backend/custom-widget-store.ts",
+    "src/backend/custom-widget-refresher.ts",
+    "src/backend/agent/custom-widget-tools.ts",
+    "src/backend/agent/custom-widget-checks.ts",
+    "src/backend/agent/custom-widget-preview.ts",
+    "src/main/client-computer-hub.ts",
+    "src/main/client-computer-device.ts",
+    "src/main/client-computer-client.ts",
+    "src/main/client-computer-use.ts",
+    "src/backend/agent/gemini-live-voice.ts",
+    "src/main/voice-audio-preference-store.ts",
+    "src/backend/agent/email-tool.ts",
+    "src/backend/agent/background-compaction.ts",
+    "src/main/background-compaction-preference-store.ts",
+    "src/backend/agent/prompt-suggestions.ts",
+    "src/main/prompt-suggestions-preference-store.ts",
+    "src/backend/agent/api-reference.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
@@ -241,7 +271,12 @@
     "src/main/secret-storage-cipher.ts",
     "src/main/automation-server.ts",
     "src/backend/agent/live-voice.ts",
-    "src/backend/agent/prompts.ts"
+    "src/backend/agent/prompts.ts",
+    "src/main/agent-instructions-files.ts",
+    "src/main/host-release-service.ts",
+    "src/main/host-service.ts",
+    "src/main/requested-update.ts",
+    "src/main/team-api/dependencies.ts"
   ],
   "packages": {
     "@openbot/contracts": "packages/contracts",
@@ -269,6 +304,15 @@
       "status": "verbatim"
     },
     "packages/brand/src/email-designs.ts": {
+      "status": "verbatim"
+    },
+    "packages/brand/src/icon-shape.ts": {
+      "status": "verbatim"
+    },
+    "packages/brand/src/icons.ts": {
+      "status": "verbatim"
+    },
+    "packages/brand/src/widget-icons.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/account-bookmark.ts": {
@@ -352,6 +396,12 @@
     "packages/contracts/src/custom-server-plans.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/custom-widget-design.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/custom-widgets.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/event-filter-value.ts": {
       "status": "verbatim"
     },
@@ -371,6 +421,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/hosted-servers.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/hosted-sites.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/image-size.ts": {
@@ -872,6 +925,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/skill-suggestion-events.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/speech-text.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/admin-wire.ts": {
@@ -6295,6 +6351,12 @@
     "src/backend/agent/agent-settings-refused.ts": {
       "status": "verbatim"
     },
+    "src/backend/agent/api-reference.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/background-compaction.ts": {
+      "status": "verbatim"
+    },
     "src/backend/agent/client-computer-tools.ts": {
       "status": "verbatim"
     },
@@ -6302,6 +6364,18 @@
       "status": "shim"
     },
     "src/backend/agent/crm-tool.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/custom-widget-checks.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/custom-widget-preview.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/custom-widget-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/dashboard-page-tools.ts": {
       "status": "verbatim"
     },
     "src/backend/agent/dashboard-tools.ts": {
@@ -6313,7 +6387,13 @@
     "src/backend/agent/delivery-content.ts": {
       "status": "verbatim"
     },
+    "src/backend/agent/email-tool.ts": {
+      "status": "verbatim"
+    },
     "src/backend/agent/feedback-observations.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/gemini-live-voice.ts": {
       "status": "verbatim"
     },
     "src/backend/agent/handoff-tool-steps.ts": {
@@ -6325,6 +6405,9 @@
     "src/backend/agent/live-voice.ts": {
       "status": "shim"
     },
+    "src/backend/agent/mcp-task-access.ts": {
+      "status": "verbatim"
+    },
     "src/backend/agent/memory-review-prompt.ts": {
       "status": "verbatim"
     },
@@ -6335,6 +6418,9 @@
       "status": "verbatim"
     },
     "src/backend/agent/openbot-personality.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/prompt-suggestions.ts": {
       "status": "verbatim"
     },
     "src/backend/agent/prompts.ts": {
@@ -6353,6 +6439,9 @@
       "status": "shim"
     },
     "src/backend/agent/routine-tools.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/agent/screen-capture.ts": {
       "status": "verbatim"
     },
     "src/backend/agent/side-question.ts": {
@@ -6452,6 +6541,15 @@
       "status": "verbatim"
     },
     "src/backend/crm/crm.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/custom-widget-refresher.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/custom-widget-store.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/dashboard-pages-store.ts": {
       "status": "verbatim"
     },
     "src/backend/dashboard-refresher.ts": {
@@ -7027,6 +7125,9 @@
     "src/main/agent-import-service.ts": {
       "status": "verbatim"
     },
+    "src/main/agent-instructions-files.ts": {
+      "status": "shim"
+    },
     "src/main/agent-marketplace-service.ts": {
       "status": "verbatim"
     },
@@ -7048,6 +7149,9 @@
     "src/main/automation-server.ts": {
       "status": "shim"
     },
+    "src/main/background-compaction-preference-store.ts": {
+      "status": "verbatim"
+    },
     "src/main/bitwarden-connector-service.ts": {
       "status": "verbatim"
     },
@@ -7059,6 +7163,18 @@
     },
     "src/main/central-auth-manager.ts": {
       "status": "shim"
+    },
+    "src/main/client-computer-client.ts": {
+      "status": "verbatim"
+    },
+    "src/main/client-computer-device.ts": {
+      "status": "verbatim"
+    },
+    "src/main/client-computer-hub.ts": {
+      "status": "verbatim"
+    },
+    "src/main/client-computer-use.ts": {
+      "status": "verbatim"
     },
     "src/main/computer-idle.ts": {
       "status": "shim"
@@ -7091,6 +7207,21 @@
       "status": "verbatim"
     },
     "src/main/cua-driver-structured-text.ts": {
+      "status": "verbatim"
+    },
+    "src/main/dashboard-page-chart.ts": {
+      "status": "verbatim"
+    },
+    "src/main/dashboard-page-protection.ts": {
+      "status": "verbatim"
+    },
+    "src/main/dashboard-page-publisher.ts": {
+      "status": "verbatim"
+    },
+    "src/main/dashboard-page-static.ts": {
+      "status": "verbatim"
+    },
+    "src/main/dashboard-pages-service.ts": {
       "status": "verbatim"
     },
     "src/main/dashboard-service.ts": {
@@ -7210,6 +7341,15 @@
     "src/main/host-events-service.ts": {
       "status": "verbatim"
     },
+    "src/main/host-release-service.ts": {
+      "status": "shim"
+    },
+    "src/main/host-service.ts": {
+      "status": "shim"
+    },
+    "src/main/hosted-site-service.ts": {
+      "status": "verbatim"
+    },
     "src/main/http-body.ts": {
       "status": "verbatim"
     },
@@ -7276,6 +7416,21 @@
     "src/main/onepassword-effects.ts": {
       "status": "verbatim"
     },
+    "src/main/openbot-mcp-access.ts": {
+      "status": "verbatim"
+    },
+    "src/main/openbot-mcp-actions.ts": {
+      "status": "verbatim"
+    },
+    "src/main/openbot-mcp-remote.ts": {
+      "status": "verbatim"
+    },
+    "src/main/openbot-mcp-server.ts": {
+      "status": "verbatim"
+    },
+    "src/main/openbot-mcp-tools.ts": {
+      "status": "verbatim"
+    },
     "src/main/password-managers/driver.ts": {
       "status": "verbatim"
     },
@@ -7298,6 +7453,9 @@
       "status": "verbatim"
     },
     "src/main/preference-file.ts": {
+      "status": "verbatim"
+    },
+    "src/main/prompt-suggestions-preference-store.ts": {
       "status": "verbatim"
     },
     "src/main/provider-credential-store.ts": {
@@ -7348,6 +7506,9 @@
     "src/main/remote-service-effects.ts": {
       "status": "shim"
     },
+    "src/main/requested-update.ts": {
+      "status": "shim"
+    },
     "src/main/routine-feed-ics.ts": {
       "status": "verbatim"
     },
@@ -7375,6 +7536,9 @@
     "src/main/sunshine-moonlight-runtime.ts": {
       "status": "verbatim"
     },
+    "src/main/team-api/dependencies.ts": {
+      "status": "shim"
+    },
     "src/main/team-api/http-error.ts": {
       "status": "verbatim"
     },
@@ -7388,6 +7552,9 @@
       "status": "verbatim"
     },
     "src/main/vault-store.ts": {
+      "status": "verbatim"
+    },
+    "src/main/voice-audio-preference-store.ts": {
       "status": "verbatim"
     },
     "src/main/webhook-domain.ts": {

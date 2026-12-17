@@ -1,0 +1,560 @@
+import { useAtomValue } from "@effect/atom-react";
+import type {
+  EnvironmentId,
+  OpenBotCustomWidget,
+  OpenBotCustomWidgetLayout,
+  OpenBotCustomWidgetRefreshMinutes,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { LayoutGridIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from "lucide-react";
+import { useState } from "react";
+
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
+
+function widgetLayoutLabel(
+  layout: OpenBotCustomWidgetLayout,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (layout) {
+    case "number":
+      return gt`Number`;
+    case "progress":
+      return gt`Progress`;
+    case "list":
+      return gt`List`;
+    case "text":
+      return gt`Text`;
+    case "design":
+      return gt`Custom design`;
+  }
+}
+
+function refreshCadenceLabel(
+  minutes: OpenBotCustomWidgetRefreshMinutes,
+  gt: ReturnType<typeof useGT>,
+): string {
+  if (minutes < 60) {
+    return gt`Every ${{ minutes }}m`;
+  }
+  const hours = Math.round(minutes / 60);
+  return gt`Every ${{ hours }}h`;
+}
+
+export function OpenBotAgentExtrasSettings({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+
+  const extrasResult = useAtomValue(
+    serverEnvironment.openbotAgentExtras({ environmentId, input: {} }),
+  );
+  const canManageExtras = useAtomValue(
+    serverEnvironment.openbotAgentExtrasAction.permissionAtom(environmentId),
+  );
+  const runExtrasAction = useAtomCommand(serverEnvironment.openbotAgentExtrasAction);
+
+  const widgetsResult = useAtomValue(
+    serverEnvironment.openbotWidgets({ environmentId, input: {} }),
+  );
+  const canManageWidgets = useAtomValue(
+    serverEnvironment.openbotWidgetsAction.permissionAtom(environmentId),
+  );
+  const runWidgetsAction = useAtomCommand(serverEnvironment.openbotWidgetsAction);
+
+  const [extrasBusy, setExtrasBusy] = useState(false);
+  const [widgetBusyId, setWidgetBusyId] = useState<string | null>(null);
+
+  const extras = AsyncResult.getOrElse(extrasResult, () => null);
+  const widgetsSnapshot = AsyncResult.getOrElse(widgetsResult, () => null);
+
+  const handleToggleBackgroundCompaction = async (enabled: boolean) => {
+    setExtrasBusy(true);
+    await runExtrasAction({
+      environmentId,
+      input: { _tag: "setBackgroundCompaction", enabled },
+    });
+    setExtrasBusy(false);
+  };
+
+  const handleTogglePromptSuggestions = async (enabled: boolean) => {
+    setExtrasBusy(true);
+    await runExtrasAction({
+      environmentId,
+      input: { _tag: "setPromptSuggestions", enabled },
+    });
+    setExtrasBusy(false);
+  };
+
+  const handleToggleApiReference = async (enabled: boolean) => {
+    setExtrasBusy(true);
+    await runExtrasAction({
+      environmentId,
+      input: { _tag: "setApiReference", enabled },
+    });
+    setExtrasBusy(false);
+  };
+
+  const handleToggleSpokenReplies = async (spokenReplies: boolean) => {
+    setExtrasBusy(true);
+    await runExtrasAction({
+      environmentId,
+      input: { _tag: "setVoiceAudio", spokenReplies },
+    });
+    setExtrasBusy(false);
+  };
+
+  const handleToggleReadRepliesAloud = async (readRepliesAloud: boolean) => {
+    setExtrasBusy(true);
+    await runExtrasAction({
+      environmentId,
+      input: { _tag: "setVoiceAudio", readRepliesAloud },
+    });
+    setExtrasBusy(false);
+  };
+
+  const handleToggleVoiceProvider = async (provider: string, enabled: boolean) => {
+    setExtrasBusy(true);
+    await runExtrasAction({
+      environmentId,
+      input: { _tag: "setVoiceAudio", provider, enabled },
+    });
+    setExtrasBusy(false);
+  };
+
+  const handleStopGeminiLive = async (sessionId: string) => {
+    setExtrasBusy(true);
+    const res = await runExtrasAction({
+      environmentId,
+      input: { _tag: "geminiLiveSessionStop", sessionId },
+    });
+    setExtrasBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "info", title: gt`Gemini Live session stopped` });
+    }
+  };
+
+  const handleRefreshWidget = async (widget: OpenBotCustomWidget) => {
+    setWidgetBusyId(widget.id);
+    const res = await runWidgetsAction({
+      environmentId,
+      input: { _tag: "refresh", widgetId: widget.id },
+    });
+    setWidgetBusyId(null);
+    if (res._tag === "Success" && res.value._tag === "refreshed") {
+      const outcome = res.value.result;
+      if (outcome._tag === "refreshed") {
+        toastManager.add({
+          type: "success",
+          title: gt`Refreshed ${{ widget: widget.name }}`,
+        });
+      } else if (outcome._tag === "failed") {
+        toastManager.add({
+          type: "error",
+          title: gt`Refresh failed for ${{ widget: widget.name }}`,
+          description: outcome.detail,
+        });
+      } else {
+        toastManager.add({
+          type: "info",
+          title: gt`Widget ${{ widget: widget.name }} cannot refresh right now`,
+        });
+      }
+    }
+  };
+
+  const handleToggleWidgetAutoRefresh = async (widget: OpenBotCustomWidget, on: boolean) => {
+    setWidgetBusyId(widget.id);
+    await runWidgetsAction({
+      environmentId,
+      input: {
+        _tag: "autoRefresh",
+        widgetId: widget.id,
+        on,
+      },
+    });
+    setWidgetBusyId(null);
+  };
+
+  const handleRemoveWidget = async (widget: OpenBotCustomWidget) => {
+    setWidgetBusyId(widget.id);
+    const res = await runWidgetsAction({
+      environmentId,
+      input: { _tag: "remove", widgetId: widget.id },
+    });
+    setWidgetBusyId(null);
+    if (res._tag === "Success") {
+      toastManager.add({
+        type: "info",
+        title: gt`Removed widget ${{ widget: widget.name }}`,
+      });
+    }
+  };
+
+  return (
+    <>
+      <SettingsSection
+        id="agent-context-prompting"
+        title={gt`Context & Prompting`}
+        description={
+          <T>
+            Shared agent context management, follow-up suggestions, and API reference lookups across
+            Code and Bots.
+          </T>
+        }
+      >
+        {AsyncResult.isFailure(extrasResult) ? (
+          <p role="alert" className="px-4 py-3 text-sm text-destructive">
+            {formatEnvironmentQueryError(extrasResult.cause, messages) ??
+              gt`Could not load agent settings.`}
+          </p>
+        ) : !extras ? (
+          <p className="px-4 py-3 text-sm text-muted-foreground">
+            <T>Loading context and prompting settings...</T>
+          </p>
+        ) : (
+          <>
+            <SettingsRow
+              title={gt`Background Compaction`}
+              description={
+                <T>
+                  Automatically summarize long thread history in the background before hitting model
+                  context limits.
+                </T>
+              }
+              control={
+                <Switch
+                  checked={extras.backgroundCompaction.enabled}
+                  disabled={!canManageExtras || extrasBusy}
+                  aria-label={gt`Background Compaction`}
+                  onCheckedChange={(checked) => {
+                    void handleToggleBackgroundCompaction(checked);
+                  }}
+                />
+              }
+            />
+            <SettingsRow
+              title={gt`Prompt Suggestions`}
+              description={
+                <T>
+                  Generate quick next-step prompt suggestions after an assistant finishes a reply.
+                </T>
+              }
+              control={
+                <Switch
+                  checked={extras.promptSuggestions.enabled}
+                  disabled={!canManageExtras || extrasBusy}
+                  aria-label={gt`Prompt Suggestions`}
+                  onCheckedChange={(checked) => {
+                    void handleTogglePromptSuggestions(checked);
+                  }}
+                />
+              }
+            />
+            <SettingsRow
+              title={gt`Automatic API Reference Lookup`}
+              description={
+                <T>
+                  Attach relevant official API documentation when a prompt references supported SDKs
+                  or endpoints.
+                </T>
+              }
+              control={
+                <Switch
+                  checked={extras.apiReference.enabled}
+                  disabled={!canManageExtras || extrasBusy}
+                  aria-label={gt`Automatic API Reference Lookup`}
+                  onCheckedChange={(checked) => {
+                    void handleToggleApiReference(checked);
+                  }}
+                />
+              }
+            />
+          </>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        id="agent-voice-gemini-live"
+        title={gt`Voice & Gemini Live`}
+        description={
+          <T>Configure spoken replies, read-aloud playback, and active Gemini Live voice calls.</T>
+        }
+      >
+        {AsyncResult.isFailure(extrasResult) ? (
+          <p role="alert" className="px-4 py-3 text-sm text-destructive">
+            {formatEnvironmentQueryError(extrasResult.cause, messages) ??
+              gt`Could not load voice settings.`}
+          </p>
+        ) : !extras ? (
+          <p className="px-4 py-3 text-sm text-muted-foreground">
+            <T>Loading voice and Gemini Live status...</T>
+          </p>
+        ) : (
+          <>
+            <SettingsRow
+              title={gt`Spoken Replies`}
+              description={
+                <T>
+                  Format assistant responses for natural speech. Enabling this turns on Read replies
+                  aloud automatically.
+                </T>
+              }
+              control={
+                <Switch
+                  checked={extras.voiceAudio.spokenReplies}
+                  disabled={!canManageExtras || extrasBusy}
+                  aria-label={gt`Spoken Replies`}
+                  onCheckedChange={(checked) => {
+                    void handleToggleSpokenReplies(checked);
+                  }}
+                />
+              }
+            />
+            <SettingsRow
+              title={gt`Read Replies Aloud`}
+              description={
+                <T>Play spoken audio automatically when new assistant replies arrive.</T>
+              }
+              control={
+                <Switch
+                  checked={extras.voiceAudio.readRepliesAloud}
+                  disabled={!canManageExtras || extrasBusy}
+                  aria-label={gt`Read Replies Aloud`}
+                  onCheckedChange={(checked) => {
+                    void handleToggleReadRepliesAloud(checked);
+                  }}
+                />
+              }
+            />
+            {extras.voiceAudio.available.length > 0 ? (
+              <SettingsRow
+                title={gt`Voice Audio Providers`}
+                description={
+                  <T>Choose which voice-capable providers can synthesize spoken audio.</T>
+                }
+                control={
+                  <div className="flex flex-wrap items-center gap-2">
+                    {extras.voiceAudio.available.map((provider) => {
+                      const isEnabled = extras.voiceAudio.enabled.includes(provider);
+                      return (
+                        <div
+                          key={provider}
+                          className="flex items-center gap-2 rounded-md border border-border/70 px-2.5 py-1"
+                        >
+                          <span className="text-xs font-medium text-foreground">{provider}</span>
+                          <Switch
+                            checked={isEnabled}
+                            disabled={!canManageExtras || extrasBusy}
+                            aria-label={gt`Enable voice audio for ${{ provider }}`}
+                            onCheckedChange={(checked) => {
+                              void handleToggleVoiceProvider(provider, checked);
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                }
+              />
+            ) : null}
+            <SettingsRow
+              title={gt`Gemini Live Voice`}
+              description={
+                extras.geminiLive.activeSessionId ? (
+                  extras.geminiLive.activeAgentId ? (
+                    <T>
+                      Live session active for agent <Var>{extras.geminiLive.activeAgentId}</Var>.
+                    </T>
+                  ) : (
+                    <T>Live session active.</T>
+                  )
+                ) : extras.geminiLive.configured ? (
+                  <T>Gemini Live Voice is configured and ready for live calls.</T>
+                ) : (
+                  <T>Connect a Gemini API key in Providers to enable Gemini Live Voice calls.</T>
+                )
+              }
+              control={
+                <div className="flex items-center gap-2">
+                  <Badge
+                    variant={
+                      extras.geminiLive.activeSessionId
+                        ? "success"
+                        : extras.geminiLive.configured
+                          ? "secondary"
+                          : "outline"
+                    }
+                  >
+                    {extras.geminiLive.activeSessionId ? (
+                      <T>Active session</T>
+                    ) : extras.geminiLive.configured ? (
+                      <T>Configured</T>
+                    ) : (
+                      <T>Not configured</T>
+                    )}
+                  </Badge>
+                  {extras.geminiLive.activeSessionId ? (
+                    <Button
+                      size="xs"
+                      variant="destructive"
+                      disabled={!canManageExtras || extrasBusy}
+                      onClick={() => {
+                        if (extras.geminiLive.activeSessionId) {
+                          void handleStopGeminiLive(extras.geminiLive.activeSessionId);
+                        }
+                      }}
+                    >
+                      <SquareIcon className="size-3" />
+                      <T>Stop session</T>
+                    </Button>
+                  ) : null}
+                </div>
+              }
+            />
+          </>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        id="home-screen-widgets"
+        title={gt`Home Screen Widgets`}
+        description={
+          <T>
+            Manage custom home screen widgets saved by your agents, trigger manual refreshes, or
+            pause automatic updates.
+          </T>
+        }
+      >
+        <div className="p-4">
+          {AsyncResult.isFailure(widgetsResult) ? (
+            <p role="alert" className="text-sm text-destructive">
+              {formatEnvironmentQueryError(widgetsResult.cause, messages) ??
+                gt`Could not load Home Screen Widgets.`}
+            </p>
+          ) : !widgetsSnapshot ? (
+            <p className="text-sm text-muted-foreground">
+              <T>Loading Home Screen Widgets...</T>
+            </p>
+          ) : widgetsSnapshot.widgets.length === 0 ? (
+            <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+              <LayoutGridIcon className="size-4 shrink-0" />
+              <span>
+                <T>
+                  No Home Screen Widgets saved yet. Ask an agent to create a widget and it will
+                  appear here.
+                </T>
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {widgetsSnapshot.widgets.map((widget) => {
+                const refresh = widget.refresh;
+                const isCommandRefresh = refresh?.source === "command";
+                const isBusy = widgetBusyId === widget.id;
+                return (
+                  <div
+                    key={widget.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-medium text-foreground">{widget.name}</span>
+                        <Badge size="sm" variant="secondary">
+                          <Var>{widgetLayoutLabel(widget.body.layout, gt)}</Var>
+                        </Badge>
+                        {refresh ? (
+                          <Badge size="sm" variant={refresh.on ? "success" : "outline"}>
+                            {refresh.source === "command" ? (
+                              <Var>{refreshCadenceLabel(refresh.everyMinutes, gt)}</Var>
+                            ) : (
+                              <T>Health sync</T>
+                            )}
+                          </Badge>
+                        ) : (
+                          <Badge size="sm" variant="outline">
+                            <T>Manual</T>
+                          </Badge>
+                        )}
+                        {refresh?.source === "command" && refresh.failure ? (
+                          <Badge size="sm" variant="destructive">
+                            <T>
+                              Refresh error: <Var>{refresh.failure}</Var>
+                            </T>
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {refresh ? (
+                          refresh.on ? (
+                            <T>Auto-refresh enabled</T>
+                          ) : (
+                            <T>Auto-refresh paused</T>
+                          )
+                        ) : (
+                          <T>Updated on demand by agent</T>
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {refresh ? (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">
+                            <T>Auto-refresh</T>
+                          </span>
+                          <Switch
+                            checked={refresh.on}
+                            disabled={!canManageWidgets || isBusy}
+                            aria-label={gt`Auto-refresh ${{ widget: widget.name }}`}
+                            onCheckedChange={(checked) => {
+                              void handleToggleWidgetAutoRefresh(widget, checked);
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                      {isCommandRefresh ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={!canManageWidgets || isBusy}
+                          onClick={() => {
+                            void handleRefreshWidget(widget);
+                          }}
+                        >
+                          <RefreshCwIcon className="size-3.5" />
+                          <T>Refresh now</T>
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!canManageWidgets || isBusy}
+                        onClick={() => {
+                          void handleRemoveWidget(widget);
+                        }}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                        <T>Remove</T>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </SettingsSection>
+    </>
+  );
+}

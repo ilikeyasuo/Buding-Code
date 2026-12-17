@@ -234,7 +234,9 @@ const normalizeApiKeyName = (raw: string): string => {
 };
 
 const maskSecret = (secret: string): string =>
-  secret.length <= 8 ? "••••" : `${secret.slice(0, 4)}••••${secret.slice(-4)}`;
+  secret.length <= 8 || /[\r\n]/u.test(secret)
+    ? "••••"
+    : `${secret.slice(0, 4)}••••${secret.slice(-4)}`;
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const isPasswordVaultError = Schema.is(PasswordVaultError);
@@ -982,7 +984,9 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         }
 
         let resolvedItemId = input.itemId?.trim() || entry.request.itemId || null;
-        const manualSecret = input.manualSecret?.trim() ? input.manualSecret : null;
+        const normalizedManualSecret =
+          input.manualSecret === undefined ? null : input.manualSecret.replace(/\r\n?/gu, "\n");
+        const manualSecret = normalizedManualSecret?.trim() ? normalizedManualSecret : null;
         const manualUsername = input.manualUsername?.trim() ?? null;
         const saveToVault = input.saveToVault === true;
 

@@ -21,6 +21,7 @@ import {
   GitBranchIcon,
   HandIcon,
   LockIcon,
+  MailIcon,
   MaximizeIcon,
   MinusIcon,
   PencilIcon,
@@ -71,6 +72,7 @@ type Props = {
   locked: boolean;
   steps: OpenBotWorkflowRuns["soloSteps"];
   names: Map<string, string>;
+  emailAccounts?: ReadonlyMap<string, string>;
 };
 function point(event: PointerEvent, offset: Offset, element: HTMLElement) {
   const rect = element.getBoundingClientRect();
@@ -116,6 +118,7 @@ export function WorkflowCanvas({
   locked,
   steps,
   names,
+  emailAccounts,
 }: Props) {
   const gt = useGT();
   const m = useMessages();
@@ -299,26 +302,44 @@ export function WorkflowCanvas({
             })}
           </svg>
           {shown.nodes.map((node) => {
-            const Icon = icons[node.kind];
+            const isEmailTrigger = node.kind == "trigger" && node.fields.trigger == "email";
+            const Icon = isEmailTrigger ? MailIcon : icons[node.kind];
             const state = statuses.get(node.id);
             const desc = node.kind == "agent" ? names.get(String(node.fields.agentId)) : null;
-            const text =
-              node.fields[
-                {
-                  agent: "task",
-                  output: "message",
-                  approval: "question",
-                  trigger: "trigger",
-                  prompt: "text",
-                  condition: "rule",
-                  llm: "prompt",
-                  image: "prompt",
-                  text: "text",
-                  note: "text",
-                  shape: "text",
-                  asset: "file",
-                }[node.kind]
-              ];
+            const summary = isEmailTrigger
+              ? [
+                  gt`New email`,
+                  emailAccounts?.get(String(node.fields.connectionId ?? "")) ??
+                    (typeof node.fields.connectionId == "string" && node.fields.connectionId
+                      ? node.fields.connectionId
+                      : null),
+                  typeof node.fields.from == "string" && node.fields.from ? node.fields.from : null,
+                  typeof node.fields.text == "string" && node.fields.text ? node.fields.text : null,
+                  node.fields.files == "only" ? gt`Only with files` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : [
+                  desc,
+                  node.fields[
+                    {
+                      agent: "task",
+                      output: "message",
+                      approval: "question",
+                      trigger: "trigger",
+                      prompt: "text",
+                      condition: "rule",
+                      llm: "prompt",
+                      image: "prompt",
+                      text: "text",
+                      note: "text",
+                      shape: "text",
+                      asset: "file",
+                    }[node.kind]
+                  ],
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
             const title = workflowStepName(node, m);
             const ports = WORKFLOW_PORTS[node.kind];
             return (
@@ -360,7 +381,7 @@ export function WorkflowCanvas({
                   {node.locked ? <LockIcon className="size-3" /> : null}
                 </div>
                 <div className="flex-1 overflow-hidden text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere">
-                  {[desc, text].filter(Boolean).join(" · ")}
+                  {summary}
                 </div>
                 {state ? (
                   <div

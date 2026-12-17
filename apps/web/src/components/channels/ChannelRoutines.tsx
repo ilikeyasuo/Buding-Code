@@ -77,6 +77,35 @@ import { reportChannelFailure } from "./ChannelDialog";
 const noWebhooks = Atom.make(AsyncResult.initial<OpenBotWebhooks>());
 type RoutineChange = OpenBotChannelRoutineInput["change"];
 
+interface WebhookSecretUrlMeta {
+  readonly routineId: string;
+  readonly urlToken?: string;
+  readonly urlWithSecret?: string;
+}
+
+function savedWebhookSecretUrlMeta(result: OpenBotWebhookResult): WebhookSecretUrlMeta | null {
+  if (result._tag !== "saved" || !result.secret) return null;
+  const record: Readonly<Record<string, unknown>> = result;
+  const urlToken = typeof record.urlToken === "string" ? record.urlToken : undefined;
+  const urlWithSecret = typeof record.urlWithSecret === "string" ? record.urlWithSecret : undefined;
+  if (urlToken === undefined && urlWithSecret === undefined) return null;
+  return {
+    routineId: result.routineId,
+    ...(urlToken !== undefined ? { urlToken } : {}),
+    ...(urlWithSecret !== undefined ? { urlWithSecret } : {}),
+  };
+}
+
+function resolveWebhookSecretUrl(
+  meta: WebhookSecretUrlMeta | null,
+  routineId: string,
+  routineUrl: string | null | undefined,
+): string | null {
+  if (!meta || meta.routineId !== routineId) return null;
+  if (meta.urlWithSecret) return meta.urlWithSecret;
+  return routineUrl && meta.urlToken ? `${routineUrl}/${meta.urlToken}` : null;
+}
+
 export function useRunStatusLabel() {
   const gt = useGT();
   return (status: OpenBotChannelRoutineRunStatus) => {
@@ -586,6 +615,14 @@ export function ChannelRoutines(props: {
   );
   const hooks = AsyncResult.getOrElse(hookResult, () => null);
   const [secret, setSecret] = useState<WebhookSecret | null>(null);
+  const [secretUrlMeta, setSecretUrlMeta] = useState<WebhookSecretUrlMeta | null>(null);
+  const activeSecretUrl = secret
+    ? resolveWebhookSecretUrl(
+        secretUrlMeta,
+        secret.routineId,
+        hooks?.routines.find((item) => item.id == secret.routineId)?.url,
+      )
+    : null;
   const canEdit = useAtomValue(
     serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(props.environmentId),
   );
@@ -647,7 +684,13 @@ export function ChannelRoutines(props: {
     reportChannelFailure(m(wh.error), response);
     if (response._tag != "Success") return null;
     const result = response.value;
-    setSecret((previous) => webhookSecretAfter(previous, change, result, hooks?.routines ?? []));
+    const nextSecret = webhookSecretAfter(secret, change, result, hooks?.routines ?? []);
+    setSecret(nextSecret);
+    if (result._tag == "saved" && result.secret) {
+      setSecretUrlMeta(savedWebhookSecretUrlMeta(result));
+    } else if (nextSecret === null) {
+      setSecretUrlMeta(null);
+    }
     return result;
   };
 
@@ -714,10 +757,49 @@ export function ChannelRoutines(props: {
             <Button type="button" size="sm" onClick={() => copyToClipboard(secret.value)}>
               {m(wh.copySecret)}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setSecret(null)}>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setSecret(null);
+                setSecretUrlMeta(null);
+              }}
+            >
               {m(wh.close)}
             </Button>
           </div>
+          {activeSecretUrl ? (
+            <div className="grid gap-1.5 border-t pt-2">
+              <Label>
+                <T>URL with secret</T>
+              </Label>
+              <div className="flex min-w-0 items-center gap-2">
+                <Input
+                  aria-label={gt`URL with secret`}
+                  value={activeSecretUrl}
+                  readOnly
+                  size="sm"
+                  font="mono"
+                  onFocus={(event) => event.target.select()}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => copyToClipboard(activeSecretUrl)}
+                >
+                  <T>Copy URL with secret</T>
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Give this URL to a sender that cannot make the OpenBot signature, such as Tally or
+                  Gumroad. It accepts any JSON body or a form body.
+                </T>
+              </p>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {editing !== null ? (
@@ -864,6 +946,11 @@ export function ChannelRoutines(props: {
                     inChat={!!card}
                     key={routine.id}
                     routine={routine}
+                    secretUrl={
+                      secret?.routineId == routine.id
+                        ? resolveWebhookSecretUrl(secretUrlMeta, routine.id, routine.url)
+                        : null
+                    }
                     domain={hooks.domain}
                     forBot={forBot}
                     saving={saving}
@@ -947,6 +1034,7 @@ export function ChannelRoutines(props: {
             setEditing(null);
             setExpandedRunsId(null);
             setSecret(null);
+            setSecretUrlMeta(null);
             props.onClose?.();
           }
         }}
@@ -975,6 +1063,7 @@ export function ChannelRoutines(props: {
 
 function WebhookSettings(props: {
   readonly routine: OpenBotWebhook;
+  readonly secretUrl: string | null;
   readonly inChat: boolean;
   readonly domain: string | null;
   readonly forBot: boolean;
@@ -982,6 +1071,7 @@ function WebhookSettings(props: {
   readonly act: WebhookAction;
   readonly copy: (text: string) => void;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const { routine, saving, act } = props;
   const routineId = routine.id;
@@ -1045,6 +1135,39 @@ function WebhookSettings(props: {
         ) : (
           <span>{m(wh.pending)}</span>
         )}
+        {props.secretUrl ? (
+          <div className="grid gap-1">
+            <Label>
+              <T>URL with secret</T>
+            </Label>
+            <div className="flex min-w-0 items-center gap-2">
+              <Input
+                aria-label={gt`URL with secret`}
+                value={props.secretUrl}
+                readOnly
+                size="sm"
+                font="mono"
+                onFocus={(event) => event.target.select()}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  if (props.secretUrl) props.copy(props.secretUrl);
+                }}
+              >
+                <T>Copy URL with secret</T>
+              </Button>
+            </div>
+            <p className="text-muted-foreground">
+              <T>
+                Give this URL to a sender that cannot make the OpenBot signature, such as Tally or
+                Gumroad. It accepts any JSON body or a form body.
+              </T>
+            </p>
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-1">
           <Button
             type="button"

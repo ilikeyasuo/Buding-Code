@@ -43,6 +43,8 @@ import { WorkflowAssetPicker } from "./WorkflowFiles";
 
 const answerSyntax = "summary: text\nscore: number";
 const conditionSyntax = "score >= 80";
+const EMAIL_FILTER_LIMIT = 200;
+const EMAIL_TRIGGER_FIELDS = ["connectionId", "folder", "from", "text", "files"] as const;
 
 export function WorkflowSelect({
   label,
@@ -158,6 +160,12 @@ function TriggerSchedule({
 }
 
 type Choice = { id: string; name: string };
+type EmailAccountChoice = { readonly id: string; readonly address: string };
+type EmailFolderChoice = {
+  readonly accountId: string;
+  readonly path: string;
+  readonly name: string;
+};
 type InspectorProps = {
   environmentId: EnvironmentId;
   node: WorkflowNode;
@@ -165,6 +173,8 @@ type InspectorProps = {
   detail: OpenBotWorkflowDetail;
   bots: readonly Choice[];
   channels: readonly Choice[];
+  emailAccounts?: readonly EmailAccountChoice[];
+  emailFolders?: readonly EmailFolderChoice[];
   dirty: boolean;
   change: (graph: WorkflowGraph) => void;
   select: (id: string | null) => void;
@@ -179,6 +189,8 @@ export function WorkflowInspector({
   detail,
   bots,
   channels,
+  emailAccounts = [],
+  emailFolders = [],
   dirty,
   change,
   select,
@@ -196,7 +208,62 @@ export function WorkflowInspector({
     fields: WorkflowNode["fields"];
     quote: Extract<OpenBotWorkflowResult, { _tag: "quote" }>;
   }>();
-  const fields = workflowFields(node, bots, channels, m, models);
+  const baseFields = workflowFields(node, bots, channels, m, models);
+  const fields =
+    node.kind == "trigger"
+      ? baseFields.map((f) =>
+          f.key == "trigger" && f.options && !f.options.some((o) => o.value == "email")
+            ? { ...f, options: [...f.options, { value: "email", label: gt`New email` }] }
+            : f,
+        )
+      : baseFields;
+  const emailConnectionId =
+    typeof node.fields.connectionId == "string" ? node.fields.connectionId : "";
+  const emailFolder = typeof node.fields.folder == "string" ? node.fields.folder : "";
+  const emailFrom = typeof node.fields.from == "string" ? node.fields.from : "";
+  const emailSubject = typeof node.fields.text == "string" ? node.fields.text : "";
+  const emailFiles = node.fields.files == "only" ? "only" : "any";
+  const mailboxOptions = (() => {
+    const items = emailAccounts.map((account) => ({ value: account.id, label: account.address }));
+    if (emailConnectionId && !items.some((item) => item.value == emailConnectionId)) {
+      items.push({ value: emailConnectionId, label: emailConnectionId });
+    }
+    return items;
+  })();
+  const mailboxFolders = emailFolders
+    .filter((folder) => folder.accountId == emailConnectionId)
+    .map((folder) => ({ value: folder.path, label: folder.name }));
+  const folderOptions = (() => {
+    const items = [{ value: "", label: gt`Any folder` }, ...mailboxFolders];
+    if (emailFolder && !items.some((item) => item.value == emailFolder)) {
+      items.push({ value: emailFolder, label: emailFolder });
+    }
+    return items;
+  })();
+  function setField(key: string, next: string) {
+    if (node.kind == "trigger" && key == "trigger") {
+      const switched = setWorkflowField(node, "trigger", next);
+      const nextFields = { ...switched.fields };
+      if (next == "email") {
+        if (!nextFields.connectionId && emailAccounts.length == 1 && emailAccounts[0]) {
+          nextFields.connectionId = emailAccounts[0].id;
+        }
+        if (nextFields.files != "only") nextFields.files = "any";
+      } else {
+        for (const emailKey of EMAIL_TRIGGER_FIELDS) delete nextFields[emailKey];
+      }
+      update({ ...switched, fields: nextFields });
+      return;
+    }
+    update(setWorkflowField(node, key, next));
+  }
+  function setEmailMailbox(accountId: string) {
+    const nextFields = { ...node.fields };
+    if (accountId) nextFields.connectionId = accountId;
+    else delete nextFields.connectionId;
+    delete nextFields.folder;
+    update({ ...node, fields: nextFields });
+  }
   async function loadModels() {
     setEstimate(undefined);
     const result = await act({ _tag: "models", media: node.kind == "image" });
@@ -303,7 +370,7 @@ export function WorkflowInspector({
         ) : null}
         {fields.map((f) => {
           const value = f.value ?? String(node.fields[f.key] ?? "");
-          const set = (next: string) => update(setWorkflowField(node, f.key, next));
+          const set = (next: string) => setField(f.key, next);
           if (f.key == "fileId")
             return (
               <div className="grid gap-1" key={f.key}>
@@ -361,6 +428,98 @@ export function WorkflowInspector({
           );
         })}
         {node.fields.trigger == "schedule" ? <TriggerSchedule node={node} update={update} /> : null}
+        {node.kind == "trigger" && node.fields.trigger == "email" ? (
+          <div className="grid min-w-0 gap-2.5">
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Mailbox</T>
+              </span>
+              {mailboxOptions.length ? (
+                <WorkflowSelect
+                  label={gt`Mailbox`}
+                  value={emailConnectionId}
+                  placeholder={gt`Choose mailbox`}
+                  options={mailboxOptions}
+                  change={setEmailMailbox}
+                />
+              ) : (
+                <>
+                  <Input
+                    size="sm"
+                    aria-label={gt`Mailbox`}
+                    placeholder={gt`Choose mailbox`}
+                    value={emailConnectionId}
+                    onChange={(e) => setEmailMailbox(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    <T>No mailbox configured yet.</T>
+                  </p>
+                </>
+              )}
+            </div>
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Folder</T>
+              </span>
+              {mailboxFolders.length ? (
+                <WorkflowSelect
+                  label={gt`Folder`}
+                  value={emailFolder}
+                  options={folderOptions}
+                  change={(next) => setField("folder", next)}
+                />
+              ) : (
+                <Input
+                  size="sm"
+                  aria-label={gt`Folder`}
+                  placeholder={gt`Any folder`}
+                  value={emailFolder}
+                  onChange={(e) => setField("folder", e.target.value.slice(0, EMAIL_FILTER_LIMIT))}
+                />
+              )}
+            </div>
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs text-muted-foreground">
+                <T>From</T>
+              </span>
+              <Input
+                size="sm"
+                aria-label={gt`From`}
+                placeholder={gt`Any sender`}
+                maxLength={EMAIL_FILTER_LIMIT}
+                value={emailFrom}
+                onChange={(e) => setField("from", e.target.value.slice(0, EMAIL_FILTER_LIMIT))}
+              />
+            </div>
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Subject</T>
+              </span>
+              <Input
+                size="sm"
+                aria-label={gt`Subject`}
+                placeholder={gt`Any subject`}
+                maxLength={EMAIL_FILTER_LIMIT}
+                value={emailSubject}
+                onChange={(e) => setField("text", e.target.value.slice(0, EMAIL_FILTER_LIMIT))}
+              />
+            </div>
+            <div className="grid min-w-0 gap-1">
+              <span className="text-xs text-muted-foreground">
+                <T>Files</T>
+              </span>
+              <WorkflowSelect
+                label={gt`Files`}
+                value={emailFiles}
+                options={[
+                  { value: "any", label: gt`Any email` },
+                  { value: "only", label: gt`Only with files` },
+                ]}
+                change={(next) => setField("files", next)}
+              />
+            </div>
+          </div>
+        ) : null}
         {node.fields.trigger == "webhook" ? (
           <div className="grid gap-2">
             {current?.webhookUrl ? (

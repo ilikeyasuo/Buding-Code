@@ -89,6 +89,11 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.openbotEmail
   | typeof WS_METHODS.openbotComputerUse
   | typeof WS_METHODS.openbotExtensions
+  | typeof WS_METHODS.openbotDashboardPages
+  | typeof WS_METHODS.openbotWidgets
+  | typeof WS_METHODS.openbotAgentExtras
+  | typeof WS_METHODS.openbotMcpAccess
+  | typeof WS_METHODS.openbotClientComputer
   | typeof WS_METHODS.openbotWebhooks
   | typeof WS_METHODS.openbotRoutineFeed
   | typeof WS_METHODS.openbotSharedTables
