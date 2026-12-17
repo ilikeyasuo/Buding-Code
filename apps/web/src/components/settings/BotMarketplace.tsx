@@ -93,7 +93,9 @@ export function BotMarketplace(
   if (!allowed) return null;
 
   const isListingPage = state?.page._tag === "skills" || state?.page._tag === "agents";
-  const isSignedOut = state?.page._tag === "account" && !state.page.email;
+  const isShowingSignIn = Boolean(
+    state?.page._tag === "account" && !state.page.email && state.showSignIn,
+  );
   const allItems = state ? marketplaceItems(state, props, m) : [];
   const { controls, cards } = splitMarketplaceItems(allItems, isListingPage);
 
@@ -112,9 +114,14 @@ export function BotMarketplace(
           </div>
           <p className="text-xs text-muted-foreground">
             {props.botId ? (
-              <T>Optional: install marketplace skills, share a template, or publish this bot.</T>
+              <T>
+                Optional: browse public skills or paste a link to install (no sign-in required).
+              </T>
             ) : (
-              <T>Optional: install ready-made bot templates or import a shared template link.</T>
+              <T>
+                Optional: browse public bots or paste a marketplace link to import (no sign-in
+                required).
+              </T>
             )}
           </p>
         </div>
@@ -134,19 +141,12 @@ export function BotMarketplace(
           key={state.page._tag}
           className="grid max-h-[28rem] min-w-0 gap-3 overflow-auto rounded-lg border border-border bg-background p-3"
         >
-          {isSignedOut ? (
+          {isShowingSignIn ? (
             <p className="text-xs text-muted-foreground">
-              {props.botId ? (
-                <T>
-                  Sign in with your OpenBot account email to install marketplace skills, share
-                  templates, or publish this bot.
-                </T>
-              ) : (
-                <T>
-                  Not required for creating a local bot. Sign in with your OpenBot account email
-                  only if you want to browse or import marketplace templates.
-                </T>
-              )}
+              <T>
+                Sign in with your OpenBot account email only if you want to publish bots/skills or
+                import private share links.
+              </T>
             </p>
           ) : null}
           {controls.length > 0 ? (

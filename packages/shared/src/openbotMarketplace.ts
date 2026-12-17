@@ -6,7 +6,7 @@ import {
   type OpenBotMarketplaceResult as Result,
 } from "@t3tools/contracts";
 import { msg, type M } from "gt-i18n";
-import type { OpenBotMarketLink } from "./openbotLinks.ts";
+import { openBotMarketLink, type OpenBotMarketLink } from "./openbotLinks.ts";
 import { routineScheduleSummary } from "./openbotRoutineSchedule.ts";
 
 type Listing = Extract<Result, { _tag: "skills" | "agents" }>;
@@ -23,6 +23,7 @@ export type MarketplaceState = {
   readonly showCreatorAvatar?: boolean;
   readonly listingId?: string;
   readonly skillId?: string;
+  readonly showSignIn?: boolean;
 };
 export type MarketplaceAction = Command | { _tag: "display"; state: MarketplaceState };
 export type MarketplaceProps = {
@@ -49,7 +50,7 @@ export async function requestMarketplace<
     (input._tag == "account" || input._tag == "verify") &&
     result._tag == "Success" &&
     result.value._tag == "account" &&
-    result.value.email
+    (result.value.email || preview._tag == "listingLink")
   ) {
     return request(preview);
   }
@@ -153,10 +154,27 @@ export function marketplaceItems(state: MarketplaceState, props: MarketplaceProp
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     ...(modelSelection ? { modelSelection } : {}),
   });
+  const resolveLinkAction = (linkText: string): MarketplaceAction => {
+    const parsed = openBotMarketLink(linkText);
+    if (parsed?._tag === "listingLink") return parsed;
+    return { _tag: "template", link: linkText };
+  };
   if (page._tag == "account") {
     if (!page.email) {
-      field(m(msg("OpenBot account email")), "email", 320);
-      button(m(msg("Send verification code")), { _tag: "start", email: input }, true, !input);
+      if (state.showSignIn) {
+        field(m(msg("OpenBot account email")), "email", 320);
+        button(m(msg("Send verification code")), { _tag: "start", email: input }, true, !input);
+        button(m(msg("Back")), display({ showSignIn: false, value: "" }));
+      } else {
+        if (botId) {
+          button(m(msg("Browse skills")), { _tag: "skills" }, true);
+        } else {
+          button(m(msg("Browse bots")), { _tag: "agents" }, true);
+        }
+        field(m(msg("OpenBot template link")), "link", 2048);
+        button(m(msg("Preview")), resolveLinkAction(input), false, !input);
+        button(m(msg("Sign in to publish")), display({ showSignIn: true, value: "" }));
+      }
     } else {
       text(page.email);
       if (botId) {
@@ -167,7 +185,7 @@ export function marketplaceItems(state: MarketplaceState, props: MarketplaceProp
       } else {
         button(m(msg("Browse bots")), { _tag: "agents" }, true);
         field(m(msg("OpenBot template link")), "link", 2048);
-        button(m(msg("Preview")), { _tag: "template", link: input }, false, !input);
+        button(m(msg("Preview")), resolveLinkAction(input), false, !input);
       }
       button(m(msg("My submissions")), { _tag: "mine" });
       button(m(msg("Sign out")), { _tag: "logout" });

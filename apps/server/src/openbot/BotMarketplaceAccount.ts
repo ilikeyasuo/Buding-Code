@@ -43,6 +43,20 @@ const originFor = (configured: string | undefined) => {
     return url.origin;
 };
 
+const isPublicMarketplaceRead = (path: string, method: string | undefined): boolean => {
+  if ((method ?? "GET").toUpperCase() !== "GET") return false;
+  const pathname = URL.parse(path, "https://api.openbot.run")?.pathname ?? "";
+  if (pathname === "/v1/marketplace/agents/mine" || pathname === "/v1/skills/mine") {
+    return false;
+  }
+  return (
+    pathname === "/v1/marketplace/agents" ||
+    pathname.startsWith("/v1/marketplace/agents/") ||
+    pathname === "/v1/skills" ||
+    pathname.startsWith("/v1/skills/")
+  );
+};
+
 type AccountInput = Extract<
   OpenBotMarketplaceInput,
   { _tag: "account" | "start" | "verify" | "logout" }
@@ -92,7 +106,7 @@ export const makeBotMarketplaceAccount = Effect.fn("BotMarketplaceAccount.make")
       return transport.fetch(url, { ...init, headers, signal: AbortSignal.timeout(timeout) });
     };
     const account = authorize ? yield* read : null;
-    if (authorize && account === null)
+    if (authorize && account === null && !isPublicMarketplaceRead(path, init.method))
       return yield* error("Sign in to OpenBot to use the marketplace.");
     const response = account
       ? yield* tokens.send(
