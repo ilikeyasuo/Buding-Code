@@ -43,6 +43,8 @@ services:
         condition: service_healthy
     environment:
       RELAY_PUBLIC_URL: https://${RELAY_DOMAIN}
+      RELAY_NODE_NAME: ${RELAY_NODE_NAME:-Primary Relay}
+      RELAY_NODE_REGION: ${RELAY_NODE_REGION:-Auto-assigned}
       DATABASE_URL: postgres://t3:${POSTGRES_PASSWORD}@postgres:5432/relay
       RELAY_TUNNEL_DOMAIN: ${TUNNEL_DOMAIN}
       FRPS_PUBLIC_ADDR: ${RELAY_DOMAIN}
