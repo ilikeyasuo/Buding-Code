@@ -138,7 +138,36 @@ export function channelRows(
       continue;
     }
     if (message.itemType === "commentary") {
-      rows.push({ kind: "commentary", key: entry.id, entry });
+      const commentaryRow: ChannelRow = { kind: "commentary", key: entry.id, entry };
+      // Parallel bots can finish turns out of order; keep each bot's wrap-up note under its own reply.
+      if (entry.taskId !== null) {
+        let insertAfter = -1;
+        for (let index = rows.length - 1; index >= 0; index -= 1) {
+          const candidate = rows[index]!;
+          if (
+            candidate.kind === "day" ||
+            candidate.kind === "reset" ||
+            candidate.kind === "notice" ||
+            candidate.kind === "routine" ||
+            (candidate.kind === "message" && candidate.entry.author.kind === "member")
+          ) {
+            break;
+          }
+          if (
+            (candidate.kind === "message" || candidate.kind === "commentary") &&
+            candidate.entry.author.id === entry.author.id &&
+            candidate.entry.taskId === entry.taskId
+          ) {
+            insertAfter = index;
+            break;
+          }
+        }
+        if (insertAfter !== -1 && insertAfter < rows.length - 1) {
+          rows.splice(insertAfter + 1, 0, commentaryRow);
+          continue;
+        }
+      }
+      rows.push(commentaryRow);
       continue;
     }
     if (message.author === "system" || entry.author.kind === "coordinator") {

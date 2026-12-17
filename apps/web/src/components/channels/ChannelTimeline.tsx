@@ -172,7 +172,7 @@ function Commentary({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="ps-10">
+    <div className="-mt-1 ps-6">
       <button
         type="button"
         aria-expanded={open}
@@ -339,32 +339,32 @@ function MessageRow(props: {
             />
           </div>
         ) : null}
-        {props.pendingDecision ? (
-          <span
-            role="status"
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground"
-          >
-            <Spinner className="size-3 shrink-0" />
-            <span className="truncate">
-              <T>Routing with decision model…</T>
-            </span>
-          </span>
-        ) : props.pendingSending ? (
-          <span
-            role="status"
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground"
-          >
-            <Spinner className="size-3 shrink-0" />
-            <span className="truncate">
-              <T>Sending…</T>
-            </span>
-          </span>
-        ) : props.decisionRoute ? (
-          <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
-        ) : null}
-        <div className="flex items-center gap-2 pe-1 text-xs text-muted-foreground tabular-nums">
+        <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pe-1 text-xs text-muted-foreground tabular-nums">
           {status}
           {tools}
+          {props.pendingDecision ? (
+            <span
+              role="status"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground"
+            >
+              <Spinner className="size-3 shrink-0" />
+              <span className="truncate">
+                <T>Routing with decision model…</T>
+              </span>
+            </span>
+          ) : props.pendingSending ? (
+            <span
+              role="status"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground"
+            >
+              <Spinner className="size-3 shrink-0" />
+              <span className="truncate">
+                <T>Sending…</T>
+              </span>
+            </span>
+          ) : props.decisionRoute ? (
+            <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+          ) : null}
           <time dateTime={message.createdAt}>{time}</time>
         </div>
       </div>
