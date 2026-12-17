@@ -973,9 +973,8 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         if (!entry) {
           return yield* refused("Secret request not found or already resolved.");
         }
-        pendingRequests.delete(input.requestId);
-
         if (!input.approved) {
+          pendingRequests.delete(input.requestId);
           yield* Deferred.fail(entry.deferred, refused("Secret request was denied by user.")).pipe(
             Effect.ignore,
           );
@@ -1025,6 +1024,8 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
             resolvedItemId = saved.id;
           }
         }
+
+        pendingRequests.delete(input.requestId);
 
         const decision: SecretApprovalDecision = {
           approved: true,

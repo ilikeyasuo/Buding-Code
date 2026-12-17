@@ -424,7 +424,7 @@ const make = Effect.gen(function* () {
   const email = yield* makeBotEmail(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "email" })),
-    { agentIds: () => bots.all().map((bot) => bot.id) },
+    { agentIds: () => ["code", ...bots.all().map((bot) => bot.id)] },
   );
   const computerUse = yield* makeBotComputerUse(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "computerUse" })),
@@ -434,14 +434,17 @@ const make = Effect.gen(function* () {
   );
   const dashboardPages = yield* makeBotDashboardPages({
     stateDir: config.stateDir,
-    knownAgentIds: () => new Set(bots.all().map((bot) => bot.id)),
+    knownAgentIds: () => new Set(["code", ...bots.all().map((bot) => bot.id)]),
+    routines: (agentId) => agentRoutines.list(agentId),
     changed: () => runSync(PubSub.publish(events, { type: "dashboardPages" })),
   });
   const widgets = yield* Effect.acquireRelease(
     makeBotWidgets({
       stateDir: config.stateDir,
-      knownAgentIds: () => new Set(bots.all().map((bot) => bot.id)),
-      workspaceForAgent: (agentId) => bots.get(agentId)?.workspacePath,
+      knownAgentIds: () => new Set(["code", ...bots.all().map((bot) => bot.id)]),
+      workspaceForAgent: (agentId) =>
+        agentId === "code" ? config.cwd : bots.get(agentId)?.workspacePath,
+      fullAccessAllowed: () => true,
       changed: () => runSync(PubSub.publish(events, { type: "widgets" })),
     }),
     (created) => created.close(),
@@ -503,7 +506,10 @@ const make = Effect.gen(function* () {
             Effect.andThen(returns.reconcile(event.channelId)),
           )
         : event.type == "bots"
-          ? Effect.sync(dashboard.permissionsChanged).pipe(Effect.andThen(routineAutomation.sync()))
+          ? Effect.sync(() => {
+              dashboard.permissionsChanged();
+              widgets.permissionsChanged();
+            }).pipe(Effect.andThen(routineAutomation.sync()))
           : event.type == "vault"
             ? webhooks.keys.syncVault().pipe(Effect.ignore)
             : Effect.void,

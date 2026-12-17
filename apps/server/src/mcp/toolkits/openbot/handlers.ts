@@ -606,10 +606,7 @@ const homeScreenWidgetTool = Effect.fn("OpenBotTools.homeScreenWidget")(function
             const target = pathApi.isAbsolute(filePath)
               ? filePath
               : pathApi.resolve(caller.workspacePath, filePath);
-            if (
-              !pathApi.isAbsolute(filePath) &&
-              !isPathWithin(pathApi, caller.workspacePath, target)
-            ) {
+            if (!isPathWithin(pathApi, caller.workspacePath, target)) {
               return yield* new CustomWidgetInputFailed({
                 reason: `Widget picture path escapes workspace: ${filePath}.`,
               });
@@ -1768,7 +1765,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_email_send: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
       const snap = yield* channels.email
         .snapshot()
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -1793,6 +1790,19 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           })
           .pipe(Effect.mapError((error) => invalid(error.message)));
       }
+      const automatic = yield* channels.email.emailTools.sendsWithoutAsking(callerId);
+      if (!automatic) {
+        return {
+          status: "confirmation_required",
+          sendMode: "ask",
+          accountId: account.id,
+          from: account.address,
+          to: input.to,
+          cc: input.cc ?? [],
+          subject: input.subject,
+          next: "Automatic email sending is off for this caller. Confirm the recipients, subject, and body with the user, save as draft (draft: true), or enable automatic sending in Email settings.",
+        };
+      }
       return yield* channels.email
         .action({
           _tag: "send",
@@ -1816,7 +1826,11 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   email_read: McpToolAccess.readsAsCaller((input) => emailTool("email_read", input)),
   email_update: McpToolAccess.actsAsCaller((input) => emailTool("email_update", input)),
   email_organize: McpToolAccess.actsAsCaller((input) => emailTool("email_organize", input)),
-  email_templates: McpToolAccess.actsAsCaller((input) => emailTool("email_templates", input)),
+  email_templates: McpToolAccess.either(
+    (input) => asRecord(input).action === "show",
+    McpToolAccess.readsAsCaller((input) => emailTool("email_templates", input)),
+    McpToolAccess.actsAsCaller((input) => emailTool("email_templates", input)),
+  ),
   email_send: McpToolAccess.actsAsCaller((input) => emailSendTool(input)),
   dashboard_page: McpToolAccess.either(
     (input) => {

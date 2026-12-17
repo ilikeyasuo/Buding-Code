@@ -353,7 +353,10 @@ export const OpenBotWorkflowResult = Schema.Union([
     ),
   }),
   /** Secrets are returned only by the explicit rotation command. */
-  Schema.TaggedStruct("rotated", { secret: Schema.String }),
+  Schema.TaggedStruct("rotated", {
+    secret: Schema.String,
+    urlToken: Schema.optional(Schema.String),
+  }),
   Schema.TaggedStruct("concurrency", { concurrency: OpenBotWorkflowConcurrency }),
   Schema.TaggedStruct("stoppedAll", { stopped: Schema.Int }),
   Schema.TaggedStruct("queue", { page: OpenBotWorkflowQueuePage }),

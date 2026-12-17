@@ -7,8 +7,8 @@
     "./marketplace-links": "./packages/contracts/src/marketplace-links.ts",
     "./plugin-links": "./packages/contracts/src/plugin-links.ts",
     "./event-filter-value": {
-      "types": "./dist/packages/contracts/src/event-filter-value.d.mts",
-      "import": "./dist/packages/contracts/src/event-filter-value.mjs"
+      "types": "./dist/client/packages/contracts/src/event-filter-value.d.ts",
+      "import": "./dist/client/packages/contracts/src/event-filter-value.js"
     },
     "./calendar-dates": "./packages/team-client/src/routine-calendar-dates.ts",
     "./chart-view": "./apps/mobile/src/features/dashboard/model/chart-view-document.generated.ts",
@@ -17,8 +17,8 @@
       "import": "./dist/database-host.mjs"
     },
     "./dashboard": {
-      "types": "./dist/dashboard.d.mts",
-      "import": "./dist/dashboard.mjs"
+      "types": "./dist/client/dashboard.d.ts",
+      "import": "./dist/client/dashboard.js"
     },
     ".": {
       "types": "./dist/index.d.mts",
@@ -29,8 +29,8 @@
       "import": "./dist/workflow-media.mjs"
     },
     "./workflow": {
-      "types": "./dist/workflow.d.mts",
-      "import": "./dist/workflow.mjs"
+      "types": "./dist/client/workflow.d.ts",
+      "import": "./dist/client/workflow.js"
     },
     "./vault": {
       "types": "./dist/vault.d.mts",

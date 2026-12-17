@@ -314,8 +314,8 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
           Math.floor(now / 1000),
           deliveryId,
         );
-        if (form && signed?.format !== protocol.URL_TOKEN_WEBHOOK_FORMAT) return answer(415);
         if (!signed) return answer(401);
+        if (form && signed.format !== protocol.URL_TOKEN_WEBHOOK_FORMAT) return answer(415);
         if (!webhooks.enabled) return answer(403);
         if (!webhooks.routines.routes.find(routeId)) return answer(404);
 

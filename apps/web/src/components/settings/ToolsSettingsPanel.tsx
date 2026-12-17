@@ -397,7 +397,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
           </div>
         </FoldedSettingsSection>
       ) : null}
-      <OpenBotMcpAccessSettings environmentId={environmentId} />
+      <OpenBotMcpAccessSettings key={environmentId} environmentId={environmentId} />
       <SettingsSection
         id="plugins"
         title={gt`Plugins`}
@@ -406,7 +406,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
         }
       >
         <div className="p-4">
-          <BotPluginsPanel environmentId={environmentId} />
+          <BotPluginsPanel key={environmentId} environmentId={environmentId} />
         </div>
       </SettingsSection>
       {servers.dialog}
