@@ -1,6 +1,7 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Supervised background processes and Sunshine remote desktop streaming require node:child_process and node:crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- Supervised background processes and Sunshine/Moonlight remote desktop streaming require node:child_process, node:crypto, and node:http.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeHttp from "node:http";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -111,6 +112,35 @@ const YOCTO_FRACTION_STEP = 10n ** 20n;
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const ViewerStateUpdateSchema = Schema.fromJsonString(
+  Schema.Struct({
+    state: Schema.optionalKey(Schema.String),
+    noPicture: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+const decodeViewerStateUpdate = Schema.decodeUnknownOption(ViewerStateUpdateSchema);
+
+const MOONLIGHT_PROXY_USER = "openbot-remote-slot-1";
+const MOONLIGHT_PROXY_MAX_BODY_BYTES = 8 * 1024;
+
+function allowedMoonlightProxyPath(pathname: string): boolean {
+  if (pathname === "/api/authenticate" || pathname === "/api/role") return true;
+  if (
+    pathname === "/" ||
+    pathname === "/index.html" ||
+    pathname === "/index.js" ||
+    pathname === "/admin.html" ||
+    pathname === "/admin.js"
+  ) {
+    return false;
+  }
+  return (
+    !pathname.startsWith("/api/") &&
+    !pathname.includes("..") &&
+    /^\/[A-Za-z0-9_./-]*$/u.test(pathname)
+  );
+}
 
 const StoredPluginsSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -1392,9 +1422,301 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
   ];
   let selectedRemoteDisplayId: string | null = remoteDesktopDisplays[0]?.id ?? null;
   let sunshineMoonlightRuntime: SunshineMoonlightRuntime | null = null;
+  let remoteDesktopProxyServer: NodeHttp.Server | null = null;
+  let remoteDesktopProxyPort: number | null = null;
   let remoteDesktopRunning = false;
   let remoteDesktopLastError: string | null = null;
   let remoteDesktopScope: Scope.Closeable | null = null;
+
+  const closeRemoteDesktopProxy = Effect.fn("OpenBot.extensionsCloseRdProxy")(function* () {
+    const server = remoteDesktopProxyServer;
+    remoteDesktopProxyServer = null;
+    remoteDesktopProxyPort = null;
+    if (!server) return;
+    yield* Effect.callback<void>((resume) => {
+      server.closeAllConnections?.();
+      server.close(() => resume(Effect.void));
+    }).pipe(Effect.timeout("2 seconds"), Effect.ignore);
+  });
+
+  const ensureRemoteDesktopProxy = Effect.fn("OpenBot.extensionsEnsureRdProxy")(function* () {
+    if (remoteDesktopProxyServer && remoteDesktopProxyPort !== null) {
+      return remoteDesktopProxyPort;
+    }
+    const runFork = Effect.runForkWith(yield* Effect.context<never>());
+
+    const sendPlain = (res: NodeHttp.ServerResponse, status: number, text: string) => {
+      if (res.headersSent || res.writableEnded) return;
+      res.writeHead(status, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(text);
+    };
+
+    const server = NodeHttp.createServer((req, res) => {
+      const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      const match = /^\/sessions\/([A-Za-z0-9-]+)\/(viewer-state|moonlight(?:\/.*)?)$/u.exec(
+        parsedUrl.pathname,
+      );
+      const sessionId = match?.[1];
+      const route = match?.[2];
+      const session = sessionId
+        ? remoteDesktopManager.list().find((entry) => entry.id === sessionId)
+        : undefined;
+      if (!session || !sessionId || !route) {
+        sendPlain(res, 404, "Remote session not found.");
+        return;
+      }
+
+      const runtimeState = sunshineMoonlightRuntime?.state ?? null;
+      if (!runtimeState) {
+        sendPlain(res, 503, "Moonlight runtime is unavailable.");
+        return;
+      }
+
+      if (route === "viewer-state" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        req.on("data", (chunk: Buffer) => {
+          totalBytes += chunk.byteLength;
+          if (totalBytes <= MOONLIGHT_PROXY_MAX_BODY_BYTES) {
+            chunks.push(chunk);
+          }
+        });
+        req.once("end", () => {
+          if (totalBytes <= MOONLIGHT_PROXY_MAX_BODY_BYTES && chunks.length > 0) {
+            const decoded = decodeViewerStateUpdate(Buffer.concat(chunks).toString("utf8"));
+            if (
+              Option.isSome(decoded) &&
+              decoded.value.state === "error" &&
+              decoded.value.noPicture === true &&
+              remoteDesktopManager.list().length === 1
+            ) {
+              const runtime = sunshineMoonlightRuntime;
+              if (runtime) {
+                runFork(runtime.noPictureReceived().pipe(Effect.ignore));
+              }
+            }
+          }
+          if (!res.headersSent && !res.writableEnded) {
+            res.writeHead(204, { "Cache-Control": "no-store" });
+            res.end();
+          }
+        });
+        req.once("error", () => {
+          sendPlain(res, 400, "Invalid viewer state request.");
+        });
+        return;
+      }
+
+      if (!route.startsWith("moonlight")) {
+        sendPlain(res, 404, "Remote route not found.");
+        return;
+      }
+
+      const upstreamPath = route.slice("moonlight".length) || "/";
+      if (upstreamPath === "/config.js") {
+        res.writeHead(200, {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(
+          `export default ${encodeJsonUnknown({ path_prefix: `/sessions/${sessionId}/moonlight` })}`,
+        );
+        return;
+      }
+
+      if (upstreamPath === "/openbot-paste.js") {
+        res.writeHead(200, {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(
+          remoteDesktopStreamWatchScript(
+            session.serverId,
+            remoteDesktopManager.list().length === 1 &&
+              sunshineMoonlightRuntime?.canSwitchToSoftwareEncoder() === true,
+          ) + remoteDesktopKeyboardScript(),
+        );
+        return;
+      }
+
+      if (upstreamPath === "/openbot-paste" && req.method === "POST") {
+        req.resume();
+        res.writeHead(204, { "Cache-Control": "no-store" });
+        res.end();
+        return;
+      }
+
+      if (!allowedMoonlightProxyPath(upstreamPath)) {
+        sendPlain(res, 404, "Moonlight route is not exposed.");
+        return;
+      }
+
+      const target = new URL(`${upstreamPath}${parsedUrl.search}`, runtimeState.baseUrl);
+      const injectViewerScript = upstreamPath === "/stream.html" && req.method === "GET";
+      const upstreamReq = NodeHttp.request(
+        target,
+        {
+          method: req.method,
+          headers: {
+            accept: req.headers.accept ?? "*/*",
+            "content-type": req.headers["content-type"] ?? "application/octet-stream",
+            [runtimeState.authHeader]: MOONLIGHT_PROXY_USER,
+          },
+        },
+        (upstreamRes) => {
+          const headers: NodeHttp.IncomingHttpHeaders = { ...upstreamRes.headers };
+          delete headers["set-cookie"];
+          if (
+            injectViewerScript &&
+            upstreamRes.statusCode === 200 &&
+            !headers["content-encoding"]
+          ) {
+            const chunks: Buffer[] = [];
+            upstreamRes.on("data", (chunk: Buffer) => chunks.push(chunk));
+            upstreamRes.once("end", () => {
+              const html = Buffer.concat(chunks)
+                .toString("utf8")
+                .replace("<head>", '<head><script type="module" src="openbot-paste.js"></script>');
+              const page = Buffer.from(html, "utf8");
+              delete headers["content-length"];
+              delete headers["transfer-encoding"];
+              if (!res.headersSent && !res.writableEnded) {
+                res.writeHead(200, { ...headers, "content-length": String(page.byteLength) });
+                res.end(page);
+              }
+            });
+          } else {
+            if (!res.headersSent && !res.writableEnded) {
+              res.writeHead(upstreamRes.statusCode ?? 502, headers);
+              upstreamRes.pipe(res);
+            } else {
+              upstreamRes.resume();
+            }
+          }
+          upstreamRes.once("error", () => {
+            res.destroy();
+          });
+        },
+      );
+      upstreamReq.once("error", () => {
+        sendPlain(res, 502, "Moonlight runtime request failed.");
+      });
+      const abortUpstream = () => {
+        upstreamReq.destroy();
+      };
+      req.once("aborted", abortUpstream);
+      res.once("close", abortUpstream);
+      req.pipe(upstreamReq);
+    });
+
+    server.on("upgrade", (req, clientSocket, clientHead) => {
+      const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      const streamMatch = /^\/sessions\/([A-Za-z0-9-]+)\/stream$/u.exec(parsedUrl.pathname);
+      const moonlightWsMatch =
+        /^\/sessions\/([A-Za-z0-9-]+)\/moonlight(\/api\/host\/stream)$/u.exec(parsedUrl.pathname);
+      const sessionId = streamMatch?.[1] ?? moonlightWsMatch?.[1];
+      const session = sessionId
+        ? remoteDesktopManager.list().find((entry) => entry.id === sessionId)
+        : undefined;
+      const runtimeState = sunshineMoonlightRuntime?.state ?? null;
+      if (!session || !runtimeState) {
+        clientSocket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        clientSocket.destroy();
+        return;
+      }
+
+      const target = new URL(`/api/host/stream${parsedUrl.search}`, runtimeState.baseUrl);
+      const upgradeHeaders: NodeHttp.OutgoingHttpHeaders = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        const lower = key.toLowerCase();
+        if (lower === "host" || lower === "cookie") continue;
+        upgradeHeaders[key] = Array.isArray(value) ? [...value] : value;
+      }
+      upgradeHeaders.host = target.host;
+      upgradeHeaders[runtimeState.authHeader] = MOONLIGHT_PROXY_USER;
+
+      const upstreamReq = NodeHttp.request(target, {
+        method: req.method ?? "GET",
+        headers: upgradeHeaders,
+      });
+
+      upstreamReq.once("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+        const statusLine = `HTTP/1.1 ${upstreamRes.statusCode ?? 101} ${upstreamRes.statusMessage ?? "Switching Protocols"}\r\n`;
+        const headerLines: string[] = [];
+        for (let i = 0; i + 1 < upstreamRes.rawHeaders.length; i += 2) {
+          const name = upstreamRes.rawHeaders[i];
+          const val = upstreamRes.rawHeaders[i + 1];
+          if (name !== undefined && val !== undefined && name.toLowerCase() !== "set-cookie") {
+            headerLines.push(`${name}: ${val}\r\n`);
+          }
+        }
+        clientSocket.write(`${statusLine}${headerLines.join("")}\r\n`);
+        if (upstreamHead.byteLength > 0) {
+          clientSocket.write(upstreamHead);
+        }
+        if (clientHead.byteLength > 0) {
+          upstreamSocket.write(clientHead);
+        }
+        upstreamSocket.pipe(clientSocket);
+        clientSocket.pipe(upstreamSocket);
+        const cleanup = () => {
+          upstreamSocket.destroy();
+          clientSocket.destroy();
+        };
+        upstreamSocket.once("error", cleanup);
+        clientSocket.once("error", cleanup);
+        upstreamSocket.once("close", cleanup);
+        clientSocket.once("close", cleanup);
+      });
+
+      upstreamReq.once("response", (upstreamRes) => {
+        clientSocket.write(
+          `HTTP/1.1 ${upstreamRes.statusCode ?? 502} ${upstreamRes.statusMessage ?? "Bad Gateway"}\r\nConnection: close\r\n\r\n`,
+        );
+        upstreamRes.resume();
+        clientSocket.destroy();
+      });
+
+      upstreamReq.once("error", () => {
+        clientSocket.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        clientSocket.destroy();
+      });
+
+      upstreamReq.end();
+    });
+
+    const port = yield* Effect.callback<number, OpenBotChannelError>((resume) => {
+      server.once("error", (error) => {
+        resume(
+          Effect.fail(
+            refused(
+              error instanceof Error
+                ? `Could not start remote desktop viewer proxy: ${error.message}`
+                : "Could not start remote desktop viewer proxy.",
+            ),
+          ),
+        );
+      });
+      server.listen(0, "127.0.0.1", () => {
+        server.unref();
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          server.close();
+          resume(Effect.fail(refused("Could not bind remote desktop viewer proxy port.")));
+          return;
+        }
+        resume(Effect.succeed(address.port));
+      });
+    });
+
+    remoteDesktopProxyServer = server;
+    remoteDesktopProxyPort = port;
+    return port;
+  });
 
   const ensureSunshineMoonlightRuntime = (
     paths: RemoteDesktopRuntimePaths,
@@ -1429,9 +1751,15 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         : remoteDesktopDisplays;
     const displayId =
       runtimeState?.selectedDisplayId ?? selectedRemoteDisplayId ?? displays[0]?.id ?? null;
-    const viewerUrl = runtimeState
-      ? `${runtimeState.baseUrl}/sessions/${sessionId}/moonlight`
-      : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
+    const proxyPort = runtimeState
+      ? yield* ensureRemoteDesktopProxy().pipe(
+          Effect.mapError((cause) => new RemoteWorkflowError({ cause })),
+        )
+      : null;
+    const viewerUrl =
+      runtimeState && proxyPort !== null
+        ? `http://127.0.0.1:${proxyPort}/sessions/${sessionId}/moonlight/stream.html?hostId=${encodeURIComponent(String(runtimeState.hostId))}&appId=${encodeURIComponent(String(runtimeState.desktopAppId))}`
+        : `http://${remoteDesktop.hostAddress}:${remoteDesktop.port}/sessions/${sessionId}`;
     const session: VendorRemoteDesktopSession = {
       id: sessionId,
       serverId,
@@ -2688,6 +3016,7 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
     remoteDesktopScope = null;
     remoteDesktopRunning = false;
     yield* remoteDesktopManager.stop().pipe(Effect.ignore);
+    yield* closeRemoteDesktopProxy().pipe(Effect.ignore);
     if (sunshineMoonlightRuntime) {
       yield* sunshineMoonlightRuntime.stop().pipe(Effect.ignore);
     }
@@ -3067,74 +3396,84 @@ export const makeBotExtensions = Effect.fn("OpenBot.extensions")(function* (
         return remoteDesktopSnapshot();
       }
 
-      if (remoteDesktop.provider === "sunshine") {
-        if (resolvedRemoteRuntime) {
-          const runtime = ensureSunshineMoonlightRuntime(resolvedRemoteRuntime);
-          const started = yield* runtime.start().pipe(Effect.result);
-          if (started._tag === "Failure") {
-            const cause = started.failure.cause;
-            const message =
-              cause instanceof Error
-                ? `Could not start Sunshine/Moonlight runtime: ${cause.message}`
-                : "Could not start Sunshine/Moonlight runtime.";
-            remoteDesktopLastError = message;
-            changed();
-            return yield* refused(message);
-          }
-          if (started.success.displays.length > 0) {
-            remoteDesktopDisplays = started.success.displays;
-            selectedRemoteDisplayId =
-              started.success.selectedDisplayId ?? started.success.displays[0]?.id ?? null;
-          }
-        } else if (!sunshineBinaryPath) {
+      if (resolvedRemoteRuntime && remoteDesktop.provider !== "vnc") {
+        const runtime = ensureSunshineMoonlightRuntime(resolvedRemoteRuntime);
+        const started = yield* runtime.start().pipe(Effect.result);
+        if (started._tag === "Failure") {
+          const cause = started.failure.cause;
+          const message =
+            cause instanceof Error
+              ? `Could not start Sunshine/Moonlight runtime: ${cause.message}`
+              : "Could not start Sunshine/Moonlight runtime.";
+          remoteDesktopLastError = message;
+          changed();
+          return yield* refused(message);
+        }
+        yield* ensureRemoteDesktopProxy().pipe(
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              remoteDesktopLastError = error.message;
+              changed();
+            }),
+          ),
+        );
+        if (started.success.displays.length > 0) {
+          remoteDesktopDisplays = started.success.displays;
+          selectedRemoteDisplayId =
+            started.success.selectedDisplayId ?? started.success.displays[0]?.id ?? null;
+        }
+        if (remoteDesktop.provider !== "sunshine") {
+          remoteDesktop = { ...remoteDesktop, provider: "sunshine" };
+        }
+      } else if (remoteDesktop.provider === "sunshine") {
+        if (!sunshineBinaryPath) {
           const message = "Sunshine binary was not found in PATH.";
           remoteDesktopLastError = message;
           changed();
           return yield* refused(message);
-        } else {
-          const binaryPath = sunshineBinaryPath;
-          const scope = yield* Scope.make();
-          const acquired = yield* Effect.acquireRelease(
-            Effect.try({
-              try: () => {
-                const child = NodeChildProcess.spawn(binaryPath, [], {
-                  stdio: "ignore",
-                });
-                child.once("exit", () => {
-                  if (remoteDesktopScope === scope) {
-                    remoteDesktopScope = null;
-                    remoteDesktopRunning = false;
-                    changed();
-                  }
-                });
-                child.once("error", (error) => {
-                  if (remoteDesktopScope === scope) {
-                    remoteDesktopScope = null;
-                    remoteDesktopRunning = false;
-                    remoteDesktopLastError = error.message;
-                    changed();
-                  }
-                });
-                return child;
-              },
-              catch: (error) =>
-                refused(
-                  error instanceof Error
-                    ? `Could not launch Sunshine: ${error.message}`
-                    : "Could not launch Sunshine.",
-                ),
-            }),
-            (child) => terminateChildProcess(child),
-          ).pipe(Scope.provide(scope), Effect.result);
-
-          if (acquired._tag === "Failure") {
-            yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
-            remoteDesktopLastError = acquired.failure.message;
-            changed();
-            return yield* acquired.failure;
-          }
-          remoteDesktopScope = scope;
         }
+        const binaryPath = sunshineBinaryPath;
+        const scope = yield* Scope.make();
+        const acquired = yield* Effect.acquireRelease(
+          Effect.try({
+            try: () => {
+              const child = NodeChildProcess.spawn(binaryPath, [], {
+                stdio: "ignore",
+              });
+              child.once("exit", () => {
+                if (remoteDesktopScope === scope) {
+                  remoteDesktopScope = null;
+                  remoteDesktopRunning = false;
+                  changed();
+                }
+              });
+              child.once("error", (error) => {
+                if (remoteDesktopScope === scope) {
+                  remoteDesktopScope = null;
+                  remoteDesktopRunning = false;
+                  remoteDesktopLastError = error.message;
+                  changed();
+                }
+              });
+              return child;
+            },
+            catch: (error) =>
+              refused(
+                error instanceof Error
+                  ? `Could not launch Sunshine: ${error.message}`
+                  : "Could not launch Sunshine.",
+              ),
+          }),
+          (child) => terminateChildProcess(child),
+        ).pipe(Scope.provide(scope), Effect.result);
+
+        if (acquired._tag === "Failure") {
+          yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
+          remoteDesktopLastError = acquired.failure.message;
+          changed();
+          return yield* acquired.failure;
+        }
+        remoteDesktopScope = scope;
       }
 
       remoteDesktop = { ...remoteDesktop, enabled: true };

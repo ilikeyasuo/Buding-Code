@@ -164,18 +164,44 @@ function candidateSkillDirs(skillId: string): string[] {
   return [...candidates];
 }
 
-function parseRepoSource(source: string): { readonly owner: string; readonly repo: string } | null {
-  const cleaned = source
-    .trim()
-    .replace(/^https?:\/\/github\.com\//iu, "")
+type ParsedSkillSource =
+  | { readonly kind: "github"; readonly owner: string; readonly repo: string }
+  | { readonly kind: "domain"; readonly host: string; readonly pathPrefix: string };
+
+function isLikelySkillMarkdown(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  if (/^<!doctype\s+html\b|^<html\b/iu.test(trimmed)) return false;
+  return true;
+}
+
+function parseSkillSource(source: string): ParsedSkillSource | null {
+  const raw = source.trim();
+  const hadGitHubOrigin = /^https?:\/\/(?:www\.)?github\.com\//iu.test(raw);
+  const cleaned = raw
+    .replace(/^https?:\/\/(?:www\.)?github\.com\//iu, "")
+    .replace(/^https?:\/\//iu, "")
     .replace(/\.git$/iu, "")
     .replace(/^\/+|\/+$/gu, "");
-  const parts = cleaned.split("/");
+  const parts = cleaned.split("/").filter((part) => part.length > 0);
+  if (parts.length === 0) return null;
+  const first = parts[0] ?? "";
+  if (!hadGitHubOrigin && first.includes(".") && /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/u.test(first)) {
+    const rest = parts.slice(1);
+    if (rest.some((segment) => segment === ".." || !/^[a-zA-Z0-9._-]+$/u.test(segment))) {
+      return null;
+    }
+    return {
+      kind: "domain",
+      host: first,
+      pathPrefix: rest.join("/"),
+    };
+  }
   if (parts.length < 2) return null;
-  const owner = parts[0] ?? "";
+  const owner = first;
   const repo = parts[1] ?? "";
-  if (!/^[a-zA-Z0-9._-]+$/u.test(owner) || !/^[a-zA-Z0-9._-]+$/u.test(repo)) return null;
-  return { owner, repo };
+  if (!/^[a-zA-Z0-9_-]+$/u.test(owner) || !/^[a-zA-Z0-9._-]+$/u.test(repo)) return null;
+  return { kind: "github", owner, repo };
 }
 
 interface ResolvedOnlineSkill {
@@ -240,10 +266,51 @@ const resolveOnlineSkill = Effect.fn("AgentSkills.resolveOnlineSkill")(function*
   source: string,
   skillId: string,
 ): Effect.fn.Return<ResolvedOnlineSkill, AgentSkillsError> {
-  const repo = parseRepoSource(source);
-  if (!repo) {
-    return yield* fail(`Unsupported skill source "${source}". Expected a GitHub owner/repo.`);
+  const parsedSource = parseSkillSource(source);
+  if (!parsedSource) {
+    return yield* fail(
+      `Unsupported skill source "${source}". Expected a GitHub owner/repo or HTTPS domain.`,
+    );
   }
+
+  if (parsedSource.kind === "domain") {
+    const { host, pathPrefix } = parsedSource;
+    const slug = sanitizeSkillSlug(skillId);
+    const urls = new Set<string>();
+    const addUrl = (url: string) => {
+      urls.add(url);
+    };
+    if (pathPrefix) {
+      addUrl(`https://${host}/${pathPrefix}/.well-known/skills/${skillId}/SKILL.md`);
+      if (slug && slug !== skillId) {
+        addUrl(`https://${host}/${pathPrefix}/.well-known/skills/${slug}/SKILL.md`);
+      }
+      addUrl(`https://${host}/${pathPrefix}/SKILL.md`);
+      addUrl(`https://${host}/.well-known/skills/${pathPrefix}/SKILL.md`);
+    }
+    addUrl(`https://${host}/.well-known/skills/${skillId}/SKILL.md`);
+    if (slug && slug !== skillId) {
+      addUrl(`https://${host}/.well-known/skills/${slug}/SKILL.md`);
+    }
+    addUrl(`https://${host}/skills/${skillId}/SKILL.md`);
+    addUrl(`https://${host}/${skillId}/SKILL.md`);
+
+    for (const url of urls) {
+      const content = yield* fetchText(url).pipe(Effect.orElseSucceed(() => null));
+      if (content && isLikelySkillMarkdown(content)) {
+        return {
+          files: [{ relativePath: "SKILL.md", content }],
+          skillMarkdown: content,
+        };
+      }
+    }
+
+    return yield* fail(
+      `Could not download SKILL.md for "${skillId}" from "${host}". This domain-hosted skill may not expose a public SKILL.md URL.`,
+    );
+  }
+
+  const repo = parsedSource;
 
   // 1. Try GitHub recursive tree API first so multi-file skills (scripts/references) download completely.
   const treeText = yield* fetchText(
@@ -333,7 +400,7 @@ const resolveOnlineSkill = Effect.fn("AgentSkills.resolveOnlineSkill")(function*
       const filePath = dir ? `${dir}/SKILL.md` : "SKILL.md";
       const url = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${branch}/${filePath}`;
       const content = yield* fetchText(url).pipe(Effect.orElseSucceed(() => null));
-      if (content && content.trim().length > 0) {
+      if (content && isLikelySkillMarkdown(content)) {
         return {
           files: [{ relativePath: "SKILL.md", content }],
           skillMarkdown: content,

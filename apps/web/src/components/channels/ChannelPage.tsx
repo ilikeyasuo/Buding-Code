@@ -37,6 +37,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
+import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { ChannelRequests } from "./ChannelRequests";
 import { ChannelComposer } from "./ChannelComposer";
@@ -384,6 +385,7 @@ function ChannelView(props: {
           className="flex items-center gap-1 [-webkit-app-region:no-drag]"
           data-workspace-titlebar-controls
         >
+          {!channel.archived ? <RemoteDesktopHeaderButton environmentId={environmentId} /> : null}
           {!channel.archived && memberIds.length > 0 ? (
             <BotVoiceButton
               disabled={false}
