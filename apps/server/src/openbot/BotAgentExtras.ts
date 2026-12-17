@@ -20,6 +20,7 @@ import {
 } from "@t3tools/openbot-vendor/gemini-live";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -28,7 +29,10 @@ import type {
   OpenBotAgentExtrasAction,
   OpenBotAgentExtrasResult,
   OpenBotAgentExtrasSnapshot,
+  OpenBotGeminiLiveKeySource,
 } from "@t3tools/contracts";
+import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { routineCipher } from "./routineCipher.ts";
 
 export type ApiReferenceClient = Parameters<typeof automaticApiReference>[0];
 export type ApiReferenceFetcher = Parameters<typeof automaticApiReference>[2];
@@ -50,12 +54,60 @@ export interface ScreenAskOutcome {
   readonly deliveryId?: string;
 }
 
+export interface GeminiLiveResolvedAgent {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface GeminiLiveAgentDispatchInput {
+  readonly agentId: string;
+  readonly text: string;
+  readonly shown: string;
+  readonly request: string;
+  readonly heard: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly text: string }>;
+}
+
+export interface GeminiLiveAgentReply {
+  readonly success: boolean;
+  readonly text: string;
+  readonly turnId?: string;
+}
+
+export type GeminiLiveAgentDispatchOutcome =
+  | string
+  | {
+      readonly deliveryId: string;
+      readonly reply?: GeminiLiveAgentReply;
+    };
+
+export interface BotAgentExtrasRuntimeHooks {
+  readonly sendToAgent?: (
+    input: GeminiLiveAgentDispatchInput,
+  ) => Effect.Effect<GeminiLiveAgentDispatchOutcome, OpenBotChannelError | Error>;
+  readonly resolveAgent?: (agentId: string) => GeminiLiveResolvedAgent | null | undefined;
+  readonly readAgentReply?: (
+    agentId: string,
+    deliveryId: string,
+  ) => GeminiLiveAgentReply | null | undefined;
+  readonly onScreenAsk?: (
+    input: ScreenAskRequest,
+  ) => Effect.Effect<ScreenAskOutcome, OpenBotChannelError>;
+  readonly listVoiceModels?: () => readonly VoiceAudioModelSummary[];
+  readonly emitAgentEvent?: (event: PromptSuggestionEvent) => void;
+  readonly onGeminiLiveEvent?: (
+    event: Parameters<GeminiLiveVoiceHooks["emit"]>[0],
+    memberId: string | null,
+  ) => void;
+}
+
 export interface BotAgentExtrasOptions {
   readonly stateDir: string;
   readonly listModels?: () => readonly VoiceAudioModelSummary[];
   readonly emitAgentEvent?: (event: PromptSuggestionEvent) => void;
   readonly redact?: (text: string) => string;
   readonly geminiLiveHooks?: GeminiLiveVoiceHooks;
+  readonly geminiLiveFetch?: GeminiLiveVoiceHooks["fetch"];
+  readonly geminiLiveApiUrl?: string;
   readonly onScreenAsk?: (
     input: ScreenAskRequest,
   ) => Effect.Effect<ScreenAskOutcome, OpenBotChannelError>;
@@ -74,11 +126,40 @@ const PersistedAgentExtrasJson = Schema.fromJsonString(PersistedAgentExtras);
 const decodePersistedExtras = Schema.decodeUnknownEffect(PersistedAgentExtrasJson);
 const encodePersistedExtras = Schema.encodeEffect(PersistedAgentExtrasJson);
 
+const PersistedGeminiKeyEnvelope = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    record: Schema.String,
+  }),
+);
+const decodeGeminiKeyEnvelope = Schema.decodeUnknownEffect(PersistedGeminiKeyEnvelope);
+const encodeGeminiKeyEnvelope = Schema.encodeEffect(PersistedGeminiKeyEnvelope);
+
+const PersistedGeminiKeyPayload = Schema.fromJsonString(
+  Schema.Struct({
+    apiKey: Schema.String,
+  }),
+);
+const decodeGeminiKeyPayload = Schema.decodeUnknownEffect(PersistedGeminiKeyPayload);
+const encodeGeminiKeyPayload = Schema.encodeEffect(PersistedGeminiKeyPayload);
+
 const DEFAULT_PERSISTED_EXTRAS: PersistedAgentExtras = {
   version: 1,
   spokenReplies: false,
   readRepliesAloud: false,
   apiReferenceEnabled: true,
+};
+
+const SPOKEN_REPLY_PROMPT_PREFIX = [
+  "<openbot_spoken_reply_style>",
+  "The user has Spoken Replies enabled so your answer may be read aloud. Unless the user explicitly asks for detail, code, or a structured list, answer directly in plain, natural spoken sentences without markdown formatting, tables, raw links, or code blocks.",
+  "</openbot_spoken_reply_style>",
+].join("\n");
+
+const redactApiKeyPreview = (apiKey: string): string => {
+  const trimmed = apiKey.trim();
+  if (trimmed.length <= 8) return "••••••••";
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
 };
 
 const unwrapCause = (error: unknown): unknown =>
@@ -97,30 +178,169 @@ const extrasFailure = (error: unknown, fallback: string): OpenBotChannelError =>
   });
 };
 
-const fallbackGeminiLiveHooks = (
-  redact: (text: string) => string,
-  onEnded: (sessionId: string) => void,
-): GeminiLiveVoiceHooks => ({
-  agent: (agentId) => {
-    throw new Error(`Gemini Live Voice is not configured for agent ${agentId}.`);
-  },
-  apiKey: () => null,
-  send: () => Effect.fail({ cause: new Error("Gemini Live Voice relay is not configured.") }),
-  reply: () => null,
-  emit: (event) => {
-    if (event.type === "ended") onEnded(event.sessionId);
-  },
-  redact,
-});
-
 export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
   options: BotAgentExtrasOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const secretStoreOption = yield* Effect.serviceOption(ServerSecretStore);
   const persistLock = Semaphore.makeUnsafe(1);
 
   const redact = options.redact ?? ((text: string) => text);
+  let boundHooks: BotAgentExtrasRuntimeHooks = {};
+
+  const geminiKeySecretFile = path.join(options.stateDir, "openbot-gemini-live-key.v1.json");
+  const geminiFallbackCipherKeyFile = path.join(options.stateDir, "openbot-gemini-live.key");
+
+  let cachedCipher: ReturnType<typeof routineCipher> | null = null;
+  const getGeminiCipher = Effect.fn("OpenBot.agentExtrasGeminiCipher")(
+    function* (): Effect.fn.Return<ReturnType<typeof routineCipher>, OpenBotChannelError> {
+      if (cachedCipher) return cachedCipher;
+      let keyBytes: Uint8Array;
+      if (Option.isSome(secretStoreOption)) {
+        keyBytes = yield* secretStoreOption.value
+          .getOrCreateRandom("openbot-gemini-live-key", 32)
+          .pipe(
+            Effect.mapError((error) =>
+              extrasFailure(error, "Could not open Gemini Live secret store."),
+            ),
+          );
+      } else if (
+        yield* fs.exists(geminiFallbackCipherKeyFile).pipe(Effect.orElseSucceed(() => false))
+      ) {
+        const encodedKey = yield* fs
+          .readFileString(geminiFallbackCipherKeyFile)
+          .pipe(
+            Effect.mapError((error) => extrasFailure(error, "Could not read Gemini key material.")),
+          );
+        const decoded = Buffer.from(encodedKey.trim(), "base64");
+        if (decoded.length !== 32) {
+          return yield* new OpenBotChannelError({
+            reason: "failed",
+            message: "Gemini Live local encryption key is corrupted.",
+          });
+        }
+        keyBytes = decoded;
+      } else {
+        keyBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+        yield* fs
+          .makeDirectory(path.dirname(geminiFallbackCipherKeyFile), { recursive: true })
+          .pipe(
+            Effect.mapError((error) =>
+              extrasFailure(error, "Could not create Gemini Live key directory."),
+            ),
+          );
+        yield* fs
+          .writeFileString(geminiFallbackCipherKeyFile, Buffer.from(keyBytes).toString("base64"), {
+            mode: 0o600,
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              extrasFailure(error, "Could not write Gemini Live key material."),
+            ),
+          );
+        yield* fs.chmod(geminiFallbackCipherKeyFile, 0o600).pipe(Effect.ignore);
+      }
+      cachedCipher = routineCipher(keyBytes);
+      return cachedCipher;
+    },
+  );
+
+  let storedGeminiApiKey: string | null = null;
+  if (yield* fs.exists(geminiKeySecretFile).pipe(Effect.orElseSucceed(() => false))) {
+    const rawSecret = yield* fs
+      .readFileString(geminiKeySecretFile)
+      .pipe(Effect.orElseSucceed(() => ""));
+    if (rawSecret.length > 0) {
+      storedGeminiApiKey = yield* Effect.gen(function* () {
+        const envelope = yield* decodeGeminiKeyEnvelope(rawSecret);
+        const cipher = yield* getGeminiCipher();
+        const plain = yield* Effect.try({
+          try: () => cipher.decrypt(Buffer.from(envelope.record, "base64")),
+          catch: (error) => extrasFailure(error, "Could not decrypt Gemini Live API key."),
+        });
+        const payload = yield* decodeGeminiKeyPayload(plain);
+        const trimmed = payload.apiKey.trim();
+        return trimmed.length > 0 ? trimmed : null;
+      }).pipe(Effect.orElseSucceed(() => null));
+    }
+  }
+
+  const saveGeminiApiKey = Effect.fn("OpenBot.agentExtrasSaveGeminiKey")(function* (
+    apiKey: string,
+  ): Effect.fn.Return<void, OpenBotChannelError> {
+    const trimmed = apiKey.trim();
+    if (trimmed.length === 0) {
+      return yield* new OpenBotChannelError({
+        reason: "refused",
+        message: "Gemini Live API key cannot be empty.",
+      });
+    }
+    yield* persistLock.withPermit(
+      Effect.gen(function* () {
+        const cipher = yield* getGeminiCipher();
+        const payloadJson = yield* encodeGeminiKeyPayload({ apiKey: trimmed }).pipe(
+          Effect.mapError((error) => extrasFailure(error, "Could not encode Gemini Live API key.")),
+        );
+        const encrypted = cipher.encrypt(payloadJson).toString("base64");
+        const serialized = yield* encodeGeminiKeyEnvelope({
+          version: 1,
+          record: encrypted,
+        }).pipe(
+          Effect.mapError((error) =>
+            extrasFailure(error, "Could not serialize Gemini Live API key envelope."),
+          ),
+        );
+        yield* fs
+          .makeDirectory(path.dirname(geminiKeySecretFile), { recursive: true })
+          .pipe(
+            Effect.mapError((error) =>
+              extrasFailure(error, "Could not create Gemini Live secret directory."),
+            ),
+          );
+        yield* fs
+          .writeFileString(geminiKeySecretFile, serialized, { mode: 0o600 })
+          .pipe(
+            Effect.mapError((error) => extrasFailure(error, "Could not save Gemini Live API key.")),
+          );
+        yield* fs.chmod(geminiKeySecretFile, 0o600).pipe(Effect.ignore);
+        storedGeminiApiKey = trimmed;
+      }),
+    );
+  });
+
+  const clearGeminiApiKey = Effect.fn("OpenBot.agentExtrasClearGeminiKey")(
+    function* (): Effect.fn.Return<void, OpenBotChannelError> {
+      yield* persistLock.withPermit(
+        Effect.gen(function* () {
+          if (yield* fs.exists(geminiKeySecretFile).pipe(Effect.orElseSucceed(() => false))) {
+            yield* fs
+              .remove(geminiKeySecretFile)
+              .pipe(
+                Effect.mapError((error) =>
+                  extrasFailure(error, "Could not remove stored Gemini Live API key."),
+                ),
+              );
+          }
+          storedGeminiApiKey = null;
+        }),
+      );
+    },
+  );
+
+  const resolveGeminiKey = (): {
+    readonly key: string;
+    readonly source: Exclude<OpenBotGeminiLiveKeySource, "custom" | "none">;
+  } | null => {
+    if (storedGeminiApiKey && storedGeminiApiKey.length > 0) {
+      return { key: storedGeminiApiKey, source: "stored" };
+    }
+    const envKey = process.env.GEMINI_API_KEY?.trim();
+    if (envKey && envKey.length > 0) {
+      return { key: envKey, source: "env" };
+    }
+    return null;
+  };
 
   const backgroundCompactionStore = createBackgroundCompactionPreferenceStore(
     path.join(options.stateDir, "openbot-background-compaction.json"),
@@ -217,18 +437,79 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
   const promptSuggestions = new PromptSuggestions({
     enabled: () => suggestionsCtrl.get().enabled,
     emit: (event) => {
-      options.emitAgentEvent?.(event);
+      (boundHooks.emitAgentEvent ?? options.emitAgentEvent)?.(event);
     },
     mask: redact,
   });
 
   const voiceAudioCtrl = voiceAudioControl(
     voiceAudioStore,
-    () => [...(options.listModels?.() ?? [])],
+    () => [...(boundHooks.listVoiceModels?.() ?? options.listModels?.() ?? [])],
     () => {
       options.changed?.();
     },
   );
+
+  const pendingGeminiReplies = new Map<string, GeminiLiveAgentReply>();
+
+  const defaultGeminiHooks: GeminiLiveVoiceHooks = {
+    agent: (agentId) => {
+      const resolved = boundHooks.resolveAgent?.(agentId);
+      if (resolved) {
+        return { id: resolved.id, name: resolved.name } as ReturnType<
+          GeminiLiveVoiceHooks["agent"]
+        >;
+      }
+      if (agentId === "code") {
+        return { id: "code", name: "Code" } as ReturnType<GeminiLiveVoiceHooks["agent"]>;
+      }
+      if (boundHooks.resolveAgent) {
+        throw new Error(`Unknown agent for Gemini Live Voice: ${agentId}.`);
+      }
+      return { id: agentId, name: agentId } as ReturnType<GeminiLiveVoiceHooks["agent"]>;
+    },
+    apiKey: () => resolveGeminiKey()?.key ?? null,
+    send: (agentId, relayed) => {
+      const dispatch = boundHooks.sendToAgent;
+      if (!dispatch) {
+        return Effect.fail({
+          cause: new Error("Gemini Live Voice agent dispatch is not connected."),
+        });
+      }
+      return dispatch({
+        agentId,
+        text: relayed.request,
+        shown: relayed.shown,
+        request: relayed.request,
+        heard: relayed.heard,
+      }).pipe(
+        Effect.map((outcome) => {
+          if (typeof outcome === "string") return outcome;
+          if (outcome.reply) {
+            pendingGeminiReplies.set(`${agentId}:${outcome.deliveryId}`, outcome.reply);
+          }
+          return outcome.deliveryId;
+        }),
+        Effect.mapError((cause) => ({ cause })),
+      );
+    },
+    reply: (agentId, deliveryId) => {
+      const replyKey = `${agentId}:${deliveryId}`;
+      const buffered = pendingGeminiReplies.get(replyKey);
+      if (buffered) {
+        pendingGeminiReplies.delete(replyKey);
+        return buffered;
+      }
+      return boundHooks.readAgentReply?.(agentId, deliveryId) ?? null;
+    },
+    emit: (event, memberId) => {
+      if (event.type === "ended") clearSessionIfActive(event.sessionId);
+      boundHooks.onGeminiLiveEvent?.(event, memberId);
+    },
+    redact,
+    ...(options.geminiLiveFetch ? { fetch: options.geminiLiveFetch } : {}),
+    ...(options.geminiLiveApiUrl ? { apiUrl: options.geminiLiveApiUrl } : {}),
+  };
 
   const geminiHooks: GeminiLiveVoiceHooks = options.geminiLiveHooks
     ? {
@@ -238,12 +519,22 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
           options.geminiLiveHooks?.emit(event, memberId);
         },
       }
-    : fallbackGeminiLiveHooks(redact, clearSessionIfActive);
+    : defaultGeminiHooks;
 
   const geminiLive = new GeminiLiveVoice(geminiHooks);
 
   const snapshot = (): OpenBotAgentExtrasSnapshot => {
     const voice = voiceAudioCtrl.read();
+    const customGeminiKey = options.geminiLiveHooks ? options.geminiLiveHooks.apiKey() : null;
+    const resolvedGeminiKey = options.geminiLiveHooks ? null : resolveGeminiKey();
+    const keySource: OpenBotGeminiLiveKeySource = options.geminiLiveHooks
+      ? customGeminiKey
+        ? "custom"
+        : "none"
+      : (resolvedGeminiKey?.source ?? "none");
+    const activeKeyForPreview = options.geminiLiveHooks
+      ? customGeminiKey
+      : (resolvedGeminiKey?.key ?? null);
     return {
       backgroundCompaction: compactionCtrl.get(),
       promptSuggestions: suggestionsCtrl.get(),
@@ -255,6 +546,8 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
       },
       geminiLive: {
         configured: geminiLive.available(),
+        keyPreview: activeKeyForPreview ? redactApiKeyPreview(activeKeyForPreview) : null,
+        keySource,
         activeSessionId: activeGeminiSessionId,
         activeAgentId: activeGeminiAgentId,
       },
@@ -331,6 +624,21 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
         }
         return { _tag: "snapshot", snapshot: snapshot() };
       }
+      case "setGeminiLiveKey": {
+        yield* saveGeminiApiKey(input.apiKey);
+        options.changed?.();
+        return { _tag: "snapshot", snapshot: snapshot() };
+      }
+      case "clearGeminiLiveKey": {
+        yield* clearGeminiApiKey();
+        if (activeGeminiSessionId && !geminiLive.available()) {
+          const staleSessionId = activeGeminiSessionId;
+          yield* geminiLive.stop(staleSessionId);
+          clearSessionIfActive(staleSessionId);
+        }
+        options.changed?.();
+        return { _tag: "snapshot", snapshot: snapshot() };
+      }
       case "geminiLiveSessionStart": {
         const session = yield* geminiLive
           .start(input.agentId)
@@ -376,8 +684,9 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
           ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
           ...(input.windowTitle === undefined ? {} : { windowTitle: input.windowTitle }),
         };
-        if (options.onScreenAsk) {
-          const outcome = yield* options.onScreenAsk(request);
+        const screenAskHandler = boundHooks.onScreenAsk ?? options.onScreenAsk;
+        if (screenAskHandler) {
+          const outcome = yield* screenAskHandler(request);
           return {
             _tag: "screenAsk",
             accepted: outcome.accepted,
@@ -396,6 +705,8 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
     }
   });
 
+  const defaultApiReferenceClient = { provider: "openbot" } as unknown as ApiReferenceClient;
+
   const lookupApiReference = Effect.fn("OpenBot.agentExtrasLookupApiReference")(function* (
     client: ApiReferenceClient,
     text: string,
@@ -411,6 +722,40 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
     };
   });
 
+  const lookupAutomaticApiReference = Effect.fn("OpenBot.agentExtrasLookupAutomaticApiReference")(
+    function* (prompt: string, fetcher?: ApiReferenceFetcher): Effect.fn.Return<string | null> {
+      if (!persisted.apiReferenceEnabled) return null;
+      const found = yield* automaticApiReference(defaultApiReferenceClient, prompt, fetcher).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (!found) return null;
+      return referenceBlock(found);
+    },
+  );
+
+  const getSpokenReplyPromptPrefix = (): string | null =>
+    persisted.spokenReplies ? SPOKEN_REPLY_PROMPT_PREFIX : null;
+
+  const isBackgroundCompactionEnabled = (): boolean => compactionCtrl.get().enabled;
+
+  const isPromptSuggestionsEnabled = (): boolean => suggestionsCtrl.get().enabled;
+
+  const bindHooks = (next: BotAgentExtrasRuntimeHooks): void => {
+    boundHooks = { ...boundHooks, ...next };
+    if (next.listVoiceModels !== undefined) {
+      options.changed?.();
+    }
+  };
+
+  const recordGeminiLiveReply = (
+    agentId: string,
+    deliveryId: string,
+    reply: GeminiLiveAgentReply,
+  ): void => {
+    pendingGeminiReplies.set(`${agentId}:${deliveryId}`, reply);
+    geminiLive.observe({ type: "turn-completed" } as Parameters<GeminiLiveVoice["observe"]>[0]);
+  };
+
   const observeCompaction = (
     agentId: string,
     threadId: string,
@@ -422,6 +767,7 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
 
   const close = () =>
     Effect.sync(() => {
+      pendingGeminiReplies.clear();
       baseCompaction.dispose();
       geminiLive.dispose();
       activeGeminiSessionId = null;
@@ -431,6 +777,12 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
   return {
     snapshot,
     action,
+    bindHooks,
+    recordGeminiLiveReply,
+    getSpokenReplyPromptPrefix,
+    lookupAutomaticApiReference,
+    isBackgroundCompactionEnabled,
+    isPromptSuggestionsEnabled,
     backgroundCompaction: baseCompaction,
     backgroundCompactionControl: compactionCtrl,
     observeCompaction,

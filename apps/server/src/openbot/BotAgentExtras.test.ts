@@ -2,8 +2,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import { makeBotAgentExtras, type ApiReferenceClient } from "./BotAgentExtras.ts";
+
+const readEnvGeminiApiKey = () => process.env.GEMINI_API_KEY;
+const writeEnvGeminiApiKey = (value: string | undefined) => {
+  if (value === undefined) {
+    delete process.env.GEMINI_API_KEY;
+  } else {
+    process.env.GEMINI_API_KEY = value;
+  }
+};
 
 describe("BotAgentExtras", () => {
   it.effect(
@@ -208,5 +218,245 @@ describe("BotAgentExtras", () => {
         }
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "persists encrypted Gemini Live API key, falls back to GEMINI_API_KEY, and wires default hooks via bindHooks",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-gemini-key-" });
+          const previousEnvKey = readEnvGeminiApiKey();
+          writeEnvGeminiApiKey(undefined);
+
+          const seenAuthHeaders: string[] = [];
+          const geminiEvents: unknown[] = [];
+          const dispatchedPrompts: string[] = [];
+          const screenAsks: string[] = [];
+          let changeCount = 0;
+
+          try {
+            const extras = yield* makeBotAgentExtras({
+              stateDir,
+              changed: () => {
+                changeCount += 1;
+              },
+              geminiLiveFetch: async (_url, init) => {
+                const headers = new Headers(init.headers);
+                seenAuthHeaders.push(headers.get("x-goog-api-key") ?? "");
+                return new Response(JSON.stringify({ name: "auth_tokens/live-ephemeral-1" }), {
+                  status: 200,
+                  headers: { "Content-Type": "application/json" },
+                });
+              },
+            });
+
+            try {
+              expect(extras.snapshot().geminiLive.configured).toBe(false);
+              expect(extras.snapshot().geminiLive.keyPreview).toBeNull();
+              expect(extras.snapshot().geminiLive.keySource).toBe("none");
+
+              // Empty/whitespace key is refused.
+              const emptyResult = yield* extras
+                .action({ _tag: "setGeminiLiveKey", apiKey: "   " })
+                .pipe(Effect.exit);
+              expect(emptyResult._tag).toBe("Failure");
+
+              const rawKey = "AIzaSySecretGeminiLiveKey123456789";
+              const saved = yield* extras.action({ _tag: "setGeminiLiveKey", apiKey: rawKey });
+              expect(saved._tag).toBe("snapshot");
+              const snap = extras.snapshot();
+              expect(snap.geminiLive.configured).toBe(true);
+              expect(snap.geminiLive.keySource).toBe("stored");
+              expect(snap.geminiLive.keyPreview).toBe("AIza••••6789");
+              expect(JSON.stringify(snap)).not.toContain(rawKey);
+
+              // Secret file is encrypted and restricted to 0o600.
+              const secretFile = path.join(stateDir, "openbot-gemini-live-key.v1.json");
+              const fileContent = yield* fs.readFileString(secretFile);
+              expect(fileContent).not.toContain(rawKey);
+              const stat = yield* fs.stat(secretFile);
+              expect(stat.mode & 0o777).toBe(0o600);
+
+              // bindHooks wires resolveAgent, sendToAgent, onScreenAsk, listVoiceModels, and events.
+              const changesBeforeBind = changeCount;
+              extras.bindHooks({
+                resolveAgent: (agentId) =>
+                  agentId === "bot-aria" ? { id: "bot-aria", name: "Aria" } : null,
+                sendToAgent: (input) =>
+                  Effect.sync(() => {
+                    dispatchedPrompts.push(`${input.agentId}:${input.request}`);
+                    return {
+                      deliveryId: "deliv-42",
+                      reply: { success: true, text: "Deploy is green." },
+                    };
+                  }),
+                onScreenAsk: (req) =>
+                  Effect.sync(() => {
+                    screenAsks.push(`${req.agentId}:${req.prompt}`);
+                    return { accepted: true, deliveryId: "bound-screen-1" };
+                  }),
+                listVoiceModels: () => [
+                  { provider: "codex", hearsAudio: true },
+                  { provider: "antigravity", hearsAudio: true },
+                ],
+                onGeminiLiveEvent: (event) => {
+                  geminiEvents.push(event);
+                },
+              });
+              expect(changeCount).toBeGreaterThan(changesBeforeBind);
+              expect(extras.snapshot().voiceAudio.available).toEqual(["codex", "antigravity"]);
+
+              // Default geminiLiveHooks use persisted key + bound hooks.
+              const started = yield* extras.action({
+                _tag: "geminiLiveSessionStart",
+                agentId: "bot-aria",
+              });
+              expect(started._tag).toBe("geminiLiveSession");
+              expect(seenAuthHeaders).toEqual([rawKey]);
+              if (started._tag === "geminiLiveSession") {
+                yield* extras.action({
+                  _tag: "geminiLiveAsk",
+                  sessionId: started.session.sessionId,
+                  callId: "call-1",
+                  request: "How is the deploy?",
+                });
+                expect(dispatchedPrompts).toEqual(["bot-aria:How is the deploy?"]);
+                expect(geminiEvents).toContainEqual(
+                  expect.objectContaining({
+                    type: "answer",
+                    sessionId: started.session.sessionId,
+                    callId: "call-1",
+                    success: true,
+                    text: "Deploy is green.",
+                  }),
+                );
+              }
+
+              // Bound onScreenAsk handles screenAsk action.
+              const screen = yield* extras.action({
+                _tag: "screenAsk",
+                agentId: "bot-aria",
+                prompt: "What is on screen?",
+              });
+              expect(screen).toEqual({
+                _tag: "screenAsk",
+                accepted: true,
+                agentId: "bot-aria",
+                prompt: "What is on screen?",
+                deliveryId: "bound-screen-1",
+              });
+              expect(screenAsks).toEqual(["bot-aria:What is on screen?"]);
+            } finally {
+              yield* extras.close();
+            }
+
+            // Reload from disk to confirm key persists across restarts.
+            const reloaded = yield* makeBotAgentExtras({ stateDir });
+            try {
+              expect(reloaded.snapshot().geminiLive.configured).toBe(true);
+              expect(reloaded.snapshot().geminiLive.keySource).toBe("stored");
+              expect(reloaded.snapshot().geminiLive.keyPreview).toBe("AIza••••6789");
+
+              // Clear stored key.
+              yield* reloaded.action({ _tag: "clearGeminiLiveKey" });
+              expect(reloaded.snapshot().geminiLive.configured).toBe(false);
+              expect(reloaded.snapshot().geminiLive.keyPreview).toBeNull();
+              expect(reloaded.snapshot().geminiLive.keySource).toBe("none");
+
+              // Fallback to process.env.GEMINI_API_KEY when no stored key is set.
+              writeEnvGeminiApiKey("AIzaEnvFallbackKey9999");
+              expect(reloaded.snapshot().geminiLive.configured).toBe(true);
+              expect(reloaded.snapshot().geminiLive.keySource).toBe("env");
+              expect(reloaded.snapshot().geminiLive.keyPreview).toBe("AIza••••9999");
+            } finally {
+              yield* reloaded.close();
+            }
+          } finally {
+            writeEnvGeminiApiKey(previousEnvKey);
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "exposes spoken reply prefix, compaction/suggestion flags, and non-failing automatic API reference lookup",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-helpers-" });
+          const extras = yield* makeBotAgentExtras({ stateDir });
+
+          try {
+            expect(extras.getSpokenReplyPromptPrefix()).toBeNull();
+            expect(extras.isBackgroundCompactionEnabled()).toBe(false);
+            expect(extras.isPromptSuggestionsEnabled()).toBe(true);
+
+            yield* extras.action({ _tag: "setVoiceAudio", spokenReplies: true });
+            const prefix = extras.getSpokenReplyPromptPrefix();
+            expect(prefix).not.toBeNull();
+            expect(prefix).toContain("<openbot_spoken_reply_style>");
+
+            yield* extras.action({ _tag: "setBackgroundCompaction", enabled: true });
+            yield* extras.action({ _tag: "setPromptSuggestions", enabled: false });
+            expect(extras.isBackgroundCompactionEnabled()).toBe(true);
+            expect(extras.isPromptSuggestionsEnabled()).toBe(false);
+
+            // Non-SDK prompt returns null without calling fetcher.
+            let fetchCalls = 0;
+            const nonSdk = yield* extras.lookupAutomaticApiReference(
+              "Summarize this PR",
+              async () => {
+                fetchCalls += 1;
+                return new Response("", { status: 500 });
+              },
+            );
+            expect(nonSdk).toBeNull();
+            expect(fetchCalls).toBe(0);
+
+            // Matching Telegram Bot API prompt returns formatted reference block.
+            const telegramHtml = [
+              "<html><body><p><strong>Bot API 9.0</strong></p>",
+              "<h4><a class='anchor' name='sendmessage'></a>sendMessage</h4>",
+              "<p>Use this method to send text messages. Parameters: chat_id, text, business_connection_id, direct_messages_topic_id.</p>",
+              "</body></html>",
+            ].join("\n");
+            const found = yield* extras.lookupAutomaticApiReference(
+              "Write TypeScript code for Telegram Bot API 9.0 sendMessage parameters including direct_messages_topic_id",
+              async () => new Response(telegramHtml, { status: 200 }),
+            );
+            expect(found).not.toBeNull();
+            expect(found).toContain("<openbot_api_reference>");
+            expect(found).toContain("direct_messages_topic_id");
+
+            // Fetcher failures never fail the turn.
+            const failedLookup = yield* extras.lookupAutomaticApiReference(
+              "Write TypeScript code for Telegram Bot API 9.0 sendMessage parameters",
+              async () => {
+                throw new Error("network down");
+              },
+            );
+            expect(failedLookup).toBeNull();
+
+            // Disabling API reference skips lookup completely.
+            yield* extras.action({ _tag: "setApiReference", enabled: false });
+            let skippedCalls = 0;
+            const skipped = yield* extras.lookupAutomaticApiReference(
+              "Write TypeScript code for Telegram Bot API 9.0 sendMessage parameters",
+              async () => {
+                skippedCalls += 1;
+                return new Response(telegramHtml, { status: 200 });
+              },
+            );
+            expect(skipped).toBeNull();
+            expect(skippedCalls).toBe(0);
+          } finally {
+            yield* extras.close();
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

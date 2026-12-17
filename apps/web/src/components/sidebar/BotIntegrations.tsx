@@ -1,15 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
+  OpenBotDiscordRole,
   OpenBotMessagingAttachment,
   OpenBotMessagingConnection,
   OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
+  OpenBotWhatsAppGroup,
   OpenBotWhatsAppMode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
+  BotIcon,
+  CheckIcon,
   CopyIcon,
   GitBranchIcon,
   MessageCircleIcon,
@@ -19,7 +23,9 @@ import {
   QrCodeIcon,
   RefreshCwIcon,
   SendIcon,
+  ShieldIcon,
   Trash2Icon,
+  UsersIcon,
   XIcon,
 } from "lucide-react";
 import { useRef, useState } from "react";
@@ -50,6 +56,7 @@ const PLATFORMS = [
   { value: "discord", label: msg("Discord") },
   { value: "slack", label: msg("Slack") },
   { value: "whatsapp", label: msg("WhatsApp") },
+  { value: "whatsapp-agent", label: msg("WhatsApp Agent") },
 ] as const;
 
 const LIVE_STATUS_LABELS = {
@@ -166,10 +173,12 @@ export function BotIntegrationsPanel({
   const [connToken, setConnToken] = useState("");
   const [connAppToken, setConnAppToken] = useState("");
   const [connGatewayEnabled, setConnGatewayEnabled] = useState(true);
+  const [connDiscordGuildId, setConnDiscordGuildId] = useState("");
   const [connSecret, setConnSecret] = useState("");
   const [connPhoneId, setConnPhoneId] = useState("");
   const [connVerifyToken, setConnVerifyToken] = useState("");
   const [connWhatsAppMode, setConnWhatsAppMode] = useState<OpenBotWhatsAppMode>("personal");
+  const [connWhatsAppOwnNumber, setConnWhatsAppOwnNumber] = useState(true);
   const [connEveryMessage, setConnEveryMessage] = useState(false);
   const [connReadOnly, setConnReadOnly] = useState(false);
   const [connStatusReactions, setConnStatusReactions] = useState(true);
@@ -184,6 +193,7 @@ export function BotIntegrationsPanel({
   const [editAppToken, setEditAppToken] = useState("");
   const [editClearAppToken, setEditClearAppToken] = useState(false);
   const [editGatewayEnabled, setEditGatewayEnabled] = useState(true);
+  const [editDiscordGuildId, setEditDiscordGuildId] = useState("");
   const [editWhatsAppMode, setEditWhatsAppMode] = useState<OpenBotWhatsAppMode>("cloud");
   const [editEveryMessage, setEditEveryMessage] = useState(false);
   const [editReadOnly, setEditReadOnly] = useState(false);
@@ -193,6 +203,17 @@ export function BotIntegrationsPanel({
   const [editChannelId, setEditChannelId] = useState("");
   const [editBotId, setEditBotId] = useState("");
   const [pairingPhones, setPairingPhones] = useState<Record<string, string>>({});
+  const [newSenderKind, setNewSenderKind] = useState<Record<string, "contact" | "group">>({});
+  const [newSenderId, setNewSenderId] = useState<Record<string, string>>({});
+  const [newSenderName, setNewSenderName] = useState<Record<string, string>>({});
+  const [loadedGroups, setLoadedGroups] = useState<Record<string, readonly OpenBotWhatsAppGroup[]>>(
+    {},
+  );
+  const [loadedDiscordRoles, setLoadedDiscordRoles] = useState<
+    Record<string, readonly OpenBotDiscordRole[]>
+  >({});
+  const [manualRoleId, setManualRoleId] = useState<Record<string, string>>({});
+  const [manualRoleName, setManualRoleName] = useState<Record<string, string>>({});
 
   const [testTarget, setTestTarget] = useState<OpenBotMessagingConnection | null>(null);
   const [testPlaceId, setTestPlaceId] = useState("");
@@ -244,23 +265,32 @@ export function BotIntegrationsPanel({
         name: connName.trim(),
         ...(!isAddingPersonalWhatsApp ? { token: connToken.trim() } : {}),
         ...(platform === "slack" && connAppToken.trim() ? { appToken: connAppToken.trim() } : {}),
-        ...(platform === "discord" ? { gatewayEnabled: connGatewayEnabled } : {}),
+        ...(platform === "discord"
+          ? {
+              gatewayEnabled: connGatewayEnabled,
+              ...(connDiscordGuildId.trim() ? { discordGuildId: connDiscordGuildId.trim() } : {}),
+            }
+          : {}),
         ...(platform === "whatsapp"
           ? {
               whatsappMode: connWhatsAppMode,
+              whatsappOwnNumber: connWhatsAppOwnNumber,
               everyMessage: connEveryMessage,
               readOnly: connReadOnly,
               statusReactions: connStatusReactions,
               workingMessage: connWorkingMessage,
             }
           : {}),
-        ...(!isAddingPersonalWhatsApp && connSecret.trim()
+        ...(!isAddingPersonalWhatsApp &&
+        platform !== "whatsapp-agent" &&
+        platform !== "discord" &&
+        connSecret.trim()
           ? { signingSecret: connSecret.trim() }
           : {}),
-        ...(!isAddingPersonalWhatsApp && connPhoneId.trim()
+        ...(platform === "whatsapp" && connWhatsAppMode === "cloud" && connPhoneId.trim()
           ? { phoneNumberId: connPhoneId.trim() }
           : {}),
-        ...(!isAddingPersonalWhatsApp && connVerifyToken.trim()
+        ...(platform === "whatsapp" && connWhatsAppMode === "cloud" && connVerifyToken.trim()
           ? { verifyToken: connVerifyToken.trim() }
           : {}),
         ...(connDefaultChat.trim() ? { defaultChatId: connDefaultChat.trim() } : {}),
@@ -275,10 +305,12 @@ export function BotIntegrationsPanel({
           setConnToken("");
           setConnAppToken("");
           setConnGatewayEnabled(true);
+          setConnDiscordGuildId("");
           setConnSecret("");
           setConnPhoneId("");
           setConnVerifyToken("");
           setConnWhatsAppMode("personal");
+          setConnWhatsAppOwnNumber(true);
           setConnEveryMessage(false);
           setConnReadOnly(false);
           setConnStatusReactions(true);
@@ -297,6 +329,7 @@ export function BotIntegrationsPanel({
     setEditAppToken("");
     setEditClearAppToken(false);
     setEditGatewayEnabled(conn.gatewayEnabled !== false);
+    setEditDiscordGuildId(conn.discordGuildId ?? "");
     setEditWhatsAppMode(conn.whatsappMode ?? "cloud");
     setEditEveryMessage(conn.everyMessage ?? false);
     setEditReadOnly(conn.readOnly ?? false);
@@ -317,7 +350,12 @@ export function BotIntegrationsPanel({
         id: editing.id,
         name: editName.trim(),
         ...(editToken.trim() ? { token: editToken.trim() } : {}),
-        ...(editing.platform === "discord" ? { gatewayEnabled: editGatewayEnabled } : {}),
+        ...(editing.platform === "discord"
+          ? {
+              gatewayEnabled: editGatewayEnabled,
+              discordGuildId: editDiscordGuildId.trim() || null,
+            }
+          : {}),
         ...(editing.platform === "slack"
           ? editClearAppToken
             ? { appToken: null }
@@ -370,6 +408,152 @@ export function BotIntegrationsPanel({
         connectionId: conn.id,
       },
     }).finally(() => setBusy(false));
+  };
+
+  const handleAnswerWhatsAppRequest = (
+    conn: OpenBotMessagingConnection,
+    code: string,
+    approve: boolean,
+  ) => {
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappAnswerRequest",
+        connectionId: conn.id,
+        code,
+        approve,
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          toastManager.add({
+            type: "success",
+            title: approve ? gt`Pairing request approved` : gt`Pairing request denied`,
+          });
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleAddWhatsAppSender = (conn: OpenBotMessagingConnection) => {
+    const kind = newSenderKind[conn.id] ?? "contact";
+    const id = newSenderId[conn.id]?.trim() ?? "";
+    if (!id) return;
+    const name = newSenderName[conn.id]?.trim() || id;
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappAddSender",
+        connectionId: conn.id,
+        sender: { id, kind, name, readOnly: false },
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setNewSenderId((prev) => ({ ...prev, [conn.id]: "" }));
+          setNewSenderName((prev) => ({ ...prev, [conn.id]: "" }));
+          toastManager.add({ type: "success", title: gt`Allowed sender added` });
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleLoadWhatsAppGroups = (conn: OpenBotMessagingConnection) => {
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappListGroups",
+        connectionId: conn.id,
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          const result = res.value;
+          if (result._tag === "whatsappGroups") {
+            setLoadedGroups((prev) => ({ ...prev, [conn.id]: result.groups }));
+          }
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleLoadDiscordRoles = (conn: OpenBotMessagingConnection) => {
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "discordListRoles",
+        connectionId: conn.id,
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          const result = res.value;
+          if (result._tag === "discordRoles") {
+            setLoadedDiscordRoles((prev) => ({ ...prev, [conn.id]: result.roles }));
+          }
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleToggleDiscordRole = (conn: OpenBotMessagingConnection, role: OpenBotDiscordRole) => {
+    const current = conn.discordAllowedRoles ?? [];
+    const exists = current.some((r) => r.id === role.id);
+    const next = exists ? current.filter((r) => r.id !== role.id) : [...current, role];
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "discordSetAccess",
+        connectionId: conn.id,
+        allowedRoles: next,
+      },
+    }).finally(() => setBusy(false));
+  };
+
+  const handleAddManualDiscordRole = (conn: OpenBotMessagingConnection) => {
+    const id = manualRoleId[conn.id]?.trim() ?? "";
+    if (!id) return;
+    const name = manualRoleName[conn.id]?.trim() || id;
+    const current = conn.discordAllowedRoles ?? [];
+    if (current.some((r) => r.id === id)) return;
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "discordSetAccess",
+        connectionId: conn.id,
+        allowedRoles: [...current, { id, name }],
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setManualRoleId((prev) => ({ ...prev, [conn.id]: "" }));
+          setManualRoleName((prev) => ({ ...prev, [conn.id]: "" }));
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleAddOrchestratorBot = (conn: OpenBotMessagingConnection) => {
+    setBusy(true);
+    void runMessaging({
+      environmentId,
+      input: {
+        _tag: "addPlatformOrchestrator",
+        connectionId: conn.id,
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          toastManager.add({ type: "success", title: gt`Orchestrator bot created` });
+        }
+      })
+      .finally(() => setBusy(false));
   };
 
   const handleDisconnectMessaging = (conn: OpenBotMessagingConnection) => {
@@ -659,14 +843,47 @@ export function BotIntegrationsPanel({
                               <T>Read-only</T>
                             </Badge>
                           ) : null}
+                          {conn.platform === "whatsapp-agent" && conn.whatsappAgentStatus ? (
+                            <Badge
+                              variant={
+                                conn.whatsappAgentStatus === "connected" ? "secondary" : "outline"
+                              }
+                            >
+                              <T>
+                                Agent:{" "}
+                                <Var>{messages(LIVE_STATUS_LABELS[conn.whatsappAgentStatus])}</Var>
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {conn.twoWayAutoReply ? (
+                            <Badge variant="secondary">
+                              <T>Two-way auto-reply</T>
+                            </Badge>
+                          ) : null}
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          {[conn.accountLabel ?? conn.whatsappPhoneNumber, conn.defaultChatId]
+                          {[
+                            conn.accountLabel ??
+                              conn.whatsappPhoneNumber ??
+                              conn.whatsappAgentOwnerId,
+                            conn.defaultChatId,
+                          ]
                             .filter(Boolean)
                             .join(" · ")}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!conn.botId ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canManageMessaging || busy}
+                            onClick={() => handleAddOrchestratorBot(conn)}
+                          >
+                            <BotIcon className="size-3" aria-hidden />
+                            <T>Create orchestrator bot</T>
+                          </Button>
+                        ) : null}
                         {conn.platform === "discord" ? (
                           <div className="flex items-center gap-1.5 pr-1 text-xs text-muted-foreground">
                             <span>
@@ -710,7 +927,7 @@ export function BotIntegrationsPanel({
                           aria-label={gt`Send test message`}
                           onClick={() => {
                             setTestTarget(conn);
-                            setTestPlaceId(conn.defaultChatId ?? "");
+                            setTestPlaceId(conn.defaultChatId ?? conn.whatsappAgentOwnerId ?? "");
                             setTestAttachments([]);
                           }}
                         >
@@ -728,7 +945,7 @@ export function BotIntegrationsPanel({
                       </div>
                     </div>
                     {conn.platform === "whatsapp" && conn.whatsappMode === "personal" ? (
-                      <div className="space-y-2 rounded-md border bg-muted/30 p-2.5">
+                      <div className="space-y-3 rounded-md border bg-muted/30 p-2.5">
                         <div className="flex flex-wrap items-center gap-2">
                           {conn.whatsappStatus === "connected" ||
                           conn.whatsappStatus === "connecting" ||
@@ -808,6 +1025,372 @@ export function BotIntegrationsPanel({
                             </p>
                           </div>
                         ) : null}
+
+                        <div className="flex items-center justify-between gap-2 border-t pt-2">
+                          <div>
+                            <p className="text-xs font-medium">
+                              <T>Own personal number</T>
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              <T>
+                                When disabled, unknown direct messages request a 6-character pairing
+                                code for approval.
+                              </T>
+                            </p>
+                          </div>
+                          <Switch
+                            checked={conn.whatsappOwnNumber !== false}
+                            disabled={!canManageMessaging || busy}
+                            onCheckedChange={(ownNumber) =>
+                              void runMessaging({
+                                environmentId,
+                                input: {
+                                  _tag: "whatsappSetOwnNumber",
+                                  connectionId: conn.id,
+                                  ownNumber,
+                                },
+                              })
+                            }
+                          />
+                        </div>
+
+                        {(conn.whatsappPendingRequests?.length ?? 0) > 0 ? (
+                          <div className="space-y-1.5 border-t pt-2">
+                            <p className="text-xs font-medium">
+                              <T>Pending pairing requests</T>
+                            </p>
+                            <div className="space-y-1.5">
+                              {conn.whatsappPendingRequests!.map((req) => (
+                                <div
+                                  key={req.code}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded bg-background px-2.5 py-1.5 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-medium">{req.name}</span>
+                                    <span className="text-muted-foreground">{req.senderId}</span>
+                                    <Badge variant="outline">{req.code}</Badge>
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <Button
+                                      size="xs"
+                                      variant="secondary"
+                                      disabled={!canManageMessaging || busy}
+                                      onClick={() =>
+                                        handleAnswerWhatsAppRequest(conn, req.code, true)
+                                      }
+                                    >
+                                      <CheckIcon className="size-3" aria-hidden />
+                                      <T>Approve</T>
+                                    </Button>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      disabled={!canManageMessaging || busy}
+                                      onClick={() =>
+                                        handleAnswerWhatsAppRequest(conn, req.code, false)
+                                      }
+                                    >
+                                      <XIcon className="size-3" aria-hidden />
+                                      <T>Deny</T>
+                                    </Button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+
+                        <div className="space-y-2 border-t pt-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-medium">
+                              <T>Allowed senders & groups</T>
+                            </p>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!canManageMessaging || busy}
+                              onClick={() => handleLoadWhatsAppGroups(conn)}
+                            >
+                              <UsersIcon className="size-3" aria-hidden />
+                              <T>Load groups</T>
+                            </Button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <select
+                              className="h-8 rounded-md border bg-background px-2 text-xs"
+                              value={newSenderKind[conn.id] ?? "contact"}
+                              onChange={(event) =>
+                                setNewSenderKind((prev) => ({
+                                  ...prev,
+                                  [conn.id]: event.target.value === "group" ? "group" : "contact",
+                                }))
+                              }
+                            >
+                              <option value="contact">{gt`Contact`}</option>
+                              <option value="group">{gt`Group`}</option>
+                            </select>
+                            <Input
+                              value={newSenderId[conn.id] ?? ""}
+                              onChange={(event) =>
+                                setNewSenderId((prev) => ({
+                                  ...prev,
+                                  [conn.id]: event.target.value,
+                                }))
+                              }
+                              placeholder={
+                                (newSenderKind[conn.id] ?? "contact") === "group"
+                                  ? gt`Group JID (…@g.us)`
+                                  : gt`Phone number (with country code)`
+                              }
+                            />
+                            <Input
+                              value={newSenderName[conn.id] ?? ""}
+                              onChange={(event) =>
+                                setNewSenderName((prev) => ({
+                                  ...prev,
+                                  [conn.id]: event.target.value,
+                                }))
+                              }
+                              placeholder={gt`Label (optional)`}
+                            />
+                            <Button
+                              size="xs"
+                              disabled={
+                                !canManageMessaging || busy || !(newSenderId[conn.id]?.trim() ?? "")
+                              }
+                              onClick={() => handleAddWhatsAppSender(conn)}
+                            >
+                              <PlusIcon className="size-3" aria-hidden />
+                              <T>Add</T>
+                            </Button>
+                          </div>
+
+                          {(conn.whatsappAllowedSenders?.length ?? 0) > 0 ? (
+                            <div className="space-y-1">
+                              {conn.whatsappAllowedSenders!.map((sender) => (
+                                <div
+                                  key={sender.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded bg-background px-2.5 py-1.5 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-medium">{sender.name}</span>
+                                    <span className="font-mono text-muted-foreground">
+                                      {sender.id}
+                                    </span>
+                                    <Badge variant="outline">
+                                      {sender.kind === "group" ? <T>Group</T> : <T>Contact</T>}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {sender.kind === "group" ? (
+                                      <div className="flex items-center gap-1 text-muted-foreground">
+                                        <span>
+                                          <T>Every message</T>
+                                        </span>
+                                        <Switch
+                                          checked={Boolean(sender.everyMessage)}
+                                          disabled={!canManageMessaging || busy}
+                                          onCheckedChange={(everyMessage) =>
+                                            void runMessaging({
+                                              environmentId,
+                                              input: {
+                                                _tag: "whatsappSetGroupEveryMessage",
+                                                connectionId: conn.id,
+                                                groupId: sender.id,
+                                                everyMessage,
+                                              },
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    ) : null}
+                                    <div className="flex items-center gap-1 text-muted-foreground">
+                                      <span>
+                                        <T>Read-only</T>
+                                      </span>
+                                      <Switch
+                                        checked={Boolean(sender.readOnly)}
+                                        disabled={!canManageMessaging || busy}
+                                        onCheckedChange={(readOnly) =>
+                                          void runMessaging({
+                                            environmentId,
+                                            input: {
+                                              _tag: "whatsappSetSenderReadOnly",
+                                              connectionId: conn.id,
+                                              senderId: sender.id,
+                                              readOnly,
+                                            },
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      disabled={!canManageMessaging || busy}
+                                      aria-label={gt`Remove sender`}
+                                      onClick={() =>
+                                        void runMessaging({
+                                          environmentId,
+                                          input: {
+                                            _tag: "whatsappRemoveSender",
+                                            connectionId: conn.id,
+                                            senderId: sender.id,
+                                          },
+                                        })
+                                      }
+                                    >
+                                      <Trash2Icon className="size-3" aria-hidden />
+                                    </Button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          {(loadedGroups[conn.id]?.length ?? 0) > 0 ? (
+                            <div className="space-y-1 pt-1">
+                              <p className="text-xs text-muted-foreground">
+                                <T>Discovered WhatsApp groups</T>
+                              </p>
+                              {loadedGroups[conn.id]!.map((group) => {
+                                const allowed = conn.whatsappAllowedSenders?.find(
+                                  (s) => s.kind === "group" && s.id === group.id,
+                                );
+                                return (
+                                  <div
+                                    key={group.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded bg-background px-2.5 py-1.5 text-xs"
+                                  >
+                                    <div>
+                                      <span className="font-medium">{group.name}</span>{" "}
+                                      <span className="font-mono text-muted-foreground">
+                                        {group.id}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-muted-foreground">
+                                        <T>Every message</T>
+                                      </span>
+                                      <Switch
+                                        checked={Boolean(allowed?.everyMessage)}
+                                        disabled={!canManageMessaging || busy}
+                                        onCheckedChange={(everyMessage) =>
+                                          void runMessaging({
+                                            environmentId,
+                                            input: {
+                                              _tag: "whatsappSetGroupEveryMessage",
+                                              connectionId: conn.id,
+                                              groupId: group.id,
+                                              everyMessage,
+                                            },
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {conn.platform === "discord" ? (
+                      <div className="space-y-2 rounded-md border bg-muted/30 p-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-medium">
+                            <ShieldIcon className="size-3.5" aria-hidden />
+                            <T>Discord role allowlist</T>
+                          </div>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canManageMessaging || busy}
+                            onClick={() => handleLoadDiscordRoles(conn)}
+                          >
+                            <RefreshCwIcon className="size-3" aria-hidden />
+                            <T>Load server roles</T>
+                          </Button>
+                        </div>
+                        {(conn.discordAllowedRoles?.length ?? 0) > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {conn.discordAllowedRoles!.map((role) => (
+                              <Badge key={role.id} variant="secondary">
+                                <span>{role.name}</span>
+                                <button
+                                  type="button"
+                                  aria-label={gt`Remove allowed role`}
+                                  className="ml-1 inline-flex items-center"
+                                  disabled={!canManageMessaging || busy}
+                                  onClick={() => handleToggleDiscordRole(conn, role)}
+                                >
+                                  <XIcon className="size-3" aria-hidden />
+                                </button>
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            <T>All server members can trigger this bot (no role restrictions).</T>
+                          </p>
+                        )}
+                        {(loadedDiscordRoles[conn.id]?.length ?? 0) > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {loadedDiscordRoles[conn.id]!.map((role) => {
+                              const selected = (conn.discordAllowedRoles ?? []).some(
+                                (r) => r.id === role.id,
+                              );
+                              return (
+                                <Button
+                                  key={role.id}
+                                  size="xs"
+                                  variant={selected ? "secondary" : "outline"}
+                                  disabled={!canManageMessaging || busy}
+                                  onClick={() => handleToggleDiscordRole(conn, role)}
+                                >
+                                  {selected ? <CheckIcon className="size-3" aria-hidden /> : null}
+                                  {role.name}
+                                </Button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Input
+                            value={manualRoleId[conn.id] ?? ""}
+                            onChange={(event) =>
+                              setManualRoleId((prev) => ({
+                                ...prev,
+                                [conn.id]: event.target.value,
+                              }))
+                            }
+                            placeholder={gt`Role ID`}
+                          />
+                          <Input
+                            value={manualRoleName[conn.id] ?? ""}
+                            onChange={(event) =>
+                              setManualRoleName((prev) => ({
+                                ...prev,
+                                [conn.id]: event.target.value,
+                              }))
+                            }
+                            placeholder={gt`Role name (optional)`}
+                          />
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={
+                              !canManageMessaging || busy || !(manualRoleId[conn.id]?.trim() ?? "")
+                            }
+                            onClick={() => handleAddManualDiscordRole(conn)}
+                          >
+                            <PlusIcon className="size-3" aria-hidden />
+                            <T>Add role</T>
+                          </Button>
+                        </div>
                       </div>
                     ) : null}
                     {conn.webhookPath ? (
@@ -887,7 +1470,11 @@ export function BotIntegrationsPanel({
                     value={connToken}
                     onChange={(event) => setConnToken(event.target.value)}
                     placeholder={
-                      platform === "whatsapp" ? gt`WhatsApp Cloud API access token` : gt`Bot token`
+                      platform === "whatsapp"
+                        ? gt`WhatsApp Cloud API access token`
+                        : platform === "whatsapp-agent"
+                          ? gt`WhatsApp Agent API token`
+                          : gt`Bot token`
                     }
                   />
                 ) : (
@@ -898,17 +1485,35 @@ export function BotIntegrationsPanel({
                     </T>
                   </p>
                 )}
+                {platform === "whatsapp-agent" ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Connects to WhatsApp Agent via long-polling. The owner chat appears after
+                      sending a first message to the agent in WhatsApp.
+                    </T>
+                  </p>
+                ) : null}
                 {platform === "discord" ? (
-                  <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
-                    <div>
-                      <p className="text-sm font-medium">
-                        <T>Discord Gateway (WebSocket)</T>
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        <T>Listen for inbound messages and mentions in real time.</T>
-                      </p>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
+                      <div>
+                        <p className="text-sm font-medium">
+                          <T>Discord Gateway (WebSocket)</T>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <T>Listen for inbound messages and mentions in real time.</T>
+                        </p>
+                      </div>
+                      <Switch
+                        checked={connGatewayEnabled}
+                        onCheckedChange={setConnGatewayEnabled}
+                      />
                     </div>
-                    <Switch checked={connGatewayEnabled} onCheckedChange={setConnGatewayEnabled} />
+                    <Input
+                      value={connDiscordGuildId}
+                      onChange={(event) => setConnDiscordGuildId(event.target.value)}
+                      placeholder={gt`Discord server (guild) ID (optional)`}
+                    />
                   </div>
                 ) : null}
                 {platform === "slack" ? (
@@ -987,7 +1592,9 @@ export function BotIntegrationsPanel({
                     </div>
                   </div>
                 ) : null}
-                {platform !== "discord" && !isAddingPersonalWhatsApp ? (
+                {platform !== "discord" &&
+                platform !== "whatsapp-agent" &&
+                !isAddingPersonalWhatsApp ? (
                   <Input
                     type="password"
                     value={connSecret}
@@ -1131,11 +1738,21 @@ export function BotIntegrationsPanel({
                   </div>
                 ) : null}
                 {editing.platform === "discord" ? (
-                  <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
-                    <span className="text-sm">
-                      <T>Discord Gateway (WebSocket)</T>
-                    </span>
-                    <Switch checked={editGatewayEnabled} onCheckedChange={setEditGatewayEnabled} />
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
+                      <span className="text-sm">
+                        <T>Discord Gateway (WebSocket)</T>
+                      </span>
+                      <Switch
+                        checked={editGatewayEnabled}
+                        onCheckedChange={setEditGatewayEnabled}
+                      />
+                    </div>
+                    <Input
+                      value={editDiscordGuildId}
+                      onChange={(event) => setEditDiscordGuildId(event.target.value)}
+                      placeholder={gt`Discord server (guild) ID (optional)`}
+                    />
                   </div>
                 ) : null}
                 {editing.platform === "slack" ? (

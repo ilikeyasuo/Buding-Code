@@ -47,6 +47,9 @@ export type ChannelEvent =
   | { readonly type: "agentExtras" }
   | { readonly type: "mcpAccess" }
   | { readonly type: "clientComputer" }
+  | { readonly type: "routineResults"; readonly agentIds: readonly string[] }
+  | { readonly type: "library" }
+  | { readonly type: "adminPolicies" }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }

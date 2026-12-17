@@ -1,0 +1,1019 @@
+import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentId,
+  OpenBotLibraryFilePreview,
+  OpenBotLibrarySnapshot,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  CheckIcon,
+  FileCodeIcon,
+  FileIcon,
+  FileImageIcon,
+  FileTextIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  HardDriveIcon,
+  LayoutGridIcon,
+  ListIcon,
+  PencilIcon,
+  SearchIcon,
+  StarIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
+import { useState } from "react";
+
+import { requestConfirmDialog } from "../../confirmDialog";
+import type { OpenBotEnvironment } from "../../state/botProjects";
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { toastManager } from "../ui/toast";
+
+export interface BotLibraryItem {
+  readonly id: string;
+  readonly name: string;
+  readonly path?: string | null;
+  readonly mimeType?: string | null;
+  readonly sizeBytes: number;
+  readonly ownerId: string | null;
+  readonly ownerName?: string | null;
+  readonly folderId?: string | null;
+  readonly starred?: boolean;
+  readonly updatedAt?: string | null;
+}
+
+export interface BotLibraryFolder {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId?: string | null;
+  readonly ownerId?: string | null;
+}
+
+export interface BotLibraryStorageOwner {
+  readonly ownerId: string | null;
+  readonly ownerName: string;
+  readonly bytes: number;
+  readonly fileCount?: number;
+}
+
+export interface BotLibraryPanelProps {
+  readonly environmentId?: EnvironmentId;
+  readonly label?: string | null;
+  readonly items?: readonly BotLibraryItem[];
+  readonly folders?: readonly BotLibraryFolder[];
+  readonly storageByOwner?: readonly BotLibraryStorageOwner[];
+  readonly busy?: boolean;
+  readonly canManage?: boolean;
+  readonly onCreateFolder?: (input: {
+    readonly name: string;
+    readonly parentId?: string | null;
+  }) => void | Promise<void>;
+  readonly onRenameFolder?: (folderId: string, name: string) => void | Promise<void>;
+  readonly onDeleteFolder?: (folderId: string) => void | Promise<void>;
+  readonly onToggleStar?: (itemId: string, nextStarred: boolean) => void | Promise<void>;
+  readonly onSearch?: (query: string) => void | Promise<void>;
+  readonly onOpenFile?: (item: BotLibraryItem) => void | Promise<void>;
+}
+
+type FolderSelection = "all" | "starred" | { readonly folderId: string };
+type ViewMode = "list" | "grid";
+
+const EMPTY_ITEMS: readonly BotLibraryItem[] = [];
+const EMPTY_FOLDERS: readonly BotLibraryFolder[] = [];
+
+const STORAGE_BAR_TONES = [
+  "bg-primary",
+  "bg-info",
+  "bg-success",
+  "bg-warning",
+  "bg-muted-foreground",
+] as const;
+
+const DEPTH_PADDING = ["pl-2", "pl-5", "pl-8", "pl-11", "pl-14"] as const;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function buildFolderTree(
+  folders: readonly BotLibraryFolder[],
+  parentId: string | null = null,
+  depth = 0,
+  visited = new Set<string>(),
+): ReadonlyArray<{ readonly folder: BotLibraryFolder; readonly depth: number }> {
+  if (depth >= 5) return [];
+  const rows: Array<{ readonly folder: BotLibraryFolder; readonly depth: number }> = [];
+  for (const folder of folders) {
+    const normalizedParent = folder.parentId ?? null;
+    if (normalizedParent !== parentId || visited.has(folder.id)) continue;
+    visited.add(folder.id);
+    rows.push({ folder, depth });
+    rows.push(...buildFolderTree(folders, folder.id, depth + 1, visited));
+  }
+  return rows;
+}
+
+function collectFolderBranch(
+  folders: readonly BotLibraryFolder[],
+  rootId: string,
+): ReadonlySet<string> {
+  const ids = new Set<string>([rootId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const folder of folders) {
+      if (folder.parentId && ids.has(folder.parentId) && !ids.has(folder.id)) {
+        ids.add(folder.id);
+        grew = true;
+      }
+    }
+  }
+  return ids;
+}
+
+function deriveStorageByOwner(
+  items: readonly BotLibraryItem[],
+  codeOwnerLabel: string,
+): readonly BotLibraryStorageOwner[] {
+  const byOwner = new Map<
+    string,
+    { ownerId: string | null; ownerName: string; bytes: number; fileCount: number }
+  >();
+  for (const item of items) {
+    const key = item.ownerId ?? "__code__";
+    const existing = byOwner.get(key);
+    if (existing) {
+      existing.bytes += item.sizeBytes;
+      existing.fileCount += 1;
+    } else {
+      byOwner.set(key, {
+        ownerId: item.ownerId,
+        ownerName: item.ownerName?.trim() || (item.ownerId ? item.ownerId : codeOwnerLabel),
+        bytes: item.sizeBytes,
+        fileCount: 1,
+      });
+    }
+  }
+  return [...byOwner.values()].sort((left, right) => right.bytes - left.bytes);
+}
+
+function FileTypeIcon({ item }: { readonly item: BotLibraryItem }) {
+  const mime = (item.mimeType ?? "").toLowerCase();
+  const lower = item.name.toLowerCase();
+  if (mime.startsWith("image/") || /\.(?:png|jpe?g|gif|webp|svg|bmp)$/u.test(lower)) {
+    return <FileImageIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+  }
+  if (
+    mime.includes("json") ||
+    mime.includes("javascript") ||
+    mime.includes("typescript") ||
+    /\.(?:ts|tsx|js|jsx|json|py|rs|go|sh|css|html|yml|yaml|sql)$/u.test(lower)
+  ) {
+    return <FileCodeIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+  }
+  if (mime.startsWith("text/") || /\.(?:md|txt|csv|pdf|doc|docx)$/u.test(lower)) {
+    return <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+  }
+  return <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+}
+
+function mapSnapshotToPanelData(snapshot: OpenBotLibrarySnapshot): {
+  readonly items: readonly BotLibraryItem[];
+  readonly folders: readonly BotLibraryFolder[];
+  readonly storageByOwner: readonly BotLibraryStorageOwner[];
+} {
+  const ownerLabelById = new Map(
+    snapshot.storage.owners.map((owner) => [owner.ownerId, owner.label]),
+  );
+  const items: BotLibraryItem[] = snapshot.entries.map((entry) => ({
+    id: entry.id,
+    name: entry.name,
+    path: entry.relativePath,
+    mimeType: entry.mimeType,
+    sizeBytes: entry.sizeBytes,
+    ownerId: entry.ownerId === "code" ? null : entry.ownerId,
+    ownerName:
+      ownerLabelById.get(entry.ownerId) ?? (entry.ownerId === "code" ? null : entry.ownerId),
+    folderId: entry.folderId,
+    starred: entry.starred,
+    updatedAt: entry.updatedAt,
+  }));
+  const folders: BotLibraryFolder[] = snapshot.folders.map((folder) => ({
+    id: folder.id,
+    name: folder.name,
+    parentId: folder.parentId ?? null,
+    ownerId: folder.ownerId === "code" ? null : folder.ownerId,
+  }));
+  const storageByOwner: BotLibraryStorageOwner[] = snapshot.storage.owners.map((owner) => ({
+    ownerId: owner.ownerId === "code" ? null : owner.ownerId,
+    ownerName: owner.label,
+    bytes: owner.totalBytes,
+    fileCount: owner.fileCount,
+  }));
+  return { items, folders, storageByOwner };
+}
+
+function ConnectedBotLibraryPanel({
+  environmentId,
+  label = null,
+  ...overrides
+}: Omit<BotLibraryPanelProps, "environmentId" | "label"> & {
+  readonly environmentId: EnvironmentId;
+  readonly label?: string | null;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const snapshotResult = useAtomValue(
+    serverEnvironment.openbotLibrary({ environmentId, input: {} }),
+  );
+  const canManagePermission = useAtomValue(
+    serverEnvironment.openbotLibraryAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotLibraryAction);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [preview, setPreview] = useState<OpenBotLibraryFilePreview | null>(null);
+
+  const snapshot = AsyncResult.getOrElse(snapshotResult, () => null);
+  const mapped = snapshot ? mapSnapshotToPanelData(snapshot) : null;
+
+  const showFailureToast = (title: string, result: AtomCommandResult<unknown, unknown>) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    toastManager.add({
+      type: "error",
+      title,
+      description: thrownErrorMessage(error, messages) ?? gt`Please try again.`,
+    });
+  };
+
+  const handleCreateFolder = async (input: {
+    readonly name: string;
+    readonly parentId?: string | null;
+  }) => {
+    const parent =
+      input.parentId && snapshot
+        ? snapshot.folders.find((folder) => folder.id === input.parentId)
+        : undefined;
+    setActionBusy(true);
+    const result = await runAction({
+      environmentId,
+      input: {
+        _tag: "createFolder",
+        ownerId: parent?.ownerId ?? "code",
+        name: input.name,
+        ...(input.parentId ? { parentId: input.parentId } : {}),
+      },
+    });
+    setActionBusy(false);
+    showFailureToast(gt`Could not create folder`, result);
+  };
+
+  const handleRenameFolder = async (folderId: string, name: string) => {
+    setActionBusy(true);
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "renameFolder", folderId, name },
+    });
+    setActionBusy(false);
+    showFailureToast(gt`Could not rename folder`, result);
+  };
+
+  const handleDeleteFolder = async (folderId: string) => {
+    setActionBusy(true);
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "deleteFolder", folderId },
+    });
+    setActionBusy(false);
+    showFailureToast(gt`Could not delete folder`, result);
+  };
+
+  const handleToggleStar = async (itemId: string, nextStarred: boolean) => {
+    setActionBusy(true);
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "toggleStar", fileId: itemId, starred: nextStarred },
+    });
+    setActionBusy(false);
+    showFailureToast(gt`Could not update starred status`, result);
+  };
+
+  const handleOpenFile = async (item: BotLibraryItem) => {
+    setActionBusy(true);
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "preview", fileId: item.id },
+    });
+    setActionBusy(false);
+    if (result._tag === "Success" && result.value._tag === "preview") {
+      setPreview(result.value.preview);
+      return;
+    }
+    showFailureToast(gt`Could not preview file`, result);
+  };
+
+  const queryError = AsyncResult.isFailure(snapshotResult)
+    ? (formatEnvironmentQueryError(snapshotResult.cause, messages) ??
+      gt`Could not load library files.`)
+    : null;
+
+  return (
+    <div className="space-y-3">
+      {queryError ? (
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/40 px-3 py-2 text-xs text-destructive"
+        >
+          {queryError}
+        </p>
+      ) : null}
+      <BotLibraryPanel
+        environmentId={environmentId}
+        label={label}
+        items={overrides.items ?? mapped?.items ?? EMPTY_ITEMS}
+        folders={overrides.folders ?? mapped?.folders ?? EMPTY_FOLDERS}
+        {...(overrides.storageByOwner !== undefined
+          ? { storageByOwner: overrides.storageByOwner }
+          : mapped
+            ? { storageByOwner: mapped.storageByOwner }
+            : {})}
+        busy={overrides.busy ?? (actionBusy || AsyncResult.isInitial(snapshotResult))}
+        canManage={overrides.canManage ?? canManagePermission}
+        onCreateFolder={overrides.onCreateFolder ?? handleCreateFolder}
+        onRenameFolder={overrides.onRenameFolder ?? handleRenameFolder}
+        onDeleteFolder={overrides.onDeleteFolder ?? handleDeleteFolder}
+        onToggleStar={overrides.onToggleStar ?? handleToggleStar}
+        onOpenFile={overrides.onOpenFile ?? handleOpenFile}
+        {...(overrides.onSearch !== undefined ? { onSearch: overrides.onSearch } : {})}
+      />
+      {preview ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setPreview(null);
+          }}
+        >
+          <DialogPopup className="sm:max-w-3xl">
+            <DialogHeader>
+              <DialogTitle>{preview.name}</DialogTitle>
+              <DialogDescription>
+                {preview.relativePath} · {formatBytes(preview.sizeBytes)}
+                {preview.truncated ? ` (${gt`truncated`})` : ""}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              {preview.encoding === "base64" && preview.mimeType.startsWith("image/") ? (
+                <div className="flex justify-center rounded-lg border bg-muted/30 p-4">
+                  <img
+                    src={`data:${preview.mimeType};base64,${preview.content}`}
+                    alt={preview.name}
+                    className="max-h-[28rem] max-w-full rounded object-contain"
+                  />
+                </div>
+              ) : preview.encoding === "utf8" ? (
+                <pre className="max-h-[28rem] overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words">
+                  {preview.content}
+                </pre>
+              ) : (
+                <p className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">
+                  <T>Binary preview is not supported for this file type.</T>
+                </p>
+              )}
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setPreview(null)}>
+                <T>Close</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}
+
+export default function BotLibrary({
+  environments,
+  close,
+  ...panelProps
+}: {
+  readonly environments: readonly OpenBotEnvironment[];
+  readonly close: () => void;
+} & Omit<BotLibraryPanelProps, "environmentId" | "label">) {
+  const isControlled = panelProps.items !== undefined;
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+    >
+      <DialogPopup className="sm:max-w-5xl">
+        <DialogHeader>
+          <DialogTitle>
+            <T>Library</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T>
+              Browse workspace and bot files, organize them into folders, star favorites, and track
+              storage usage per owner.
+            </T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="space-y-6">
+            {environments.map((environment) =>
+              isControlled ? (
+                <BotLibraryPanel
+                  key={environment.environmentId}
+                  environmentId={environment.environmentId}
+                  label={environments.length > 1 ? environment.label : null}
+                  {...panelProps}
+                />
+              ) : (
+                <ConnectedBotLibraryPanel
+                  key={environment.environmentId}
+                  environmentId={environment.environmentId}
+                  label={environments.length > 1 ? environment.label : null}
+                  {...panelProps}
+                />
+              ),
+            )}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button variant="outline" onClick={close}>
+            <T>Close</T>
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function BotLibraryPanel({
+  label = null,
+  items = EMPTY_ITEMS,
+  folders = EMPTY_FOLDERS,
+  storageByOwner,
+  busy = false,
+  canManage = true,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onToggleStar,
+  onSearch,
+  onOpenFile,
+}: BotLibraryPanelProps) {
+  const gt = useGT();
+  const codeLabel = gt`Code`;
+
+  const [selection, setSelection] = useState<FolderSelection>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderValue, setRenameFolderValue] = useState("");
+
+  const folderTree = buildFolderTree(folders);
+  const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+  const selectedFolderId = typeof selection === "object" ? selection.folderId : null;
+  const activeBranch =
+    selectedFolderId !== null ? collectFolderBranch(folders, selectedFolderId) : null;
+
+  const starredCount = items.filter((item) => item.starred).length;
+  const needle = searchQuery.trim().toLowerCase();
+
+  const visibleItems = items.filter((item) => {
+    if (selection === "starred" && !item.starred) return false;
+    if (activeBranch !== null && (!item.folderId || !activeBranch.has(item.folderId))) {
+      return false;
+    }
+    if (needle.length === 0) return true;
+    const ownerText = item.ownerName ?? item.ownerId ?? codeLabel;
+    const folderText = item.folderId ? (folderById.get(item.folderId)?.name ?? "") : "";
+    return `${item.name} ${item.path ?? ""} ${ownerText} ${folderText}`
+      .toLowerCase()
+      .includes(needle);
+  });
+
+  const ownerUsage =
+    storageByOwner && storageByOwner.length > 0
+      ? storageByOwner
+      : deriveStorageByOwner(items, codeLabel);
+  const totalBytes = ownerUsage.reduce((sum, entry) => sum + entry.bytes, 0);
+
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value);
+    void onSearch?.(value);
+  };
+
+  const handleCreateFolderSubmit = async () => {
+    const trimmed = newFolderName.trim();
+    if (!trimmed || !onCreateFolder) return;
+    await onCreateFolder({
+      name: trimmed,
+      parentId: selectedFolderId,
+    });
+    setNewFolderName("");
+    setCreatingFolder(false);
+  };
+
+  const handleRenameFolderSubmit = async (folderId: string) => {
+    const trimmed = renameFolderValue.trim();
+    if (!trimmed || !onRenameFolder) {
+      setRenamingFolderId(null);
+      return;
+    }
+    await onRenameFolder(folderId, trimmed);
+    setRenamingFolderId(null);
+    setRenameFolderValue("");
+  };
+
+  const handleDeleteFolder = async (folder: BotLibraryFolder) => {
+    if (!onDeleteFolder) return;
+    const confirmed = await Promise.resolve(
+      requestConfirmDialog(
+        gt`Delete folder "${{ name: folder.name }}"? Files inside remain in the library.`,
+        { variant: "destructive" },
+      ),
+    );
+    if (!confirmed) return;
+    await onDeleteFolder(folder.id);
+    if (selectedFolderId === folder.id) {
+      setSelection("all");
+    }
+  };
+
+  const ownerDisplayName = (item: BotLibraryItem) =>
+    item.ownerName?.trim() || (item.ownerId ? item.ownerId : codeLabel);
+
+  return (
+    <div className="space-y-4">
+      {label ? <h3 className="text-sm font-semibold">{label}</h3> : null}
+
+      <div className="grid gap-3 md:grid-cols-[220px_minmax(0,1fr)]">
+        {/* Folder tree sidebar */}
+        <aside className="flex flex-col justify-between gap-3 rounded-lg border p-2">
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setSelection("all")}
+              className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors ${
+                selection === "all"
+                  ? "bg-secondary text-secondary-foreground"
+                  : "hover:bg-accent/50"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">
+                  <T>All files</T>
+                </span>
+              </span>
+              <span className="text-2xs text-muted-foreground">{items.length}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelection("starred")}
+              className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors ${
+                selection === "starred"
+                  ? "bg-secondary text-secondary-foreground"
+                  : "hover:bg-accent/50"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <StarIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">
+                  <T>Starred</T>
+                </span>
+              </span>
+              <span className="text-2xs text-muted-foreground">{starredCount}</span>
+            </button>
+
+            {folderTree.length > 0 ? (
+              <div className="space-y-0.5 border-t pt-2">
+                {folderTree.map(({ folder, depth }) => {
+                  const branch = collectFolderBranch(folders, folder.id);
+                  const count = items.filter(
+                    (item) =>
+                      item.folderId !== null &&
+                      item.folderId !== undefined &&
+                      branch.has(item.folderId),
+                  ).length;
+                  const isActive = selectedFolderId === folder.id;
+                  const padClass = DEPTH_PADDING[Math.min(depth, DEPTH_PADDING.length - 1)];
+
+                  if (renamingFolderId === folder.id) {
+                    return (
+                      <div key={folder.id} className="flex items-center gap-1 py-0.5">
+                        <div className="min-w-0 flex-1">
+                          <Input
+                            size="sm"
+                            value={renameFolderValue}
+                            onChange={(event) => setRenameFolderValue(event.target.value)}
+                            placeholder={gt`Folder name`}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                void handleRenameFolderSubmit(folder.id);
+                              } else if (event.key === "Escape") {
+                                setRenamingFolderId(null);
+                              }
+                            }}
+                          />
+                        </div>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Save folder name`}
+                          disabled={busy || !renameFolderValue.trim()}
+                          onClick={() => void handleRenameFolderSubmit(folder.id)}
+                        >
+                          <CheckIcon className="size-3" aria-hidden />
+                        </Button>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Cancel rename`}
+                          onClick={() => setRenamingFolderId(null)}
+                        >
+                          <XIcon className="size-3" aria-hidden />
+                        </Button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={folder.id}
+                      className={`group flex items-center gap-0.5 rounded-md pr-1 transition-colors ${
+                        isActive ? "bg-secondary text-secondary-foreground" : "hover:bg-accent/50"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelection({ folderId: folder.id })}
+                        className={`flex min-w-0 flex-1 items-center justify-between gap-1.5 py-1.5 text-left text-xs ${padClass}`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <FolderIcon
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden
+                          />
+                          <span className="truncate">{folder.name}</span>
+                        </span>
+                        <span className="text-2xs text-muted-foreground">{count}</span>
+                      </button>
+                      {canManage && (onRenameFolder || onDeleteFolder) ? (
+                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                          {onRenameFolder ? (
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Rename folder`}
+                              onClick={() => {
+                                setRenamingFolderId(folder.id);
+                                setRenameFolderValue(folder.name);
+                              }}
+                            >
+                              <PencilIcon className="size-3" aria-hidden />
+                            </Button>
+                          ) : null}
+                          {onDeleteFolder ? (
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Delete folder`}
+                              onClick={() => void handleDeleteFolder(folder)}
+                            >
+                              <Trash2Icon className="size-3" aria-hidden />
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+
+          {canManage && onCreateFolder ? (
+            <div className="border-t pt-2">
+              {creatingFolder ? (
+                <div className="space-y-1.5">
+                  <Input
+                    size="sm"
+                    value={newFolderName}
+                    onChange={(event) => setNewFolderName(event.target.value)}
+                    placeholder={gt`New folder name`}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        void handleCreateFolderSubmit();
+                      } else if (event.key === "Escape") {
+                        setCreatingFolder(false);
+                        setNewFolderName("");
+                      }
+                    }}
+                  />
+                  <div className="flex items-center justify-end gap-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => {
+                        setCreatingFolder(false);
+                        setNewFolderName("");
+                      }}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      disabled={busy || !newFolderName.trim()}
+                      onClick={() => void handleCreateFolderSubmit()}
+                    >
+                      <T>Create</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setCreatingFolder(true)}
+                >
+                  <FolderPlusIcon className="size-3.5" aria-hidden />
+                  <T>New folder</T>
+                </Button>
+              )}
+            </div>
+          ) : null}
+        </aside>
+
+        {/* File browser & storage usage */}
+        <div className="min-w-0 space-y-3">
+          {/* Search & view toggle bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <InputGroup>
+                <InputGroupAddon align="inline-start">
+                  <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                </InputGroupAddon>
+                <InputGroupInput
+                  size="sm"
+                  value={searchQuery}
+                  onChange={(event) => handleSearchChange(event.target.value)}
+                  placeholder={gt`Search files by name, path, owner, or folder…`}
+                />
+              </InputGroup>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                size="icon-xs"
+                variant={viewMode === "list" ? "secondary" : "ghost"}
+                aria-label={gt`List view`}
+                aria-pressed={viewMode === "list"}
+                onClick={() => setViewMode("list")}
+              >
+                <ListIcon className="size-3.5" aria-hidden />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant={viewMode === "grid" ? "secondary" : "ghost"}
+                aria-label={gt`Grid view`}
+                aria-pressed={viewMode === "grid"}
+                onClick={() => setViewMode("grid")}
+              >
+                <LayoutGridIcon className="size-3.5" aria-hidden />
+              </Button>
+            </div>
+          </div>
+
+          {/* File list / grid */}
+          {busy && items.length === 0 ? (
+            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
+              <T>Loading files…</T>
+            </div>
+          ) : visibleItems.length === 0 ? (
+            <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+              {searchQuery.trim() ? (
+                <T>No files match your search.</T>
+              ) : selection === "starred" ? (
+                <T>No starred files yet.</T>
+              ) : (
+                <T>No files in this folder yet.</T>
+              )}
+            </div>
+          ) : viewMode === "grid" ? (
+            <div className="grid max-h-[26rem] gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+              {visibleItems.map((item) => {
+                const owner = ownerDisplayName(item);
+                const folder = item.folderId ? folderById.get(item.folderId) : undefined;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex flex-col justify-between gap-2 rounded-lg border p-2.5 transition-colors hover:bg-accent/25"
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!onOpenFile}
+                        onClick={() => void onOpenFile?.(item)}
+                        className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:cursor-default"
+                      >
+                        <FileTypeIcon item={item} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium">{item.name}</div>
+                          {item.path ? (
+                            <div className="truncate text-2xs text-muted-foreground">
+                              {item.path}
+                            </div>
+                          ) : null}
+                        </div>
+                      </button>
+                      {onToggleStar ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={busy}
+                          aria-label={item.starred ? gt`Unstar file` : gt`Star file`}
+                          onClick={() => void onToggleStar(item.id, !item.starred)}
+                        >
+                          <StarIcon
+                            className={`size-3.5 ${
+                              item.starred ? "fill-current text-warning" : "text-muted-foreground"
+                            }`}
+                            aria-hidden
+                          />
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-2xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant={item.ownerId ? "secondary" : "outline"} size="sm">
+                          {owner}
+                        </Badge>
+                        {folder && selectedFolderId === null ? (
+                          <Badge variant="outline" size="sm">
+                            {folder.name}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <span>{formatBytes(item.sizeBytes)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="max-h-[26rem] divide-y overflow-y-auto rounded-lg border">
+              {visibleItems.map((item) => {
+                const owner = ownerDisplayName(item);
+                const folder = item.folderId ? folderById.get(item.folderId) : undefined;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center gap-2 pr-2 transition-colors hover:bg-accent/25"
+                  >
+                    <button
+                      type="button"
+                      disabled={!onOpenFile}
+                      onClick={() => void onOpenFile?.(item)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 p-2.5 text-left disabled:cursor-default"
+                    >
+                      <FileTypeIcon item={item} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-xs font-medium">{item.name}</span>
+                          <Badge variant={item.ownerId ? "secondary" : "outline"} size="sm">
+                            {owner}
+                          </Badge>
+                          {folder && selectedFolderId === null ? (
+                            <Badge variant="outline" size="sm">
+                              {folder.name}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        {item.path ? (
+                          <p className="truncate text-2xs text-muted-foreground">{item.path}</p>
+                        ) : null}
+                      </div>
+                      <div className="shrink-0 text-right text-2xs text-muted-foreground">
+                        <div className="font-medium text-foreground">
+                          {formatBytes(item.sizeBytes)}
+                        </div>
+                        {item.updatedAt ? <div>{item.updatedAt.slice(0, 10)}</div> : null}
+                      </div>
+                    </button>
+                    {onToggleStar ? (
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        disabled={busy}
+                        aria-label={item.starred ? gt`Unstar file` : gt`Star file`}
+                        onClick={() => void onToggleStar(item.id, !item.starred)}
+                      >
+                        <StarIcon
+                          className={`size-3.5 ${
+                            item.starred ? "fill-current text-warning" : "text-muted-foreground"
+                          }`}
+                          aria-hidden
+                        />
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Storage usage summary bar per owner */}
+          <div className="space-y-2 rounded-lg border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 font-medium">
+                <HardDriveIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                <T>Storage usage by owner</T>
+              </div>
+              <span className="text-muted-foreground">
+                <T>
+                  <Var>{formatBytes(totalBytes)}</Var> total
+                </T>
+              </span>
+            </div>
+
+            {ownerUsage.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                <T>No stored files yet.</T>
+              </p>
+            ) : (
+              <>
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+                  {ownerUsage.map((entry, index) => {
+                    const percent = totalBytes > 0 ? (entry.bytes / totalBytes) * 100 : 0;
+                    if (percent <= 0) return null;
+                    const tone = STORAGE_BAR_TONES[index % STORAGE_BAR_TONES.length];
+                    return (
+                      <div
+                        key={entry.ownerId ?? "__code__"}
+                        className={`h-full ${tone}`}
+                        style={{ width: `${Math.max(percent, 2)}%` }}
+                        aria-label={`${entry.ownerName}: ${formatBytes(entry.bytes)}`}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+                  {ownerUsage.map((entry, index) => {
+                    const percent =
+                      totalBytes > 0 ? Math.round((entry.bytes / totalBytes) * 100) : 0;
+                    const tone = STORAGE_BAR_TONES[index % STORAGE_BAR_TONES.length];
+                    return (
+                      <div
+                        key={entry.ownerId ?? "__code__"}
+                        className="flex items-center gap-1.5 text-muted-foreground"
+                      >
+                        <span className={`inline-block size-2 rounded-full ${tone}`} aria-hidden />
+                        <span className="font-medium text-foreground">{entry.ownerName}</span>
+                        <span>
+                          {formatBytes(entry.bytes)} ({percent}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

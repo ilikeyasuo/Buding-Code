@@ -6,13 +6,22 @@ import { useGT } from "gt-react";
 import {
   BlocksIcon,
   BotIcon,
+  CalendarClockIcon,
+  CalendarIcon,
   FileTextIcon,
+  FolderOpenIcon,
   HashIcon,
+  KeyRoundIcon,
   LayoutDashboardIcon,
   Link2Icon,
+  MailIcon,
   MonitorIcon,
   PlugIcon,
   ServerIcon,
+  StoreIcon,
+  Table2Icon,
+  UsersIcon,
+  WorkflowIcon,
 } from "lucide-react";
 
 import { useOpenBotEnvironments } from "../../state/botProjects";
@@ -24,6 +33,7 @@ import {
   ITEM_ICON_CLASS,
 } from "../CommandPalette.logic";
 import { openBotDashboard } from "../sidebar/BotDashboard";
+import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
 import { channelItemKey, useBotsSidebarStore } from "../sidebar/botsSidebarStore";
 import { openChannelDialog } from "./ChannelDialog";
@@ -168,6 +178,220 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
       icon: <FileTextIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openBotDashboard("pages");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:schedule",
+      searchTerms: [
+        "schedule",
+        "routines",
+        "cron",
+        "calendar",
+        "recurring",
+        "automation",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open schedule & routines`,
+      description: gt`Scheduled bot routines and workflow runs`,
+      icon: <CalendarIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("schedule");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:workflows",
+      searchTerms: [
+        "workflows",
+        "visual workflows",
+        "automation",
+        "pipeline",
+        "nodes",
+        "canvas",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open visual workflows`,
+      description: gt`Visual workflow editor and run history`,
+      icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("workflows");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:email",
+      searchTerms: [
+        "email",
+        "email center",
+        "mail",
+        "inbox",
+        "imap",
+        "smtp",
+        "templates",
+        "signatures",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open email center`,
+      description: gt`Accounts, inbox, rules, templates, and send confirmations`,
+      icon: <MailIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("email");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:crm",
+      searchTerms: [
+        "crm",
+        "customers",
+        "payments",
+        "stripe",
+        "proposals",
+        "contacts",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open CRM`,
+      description: gt`Customers, payments, Stripe sync, and proposals`,
+      icon: <UsersIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("crm");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:vault",
+      searchTerms: [
+        "vault",
+        "secrets",
+        "passwords",
+        "logins",
+        "cards",
+        "api keys",
+        "credentials",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open Vault`,
+      description: gt`Encrypted logins, cards, contacts, and API keys`,
+      icon: <KeyRoundIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("vault");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:integrations",
+      searchTerms: [
+        "connectors",
+        "integrations",
+        "external channels",
+        "github",
+        "telegram",
+        "discord",
+        "slack",
+        "whatsapp",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open connectors & channels`,
+      description: gt`GitHub, Telegram, Discord, Slack, and WhatsApp`,
+      icon: <PlugIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("integrations");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:tables",
+      searchTerms: [
+        "shared tables",
+        "tables",
+        "sqlite",
+        "database",
+        "data",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open shared tables`,
+      description: gt`Shared SQLite tables accessible across bots`,
+      icon: <Table2Icon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("tables");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:routine-feed",
+      searchTerms: [
+        "routine calendar feed",
+        "ical",
+        "ics",
+        "calendar feed",
+        "routines",
+        "subscribe",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open routine calendar feed (iCal)`,
+      description: gt`Subscribe to bot routines from external calendar apps`,
+      icon: <CalendarClockIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("routineFeed");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:library",
+      searchTerms: [
+        "library",
+        "file library",
+        "files",
+        "folders",
+        "starred",
+        "storage",
+        "attachments",
+        "openbot",
+        "code",
+        "bots",
+      ],
+      title: gt`Open file library`,
+      description: gt`Browse workspace and bot files, folders, and storage`,
+      icon: <FolderOpenIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("library");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:marketplace",
+      searchTerms: [
+        "marketplace",
+        "store",
+        "skills",
+        "import",
+        "bots",
+        "directory",
+        "openbot",
+        "code",
+      ],
+      title: gt`Open marketplace`,
+      description: gt`Browse public bots and skills or import by link`,
+      icon: <StoreIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("marketplace");
       },
     },
   );

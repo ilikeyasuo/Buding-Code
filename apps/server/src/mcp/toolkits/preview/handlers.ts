@@ -9,6 +9,7 @@ import {
   PreviewAutomationRecordingDesktopUpdateRequiredError,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
+  PreviewAutomationWaitForInput,
   OrchestratorMcpFailure,
   type ToolActivityIcon,
   type ThreadId,
@@ -16,6 +17,7 @@ import {
   type PreviewAutomationOpenInput,
   type PreviewAutomationRecordingStatus,
   type PreviewAutomationResizeResult,
+  type PreviewAutomationSelectResult,
   type PreviewAutomationSetColorSchemeResult,
   type PreviewAutomationSnapshot,
   type PreviewAutomationSnapshotMetadata,
@@ -34,7 +36,12 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
+import {
+  PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES,
+  PreviewSnapshotToolkit,
+  PreviewStandardToolkit,
+  PreviewToolkit,
+} from "./tools.ts";
 
 /** Whether a preview the agent
  * said nothing about surfaces is the user's `browserAutoShowFloatingPreview`
@@ -116,6 +123,84 @@ const invokeTargeted = <A extends object>(
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
+const decodeWaitForInput = Schema.decodeUnknownEffect(PreviewAutomationWaitForInput);
+
+const PASSWORD_FIELD_HINT_PATTERN =
+  /(?:^|[^a-z0-9])(pass(?:word|wd|code)?|pwd|otp|one[-_]?time[-_]?code|2fa|totp|mfa|pin[-_]?code|secret|auth[-_]?code)(?:$|[^a-z0-9])|type\s*=\s*["']?password/iu;
+
+const CARD_FIELD_HINT_PATTERN =
+  /(?:^|[^a-z0-9])(card[-_]?num(?:ber)?|credit[-_]?card|debit[-_]?card|cc[-_]?(?:num|number|exp|csc|cvv|cvc|name)|cvv|cvc|csc|security[-_]?code|card[-_]?(?:exp|expiry|cvv|cvc|code)|pan)(?:$|[^a-z0-9])/iu;
+
+function classifySensitiveTarget(
+  locator: string | undefined,
+  selector: string | undefined,
+): "password" | "card" | null {
+  const target = `${locator ?? ""} ${selector ?? ""}`;
+  if (PASSWORD_FIELD_HINT_PATTERN.test(target)) return "password";
+  if (CARD_FIELD_HINT_PATTERN.test(target)) return "card";
+  return null;
+}
+
+function sensitiveFieldRefusalMessage(kind: "password" | "card", index?: number): string {
+  const prefix = index === undefined ? "Refused" : `Refused field[${index}]:`;
+  return kind === "password"
+    ? `${prefix} password or one-time code fields are not allowed in preview_fill_fields. Use \`submit_secret\` instead.`
+    : `${prefix} payment or credit-card fields are not allowed in preview_fill_fields. Use \`fill_card\` instead.`;
+}
+
+const fetchToolIcon = (
+  broker: PreviewAutomationBroker.PreviewAutomationBroker["Service"],
+  scope: McpInvocationContext.McpThreadInvocationScope,
+  tabId: PreviewTabId | undefined,
+) =>
+  broker
+    .invoke<PreviewAutomationStatus>({
+      scope,
+      operation: "status",
+      input: {},
+      timeoutMs: 500,
+      updateCurrentTab: false,
+      ...(tabId === undefined ? {} : { tabId }),
+    })
+    .pipe(
+      Effect.map((page) =>
+        page.url && /^https?:\/\//i.test(page.url) && page.url.length <= 4096
+          ? ({ _tag: "website", pageUrl: page.url } as const)
+          : undefined,
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+
+const inspectSelectorSensitivity = (
+  broker: PreviewAutomationBroker.PreviewAutomationBroker["Service"],
+  scope: McpInvocationContext.McpThreadInvocationScope,
+  selector: string,
+  tabId: PreviewTabId | undefined,
+) =>
+  broker
+    .invoke<unknown>({
+      scope,
+      operation: "evaluate",
+      input: {
+        expression: `(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return null;
+          const type = String(el.getAttribute("type") || "").toLowerCase();
+          const ac = String(el.getAttribute("autocomplete") || "").toLowerCase();
+          if (type === "password" || /password|one-time-code/.test(ac)) return "password";
+          if (/(?:^|\\s)cc-/.test(ac)) return "card";
+          return "ok";
+        })()`,
+        awaitPromise: false,
+      },
+      timeoutMs: 1_000,
+      updateCurrentTab: false,
+      ...(tabId === undefined ? {} : { tabId }),
+    })
+    .pipe(
+      Effect.map((value) => (value === "password" || value === "card" ? value : null)),
+      Effect.orElseSucceed(() => null),
+    );
 
 const UploadedRecordingArtifact = Schema.Struct({
   ...PreviewAutomationRecordingArtifact.fields,
@@ -257,6 +342,220 @@ const handlers = {
         ),
       ),
     ),
+  ),
+  preview_fill_fields: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const encoder = new TextEncoder();
+      let totalBytes = 0;
+      for (const [index, field] of input.fields.entries()) {
+        const targetCount =
+          Number(field.locator !== undefined) + Number(field.selector !== undefined);
+        if (targetCount !== 1) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `field[${index}] must provide exactly one of locator or selector.`,
+          });
+        }
+        const sensitiveKind = classifySensitiveTarget(field.locator, field.selector);
+        if (sensitiveKind !== null) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: sensitiveFieldRefusalMessage(sensitiveKind, index),
+          });
+        }
+        totalBytes += encoder.encode(field.value).byteLength;
+        if (totalBytes > PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Combined field text exceeds ${PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES} bytes UTF-8.`,
+          });
+        }
+      }
+
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      let targetTabId = input.tabId;
+      let filledCount = 0;
+      const results: Array<{ index: number; ok: boolean; error?: string }> = [];
+
+      for (const [index, field] of input.fields.entries()) {
+        if (field.selector !== undefined) {
+          const domSensitive = yield* inspectSelectorSensitivity(
+            broker,
+            scope,
+            field.selector,
+            targetTabId,
+          );
+          if (domSensitive !== null) {
+            results.push({
+              index,
+              ok: false,
+              error: sensitiveFieldRefusalMessage(domSensitive),
+            });
+            continue;
+          }
+        }
+
+        const typeInput = {
+          text: field.value,
+          clear: field.clear ?? true,
+          ...(field.locator !== undefined ? { locator: field.locator } : {}),
+          ...(field.selector !== undefined ? { selector: field.selector } : {}),
+          ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        };
+
+        const outcome = yield* broker
+          .invoke<object>({
+            onTargetTab: (resolvedTabId) => {
+              targetTabId = resolvedTabId;
+            },
+            scope,
+            operation: "type",
+            input: typeInput,
+            ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+            ...(targetTabId === undefined ? {} : { tabId: targetTabId }),
+          })
+          .pipe(Effect.result);
+
+        if (outcome._tag === "Success") {
+          filledCount += 1;
+          results.push({ index, ok: true });
+        } else {
+          results.push({ index, ok: false, error: outcome.failure.message });
+        }
+      }
+
+      const toolIcon = yield* fetchToolIcon(broker, scope, targetTabId);
+      return {
+        filledCount,
+        results,
+        ...(toolIcon ? { toolIcon } : {}),
+      };
+    }),
+  ),
+  preview_run_script: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const preparedSteps: Array<{
+        readonly index: number;
+        readonly action: (typeof input.steps)[number]["action"];
+        readonly payload: object;
+        readonly timeoutMs: number | undefined;
+      }> = [];
+
+      for (const [index, step] of input.steps.entries()) {
+        if (step.action === "waitFor") {
+          const waitText = step.waitText ?? step.text;
+          const waitPayload = {
+            ...(step.locator !== undefined ? { locator: step.locator } : {}),
+            ...(step.selector !== undefined ? { selector: step.selector } : {}),
+            ...(waitText !== undefined ? { text: waitText } : {}),
+            ...(step.urlIncludes !== undefined ? { urlIncludes: step.urlIncludes } : {}),
+            ...(step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {}),
+          };
+          const decoded = yield* decodeWaitForInput(waitPayload).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `step[${index}] (waitFor): ${cause.message}`,
+                }),
+            ),
+          );
+          preparedSteps.push({
+            index,
+            action: "waitFor",
+            payload: decoded,
+            timeoutMs: decoded.timeoutMs,
+          });
+        } else {
+          if (step.modifiers !== undefined && step.action !== "press") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `step[${index}] (${step.action}): ${step.action} does not take modifiers; only press does.`,
+            });
+          }
+          const { action, waitText: _waitText, urlIncludes: _urlIncludes, ...rest } = step;
+          const decoded = yield* decodeActInput[action](rest).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `step[${index}] (${action}): ${cause.message}`,
+                }),
+            ),
+          );
+          preparedSteps.push({
+            index,
+            action,
+            payload: decoded,
+            timeoutMs: "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
+          });
+        }
+      }
+
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      let targetTabId = input.tabId;
+      const stopOnError = input.stopOnError ?? true;
+      let completedSteps = 0;
+      const results: Array<{
+        index: number;
+        action: (typeof input.steps)[number]["action"];
+        ok: boolean;
+        selected?: ReadonlyArray<string>;
+        error?: string;
+      }> = [];
+
+      for (const step of preparedSteps) {
+        const outcome = yield* broker
+          .invoke<object>({
+            onTargetTab: (resolvedTabId) => {
+              targetTabId = resolvedTabId;
+            },
+            scope,
+            operation: step.action,
+            input: step.payload,
+            ...(step.timeoutMs === undefined ? {} : { timeoutMs: step.timeoutMs }),
+            ...(targetTabId === undefined ? {} : { tabId: targetTabId }),
+          })
+          .pipe(Effect.result);
+
+        if (outcome._tag === "Success") {
+          completedSteps += 1;
+          const selected =
+            step.action === "select" &&
+            typeof outcome.success === "object" &&
+            outcome.success !== null &&
+            "selected" in outcome.success &&
+            Array.isArray((outcome.success as Partial<PreviewAutomationSelectResult>).selected)
+              ? (outcome.success as PreviewAutomationSelectResult).selected
+              : undefined;
+          results.push({
+            index: step.index,
+            action: step.action,
+            ok: true,
+            ...(selected !== undefined ? { selected } : {}),
+          });
+        } else {
+          results.push({
+            index: step.index,
+            action: step.action,
+            ok: false,
+            error: outcome.failure.message,
+          });
+          if (stopOnError) break;
+        }
+      }
+
+      const toolIcon = yield* fetchToolIcon(broker, scope, targetTabId);
+      return {
+        ok: completedSteps === preparedSteps.length && results.every((entry) => entry.ok),
+        completedSteps,
+        totalSteps: preparedSteps.length,
+        results,
+        ...(toolIcon ? { toolIcon } : {}),
+      };
+    }),
   ),
   preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
     invoke<unknown>("evaluate", input, undefined, tabId).pipe(

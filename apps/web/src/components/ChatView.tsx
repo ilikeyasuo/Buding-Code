@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { BrowserTakeoverCard } from "./preview/BrowserTakeoverCard";
+import { BotEmailConfirmCard } from "./chat/BotEmailConfirmCard";
 import { BotVaultApprovalCard } from "./chat/BotVaultApprovalCard";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -4368,6 +4369,7 @@ export default function ChatView(props: ChatViewProps) {
                       <>
                         <BrowserTakeoverCard target={activeThreadRef} />
                         <BotVaultApprovalCard environmentId={activeThreadRef.environmentId} />
+                        <BotEmailConfirmCard environmentId={activeThreadRef.environmentId} />
                       </>
                     ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />

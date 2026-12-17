@@ -2,6 +2,7 @@ import { T, useGT } from "gt-react";
 
 import { BotCrmPanel } from "../sidebar/BotCrm";
 import { BotExtensionsPanel } from "./BotExtensions";
+import OpenBotAdminPoliciesSettingsContainer from "./OpenBotAdminPoliciesSettings";
 import { OpenBotAgentExtrasSettings } from "./OpenBotAgentExtrasSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
@@ -39,6 +40,12 @@ export function PlatformSettingsPanel() {
             key={`agent-extras:${environment.environmentId}`}
             environmentId={environment.environmentId}
           />
+          <section aria-label={gt`Server Policies & Audit`} className="space-y-4">
+            <OpenBotAdminPoliciesSettingsContainer
+              key={`admin-policies:${environment.environmentId}`}
+              environmentId={environment.environmentId}
+            />
+          </section>
           <SettingsSection
             title={gt`CRM`}
             description={<T>Customers, plans, payments, Stripe sync, and proposals.</T>}

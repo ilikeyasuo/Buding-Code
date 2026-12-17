@@ -18,6 +18,7 @@ import {
   decodeVaultSaveInput,
   decodeVaultSecretRequest,
   passwordVaultRouter,
+  unzipSync,
   websiteMatchesOrigin,
 } from "@t3tools/openbot-vendor";
 import {
@@ -28,6 +29,7 @@ import {
   PasswordManagerError,
   PasswordManagersService,
   ProtonPassDriver,
+  downloadArchive,
   installOnePasswordCli,
   installedManagedCli,
   managedProtonPassCli,
@@ -42,7 +44,10 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
@@ -132,6 +137,77 @@ export interface ApprovedApiKeyResolution {
   readonly value: string;
   readonly source: "vault" | "manual";
 }
+
+export type VaultLoginProvider = "vault" | "bitwarden" | "1password" | "protonpass";
+
+export interface VaultLoginMetadata {
+  readonly id: string;
+  readonly title: string;
+  readonly site: string;
+  readonly username: string;
+  readonly hasPassword: boolean;
+  readonly hasTwoStep: boolean;
+  readonly provider: VaultLoginProvider;
+}
+
+const BITWARDEN_CLI_VERSION = "2026.11.1";
+const BITWARDEN_CLI_ARCHIVES: Record<
+  RuntimeTarget,
+  { readonly name: string; readonly sha256: string }
+> = {
+  "darwin-arm64": {
+    name: "bw-bit-macos-arm64",
+    sha256: "0447a5c94b5893deb3fbe4f4ac02e8d811e2f9815c27d567d08b4fc70486cff1",
+  },
+  "darwin-x64": {
+    name: "bw-bit-macos",
+    sha256: "3a6960251682d428ca35bb74ebb43f80ae061a5df21651141aa23a8e0b90d0c5",
+  },
+  "linux-x64": {
+    name: "bw-bit-linux",
+    sha256: "4c074b8d7a4365075d6628a224f65f29e6797d806b0896850973997464346622",
+  },
+  "linux-arm64": {
+    name: "bw-bit-linux-arm64",
+    sha256: "6e85ed7939414a768a58aa40fff53e2ba79584bb7de73e47b97b206bfb532497",
+  },
+  "win32-x64": {
+    name: "bw-bit-windows",
+    sha256: "23a3e34fdd11ec30ad0f5c9f3f89275f26567c64b2cbf7bb9b3d059805afedd4",
+  },
+};
+const EXTERNAL_URL_PROTOCOLS = new Set(["https:", "http:", "onepassword:"]);
+
+const bitwardenExecutableName = (target: RuntimeTarget): "bw" | "bw.exe" =>
+  target === "win32-x64" ? "bw.exe" : "bw";
+
+const bitwardenArchiveUrl = (target: RuntimeTarget): string =>
+  `https://github.com/bitwarden/clients/releases/download/cli-v${BITWARDEN_CLI_VERSION}/${BITWARDEN_CLI_ARCHIVES[target].name}-${BITWARDEN_CLI_VERSION}.zip`;
+
+const sanitizeSecretFileName = (raw: string): string => {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return cleaned || "secret";
+};
+
+const loginProviderForId = (loginId: string): VaultLoginProvider => {
+  if (loginId.startsWith("bitwarden:")) return "bitwarden";
+  if (loginId.startsWith("1password:")) return "1password";
+  if (loginId.startsWith("proton:")) return "protonpass";
+  return "vault";
+};
+
+const normalizeVaultSaveItem = (item: unknown): unknown => {
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return item;
+  const record = item as Record<string, unknown>;
+  if ("agents" in record || !("agentIds" in record)) return item;
+  const { agentIds, ...rest } = record;
+  return { ...rest, agents: agentIds };
+};
 
 interface PendingSecretEntry {
   readonly request: OpenBotVaultSecretRequest;
@@ -264,14 +340,142 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   const hostname = yield* HostProcess.Hostname;
   const env = yield* HostProcess.Environment;
   const random = yield* SecureRandom.SecureRandom;
+  const fetchImpl = yield* FetchHttpClient.Fetch;
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+  const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const secrets = yield* ServerSecretStore;
   const key = yield* secrets.getOrCreateRandom("openbot-vault-key", 32);
   const cipher = routineCipher(key);
   const target = runtimeTargetFor(platform, arch);
 
+  const openExternal = async (url: string): Promise<void> => {
+    const parsed = URL.parse(url);
+    if (!parsed || !EXTERNAL_URL_PROTOCOLS.has(parsed.protocol)) {
+      throw new Error("Blocked external URL with unsupported protocol.");
+    }
+    if (Option.isNone(spawnerOpt)) return;
+    const command =
+      platform === "darwin"
+        ? ChildProcess.make("open", [parsed.href])
+        : platform === "win32"
+          ? ChildProcess.make("cmd", ["/c", "start", "", parsed.href])
+          : ChildProcess.make("xdg-open", [parsed.href]);
+    await runPromise(
+      Effect.scoped(
+        spawnerOpt.value.spawn(command).pipe(
+          Effect.flatMap((handle) => handle.exitCode),
+          Effect.asVoid,
+        ),
+      ).pipe(Effect.ignore),
+    );
+  };
+
   const store = new VaultStore(path.join(stateDir, "openbot-vault.json"), cipher);
   const service = new VaultService({ store, canPersist: () => true });
   yield* service.load();
+
+  const bitwardenDataDir = path.join(stateDir, "openbot-bitwarden-cli");
+  const bitwardenCliDir = path.join(stateDir, "openbot-tools", "bitwarden");
+
+  const bitwardenCliStartsHere = Effect.fn("OpenBot.bitwardenCliStartsHere")(function* (
+    cliPath: string,
+    dataDirectory: string,
+  ) {
+    if (Option.isNone(spawnerOpt)) return false;
+    if (!(yield* fs.exists(cliPath).pipe(Effect.orElseSucceed(() => false)))) return false;
+    return yield* spawnerOpt.value
+      .string(
+        ChildProcess.make(cliPath, ["--version"], {
+          env: {
+            ...env,
+            BITWARDENCLI_INTERACTIVE: "false",
+            BITWARDENCLI_APPDATA_DIR: dataDirectory,
+          },
+        }),
+      )
+      .pipe(
+        Effect.timeoutOption(Duration.seconds(15)),
+        Effect.map(
+          (output) => Option.isSome(output) && output.value.trim() === BITWARDEN_CLI_VERSION,
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+  });
+
+  const managedBitwardenCli = Effect.fn("OpenBot.managedBitwardenCli")(function* (
+    installTarget: RuntimeTarget,
+    signal: AbortSignal,
+  ): Effect.fn.Return<string, PasswordVaultError> {
+    const executable = bitwardenExecutableName(installTarget);
+    const destination = path.join(bitwardenCliDir, BITWARDEN_CLI_VERSION);
+    const cliPath = path.join(destination, executable);
+    if (yield* bitwardenCliStartsHere(cliPath, bitwardenDataDir)) return cliPath;
+
+    const failInstall = (cause: unknown) =>
+      new PasswordVaultError({
+        cause: cause instanceof Error ? cause : new Error(String(cause)),
+      });
+    const failedMessage = "Could not install Bitwarden CLI automatically.";
+    const token = yield* random.uuidV4();
+    const staging = path.join(bitwardenCliDir, `.staging-${token.slice(0, 12)}`);
+    const archive = `${staging}.zip`;
+
+    yield* fs
+      .makeDirectory(bitwardenCliDir, { recursive: true })
+      .pipe(Effect.mapError(failInstall));
+
+    return yield* Effect.gen(function* () {
+      const digest = yield* Effect.tryPromise({
+        try: (interrupted) =>
+          downloadArchive({
+            url: bitwardenArchiveUrl(installTarget),
+            archive,
+            failed: failedMessage,
+            signal: AbortSignal.any([signal, interrupted]),
+            fetch: (input, init) => fetchImpl(input, init),
+          }),
+        catch: failInstall,
+      });
+      if (digest !== BITWARDEN_CLI_ARCHIVES[installTarget].sha256) {
+        return yield* failInstall(new Error(failedMessage));
+      }
+
+      const archiveBytes = yield* fs.readFile(archive).pipe(Effect.mapError(failInstall));
+      const extracted = yield* Effect.try({
+        try: () => unzipSync(archiveBytes),
+        catch: failInstall,
+      });
+      const binaryEntry = Object.entries(extracted).find(
+        ([entryName]) => entryName === executable || entryName.endsWith(`/${executable}`),
+      );
+      if (!binaryEntry) {
+        return yield* failInstall(new Error(failedMessage));
+      }
+
+      const stagedBinary = path.join(staging, executable);
+      yield* fs.makeDirectory(staging, { recursive: true }).pipe(Effect.mapError(failInstall));
+      yield* fs.writeFile(stagedBinary, binaryEntry[1]).pipe(Effect.mapError(failInstall));
+      yield* fs.chmod(stagedBinary, 0o755).pipe(Effect.mapError(failInstall));
+      yield* fs
+        .remove(destination, { recursive: true, force: true })
+        .pipe(Effect.mapError(failInstall));
+      yield* fs.rename(staging, destination).pipe(Effect.mapError(failInstall));
+
+      if (!(yield* bitwardenCliStartsHere(cliPath, bitwardenDataDir))) {
+        return yield* failInstall(new Error("Installed Bitwarden CLI could not start."));
+      }
+      return cliPath;
+    }).pipe(
+      Effect.ensuring(
+        fs
+          .remove(archive, { force: true })
+          .pipe(
+            Effect.andThen(fs.remove(staging, { recursive: true, force: true })),
+            Effect.ignore,
+          ),
+      ),
+    );
+  });
 
   const bitwardenStore = new BitwardenConnectorStore(
     path.join(stateDir, "openbot-bitwarden.json"),
@@ -283,8 +487,8 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         new BitwardenConnectorService({
           host: {
             store: bitwardenStore,
-            dataDirectory: path.join(stateDir, "openbot-bitwarden-cli"),
-            installCli: null,
+            dataDirectory: bitwardenDataDir,
+            installCli: target ? (signal) => managedBitwardenCli(target, signal) : null,
           },
         }),
     ),
@@ -308,7 +512,7 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           installCli: target
             ? (signal) => installOnePasswordCli({ directory: onePasswordCliDir, target, signal })
             : undefined,
-          openExternal: async () => undefined,
+          openExternal,
         }),
     ),
     (connector) => connector.dispose().pipe(Effect.ignore),
@@ -800,13 +1004,113 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     };
   });
 
+  const vaultSecretsDir = path.join(stateDir, "vault-secrets");
+
+  const writeSecretToIsolatedFile = Effect.fn("OpenBot.writeSecretToIsolatedFile")(function* (
+    name: string,
+    value: string,
+  ): Effect.fn.Return<{ readonly path: string }, OpenBotChannelError> {
+    yield* fs
+      .makeDirectory(vaultSecretsDir, { recursive: true, mode: 0o700 })
+      .pipe(Effect.mapError((cause) => refused(stated(cause))));
+    const fileId = yield* random.uuidV4();
+    const safeName = sanitizeSecretFileName(name);
+    const filePath = path.join(vaultSecretsDir, `${safeName}-${fileId}`);
+    yield* fs
+      .writeFileString(filePath, value, { mode: 0o600 })
+      .pipe(Effect.mapError((cause) => refused(stated(cause))));
+    yield* fs.chmod(filePath, 0o600).pipe(Effect.mapError((cause) => refused(stated(cause))));
+    return { path: filePath };
+  });
+
+  const lookupLoginMetadata = Effect.fn("OpenBot.lookupLoginMetadata")(function* (
+    website: string,
+    agentId: string,
+  ): Effect.fn.Return<readonly VaultLoginMetadata[], OpenBotChannelError> {
+    const origin = normalizeOrigin(website);
+    const results: VaultLoginMetadata[] = [];
+    const seen = new Set<string>();
+
+    const localLogins = service.items.listForAgent(agentId).logins;
+    const summaryById = new Map(
+      service
+        .state()
+        .items.filter((item) => item.kind === "login")
+        .map((item) => [item.id, item]),
+    );
+    for (const entry of localLogins) {
+      if (!origin || websiteMatchesOrigin({ url: entry.website, autofill: "anywhere" }, origin)) {
+        const summary = summaryById.get(entry.id);
+        seen.add(`vault:${entry.id}`);
+        results.push({
+          id: entry.id,
+          title: entry.website,
+          site: entry.website,
+          username: entry.username,
+          hasPassword: summary?.hasPassword ?? true,
+          hasTwoStep: entry.hasTwoStepKey,
+          provider: "vault",
+        });
+      }
+    }
+
+    if (origin) {
+      const routed = yield* logins
+        .loginsFor(origin, agentId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (routed) {
+        for (const entry of routed) {
+          if (seen.has(entry.id)) continue;
+          seen.add(entry.id);
+          results.push({
+            id: entry.id,
+            title: entry.title || origin,
+            site: origin,
+            username: entry.username ?? "",
+            hasPassword: true,
+            hasTwoStep: entry.hasOneTimePassword,
+            provider: loginProviderForId(entry.id),
+          });
+        }
+      }
+    }
+
+    return results;
+  });
+
+  const lookupLogin = Effect.fn("OpenBot.lookupLogin")(function* (
+    website: string,
+    agentId: string,
+    itemId?: string | null,
+  ): Effect.fn.Return<ZeroExposureLoginResolution | null, OpenBotChannelError> {
+    const origin = normalizeOrigin(website);
+    if (itemId) {
+      return yield* resolveLoginById(itemId, origin, agentId);
+    }
+    const localMatch = service.items
+      .listForAgent(agentId)
+      .logins.find((entry) =>
+        websiteMatchesOrigin({ url: entry.website, autofill: "anywhere" }, origin),
+      );
+    if (localMatch) {
+      return yield* resolveLoginById(localMatch.id, origin, agentId);
+    }
+    const externalMatches = yield* logins
+      .loginsFor(origin, agentId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (externalMatches && externalMatches.length > 0) {
+      return yield* resolveLoginById(externalMatches[0]!.id, origin, agentId);
+    }
+    return null;
+  });
+
   const action = Effect.fn("OpenBot.vaultAction")(function* (
     input: OpenBotVaultAction,
   ): Effect.fn.Return<OpenBotVaultResult, OpenBotChannelError> {
     switch (input._tag) {
       case "save": {
         const parsed = yield* Effect.try({
-          try: () => decodeVaultSaveInput(input.item),
+          try: () => decodeVaultSaveInput(normalizeVaultSaveItem(input.item)),
           catch: (cause) => refused(stated(cause)),
         });
         yield* service.save(parsed).pipe(Effect.mapError((cause) => refused(stated(cause))));
@@ -1068,5 +1372,8 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
     resolveZeroExposureLogin,
     resolveZeroExposureCard,
     resolveApprovedApiKey,
+    writeSecretToIsolatedFile,
+    lookupLoginMetadata,
+    lookupLogin,
   };
 });

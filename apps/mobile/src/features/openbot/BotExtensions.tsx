@@ -1,31 +1,54 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  OpenBotCatalogPlugin,
-  OpenBotExtensionsAction,
-  OpenBotExtensionsResult,
-  OpenBotExtensionsSnapshot,
-  OpenBotHostedSiteVisibility,
-  OpenBotNearNetwork,
-  OpenBotOrgEdition,
-  OpenBotOrgRole,
-  OpenBotRemoteDesktopProvider,
+import {
+  OPENBOT_MCP_ACCESS_ACTIONS,
+  type EnvironmentId,
+  type OpenBotAgentExtrasAction,
+  type OpenBotCatalogPlugin,
+  type OpenBotClientComputerAccess,
+  type OpenBotClientComputerAction,
+  type OpenBotClientComputerDevice,
+  type OpenBotClientComputerPlatform,
+  type OpenBotClientComputerSession,
+  type OpenBotExtensionsAction,
+  type OpenBotExtensionsResult,
+  type OpenBotExtensionsSnapshot,
+  type OpenBotHostedSiteVisibility,
+  type OpenBotMcpAccessAction,
+  type OpenBotMcpAccessConnection,
+  type OpenBotMcpAccessPermissionAction,
+  type OpenBotNearNetwork,
+  type OpenBotOrgEdition,
+  type OpenBotOrgRole,
+  type OpenBotRemoteDesktopProvider,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { msg, useMessages } from "gt-react-native";
+import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
-import { Switch, TextInput, View } from "react-native";
+import { Pressable, Switch, TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
-type ExtensionsTab = "plugins" | "sites" | "near" | "remoteDesktop" | "processes" | "orgs";
+type ExtensionsTab =
+  | "plugins"
+  | "sites"
+  | "near"
+  | "remoteDesktop"
+  | "processes"
+  | "orgs"
+  | "mcpAccess"
+  | "agentExtras"
+  | "clientComputers";
+
+const DEFAULT_MCP_ACTIONS: readonly OpenBotMcpAccessPermissionAction[] = ["tasks"];
 
 const SITE_VISIBILITIES: readonly OpenBotHostedSiteVisibility[] = ["public", "org", "private"];
 const NEAR_NETWORKS: readonly OpenBotNearNetwork[] = ["testnet", "mainnet"];
@@ -74,6 +97,7 @@ export function BotExtensions({ environmentId }: { readonly environmentId: Envir
 
 function ExtensionsContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
+  const gt = useGT();
   const state = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
   const canManage = useAtomValue(
     serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
@@ -120,6 +144,9 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
     { id: "remoteDesktop", label: m(msg("Remote Desktop")) },
     { id: "processes", label: `${m(msg("Processes"))} (${snapshot.processes.length})` },
     { id: "orgs", label: `${m(msg("Organizations"))} (${snapshot.orgs.length})` },
+    { id: "mcpAccess", label: gt`MCP Access` },
+    { id: "agentExtras", label: gt`Agent Extras & Voice` },
+    { id: "clientComputers", label: gt`Client Computers` },
   ];
 
   return (
@@ -154,6 +181,9 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
       {tab === "orgs" ? (
         <OrganizationsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
       ) : null}
+      {tab === "mcpAccess" ? <McpAccessSection environmentId={environmentId} /> : null}
+      {tab === "agentExtras" ? <AgentExtrasSection environmentId={environmentId} /> : null}
+      {tab === "clientComputers" ? <ClientComputersSection environmentId={environmentId} /> : null}
     </View>
   );
 }
@@ -1367,6 +1397,716 @@ function OrganizationsSection({
           </View>
         ))
       )}
+    </View>
+  );
+}
+
+interface CreatedMcpKeyBanner {
+  readonly name: string;
+  readonly connection: OpenBotMcpAccessConnection | null;
+  readonly config: string | null;
+}
+
+function platformLabel(platform: OpenBotClientComputerPlatform): string {
+  switch (platform) {
+    case "darwin":
+      return "macOS";
+    case "win32":
+      return "Windows";
+    case "linux":
+      return "Linux";
+  }
+}
+
+function accessModeLabel(
+  access: OpenBotClientComputerAccess,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (access) {
+    case "ask":
+      return gt`Ask before running`;
+    case "full":
+      return gt`Full access`;
+  }
+}
+
+function McpAccessSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const stateResult = useAtomValue(
+    serverEnvironment.openbotMcpAccess({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotMcpAccessAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotMcpAccessAction, {
+    reportFailure: false,
+  });
+
+  const [busy, setBusy] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [keyName, setKeyName] = useState("");
+  const [selectedActions, setSelectedActions] =
+    useState<readonly OpenBotMcpAccessPermissionAction[]>(DEFAULT_MCP_ACTIONS);
+  const [selectedAgentIds, setSelectedAgentIds] = useState<readonly string[]>([]);
+  const [createdKey, setCreatedKey] = useState<CreatedMcpKeyBanner | null>(null);
+
+  if (AsyncResult.isFailure(stateResult)) {
+    return (
+      <Text className="text-xs text-danger">
+        <T>Could not load MCP Access status.</T>
+      </Text>
+    );
+  }
+  const state = AsyncResult.getOrElse(stateResult, () => null);
+  if (!state) {
+    return (
+      <Text className="text-xs text-foreground-muted">
+        <T>Loading MCP Access…</T>
+      </Text>
+    );
+  }
+
+  const availableActions = state.actions.length > 0 ? state.actions : OPENBOT_MCP_ACCESS_ACTIONS;
+
+  const dispatch = async (input: OpenBotMcpAccessAction) => {
+    setBusy(true);
+    const res = await runAction({ environmentId, input });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(gt`MCP Access`, res);
+    }
+    return res;
+  };
+
+  const copyValue = (target: string, value: string) => {
+    copyTextWithHaptic(value, { target });
+    setCopiedTarget(target);
+  };
+
+  const toggleAction = (action: OpenBotMcpAccessPermissionAction) => {
+    setSelectedActions((prev) =>
+      prev.includes(action) ? prev.filter((item) => item !== action) : [...prev, action],
+    );
+  };
+
+  const toggleAgent = (agentId: string) => {
+    setSelectedAgentIds((prev) =>
+      prev.includes(agentId) ? prev.filter((item) => item !== agentId) : [...prev, agentId],
+    );
+  };
+
+  const handleCreateKey = async () => {
+    const cleanName = keyName.trim();
+    if (!cleanName || selectedActions.length === 0) return;
+    const res = await dispatch({
+      _tag: "createKey",
+      name: cleanName,
+      agentIds: [...selectedAgentIds],
+      actions: [...selectedActions],
+    });
+    if (res._tag === "Success" && res.value._tag === "keyCreated") {
+      setCreatedKey({
+        name: cleanName,
+        connection: res.value.connection,
+        config: res.value.config,
+      });
+      setKeyName("");
+      setSelectedActions(DEFAULT_MCP_ACTIONS);
+      setSelectedAgentIds([]);
+      setCreating(false);
+    }
+  };
+
+  const handleRevokeKey = (name: string) => {
+    Dialog.confirm({
+      title: gt`Revoke API key?`,
+      message: name,
+      confirmText: gt`Revoke`,
+      destructive: true,
+      onConfirm: () => {
+        void dispatch({ _tag: "revokeKey", name });
+      },
+    });
+  };
+
+  return (
+    <View className="gap-3">
+      <View className="gap-2 rounded-lg border border-border/60 p-3">
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="min-w-0 flex-1 gap-1">
+            <Text className="text-sm font-medium text-foreground">
+              <T>Enable MCP Access</T>
+            </Text>
+            <View className="flex-row flex-wrap items-center gap-1.5">
+              <View
+                className={
+                  state.running
+                    ? "rounded-full bg-primary/20 px-2 py-0.5"
+                    : "rounded-full bg-subtle px-2 py-0.5"
+                }
+              >
+                <Text
+                  className={
+                    state.running
+                      ? "font-t3-medium text-xs text-primary-text"
+                      : "font-t3-medium text-xs text-foreground-muted"
+                  }
+                >
+                  {state.running ? <T>Running</T> : <T>Stopped</T>}
+                </Text>
+              </View>
+            </View>
+          </View>
+          <Switch
+            value={state.enabled}
+            disabled={busy || !canManage}
+            onValueChange={(enabled) => {
+              void dispatch({ _tag: "setEnabled", enabled });
+            }}
+          />
+        </View>
+
+        {state.endpointUrl ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => copyValue("endpoint", state.endpointUrl!)}
+            className="gap-1 rounded-md bg-subtle p-2.5 active:opacity-70"
+          >
+            <View className="flex-row items-center justify-between gap-2">
+              <Text className="font-t3-medium text-xs text-foreground-muted">
+                <T>Endpoint URL</T>
+              </Text>
+              <Text className="text-xs text-primary-text">
+                {copiedTarget === "endpoint" ? <T>Copied</T> : <T>Tap to copy</T>}
+              </Text>
+            </View>
+            <Text selectable numberOfLines={2} className="text-xs text-foreground">
+              {state.endpointUrl}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text className="text-xs text-foreground-muted">
+            <T>Enable MCP Access to expose an endpoint URL.</T>
+          </Text>
+        )}
+      </View>
+
+      {createdKey ? (
+        <View className="gap-2 rounded-lg border border-primary/40 bg-primary/10 p-3">
+          <Text className="font-t3-semibold text-xs text-foreground">
+            <T>
+              API key created for <Var>{createdKey.name}</Var>
+            </T>
+          </Text>
+          <Text className="text-xs text-foreground-muted">
+            <T>Copy this secret now. It will not be shown again.</T>
+          </Text>
+          {createdKey.connection?.apiKey ? (
+            <View className="rounded-md bg-card p-2">
+              <Text selectable className="text-xs text-foreground">
+                {createdKey.connection.apiKey}
+              </Text>
+            </View>
+          ) : null}
+          <View className="flex-row flex-wrap gap-2">
+            {createdKey.connection?.apiKey ? (
+              <Button
+                size="compact"
+                tone="primary"
+                label={copiedTarget === "apiKey" ? gt`Copied` : gt`Copy API key`}
+                onPress={() => copyValue("apiKey", createdKey.connection!.apiKey)}
+              />
+            ) : null}
+            {createdKey.config ? (
+              <Button
+                size="compact"
+                tone="secondary"
+                label={copiedTarget === "config" ? gt`Copied` : gt`Copy config`}
+                onPress={() => copyValue("config", createdKey.config!)}
+              />
+            ) : null}
+            <Button
+              size="compact"
+              tone="secondary"
+              label={gt`Dismiss`}
+              onPress={() => setCreatedKey(null)}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      <Button
+        size="compact"
+        tone="secondary"
+        disabled={!canManage}
+        label={creating ? gt`Cancel` : gt`Create API key`}
+        onPress={() => setCreating((prev) => !prev)}
+      />
+
+      {creating ? (
+        <View className="gap-2 rounded-lg border border-border p-3">
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={gt`Key name`}
+            value={keyName}
+            onChangeText={setKeyName}
+            autoCapitalize="none"
+          />
+          <Text className="text-xs font-medium text-foreground-muted">
+            <T>Permissions</T>
+          </Text>
+          <View className="flex-row flex-wrap gap-1.5">
+            {availableActions.map((action) => (
+              <Button
+                key={action}
+                size="compact"
+                tone={selectedActions.includes(action) ? "primary" : "secondary"}
+                label={action}
+                onPress={() => toggleAction(action)}
+              />
+            ))}
+          </View>
+          {state.agents.length > 0 ? (
+            <View className="gap-1.5">
+              <Text className="text-xs font-medium text-foreground-muted">
+                <T>Agents (leave unselected for all)</T>
+              </Text>
+              <View className="flex-row flex-wrap gap-1.5">
+                {state.agents.map((agent) => (
+                  <Button
+                    key={agent.id}
+                    size="compact"
+                    tone={selectedAgentIds.includes(agent.id) ? "primary" : "secondary"}
+                    label={agent.name}
+                    onPress={() => toggleAgent(agent.id)}
+                  />
+                ))}
+              </View>
+            </View>
+          ) : null}
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !canManage || !keyName.trim() || selectedActions.length === 0}
+            label={gt`Create key`}
+            onPress={() => void handleCreateKey()}
+          />
+        </View>
+      ) : null}
+
+      <View className="gap-2">
+        <Text className="text-xs font-medium text-foreground-muted">
+          <T>
+            API Keys (<Var>{state.grants.length}</Var>)
+          </T>
+        </Text>
+        {state.grants.length === 0 ? (
+          <Text className="text-xs text-foreground-muted">
+            <T>No API keys created yet.</T>
+          </Text>
+        ) : (
+          state.grants.map((grant) => (
+            <View key={grant.name} className="gap-2 rounded-lg border border-border/60 p-3">
+              <View className="gap-0.5">
+                <Text className="text-sm font-medium text-foreground">{grant.name}</Text>
+                <Text className="text-xs text-foreground-muted">
+                  {`${grant.keyPreview} · ${grant.actions.join(", ")}`}
+                </Text>
+                <Text className="text-xs text-foreground-muted">
+                  <T>
+                    <Var>{grant.used}</Var> / <Var>{grant.runsPerHour}</Var> runs per hour
+                  </T>
+                </Text>
+              </View>
+              <View className="flex-row">
+                <Button
+                  size="compact"
+                  tone="danger"
+                  disabled={busy || !canManage}
+                  label={gt`Revoke`}
+                  onPress={() => handleRevokeKey(grant.name)}
+                />
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+    </View>
+  );
+}
+
+function AgentExtrasSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const stateResult = useAtomValue(
+    serverEnvironment.openbotAgentExtras({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotAgentExtrasAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotAgentExtrasAction, {
+    reportFailure: false,
+  });
+
+  const [busy, setBusy] = useState(false);
+  const [geminiKey, setGeminiKey] = useState("");
+
+  if (AsyncResult.isFailure(stateResult)) {
+    return (
+      <Text className="text-xs text-danger">
+        <T>Could not load Agent Extras & Voice settings.</T>
+      </Text>
+    );
+  }
+  const extras = AsyncResult.getOrElse(stateResult, () => null);
+  if (!extras) {
+    return (
+      <Text className="text-xs text-foreground-muted">
+        <T>Loading Agent Extras & Voice…</T>
+      </Text>
+    );
+  }
+
+  const dispatch = async (input: OpenBotAgentExtrasAction) => {
+    setBusy(true);
+    const res = await runAction({ environmentId, input });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(gt`Agent Extras & Voice`, res);
+    }
+    return res;
+  };
+
+  const toggleItems: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly value: boolean;
+    readonly onChange: (next: boolean) => void;
+  }> = [
+    {
+      key: "backgroundCompaction",
+      label: gt`Background Compaction`,
+      value: extras.backgroundCompaction.enabled,
+      onChange: (enabled) => void dispatch({ _tag: "setBackgroundCompaction", enabled }),
+    },
+    {
+      key: "promptSuggestions",
+      label: gt`Prompt Suggestions`,
+      value: extras.promptSuggestions.enabled,
+      onChange: (enabled) => void dispatch({ _tag: "setPromptSuggestions", enabled }),
+    },
+    {
+      key: "apiReference",
+      label: gt`Automatic API Reference`,
+      value: extras.apiReference.enabled,
+      onChange: (enabled) => void dispatch({ _tag: "setApiReference", enabled }),
+    },
+    {
+      key: "spokenReplies",
+      label: gt`Spoken Replies`,
+      value: extras.voiceAudio.spokenReplies,
+      onChange: (spokenReplies) => void dispatch({ _tag: "setVoiceAudio", spokenReplies }),
+    },
+    {
+      key: "readRepliesAloud",
+      label: gt`Read Replies Aloud`,
+      value: extras.voiceAudio.readRepliesAloud,
+      onChange: (readRepliesAloud) => void dispatch({ _tag: "setVoiceAudio", readRepliesAloud }),
+    },
+  ];
+
+  const handleSaveKey = async () => {
+    const trimmed = geminiKey.trim();
+    if (!trimmed) return;
+    const res = await dispatch({ _tag: "setGeminiLiveKey", apiKey: trimmed });
+    if (res._tag === "Success") {
+      setGeminiKey("");
+    }
+  };
+
+  const handleClearKey = async () => {
+    const res = await dispatch({ _tag: "clearGeminiLiveKey" });
+    if (res._tag === "Success") {
+      setGeminiKey("");
+    }
+  };
+
+  return (
+    <View className="gap-3">
+      <View className="gap-2 rounded-lg border border-border/60 p-3">
+        {toggleItems.map((item) => (
+          <View key={item.key} className="flex-row items-center justify-between gap-3 py-1">
+            <Text className="flex-1 text-sm text-foreground">{item.label}</Text>
+            <Switch
+              value={item.value}
+              disabled={busy || !canManage}
+              onValueChange={item.onChange}
+            />
+          </View>
+        ))}
+      </View>
+
+      <View className="gap-2.5 rounded-lg border border-border/60 p-3">
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
+          <Text className="text-sm font-medium text-foreground">
+            <T>Gemini Live</T>
+          </Text>
+          <View
+            className={
+              extras.geminiLive.configured
+                ? "rounded-full bg-primary/20 px-2 py-0.5"
+                : "rounded-full bg-subtle px-2 py-0.5"
+            }
+          >
+            <Text
+              className={
+                extras.geminiLive.configured
+                  ? "font-t3-medium text-xs text-primary-text"
+                  : "font-t3-medium text-xs text-foreground-muted"
+              }
+            >
+              {extras.geminiLive.configured ? <T>Configured</T> : <T>Not configured</T>}
+            </Text>
+          </View>
+        </View>
+
+        {extras.geminiLive.keyPreview ? (
+          <Text className="text-xs text-foreground-muted">
+            {`${extras.geminiLive.keyPreview}${extras.geminiLive.keySource ? ` · ${extras.geminiLive.keySource}` : ""}`}
+          </Text>
+        ) : null}
+
+        {extras.geminiLive.activeSessionId ? (
+          <View className="flex-row items-center justify-between gap-2 rounded-md bg-subtle p-2.5">
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Text className="font-t3-medium text-xs text-foreground">
+                <T>Active voice session</T>
+              </Text>
+              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                {extras.geminiLive.activeAgentId ?? extras.geminiLive.activeSessionId}
+              </Text>
+            </View>
+            <Button
+              size="compact"
+              tone="danger"
+              disabled={busy || !canManage}
+              label={gt`Stop`}
+              onPress={() =>
+                void dispatch({
+                  _tag: "geminiLiveSessionStop",
+                  sessionId: extras.geminiLive.activeSessionId!,
+                })
+              }
+            />
+          </View>
+        ) : null}
+
+        <TextInput
+          className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+          placeholder={gt`Gemini Live API key`}
+          value={geminiKey}
+          onChangeText={setGeminiKey}
+          secureTextEntry
+          autoCapitalize="none"
+        />
+        <View className="flex-row flex-wrap gap-2">
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busy || !canManage || !geminiKey.trim()}
+            label={gt`Save`}
+            onPress={() => void handleSaveKey()}
+          />
+          {extras.geminiLive.configured ? (
+            <Button
+              size="compact"
+              tone="danger"
+              disabled={busy || !canManage}
+              label={gt`Clear`}
+              onPress={() => void handleClearKey()}
+            />
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function ClientComputersSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const stateResult = useAtomValue(
+    serverEnvironment.openbotClientComputer({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotClientComputerAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotClientComputerAction, {
+    reportFailure: false,
+  });
+
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  if (AsyncResult.isFailure(stateResult)) {
+    return (
+      <Text className="text-xs text-danger">
+        <T>Could not load client computer status.</T>
+      </Text>
+    );
+  }
+  const snapshot = AsyncResult.getOrElse(stateResult, () => null);
+  if (!snapshot) {
+    return (
+      <Text className="text-xs text-foreground-muted">
+        <T>Loading connected client computers…</T>
+      </Text>
+    );
+  }
+
+  const dispatch = async (key: string, input: OpenBotClientComputerAction) => {
+    setBusyKey(key);
+    const res = await runAction({ environmentId, input });
+    setBusyKey(null);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(gt`Client Computers`, res);
+    }
+    return res;
+  };
+
+  const handleDisconnectDevice = (device: OpenBotClientComputerDevice) => {
+    void dispatch(`device:${device.sessionId}`, {
+      _tag: "disconnectDevice",
+      sessionId: device.sessionId,
+      computerId: device.id,
+      memberId: device.memberId,
+    });
+  };
+
+  const handleStopSession = (session: OpenBotClientComputerSession) => {
+    void dispatch(`session:${session.tapId}`, {
+      _tag: "stopSession",
+      tapId: session.tapId,
+      serverId: session.serverId,
+      agentId: session.agentId,
+    });
+  };
+
+  return (
+    <View className="gap-3">
+      <View className="flex-row flex-wrap gap-1.5">
+        <View className="rounded-full bg-subtle px-2.5 py-1">
+          <Text className="font-t3-medium text-xs text-foreground">
+            <T>
+              <Var>{snapshot.devices.length}</Var> connected devices
+            </T>
+          </Text>
+        </View>
+        <View
+          className={
+            snapshot.remoteComputerUseActive
+              ? "rounded-full bg-primary/20 px-2.5 py-1"
+              : "rounded-full bg-subtle px-2.5 py-1"
+          }
+        >
+          <Text
+            className={
+              snapshot.remoteComputerUseActive
+                ? "font-t3-medium text-xs text-primary-text"
+                : "font-t3-medium text-xs text-foreground-muted"
+            }
+          >
+            {snapshot.remoteComputerUseActive ? (
+              <T>Remote computer use active</T>
+            ) : snapshot.remoteComputerUseAvailable ? (
+              <T>Remote computer use ready</T>
+            ) : (
+              <T>Remote computer use idle</T>
+            )}
+          </Text>
+        </View>
+      </View>
+
+      <View className="gap-2">
+        <Text className="text-xs font-medium text-foreground-muted">
+          <T>Connected Companion Devices</T>
+        </Text>
+        {snapshot.devices.length === 0 ? (
+          <Text className="text-xs text-foreground-muted">
+            <T>No companion devices connected right now.</T>
+          </Text>
+        ) : (
+          snapshot.devices.map((device) => (
+            <View key={device.sessionId} className="gap-2 rounded-lg border border-border/60 p-3">
+              <View className="gap-1">
+                <Text className="text-sm font-medium text-foreground">{device.name}</Text>
+                <View className="flex-row flex-wrap items-center gap-1.5">
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text className="text-xs text-foreground">
+                      {platformLabel(device.platform)}
+                    </Text>
+                  </View>
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text className="text-xs text-foreground-muted">
+                      {device.status === "connected" ? <T>Connected</T> : <T>Reconnecting</T>}
+                    </Text>
+                  </View>
+                  {device.computerUse ? (
+                    <View className="rounded-full bg-primary/20 px-2 py-0.5">
+                      <Text className="font-t3-medium text-xs text-primary-text">
+                        <T>Computer Use</T>
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                  {`${accessModeLabel(device.access, gt)} · ${device.shell}`}
+                </Text>
+              </View>
+              <View className="flex-row">
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={busyKey !== null || !canManage}
+                  label={gt`Disconnect`}
+                  onPress={() => handleDisconnectDevice(device)}
+                />
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+
+      <View className="gap-2 border-t border-border/60 pt-2">
+        <Text className="text-xs font-medium text-foreground-muted">
+          <T>Active Remote Computer-Use Sessions</T>
+        </Text>
+        {snapshot.sessions.length === 0 ? (
+          <Text className="text-xs text-foreground-muted">
+            <T>No active remote computer-use sessions.</T>
+          </Text>
+        ) : (
+          snapshot.sessions.map((session) => (
+            <View key={session.tapId} className="gap-2 rounded-lg border border-border/60 p-3">
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+                    {session.agentName}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    {`${session.serverName} · ${session.active && !session.stopped ? gt`Active` : gt`Stopped`}`}
+                  </Text>
+                </View>
+                <Button
+                  size="compact"
+                  tone="danger"
+                  disabled={busyKey !== null || !canManage || !session.active || session.stopped}
+                  label={gt`Stop`}
+                  onPress={() => handleStopSession(session)}
+                />
+              </View>
+            </View>
+          ))
+        )}
+      </View>
     </View>
   );
 }

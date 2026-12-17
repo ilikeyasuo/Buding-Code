@@ -5,8 +5,18 @@ import {
   DASHBOARD_FILE,
   MailboxStore,
   OpenBotDatabase,
+  readAgentInstructionsFile,
+  saveAgentInstructionsFile,
   SidebarLayoutStore,
   runRoutineCheckScript,
+  userSendKey,
+  workflowScheduleDueAt,
+  WorkflowStore,
+  type AgentProviderId,
+  type AttachmentSummary,
+  type EmailError,
+  type EmailErrorCode,
+  type MessagingPostFailure,
 } from "@t3tools/openbot-vendor";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
@@ -23,11 +33,13 @@ import * as Scope from "effect/Scope";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import type {
-  ServerSettingsError,
+import {
+  McpServerName,
+  OpenBotChannelError,
   ProjectId,
-  ModelSelection,
-  RuntimeMode,
+  type ServerSettingsError,
+  type ModelSelection,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -46,15 +58,18 @@ import { makeBotWorkflows } from "./BotWorkflows.ts";
 import { makeBotVault } from "./BotVault.ts";
 import { makeBotCrm } from "./BotCrm.ts";
 import { makeBotGitHub } from "./BotGitHub.ts";
-import { makeBotMessaging } from "./BotMessaging.ts";
+import { makeBotMessaging, type PlatformOrchestratorPreset } from "./BotMessaging.ts";
 import { makeBotEmail } from "./BotEmail.ts";
 import { makeBotComputerUse } from "./BotComputerUse.ts";
 import { makeBotExtensions } from "./BotExtensions.ts";
 import { makeBotDashboardPages } from "./BotDashboardPages.ts";
 import { makeBotWidgets } from "./BotWidgets.ts";
 import { makeBotAgentExtras } from "./BotAgentExtras.ts";
-import { makeBotMcpAccess } from "./BotMcpAccess.ts";
+import { createOpenBotMcpActionsHost, makeBotMcpAccess } from "./BotMcpAccess.ts";
 import { makeBotClientComputer } from "./BotClientComputer.ts";
+import { makeBotRoutineResults } from "./BotRoutineResults.ts";
+import { makeBotLibrary } from "./BotLibrary.ts";
+import { makeBotAdminPolicies } from "./BotAdminPolicies.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -88,6 +103,9 @@ export class OpenBotChannels extends Context.Service<
     readonly agentExtras: Effect.Success<ReturnType<typeof makeBotAgentExtras>>;
     readonly mcpAccess: Effect.Success<ReturnType<typeof makeBotMcpAccess>>;
     readonly clientComputer: Effect.Success<ReturnType<typeof makeBotClientComputer>>;
+    readonly routineResults: Effect.Success<ReturnType<typeof makeBotRoutineResults>>;
+    readonly library: Effect.Success<ReturnType<typeof makeBotLibrary>>;
+    readonly adminPolicies: Effect.Success<ReturnType<typeof makeBotAdminPolicies>>;
     readonly flows: Effect.Success<ReturnType<typeof makeBotRoutineFlows>>;
     readonly webhooks: Effect.Success<ReturnType<typeof makeBotWebhooks>>;
     readonly routineAutomation: Effect.Success<ReturnType<typeof makeBotRoutineAutomation>>;
@@ -125,8 +143,61 @@ export class OpenBotChannels extends Context.Service<
     /** Installs what runs deliveries; channels hold them in the mailbox until one is set. */
     readonly wakeBot: (agentId: string) => ReturnType<ChannelService["wake"]>;
     readonly runWith: (port: DeliveryPort) => void;
+    readonly bindOrchestratorBotCreator: (
+      creator: (
+        preset: PlatformOrchestratorPreset,
+      ) => Effect.Effect<{ readonly botId: string }, OpenBotChannelError>,
+    ) => void;
+    readonly recordDeliveryAnswer: (input: {
+      readonly agentId: string;
+      readonly deliveryId: string;
+      readonly turnId: string;
+      readonly text: string | null;
+      readonly status: string;
+    }) => void;
   }
 >()("t3/openbot/OpenBotChannels") {}
+
+const AUDIO_HEARING_PROVIDERS: ReadonlySet<AgentProviderId> = new Set(["codex", "antigravity"]);
+
+const emailPostFailure = (code: EmailErrorCode): MessagingPostFailure => {
+  switch (code) {
+    case "missing":
+      return "gone";
+    case "auth":
+    case "app-password":
+    case "oauth-only":
+    case "network":
+    case "tls":
+      return "not-running";
+    case "timeout":
+      return "unknown";
+    default:
+      return "refused";
+  }
+};
+
+const botIdSlug = (name: string) =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-|-$/gu, "") || "bot";
+
+const sanitizeMcpServerName = (raw: string): McpServerName => {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const prefixed = /^[a-z]/.test(cleaned) ? cleaned : `peer-${cleaned || "mcp"}`;
+  const trimmed = prefixed.slice(0, 48);
+  return McpServerName.make(
+    trimmed === "t3-code" || trimmed === "t3-code-direct"
+      ? `peer-${trimmed}`.slice(0, 48)
+      : trimmed,
+  );
+};
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -135,6 +206,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
 
   const database = yield* Effect.acquireRelease(
     Effect.sync(() => new OpenBotDatabase(config.stateDir)),
@@ -356,7 +428,17 @@ const make = Effect.gen(function* () {
   const github = yield* makeBotGitHub(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "github" })),
   );
+  const email = yield* makeBotEmail(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "email" })),
+    { agentIds: () => ["code", ...bots.all().map((bot) => bot.id)] },
+  );
   let workflowsHandle: Effect.Success<ReturnType<typeof makeBotWorkflows>> | null = null;
+  let orchestratorBotCreator:
+    | ((
+        preset: PlatformOrchestratorPreset,
+      ) => Effect.Effect<{ readonly botId: string }, OpenBotChannelError>)
+    | null = null;
   const messaging = yield* makeBotMessaging(config.stateDir, {
     changed: () => runSync(PubSub.publish(events, { type: "messaging" })),
     onSlackMention: (mention) =>
@@ -388,7 +470,54 @@ const make = Effect.gen(function* () {
             { id: `external:${msg.platform}:${msg.senderName}`, name: msg.senderName },
           )
           .pipe(Effect.ignore);
+      } else if (msg.botId && bots.get(msg.botId)) {
+        const targetBotId = msg.botId;
+        yield* mailbox
+          .enqueue({
+            sender: { kind: "user" },
+            recipientAgentIds: [targetBotId],
+            text: `[${msg.platform}:${msg.senderName}] ${msg.text}`,
+            draftIds: [],
+            replyToMessageId: null,
+          })
+          .pipe(
+            Effect.tap(() => Effect.sync(() => delivery.schedule(targetBotId))),
+            Effect.ignore,
+          );
       }
+    }),
+    createOrchestratorBot: Effect.fn("OpenBot.createOrchestratorBot")(function* (preset) {
+      if (orchestratorBotCreator) {
+        return yield* orchestratorBotCreator(preset);
+      }
+      const base = `bot-${botIdSlug(preset.name)}`;
+      let botId = base;
+      for (let suffix = 2; bots.has(botId); suffix += 1) {
+        botId = `${base}-${suffix}`;
+      }
+      const projectId = ProjectId.make(`openbot:${yield* random.uuidV4()}`);
+      const workspacePath = path.join(config.stateDir, "bots", botId);
+      bots.upsert({
+        id: botId,
+        name: preset.name,
+        title: preset.title,
+        avatarUrl: null,
+        avatarHue: null,
+        projectId,
+        workspacePath,
+        backupModels: null,
+        taskLimit: null,
+        busyMessageMode: null,
+      });
+      for (const memory of preset.memories) {
+        const trimmed = memory.trim();
+        if (trimmed.length > 0) {
+          botMemories.createWithInclusion(botId, trimmed, "essential");
+        }
+      }
+      yield* PubSub.publish(events, { type: "bots" });
+      yield* PubSub.publish(events, { type: "botMemories", botId });
+      return { botId };
     }),
   });
   const workflows = yield* makeBotWorkflows(
@@ -409,9 +538,42 @@ const make = Effect.gen(function* () {
       telegramSend: messaging.telegramSend,
       discordSend: messaging.discordSend,
       slackSend: messaging.slackSend,
+      emailSend: (accountId, send) =>
+        email.service.settings().pipe(
+          Effect.flatMap(
+            ({
+              enabled,
+            }): Effect.Effect<
+              { posted: true } | { failure: MessagingPostFailure | "email-off" },
+              EmailError
+            > =>
+              enabled
+                ? email.service
+                    .sendFromWorkflow({ accountId, ...send })
+                    .pipe(
+                      Effect.map((result) =>
+                        result.ok
+                          ? ({ posted: true } as const)
+                          : ({ failure: emailPostFailure(result.error) } as const),
+                      ),
+                    )
+                : Effect.succeed({ failure: "email-off" as const }),
+          ),
+          Effect.catch((failure) =>
+            Effect.succeed({ failure: emailPostFailure(failure.code) } as const),
+          ),
+        ),
     },
   );
   workflowsHandle = workflows;
+  email.bindOnEmailArrival({
+    wants: (accountId) => workflows.runtime.wantsEmail(accountId),
+    matches: (arrival) => workflows.runtime.matchesEmail(arrival),
+    onArrival: (arrival, mail) =>
+      mail
+        ? workflows.runtime.receiveEmail(arrival, mail).pipe(Effect.asVoid, Effect.ignore)
+        : Effect.void,
+  });
   yield* messaging
     .pollTelegramOnce()
     .pipe(Effect.ignore, Effect.repeat(Schedule.spaced("5 seconds")), Effect.forkScoped);
@@ -421,11 +583,7 @@ const make = Effect.gen(function* () {
   const crm = yield* makeBotCrm(database, config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "crm" })),
   );
-  const email = yield* makeBotEmail(
-    config.stateDir,
-    () => runSync(PubSub.publish(events, { type: "email" })),
-    { agentIds: () => ["code", ...bots.all().map((bot) => bot.id)] },
-  );
+  const tables = yield* makeBotTables(path.join(config.stateDir, "openbot-shared"));
   const computerUse = yield* makeBotComputerUse(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "computerUse" })),
   );
@@ -444,7 +602,7 @@ const make = Effect.gen(function* () {
       knownAgentIds: () => new Set(["code", ...bots.all().map((bot) => bot.id)]),
       workspaceForAgent: (agentId) =>
         agentId === "code" ? config.cwd : bots.get(agentId)?.workspacePath,
-      fullAccessAllowed: () => true,
+      fullAccessAllowed,
       changed: () => runSync(PubSub.publish(events, { type: "widgets" })),
     }),
     (created) => created.close(),
@@ -456,6 +614,182 @@ const make = Effect.gen(function* () {
     }),
     (created) => created.close(),
   );
+  const geminiLiveDeliveryIds = new Set<string>();
+  const turnAnswers = new Map<string, string>();
+  const recordTurnAnswer = (agentId: string, turnId: string, text: string) => {
+    const key = `${agentId}:${turnId}`;
+    turnAnswers.delete(key);
+    turnAnswers.set(key, text);
+    if (turnAnswers.size > 1_000) {
+      const oldest = turnAnswers.keys().next().value;
+      if (oldest !== undefined) turnAnswers.delete(oldest);
+    }
+  };
+  agentExtras.bindHooks({
+    resolveAgent: (agentId) => {
+      if (agentId === "code") {
+        const codeAgent = { id: "code", name: "Code", workspacePath: config.cwd };
+        return codeAgent;
+      }
+      const bot = bots.get(agentId);
+      if (!bot) return null;
+      const resolved = { id: bot.id, name: bot.name, workspacePath: bot.workspacePath };
+      return resolved;
+    },
+    sendToAgent: Effect.fn("OpenBot.agentExtrasSendToAgent")(function* (input) {
+      const prompt = input.text || input.request;
+      if (bots.get(input.agentId)) {
+        const receipt = yield* mailbox
+          .enqueue({
+            sender: { kind: "user" },
+            recipientAgentIds: [input.agentId],
+            text: prompt,
+            draftIds: [],
+            replyToMessageId: null,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OpenBotChannelError({
+                  reason: "failed",
+                  message: `Could not send voice request to agent: ${String(error.cause)}`,
+                }),
+            ),
+          );
+        const deliveryId = receipt.deliveries[0]?.id;
+        if (!deliveryId) {
+          return yield* new OpenBotChannelError({
+            reason: "failed",
+            message: "Voice request did not produce a delivery.",
+          });
+        }
+        geminiLiveDeliveryIds.add(deliveryId);
+        delivery.schedule(input.agentId);
+        return deliveryId;
+      }
+      if (service.store.exists(input.agentId)) {
+        const opId = yield* random.uuidV4();
+        yield* service
+          .command(
+            {
+              type: "send",
+              operationId: opId,
+              channelId: input.agentId,
+              text: prompt,
+              recipientAgentId: null,
+              replyToMessageId: null,
+              attachmentDraftIds: [],
+            },
+            { id: "local", name: "Voice" },
+          )
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OpenBotChannelError({
+                  reason: "failed",
+                  message: `Could not send voice request to channel: ${String(error.cause)}`,
+                }),
+            ),
+          );
+        return opId;
+      }
+      return yield* new OpenBotChannelError({
+        reason: "not-found",
+        message: `Unknown agent: ${input.agentId}.`,
+      });
+    }),
+    onScreenAsk: Effect.fn("OpenBot.agentExtrasScreenAsk")(function* (input) {
+      const text = input.windowTitle
+        ? `[Screen: ${input.windowTitle}]\n${input.prompt}`
+        : input.prompt;
+      const drafts = input.imageBase64
+        ? yield* mailbox
+            .prepareImportedAttachments(
+              [],
+              [
+                {
+                  name: "screen.png",
+                  mimeType: input.mimeType ?? "image/png",
+                  bytes: Buffer.from(input.imageBase64, "base64"),
+                },
+              ],
+            )
+            .pipe(Effect.orElseSucceed(() => [] as AttachmentSummary[]))
+        : [];
+      const draftIds = drafts.map((draft) => draft.id);
+      if (bots.get(input.agentId)) {
+        const receipt = yield* mailbox
+          .enqueue({
+            sender: { kind: "user" },
+            recipientAgentIds: [input.agentId],
+            text,
+            draftIds,
+            replyToMessageId: null,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OpenBotChannelError({
+                  reason: "failed",
+                  message: `Could not send screen ask to agent: ${String(error.cause)}`,
+                }),
+            ),
+          );
+        const deliveryId = receipt.deliveries[0]?.id;
+        delivery.schedule(input.agentId);
+        return { accepted: true, ...(deliveryId ? { deliveryId } : {}) };
+      }
+      if (service.store.exists(input.agentId)) {
+        const opId = yield* random.uuidV4();
+        yield* service
+          .command(
+            {
+              type: "send",
+              operationId: opId,
+              channelId: input.agentId,
+              text,
+              recipientAgentId: null,
+              replyToMessageId: null,
+              attachmentDraftIds: draftIds,
+            },
+            { id: "local", name: "Screen Ask" },
+          )
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OpenBotChannelError({
+                  reason: "failed",
+                  message: `Could not send screen ask to channel: ${String(error.cause)}`,
+                }),
+            ),
+          );
+        return { accepted: true, deliveryId: opId };
+      }
+      if (input.agentId === "code") {
+        return { accepted: true };
+      }
+      return yield* new OpenBotChannelError({
+        reason: "not-found",
+        message: `Unknown agent: ${input.agentId}.`,
+      });
+    }),
+    listVoiceModels: () => {
+      const models = bots.workflowModels().map((model) => ({
+        provider: model.provider,
+        hearsAudio: AUDIO_HEARING_PROVIDERS.has(model.provider),
+      }));
+      return models.length > 0
+        ? models
+        : [
+            { provider: "codex" as const, hearsAudio: true },
+            { provider: "claude" as const, hearsAudio: false },
+          ];
+    },
+    emitAgentEvent: () => {
+      runSync(PubSub.publish(events, { type: "agentExtras" }));
+    },
+  });
+
   const mcpAccess = yield* makeBotMcpAccess(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "mcpAccess" })),
@@ -464,9 +798,453 @@ const make = Effect.gen(function* () {
       mailbox,
     },
   );
+  const mcpSenderMembers = new Map<string, { id: string; name: string }>();
+  const mcpMemberDeliveries = new Map<string, string[]>();
+  const closedMcpTasks = new Set<string>();
+  const recordMcpSender = (
+    messageId: string,
+    deliveryId: string,
+    sender: { id: string; name: string },
+  ) => {
+    mcpSenderMembers.set(messageId, sender);
+    const list = mcpMemberDeliveries.get(sender.id) ?? [];
+    if (!list.includes(deliveryId)) {
+      list.push(deliveryId);
+      mcpMemberDeliveries.set(sender.id, list);
+    }
+  };
+  const resolveTurnAnswer = (agentId: string, turnId: string): string | null => {
+    const cached = turnAnswers.get(`${agentId}:${turnId}`);
+    if (cached !== undefined) return cached;
+    for (const channelId of service.store.ids()) {
+      const ctx = service.store.contexts(channelId).find((entry) => entry.agentId === agentId);
+      if (!ctx) continue;
+      const snap = database.readTurnConversation(agentId, ctx.threadId, turnId);
+      const last = snap.messages.findLast(
+        (message) =>
+          message.turnId === turnId &&
+          message.author === "assistant" &&
+          message.text.trim().length > 0,
+      );
+      if (last) return last.text;
+    }
+    return null;
+  };
+  const resolveTurnFiles = (agentId: string, turnId: string): AttachmentSummary[] => {
+    for (const channelId of service.store.ids()) {
+      const ctx = service.store.contexts(channelId).find((entry) => entry.agentId === agentId);
+      if (!ctx) continue;
+      const snap = database.readTurnConversation(agentId, ctx.threadId, turnId);
+      const attachments = snap.messages.flatMap((message) =>
+        message.turnId === turnId && message.author === "assistant"
+          ? (message.attachments ?? [])
+          : [],
+      );
+      if (attachments.length > 0) return attachments;
+    }
+    return [];
+  };
+  const mcpSendMessage = Effect.fn("OpenBot.mcpSendMessage")(function* (
+    input: {
+      agentId: string;
+      text: string;
+      attachmentDraftIds?: string[];
+      replyToMessageId?: string | null;
+      clientMessageId?: string;
+      taskId?: string;
+    },
+    sender?: { id: string; name: string },
+  ) {
+    if (!bots.get(input.agentId)) {
+      return yield* Effect.fail({ cause: new Error(`Unknown bot: ${input.agentId}`) });
+    }
+    const idempotencyKey = input.clientMessageId
+      ? userSendKey(sender, input.agentId, input.clientMessageId)
+      : undefined;
+    const resolvedTaskId = input.taskId
+      ? (mailbox.taskIdForDelivery(input.taskId) ??
+        (mailbox.getDelivery(input.taskId) ? undefined : input.taskId))
+      : undefined;
+    const receipt = yield* mailbox
+      .enqueue({
+        sender: { kind: "user" },
+        recipientAgentIds: [input.agentId],
+        text: input.text,
+        draftIds: input.attachmentDraftIds ? [...input.attachmentDraftIds] : [],
+        replyToMessageId: input.replyToMessageId ?? null,
+        ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      })
+      .pipe(Effect.mapError((error) => ({ cause: error.cause })));
+    const first = receipt.deliveries[0];
+    if (first && sender) {
+      recordMcpSender(receipt.messageId, first.id, sender);
+    }
+    delivery.schedule(input.agentId);
+    return receipt;
+  });
+  const stopMcpTask = Effect.fn("OpenBot.mcpStopTask")(function* (input: {
+    agentId: string;
+    taskId: string;
+  }) {
+    const activeDeliveries = [...mailbox.unfinished(), ...mailbox.queued()].filter(
+      (ctx) =>
+        ctx.delivery.recipientAgentId === input.agentId &&
+        (ctx.taskId === input.taskId || ctx.delivery.id === input.taskId),
+    );
+    for (const ctx of activeDeliveries) {
+      if (ctx.delivery.status === "queued") {
+        mailbox.cancelNow(input.agentId, ctx.delivery.id);
+      } else if (ctx.delivery.status === "running" && ctx.delivery.turnId && ctx.taskId) {
+        yield* delivery
+          .interruptTask(ctx.taskId, ctx.delivery.turnId)
+          .pipe(Effect.mapError((error) => ({ cause: error.cause })));
+      }
+    }
+  });
+  const workflowReadStore = new WorkflowStore({
+    database,
+    nextDueAt: workflowScheduleDueAt(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+  });
+  const mcpActionsHost = createOpenBotMcpActionsHost({
+    agents: {
+      listAgents: () => bots.list(),
+      agentModels: () =>
+        bots.workflowModels().map((model) => ({
+          provider: model.provider,
+          id: model.id,
+          name: model.name,
+          description: "",
+          defaultReasoningEffort: model.efforts[0] ?? "medium",
+          supportedReasoningEfforts: model.efforts.length > 0 ? [...model.efforts] : ["medium"],
+          reasoningEffortConfigurable: model.efforts.length > 0,
+        })),
+      readInstructions: (agentId) => {
+        const bot = bots.get(agentId);
+        if (!bot?.workspacePath) {
+          return Promise.reject(new Error(`Unknown bot: ${agentId}`));
+        }
+        return runPromise(readAgentInstructionsFile(bot.workspacePath));
+      },
+      saveInstructions: (input) => {
+        const bot = bots.get(input.agentId);
+        if (!bot?.workspacePath) {
+          return Promise.reject(new Error(`Unknown bot: ${input.agentId}`));
+        }
+        return runPromise(saveAgentInstructionsFile(bot.workspacePath, input.text, input.expected));
+      },
+    },
+    routines: {
+      listRoutines: (agentId) => agentRoutines.list(agentId),
+      createRoutine: (input) => {
+        const created = agentRoutines.create(input);
+        runSync(PubSub.publish(events, { type: "botRoutines", botId: input.agentId }));
+        return created;
+      },
+      listRoutineRuns: (input, withSkipped) =>
+        agentRoutines.listRuns(input.agentId, input.routineId, input.limit, withSkipped),
+      testRoutine: Effect.fn("OpenBot.mcpTestRoutine")(function* (input) {
+        const run = yield* agentRoutines
+          .test(input.agentId, input.routineId)
+          .pipe(Effect.mapError((error) => ({ cause: error.cause })));
+        if (!run) {
+          return yield* Effect.fail({ cause: new Error("Unknown bot routine.") });
+        }
+        return run;
+      }),
+      stopRoutineRun: Effect.fn("OpenBot.mcpStopRoutineRun")(function* (input) {
+        const run = agentRoutines
+          .activeRuns(input.agentId, input.routineId)
+          .find((row) => row.id === input.runId);
+        if (!run) return;
+        agentRoutines.updateRunStatus(input.runId, "cancelled");
+        if (run.deliveryId) {
+          yield* flows
+            .stopDelivery(input.agentId, run.deliveryId)
+            .pipe(Effect.mapError((error) => ({ cause: error.cause })));
+        }
+      }),
+      updateRoutine: (input) => {
+        const updated = agentRoutines.update(input);
+        runSync(PubSub.publish(events, { type: "botRoutines", botId: input.agentId }));
+        return updated;
+      },
+      routineAnswer: (run) => {
+        const queued = run.deliveryId ? mailbox.getDelivery(run.deliveryId)?.delivery : null;
+        return queued && queued.recipientAgentId === run.agentId && queued.turnId
+          ? resolveTurnAnswer(run.agentId, queued.turnId)
+          : null;
+      },
+    },
+    workflows: {
+      startRun: workflows.runtime.startRun,
+      run: workflows.runtime.run,
+      runs: workflows.runtime.runs,
+      workflowOf: workflows.runtime.workflowOf,
+      stopRun: workflows.runtime.stopRun,
+      setPaused: workflows.runtime.setPaused,
+      list: () => workflowReadStore.list(),
+      detail: (workflowId) => workflowReadStore.detail(workflowId),
+    },
+    chats: {
+      sendMessage: mcpSendMessage,
+    },
+    channels: {
+      store: service.store,
+      command: (cmd, author) => service.command(cmd, author),
+    },
+    memory: {
+      listMemories: (agentId) => botMemories.list(agentId),
+      createMemory: (input) => {
+        const created = botMemories.createManual(input.agentId, input.text);
+        runSync(PubSub.publish(events, { type: "botMemories", botId: input.agentId }));
+        return created;
+      },
+      updateMemory: (input) => {
+        const updated = botMemories.updateManual(input.agentId, input.memoryId, input.text);
+        runSync(PubSub.publish(events, { type: "botMemories", botId: input.agentId }));
+        return updated;
+      },
+      deleteMemory: (input) => {
+        botMemories.delete(input.agentId, input.memoryId);
+        runSync(PubSub.publish(events, { type: "botMemories", botId: input.agentId }));
+      },
+    },
+    tables: {
+      listTables: () => tables.listShared().pipe(Effect.mapError((cause) => ({ cause }))),
+      query: (sql, parameters, maxResultBytes) => tables.query(sql, parameters, maxResultBytes),
+      execute: (agentId, sql, parameters) => tables.execute(agentId, sql, parameters),
+    },
+    dashboard: {
+      snapshot: () => dashboard.service.snapshot(),
+      change: (change, actor) => dashboard.service.change(change, actor),
+      forAgents: () => dashboard.service.forAgents(),
+    },
+    crm: {
+      customers: crm.handle.customers,
+      customersByIds: crm.handle.customersByIds,
+      settings: crm.handle.settings,
+      apply: crm.handle.apply,
+    },
+  });
+  yield* mcpAccess
+    .bindRuntime({
+      agents: {
+        listAgents: () => bots.list(),
+        listQueue: (agentId) => ({
+          deliveries: [...mailbox.unfinished(), ...mailbox.queued()]
+            .filter((ctx) => ctx.delivery.recipientAgentId === agentId)
+            .map((ctx) => ctx.delivery),
+        }),
+        startTask: Effect.fn("OpenBot.mcpStartTask")(function* (input, sender) {
+          const receipt = yield* mcpSendMessage(input, sender);
+          const first = receipt.deliveries[0];
+          if (!first) {
+            return yield* Effect.fail({ cause: new Error("Failed to enqueue MCP task.") });
+          }
+          const nowIso = DateTime.formatIso(yield* DateTime.now);
+          const taskId = mailbox.taskIdForDelivery(first.id) ?? first.id;
+          return {
+            id: taskId,
+            agentId: input.agentId,
+            threadId: taskId,
+            origin: "user" as const,
+            title: input.text.slice(0, 80),
+            state: "queued" as const,
+            outcome: null,
+            hold: null,
+            activeTurnId: null,
+            progress: null,
+            error: null,
+            queuedMessages: [
+              {
+                deliveryId: first.id,
+                text: input.text,
+                createdAt: nowIso,
+              },
+            ],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            closedAt: null,
+          };
+        }),
+        sendMessage: mcpSendMessage,
+        stopTask: stopMcpTask,
+        closeTask: Effect.fn("OpenBot.mcpCloseTask")(function* (input) {
+          closedMcpTasks.add(`${input.agentId}:${input.taskId}`);
+          yield* stopMcpTask(input);
+        }),
+        reopenTask: (input) => {
+          closedMcpTasks.delete(`${input.agentId}:${input.taskId}`);
+        },
+        taskWaitsForPerson: () => false,
+      },
+      mailbox: {
+        getDelivery: (id) => mailbox.getDelivery(id),
+        deliveryForKey: (key) => mailbox.deliveryForKey(key),
+        taskIdForDelivery: (id) =>
+          mailbox.taskIdForDelivery(id) ?? mailbox.getDelivery(id)?.delivery.id ?? null,
+        senderMember: (messageId) =>
+          mcpSenderMembers.get(messageId) ?? mailbox.senderMember(messageId),
+        deliveriesForMember: (memberId) => {
+          const tracked = (mcpMemberDeliveries.get(memberId) ?? []).flatMap((deliveryId) => {
+            const ctx = mailbox.getDelivery(deliveryId);
+            if (!ctx) return [];
+            const { delivery: row } = ctx;
+            return [
+              {
+                id: row.id,
+                recipientAgentId: row.recipientAgentId,
+                turnId: row.turnId ?? null,
+                status: row.status,
+                createdAt: row.createdAt,
+              },
+            ];
+          });
+          const seen = new Set(tracked.map((row) => row.id));
+          return [
+            ...tracked,
+            ...mailbox.deliveriesForMember(memberId).filter((row) => !seen.has(row.id)),
+          ];
+        },
+        prepareImportedAttachments: (existing, attachments) =>
+          mailbox.prepareImportedAttachments(existing, attachments),
+        discardDraft: (draftId) => mailbox.discardDraft(draftId),
+        resolveAttachment: (attachmentId) => mailbox.resolveAttachment(attachmentId),
+      },
+      turnAnswer: resolveTurnAnswer,
+      files: resolveTurnFiles,
+      actions: mcpActionsHost,
+      savePeer: Effect.fn("OpenBot.mcpSavePeer")(function* (input) {
+        const name = sanitizeMcpServerName(input.config.name || input.config.id || "peer");
+        const entry = {
+          enabled: input.config.enabled,
+          transport:
+            input.config.transport === "stdio"
+              ? {
+                  type: "stdio" as const,
+                  command: input.config.command,
+                  ...(input.config.workingDirectory ? { cwd: input.config.workingDirectory } : {}),
+                  args: [...input.config.args],
+                  env: input.config.env.map((item) => ({
+                    name: item.key,
+                    value: item.value,
+                    sensitive: false,
+                  })),
+                }
+              : {
+                  type: "http" as const,
+                  url: input.config.url,
+                  headers: input.config.headers.map((item) => ({
+                    name: item.key,
+                    value: item.value,
+                    sensitive: /authorization|token|key|secret/i.test(item.key),
+                  })),
+                },
+        };
+        settings = yield* serverSettings
+          .updateSettings({ mcpServers: { [name]: entry } })
+          .pipe(Effect.mapError((cause) => ({ cause })));
+        return { ...input.config, id: name, name };
+      }),
+      removeServer: Effect.fn("OpenBot.mcpRemoveServer")(function* (input) {
+        if (input.mcpServerId in settings.mcpServers) {
+          settings = yield* serverSettings
+            .updateSettings({ mcpServers: { [input.mcpServerId]: null } })
+            .pipe(Effect.mapError((cause) => ({ cause })));
+        }
+      }),
+      listServers: () =>
+        Object.entries(settings.mcpServers).map(([name, entry]) =>
+          entry.transport.type === "stdio"
+            ? {
+                id: name,
+                name,
+                transport: "stdio" as const,
+                enabled: entry.enabled,
+                command: entry.transport.command,
+                args: [...entry.transport.args],
+                env: entry.transport.env.map((item) => ({ key: item.name, value: item.value })),
+                envPassthrough: [],
+                workingDirectory: entry.transport.cwd ?? "",
+                url: "",
+                headers: [],
+              }
+            : {
+                id: name,
+                name,
+                transport: "http" as const,
+                enabled: entry.enabled,
+                command: "",
+                args: [],
+                env: [],
+                envPassthrough: [],
+                workingDirectory: "",
+                url: entry.transport.url,
+                headers: entry.transport.headers.map((item) => ({
+                  key: item.name,
+                  value: item.value,
+                })),
+              },
+        ),
+    })
+    .pipe(Effect.ignore);
   const clientComputer = yield* makeBotClientComputer(() =>
     runSync(PubSub.publish(events, { type: "clientComputer" })),
   );
+  const routineResults = yield* Effect.acquireRelease(
+    makeBotRoutineResults(database, {
+      listConnections: () =>
+        messaging.snapshot().connections.map((conn) => ({
+          id: conn.id,
+          platform: conn.platform,
+          name: conn.name,
+          enabled: conn.enabled,
+          defaultChatId: conn.defaultChatId ?? null,
+        })),
+      listPlaces: (connectionId) =>
+        messaging
+          .listPlaces({ connectionId })
+          .pipe(
+            Effect.map(({ places }) => places.map((place) => ({ id: place.id, name: place.name }))),
+          ),
+      post: (connectionId, placeId, markdown) => messaging.post(connectionId, placeId, markdown),
+      runTurns: (deliveryId) => {
+        const ctx = mailbox.getDelivery(deliveryId);
+        if (!ctx) return null;
+        const turnIds = ctx.delivery.turnId ? [ctx.delivery.turnId] : [];
+        const waiting =
+          ctx.delivery.status === "queued" ||
+          ctx.delivery.status === "starting" ||
+          ctx.delivery.status === "running";
+        return { turnIds, waiting };
+      },
+      turnAnswer: resolveTurnAnswer,
+      changed: (agentIds) => runSync(PubSub.publish(events, { type: "routineResults", agentIds })),
+    }),
+    (created) => created.close(),
+  );
+  const library = yield* makeBotLibrary({
+    stateDir: config.stateDir,
+    roots: () => [
+      { ownerId: "code", label: "Code", path: config.cwd, source: "workspace" as const },
+      { ownerId: "state", label: "State", path: config.stateDir, source: "generated" as const },
+      ...bots
+        .all()
+        .filter((bot) => bot.workspacePath.length > 0)
+        .map((bot) => ({
+          ownerId: bot.id,
+          label: bot.name,
+          path: bot.workspacePath,
+          source: "workspace" as const,
+        })),
+    ],
+    changed: () => runSync(PubSub.publish(events, { type: "library" })),
+  });
+  const adminPolicies = yield* makeBotAdminPolicies({
+    stateDir: config.stateDir,
+    changed: () => runSync(PubSub.publish(events, { type: "adminPolicies" })),
+  });
   const webhooks = yield* makeBotWebhooks(
     database,
     config.stateDir,
@@ -529,10 +1307,12 @@ const make = Effect.gen(function* () {
           for (const bot of bots.all()) agentRoutines.reconcile(bot.id);
           yield* flows.sweep();
           yield* workflows.sweep();
+          yield* routineResults.recover();
           botRoutinesRecovered = true;
         }
         yield* agentRoutines.processDue(now);
         yield* workflows.triggers.processDue(now, () => true);
+        yield* routineResults.sweep();
         if (webhooks.routines.routes.pendingRevocations().length) {
           yield* webhooks.open.pipe(
             Effect.flatMap((events) => events.syncRoutes({ all: false })),
@@ -577,7 +1357,7 @@ const make = Effect.gen(function* () {
           routines.listRuns(channelId, routineId, limit),
       },
     ),
-    tables: yield* makeBotTables(path.join(config.stateDir, "openbot-shared")),
+    tables,
     dashboard,
     vault,
     crm,
@@ -591,6 +1371,9 @@ const make = Effect.gen(function* () {
     agentExtras,
     mcpAccess,
     clientComputer,
+    routineResults,
+    library,
+    adminPolicies,
     sidebar,
     sidebarChatIds,
     generateProfile: hooks.generateProfile,
@@ -604,7 +1387,7 @@ const make = Effect.gen(function* () {
     folders,
     memoriesForProject: (projectId) => {
       const bot = bots.forProject(projectId);
-      return bot ? botMemories.essentialBlock(bot.id) : null;
+      return botMemories.essentialBlock(bot ? bot.id : "code");
     },
     mailbox,
     sendMessage,
@@ -624,6 +1407,22 @@ const make = Effect.gen(function* () {
     }),
     runWith: (port) => {
       delivery = port;
+    },
+    bindOrchestratorBotCreator: (creator) => {
+      orchestratorBotCreator = creator;
+    },
+    recordDeliveryAnswer: ({ agentId, deliveryId, turnId, text, status }) => {
+      if (text !== null && text.trim().length > 0) {
+        recordTurnAnswer(agentId, turnId, text);
+      }
+      if (geminiLiveDeliveryIds.delete(deliveryId)) {
+        agentExtras.recordGeminiLiveReply(agentId, deliveryId, {
+          success: status === "completed" && text !== null && text.trim().length > 0,
+          text:
+            text !== null && text.trim().length > 0 ? text : "The agent did not finish an answer.",
+          turnId,
+        });
+      }
     },
   });
 });

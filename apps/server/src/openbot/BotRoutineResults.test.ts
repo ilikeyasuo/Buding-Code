@@ -1,0 +1,371 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { OpenBotChannelError } from "@t3tools/contracts";
+import { OpenBotDatabase, type MessagingPostFailure } from "@t3tools/openbot-vendor";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+
+import {
+  formatRoutineResultText,
+  isRoutineResultNoUpdate,
+  makeBotRoutineResults,
+  type RoutineResultConnectionInfo,
+} from "./BotRoutineResults.ts";
+
+const seedRoutineAndRun = (
+  database: OpenBotDatabase,
+  input: {
+    readonly routineId: string;
+    readonly agentId: string;
+    readonly routineName: string;
+    readonly runIds?: readonly string[];
+  },
+) => {
+  const db = database.connection;
+  const now = "2026-12-17T10:00:00.000Z";
+  db.prepare(
+    `INSERT OR IGNORE INTO projection_agent_routines
+       (routine_id, agent_id, name, instruction, active, timezone, created_at, updated_at, last_event_sequence)
+     VALUES (?, ?, ?, ?, 1, 'UTC', ?, ?, 1)`,
+  ).run(input.routineId, input.agentId, input.routineName, "Check status", now, now);
+
+  for (const runId of input.runIds ?? []) {
+    db.prepare(
+      `INSERT OR IGNORE INTO projection_routine_runs
+         (run_id, routine_id, agent_id, trigger_id, run_kind, scheduled_for, routine_name, instruction,
+          delivery_id, status, error, created_at, updated_at, last_event_sequence)
+       VALUES (?, ?, ?, NULL, 'manual', ?, ?, 'Check status', NULL, 'succeeded', NULL, ?, ?, 2)`,
+    ).run(runId, input.routineId, input.agentId, now, input.routineName, now, now);
+  }
+};
+
+describe("BotRoutineResults", () => {
+  it.effect(
+    "lists messaging destination options, binds destinations, and auto-forwards finished routine runs",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-routine-results-" });
+          const database = yield* Effect.acquireRelease(
+            Effect.sync(() => new OpenBotDatabase(stateDir)),
+            (opened) => Effect.sync(() => opened.close()),
+          );
+          yield* database.initialize();
+
+          seedRoutineAndRun(database, {
+            routineId: "routine-daily",
+            agentId: "bot-ops",
+            routineName: "Daily Digest",
+            runIds: ["run-1", "run-quiet", "run-2"],
+          });
+
+          const connections: RoutineResultConnectionInfo[] = [
+            {
+              id: "conn-slack",
+              platform: "slack",
+              name: "Acme Slack",
+              enabled: true,
+            },
+            {
+              id: "conn-tg",
+              platform: "telegram",
+              name: "Ops Telegram",
+              enabled: true,
+              defaultChatId: "-10042",
+            },
+            {
+              id: "conn-disabled",
+              platform: "discord",
+              name: "Disabled Discord",
+              enabled: false,
+            },
+          ];
+
+          const posted: Array<{ connectionId: string; placeId: string; markdown: string }> = [];
+          const changedAgents: string[][] = [];
+          let currentTime = Date.parse("2026-12-17T12:00:00.000Z");
+
+          const results = yield* makeBotRoutineResults(database, {
+            listConnections: () => connections,
+            listPlaces: (connectionId) => {
+              if (connectionId === "conn-slack") {
+                return Effect.succeed([
+                  { id: "C123", name: "#ops-alerts" },
+                  { id: "C456", name: "#general" },
+                ]);
+              }
+              return Effect.succeed([]);
+            },
+            post: (connectionId, placeId, markdown) =>
+              Effect.sync(() => {
+                posted.push({ connectionId, placeId, markdown });
+                return { posted: true as const };
+              }),
+            changed: (agentIds) => {
+              changedAgents.push([...agentIds]);
+            },
+            now: () => currentTime,
+          });
+
+          try {
+            const optionList = yield* results.action({ _tag: "options" });
+            expect(optionList._tag).toBe("options");
+            if (optionList._tag === "options") {
+              expect(optionList.connections).toHaveLength(2);
+              expect(optionList.connections[0]).toEqual({
+                connectionId: "conn-slack",
+                platform: "slack",
+                connectionName: "Acme Slack",
+                places: [
+                  { id: "C123", name: "#ops-alerts" },
+                  { id: "C456", name: "#general" },
+                ],
+                placesFailed: false,
+              });
+              expect(optionList.connections[1]?.places).toEqual([{ id: "-10042", name: "-10042" }]);
+            }
+
+            // Initially no destination bound.
+            const initialDest = yield* results.destination({
+              agentId: "bot-ops",
+              routineId: "routine-daily",
+            });
+            expect(initialDest).toBeNull();
+
+            // Disabled connection is refused.
+            const disabledAttempt = yield* results
+              .setDestination({
+                agentId: "bot-ops",
+                routineId: "routine-daily",
+                destination: {
+                  connectionId: "conn-disabled",
+                  placeId: "chan-1",
+                  placeName: "#alerts",
+                },
+              })
+              .pipe(Effect.flip);
+            expect(disabledAttempt.reason).toBe("refused");
+
+            // Bind routine to Slack #ops-alerts.
+            const bound = yield* results.action({
+              _tag: "setDestination",
+              agentId: "bot-ops",
+              routineId: "routine-daily",
+              destination: {
+                connectionId: "conn-slack",
+                placeId: "C123",
+                placeName: "#ops-alerts",
+              },
+            });
+            expect(bound._tag).toBe("destination");
+            if (bound._tag === "destination") {
+              expect(bound.destination).toEqual({
+                connectionId: "conn-slack",
+                platform: "slack",
+                connectionName: "Acme Slack",
+                placeId: "C123",
+                placeName: "#ops-alerts",
+              });
+            }
+
+            // Auto-forward a normal finished run.
+            currentTime += 5_000;
+            const forwarded = yield* results.onRoutineFinished({
+              runId: "run-1",
+              routineId: "routine-daily",
+              agentId: "bot-ops",
+              routineName: "Daily Digest",
+              answer: "All 12 services healthy.",
+            });
+            expect(forwarded).not.toBeNull();
+            expect(forwarded?.status).toBe("sent");
+            expect(forwarded?.attempts).toBe(1);
+            expect(forwarded?.sentAt).not.toBeNull();
+            expect(posted).toEqual([
+              {
+                connectionId: "conn-slack",
+                placeId: "C123",
+                markdown: formatRoutineResultText("Daily Digest", "All 12 services healthy."),
+              },
+            ]);
+
+            // Quiet run ([[no-update]]) does not post and does not appear in deliveries list.
+            expect(isRoutineResultNoUpdate("[[no-update]]")).toBe(true);
+            expect(isRoutineResultNoUpdate("[silent]")).toBe(true);
+            const quietOutcome = yield* results.onRoutineFinished({
+              runId: "run-quiet",
+              routineId: "routine-daily",
+              agentId: "bot-ops",
+              routineName: "Daily Digest",
+              answer: "[[no-update]]",
+            });
+            expect(quietOutcome).toBeNull();
+            expect(posted).toHaveLength(1);
+
+            const history = yield* results.action({
+              _tag: "deliveries",
+              agentId: "bot-ops",
+              routineId: "routine-daily",
+            });
+            expect(history._tag).toBe("deliveries");
+            if (history._tag === "deliveries") {
+              expect(history.deliveries).toHaveLength(1);
+              expect(history.deliveries[0]?.runId).toBe("run-1");
+            }
+
+            // Clearing destination removes it cleanly.
+            const cleared = yield* results.setDestination({
+              agentId: "bot-ops",
+              routineId: "routine-daily",
+              destination: null,
+            });
+            expect(cleared).toBeNull();
+
+            // Subsequent run with no destination is ignored.
+            const unforwarded = yield* results.onRoutineFinished({
+              runId: "run-2",
+              routineId: "routine-daily",
+              agentId: "bot-ops",
+              routineName: "Daily Digest",
+              answer: "Should not post.",
+            });
+            expect(unforwarded).toBeNull();
+            expect(posted).toHaveLength(1);
+            expect(changedAgents.length).toBeGreaterThan(0);
+          } finally {
+            yield* results.close();
+          }
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.effect(
+    "handles send failures, manual resend, restart recovery, and routine ownership checks",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-routine-results-retry-",
+          });
+          const database = yield* Effect.acquireRelease(
+            Effect.sync(() => new OpenBotDatabase(stateDir)),
+            (opened) => Effect.sync(() => opened.close()),
+          );
+          yield* database.initialize();
+
+          seedRoutineAndRun(database, {
+            routineId: "routine-alerts",
+            agentId: "bot-ops",
+            routineName: "Error Watch",
+            runIds: ["run-fail", "run-not-running", "run-restart"],
+          });
+
+          let nextOutcome: { readonly posted: true } | { readonly failure: MessagingPostFailure } =
+            { failure: "refused" };
+          const postCount = { count: 0 };
+          const fixedEpochMs = Date.parse("2026-12-17T12:00:00.000Z");
+
+          const results = yield* makeBotRoutineResults(database, {
+            listConnections: () => [
+              { id: "conn-1", platform: "telegram", name: "Ops Bot", enabled: true },
+            ],
+            listPlaces: () =>
+              Effect.fail(
+                new OpenBotChannelError({ reason: "failed", message: "network offline" }),
+              ),
+            post: () =>
+              Effect.sync(() => {
+                postCount.count += 1;
+                return nextOutcome;
+              }),
+            now: () => fixedEpochMs,
+          });
+
+          try {
+            // placesFailed is surfaced when listPlaces fails.
+            const opts = yield* results.options();
+            expect(opts[0]?.placesFailed).toBe(true);
+            expect(opts[0]?.places).toEqual([]);
+
+            // Wrong owner is rejected.
+            const wrongOwner = yield* results
+              .destination({ agentId: "bot-other", routineId: "routine-alerts" })
+              .pipe(Effect.flip);
+            expect(wrongOwner.reason).toBe("not-found");
+
+            yield* results.setDestination({
+              agentId: "bot-ops",
+              routineId: "routine-alerts",
+              destination: { connectionId: "conn-1", placeId: "chat-1", placeName: "Alerts" },
+            });
+
+            // Refused failure marks delivery failed with reason 'refused'.
+            const failedDelivery = yield* results.onRoutineFinished({
+              runId: "run-fail",
+              routineId: "routine-alerts",
+              agentId: "bot-ops",
+              routineName: "Error Watch",
+              answer: "Spike in 5xx errors.",
+            });
+            expect(failedDelivery?.status).toBe("failed");
+            expect(failedDelivery?.reason).toBe("refused");
+
+            // Resending once connection succeeds marks delivery sent.
+            nextOutcome = { posted: true };
+            const resent = yield* results.action({
+              _tag: "resend",
+              agentId: "bot-ops",
+              runId: "run-fail",
+            });
+            expect(resent).toEqual({ _tag: "resent", runId: "run-fail", accepted: true });
+
+            const afterResend = yield* results.deliveries({
+              agentId: "bot-ops",
+              routineId: "routine-alerts",
+            });
+            expect(afterResend[0]?.status).toBe("sent");
+            expect(afterResend[0]?.reason).toBeNull();
+            expect(postCount.count).toBe(2);
+
+            // Simulate a row stuck in 'sending' across a server restart -> recover() marks uncertain/restart.
+            const nowIso = "2026-12-17T12:00:00.000Z";
+            database.connection
+              .prepare(
+                `INSERT INTO routine_result_deliveries
+                   (run_id, routine_id, agent_id, connection_id, platform, connection_name, place_id, place_name,
+                    text, status, attempts, created_at, updated_at)
+                 VALUES ('run-restart', 'routine-alerts', 'bot-ops', 'conn-1', 'telegram', 'Ops Bot', 'chat-1', 'Alerts',
+                         '**Error Watch**\n\nInterrupted', 'sending', 1, ?, ?)`,
+              )
+              .run(nowIso, nowIso);
+
+            yield* results.recover();
+
+            const afterRecover = yield* results.deliveries({
+              agentId: "bot-ops",
+              routineId: "routine-alerts",
+            });
+            const recoveredRow = afterRecover.find((item) => item.runId === "run-restart");
+            expect(recoveredRow?.status).toBe("uncertain");
+            expect(recoveredRow?.reason).toBe("restart");
+
+            // not-running failure schedules a pending retry instead of failing immediately.
+            nextOutcome = { failure: "not-running" };
+            const retrying = yield* results.onRoutineFinished({
+              runId: "run-not-running",
+              routineId: "routine-alerts",
+              agentId: "bot-ops",
+              routineName: "Error Watch",
+              answer: "Transient offline.",
+            });
+            expect(retrying?.status).toBe("pending");
+            expect(retrying?.attempts).toBe(1);
+          } finally {
+            yield* results.close();
+          }
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+});

@@ -37,6 +37,7 @@ export const OpenBotMessagingPlatform = Schema.Literals([
   "discord",
   "slack",
   "whatsapp",
+  "whatsapp-agent",
 ]);
 export type OpenBotMessagingPlatform = typeof OpenBotMessagingPlatform.Type;
 
@@ -55,6 +56,46 @@ export type OpenBotMessagingLiveStatus = typeof OpenBotMessagingLiveStatus.Type;
 
 export const OpenBotWhatsAppMode = Schema.Literals(["cloud", "personal"]);
 export type OpenBotWhatsAppMode = typeof OpenBotWhatsAppMode.Type;
+
+export const OpenBotWhatsAppSender = Schema.Struct({
+  id: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  kind: Schema.Literals(["contact", "group"]),
+  name: Schema.String.check(Schema.isMaxLength(256)),
+  readOnly: Schema.optionalKey(Schema.Boolean),
+  everyMessage: Schema.optionalKey(Schema.Boolean),
+});
+export type OpenBotWhatsAppSender = typeof OpenBotWhatsAppSender.Type;
+
+export const OpenBotWhatsAppPairingRequest = Schema.Struct({
+  code: Schema.NonEmptyString.check(Schema.isMaxLength(16)),
+  senderId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  name: Schema.String.check(Schema.isMaxLength(256)),
+  expiresAt: Schema.String,
+});
+export type OpenBotWhatsAppPairingRequest = typeof OpenBotWhatsAppPairingRequest.Type;
+
+export const OpenBotWhatsAppGroup = Schema.Struct({
+  id: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  name: Schema.String.check(Schema.isMaxLength(256)),
+});
+export type OpenBotWhatsAppGroup = typeof OpenBotWhatsAppGroup.Type;
+
+export const OpenBotDiscordRole = Schema.Struct({
+  id: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+  name: Schema.String.check(Schema.isMaxLength(128)),
+});
+export type OpenBotDiscordRole = typeof OpenBotDiscordRole.Type;
+
+export const OpenBotMessagingHistoryEntry = Schema.Struct({
+  id: Schema.String,
+  chatId: Schema.String,
+  authorId: Schema.String,
+  authorName: Schema.String,
+  text: Schema.String,
+  sentAt: Schema.String,
+  direction: Schema.Literals(["incoming", "outgoing"]),
+});
+export type OpenBotMessagingHistoryEntry = typeof OpenBotMessagingHistoryEntry.Type;
 
 export const OpenBotMessagingAttachment = Schema.Struct({
   name: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
@@ -78,6 +119,8 @@ export const OpenBotMessagingConnection = Schema.Struct({
   webhookPath: Schema.NullOr(Schema.String),
   gatewayEnabled: Schema.optionalKey(Schema.Boolean),
   gatewayStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
+  discordGuildId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  discordAllowedRoles: Schema.optionalKey(Schema.Array(OpenBotDiscordRole)),
   socketModeEnabled: Schema.optionalKey(Schema.Boolean),
   socketModeStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
   whatsappMode: Schema.optionalKey(OpenBotWhatsAppMode),
@@ -85,10 +128,16 @@ export const OpenBotMessagingConnection = Schema.Struct({
   whatsappPairingCode: Schema.optionalKey(Schema.NullOr(Schema.String)),
   whatsappStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
   whatsappPhoneNumber: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  whatsappOwnNumber: Schema.optionalKey(Schema.Boolean),
+  whatsappAllowedSenders: Schema.optionalKey(Schema.Array(OpenBotWhatsAppSender)),
+  whatsappPendingRequests: Schema.optionalKey(Schema.Array(OpenBotWhatsAppPairingRequest)),
+  whatsappAgentStatus: Schema.optionalKey(OpenBotMessagingLiveStatus),
+  whatsappAgentOwnerId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   everyMessage: Schema.optionalKey(Schema.Boolean),
   readOnly: Schema.optionalKey(Schema.Boolean),
   statusReactions: Schema.optionalKey(Schema.Boolean),
   workingMessage: Schema.optionalKey(Schema.Boolean),
+  twoWayAutoReply: Schema.optionalKey(Schema.Boolean),
   error: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
 });
@@ -106,10 +155,15 @@ export const OpenBotMessagingAction = Schema.Union([
     token: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
     appToken: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
     gatewayEnabled: Schema.optionalKey(Schema.Boolean),
+    discordGuildId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    discordAllowedRoles: Schema.optionalKey(
+      Schema.Array(OpenBotDiscordRole).check(Schema.isMaxLength(50)),
+    ),
     signingSecret: Schema.optionalKey(Schema.String),
     phoneNumberId: Schema.optionalKey(Schema.String),
     verifyToken: Schema.optionalKey(Schema.String),
     whatsappMode: Schema.optionalKey(OpenBotWhatsAppMode),
+    whatsappOwnNumber: Schema.optionalKey(Schema.Boolean),
     everyMessage: Schema.optionalKey(Schema.Boolean),
     readOnly: Schema.optionalKey(Schema.Boolean),
     statusReactions: Schema.optionalKey(Schema.Boolean),
@@ -125,10 +179,15 @@ export const OpenBotMessagingAction = Schema.Union([
     token: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(1024))),
     appToken: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(1024)))),
     gatewayEnabled: Schema.optionalKey(Schema.Boolean),
+    discordGuildId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    discordAllowedRoles: Schema.optionalKey(
+      Schema.Array(OpenBotDiscordRole).check(Schema.isMaxLength(50)),
+    ),
     signingSecret: Schema.optionalKey(Schema.NullOr(Schema.String)),
     phoneNumberId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     verifyToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
     whatsappMode: Schema.optionalKey(OpenBotWhatsAppMode),
+    whatsappOwnNumber: Schema.optionalKey(Schema.Boolean),
     everyMessage: Schema.optionalKey(Schema.Boolean),
     readOnly: Schema.optionalKey(Schema.Boolean),
     statusReactions: Schema.optionalKey(Schema.Boolean),
@@ -147,6 +206,54 @@ export const OpenBotMessagingAction = Schema.Union([
   Schema.TaggedStruct("whatsappStopPairing", {
     connectionId: Id,
   }),
+  Schema.TaggedStruct("whatsappAnswerRequest", {
+    connectionId: Id,
+    code: Schema.NonEmptyString.check(Schema.isMaxLength(16)),
+    approve: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("whatsappAddSender", {
+    connectionId: Id,
+    sender: OpenBotWhatsAppSender,
+  }),
+  Schema.TaggedStruct("whatsappRemoveSender", {
+    connectionId: Id,
+    senderId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  }),
+  Schema.TaggedStruct("whatsappSetSenderReadOnly", {
+    connectionId: Id,
+    senderId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+    readOnly: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("whatsappListGroups", {
+    connectionId: Id,
+  }),
+  Schema.TaggedStruct("whatsappSetGroupEveryMessage", {
+    connectionId: Id,
+    groupId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+    everyMessage: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("whatsappSetOwnNumber", {
+    connectionId: Id,
+    ownNumber: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("whatsappListHistory", {
+    connectionId: Id,
+    chatId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+    limit: Schema.optionalKey(Schema.Number),
+  }),
+  Schema.TaggedStruct("discordGetAccess", {
+    connectionId: Id,
+  }),
+  Schema.TaggedStruct("discordListRoles", {
+    connectionId: Id,
+  }),
+  Schema.TaggedStruct("discordSetAccess", {
+    connectionId: Id,
+    allowedRoles: Schema.Array(OpenBotDiscordRole).check(Schema.isMaxLength(50)),
+  }),
+  Schema.TaggedStruct("addPlatformOrchestrator", {
+    connectionId: Id,
+  }),
   Schema.TaggedStruct("send", {
     connectionId: Id,
     placeId: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
@@ -161,5 +268,13 @@ export type OpenBotMessagingAction = typeof OpenBotMessagingAction.Type;
 export const OpenBotMessagingResult = Schema.Union([
   Schema.TaggedStruct("snapshot", { snapshot: OpenBotMessagingSnapshot }),
   Schema.TaggedStruct("sent", { posted: Schema.Boolean }),
+  Schema.TaggedStruct("whatsappGroups", { groups: Schema.Array(OpenBotWhatsAppGroup) }),
+  Schema.TaggedStruct("whatsappHistory", { messages: Schema.Array(OpenBotMessagingHistoryEntry) }),
+  Schema.TaggedStruct("discordAccess", { allowedRoles: Schema.Array(OpenBotDiscordRole) }),
+  Schema.TaggedStruct("discordRoles", { roles: Schema.Array(OpenBotDiscordRole) }),
+  Schema.TaggedStruct("orchestratorAdded", {
+    botId: Schema.String,
+    snapshot: OpenBotMessagingSnapshot,
+  }),
 ]);
 export type OpenBotMessagingResult = typeof OpenBotMessagingResult.Type;

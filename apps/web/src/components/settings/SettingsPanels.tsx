@@ -138,6 +138,7 @@ import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { BotTransferPanel } from "./BotTransfer";
+import BotPanelSettings from "../desktop/bots/BotPanelSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
@@ -865,6 +866,10 @@ export function GeneralSettingsPanel() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const settingsScope = useOptionalSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const botPanelsEnvironmentId =
+    settingsScope?.environment?.environmentId ?? primaryEnvironmentId ?? undefined;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -1269,6 +1274,9 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
+      {typeof window !== "undefined" && window.desktopBridge?.botPanels ? (
+        <BotPanelSettings environmentId={botPanelsEnvironmentId} />
+      ) : null}
     </SettingsPageContainer>
   );
 }

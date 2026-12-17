@@ -4,6 +4,7 @@ import { makeBotMessageActions } from "./BotMessageActions.ts";
 import {
   OPENBOT_LOCAL_MEMBER_ID,
   AuthAccessWriteScope,
+  OpenBotChannelDecisionRoute,
   type OpenBotChannel,
   type OpenBotChannelDraft,
   OpenBotChannelError,
@@ -88,6 +89,14 @@ import {
   type OpenBotClientComputerAction,
   type OpenBotClientComputerResult,
   type OpenBotClientComputerSnapshot,
+  type OpenBotRoutineResultAction,
+  type OpenBotRoutineResultResult,
+  type OpenBotLibraryAction,
+  type OpenBotLibraryResult,
+  type OpenBotLibrarySnapshot,
+  type OpenBotAdminPoliciesAction,
+  type OpenBotAdminPoliciesResult,
+  type OpenBotAdminPoliciesSnapshot,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import {
@@ -104,6 +113,8 @@ import {
   channelFolderCoverage,
   folderInside,
 } from "@t3tools/openbot-vendor";
+import { serializeChatTagReference } from "@t3tools/shared/chat-tag-references";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -114,6 +125,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
@@ -124,6 +136,14 @@ import {
   releaseClaimedAttachments,
 } from "../orchestration-v2/AttachmentClaims.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  ChannelDecisionRouter,
+  DEFAULT_DECISION_RECENT_MESSAGES,
+  decideChannelRoute,
+  resolveDecisionModelFromSettings,
+} from "./ChannelDecisionRouter.ts";
 import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import { makeWorkflowFiles } from "./WorkflowFiles.ts";
@@ -240,6 +260,17 @@ export class OpenBotChannelsApi extends Context.Service<
     readonly clientComputerAction: (
       input: OpenBotClientComputerAction,
     ) => Effect.Effect<OpenBotClientComputerResult, OpenBotChannelError>;
+    readonly routineResultsAction: (
+      input: OpenBotRoutineResultAction,
+    ) => Effect.Effect<OpenBotRoutineResultResult, OpenBotChannelError>;
+    readonly library: Stream.Stream<OpenBotLibrarySnapshot, OpenBotChannelError>;
+    readonly libraryAction: (
+      input: OpenBotLibraryAction,
+    ) => Effect.Effect<OpenBotLibraryResult, OpenBotChannelError>;
+    readonly adminPolicies: Stream.Stream<OpenBotAdminPoliciesSnapshot, OpenBotChannelError>;
+    readonly adminPoliciesAction: (
+      input: OpenBotAdminPoliciesAction,
+    ) => Effect.Effect<OpenBotAdminPoliciesResult, OpenBotChannelError>;
     readonly webhooks: (
       target: OpenBotRoutineTarget,
     ) => Stream.Stream<OpenBotWebhooks, OpenBotChannelError>;
@@ -333,8 +364,15 @@ const previewKindOf = (mimeType: string): AttachmentSummary["previewKind"] =>
         ? "text"
         : "none";
 
+const DecisionRouteJson = Schema.fromJsonString(OpenBotChannelDecisionRoute);
+const encodeDecisionRoute = Schema.encodeSync(DecisionRouteJson);
+const decodeDecisionRoute = Schema.decodeUnknownOption(DecisionRouteJson);
+
 const make = Effect.gen(function* () {
   const channels = yield* OpenBotChannels;
+  const serverSettingsOpt = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const secretResolverOpt = yield* Effect.serviceOption(SecretResolver.SecretResolver);
+  const decisionRouterOpt = yield* Effect.serviceOption(ChannelDecisionRouter);
   const files = yield* makeWorkflowFiles(channels);
   const workflowAction = channels.workflows.action(channels.webhooks);
   const { service } = channels;
@@ -486,23 +524,6 @@ const make = Effect.gen(function* () {
       () => failure("refused", "Only administrators can archive, restore or delete channels."),
     ),
   );
-  const readPage = Effect.fn("OpenBotChannelsApi.readPage")(function* (
-    channelId: string,
-    before?: number,
-  ) {
-    const viewer = yield* ChannelViewer;
-    const page = yield* attempt(() => service.page(channelId, before));
-    return {
-      ...page,
-      messages: page.messages.map((entry) =>
-        entry.author.kind == "member" ? { ...entry, own: entry.author.id == viewer.id } : entry,
-      ),
-    };
-  });
-
-  const pinStore = new SidebarPinStore(path.join(config.stateDir, "openbot-sidebar-pins.json"));
-  const loadPins = yield* Effect.cached(pinStore.load().pipe(Effect.mapError(failed)));
-  const pinLock = yield* Semaphore.make(1);
   const db = channels.database.connection;
   db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_unread (
     member_id TEXT NOT NULL,bot_id TEXT NOT NULL,thread_id TEXT NOT NULL,message_id TEXT NOT NULL,token TEXT NOT NULL,
@@ -512,6 +533,93 @@ const make = Effect.gen(function* () {
     member_id TEXT NOT NULL,channel_id TEXT NOT NULL,token TEXT NOT NULL,
     PRIMARY KEY(member_id, channel_id)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_channel_decision_config (
+    channel_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS t3_channel_decision_routes (
+    channel_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY(channel_id, message_id)
+  )`);
+
+  const readDecisionRoutingEnabled = (channelId: string): boolean => {
+    const row = db
+      .prepare("SELECT enabled FROM t3_channel_decision_config WHERE channel_id=?")
+      .get(channelId);
+    return row === undefined ? true : Number(row.enabled) !== 0;
+  };
+  const readAllDecisionRoutingEnabled = (): Map<string, boolean> =>
+    new Map(
+      db
+        .prepare("SELECT channel_id, enabled FROM t3_channel_decision_config")
+        .all()
+        .map((row) => [String(row.channel_id), Number(row.enabled) !== 0]),
+    );
+  const writeDecisionRoutingEnabled = (channelId: string, enabled: boolean): void => {
+    db.prepare(
+      "INSERT OR REPLACE INTO t3_channel_decision_config(channel_id, enabled) VALUES(?, ?)",
+    ).run(channelId, enabled ? 1 : 0);
+  };
+  const saveDecisionRoute = (
+    channelId: string,
+    messageId: string,
+    route: OpenBotChannelDecisionRoute,
+  ): void => {
+    db.prepare(
+      "INSERT OR REPLACE INTO t3_channel_decision_routes(channel_id, message_id, payload) VALUES(?, ?, ?)",
+    ).run(channelId, messageId, encodeDecisionRoute(route));
+  };
+  const readDecisionRoutesForChannel = (
+    channelId: string,
+    messageIds: ReadonlySet<string>,
+  ): Map<string, OpenBotChannelDecisionRoute> => {
+    const routes = new Map<string, OpenBotChannelDecisionRoute>();
+    if (messageIds.size === 0) return routes;
+    const rows = db
+      .prepare("SELECT message_id, payload FROM t3_channel_decision_routes WHERE channel_id=?")
+      .all(channelId);
+    for (const row of rows) {
+      const messageId = String(row.message_id);
+      if (!messageIds.has(messageId)) continue;
+      const decoded = decodeDecisionRoute(String(row.payload));
+      if (Option.isSome(decoded)) routes.set(messageId, decoded.value);
+    }
+    return routes;
+  };
+
+  const readPage = Effect.fn("OpenBotChannelsApi.readPage")(function* (
+    channelId: string,
+    before?: number,
+  ) {
+    const viewer = yield* ChannelViewer;
+    const page = yield* attempt(() => service.page(channelId, before));
+    const decisionRoutingEnabled = yield* attempt(() => readDecisionRoutingEnabled(channelId));
+    const messageIds = new Set(page.messages.map((entry) => entry.id));
+    const routes = yield* attempt(() => readDecisionRoutesForChannel(channelId, messageIds));
+    const decisionRoutes = routes.size > 0 ? Object.fromEntries(routes.entries()) : undefined;
+    return {
+      ...page,
+      channel: {
+        ...page.channel,
+        decisionRoutingEnabled,
+      },
+      messages: page.messages.map((entry) => {
+        const route = routes.get(entry.id);
+        return {
+          ...entry,
+          ...(entry.author.kind == "member" ? { own: entry.author.id == viewer.id } : {}),
+          ...(route !== undefined ? { decisionRoute: route } : {}),
+        };
+      }),
+      ...(decisionRoutes !== undefined ? { decisionRoutes } : {}),
+    };
+  });
+
+  const pinStore = new SidebarPinStore(path.join(config.stateDir, "openbot-sidebar-pins.json"));
+  const loadPins = yield* Effect.cached(pinStore.load().pipe(Effect.mapError(failed)));
+  const pinLock = yield* Semaphore.make(1);
   const unreadLock = yield* Semaphore.make(1);
   // T3 grants host management to the owner's paired devices. Other members keep separate lists.
   const preferenceKey = Effect.map(ChannelViewer, (viewer) =>
@@ -559,11 +667,19 @@ const make = Effect.gen(function* () {
         );
         if (!cleared.changes) return;
       } else {
-        const bot = channels.bots.get(botId);
-        if (!bot) return yield* failure("not-found", "Unknown bot.");
+        const isCode = botId === "code";
+        const bot = isCode ? undefined : channels.bots.get(botId);
+        if (!isCode && !bot) return yield* failure("not-found", "Unknown bot.");
+        const projectId = bot
+          ? bot.projectId
+          : yield* threads
+              .botChatProject(threadId)
+              .pipe(Effect.mapError((error) => failure("failed", error.reason)));
+        if (!projectId)
+          return yield* failure("not-found", "This conversation is no longer available.");
         const ref = input.messageId;
         const chat = yield* threads
-          .chatMessages(bot.projectId, threadId, ref ? [ref] : "latest")
+          .chatMessages(projectId, threadId, ref ? [ref] : "latest")
           .pipe(Effect.mapError((error) => failure("failed", error.reason)));
         if (!chat) return yield* failure("not-found", "This conversation is no longer available.");
         const first = ref
@@ -724,6 +840,30 @@ const make = Effect.gen(function* () {
     clientComputerAction: Effect.fn("OpenBotChannelsApi.clientComputerAction")((input) =>
       channels.clientComputer.action(input),
     ),
+    routineResultsAction: Effect.fn("OpenBotChannelsApi.routineResultsAction")((input) =>
+      channels.routineResults.action(input),
+    ),
+    library: changes(
+      (event) => event.type == "library" || event.type == "bots",
+      channels.library.snapshot(),
+    ),
+    libraryAction: Effect.fn("OpenBotChannelsApi.libraryAction")((input) =>
+      channels.library.action(input),
+    ),
+    adminPolicies: changes(
+      (event) => event.type == "adminPolicies",
+      Effect.sync(() => channels.adminPolicies.snapshot()),
+    ),
+    adminPoliciesAction: Effect.fn("OpenBotChannelsApi.adminPoliciesAction")(function* (input) {
+      const viewer = yield* ChannelViewer;
+      const actor =
+        "actor" in input && input.actor !== undefined && input.actor.trim().length > 0
+          ? input.actor
+          : viewer.name;
+      return yield* channels.adminPolicies.action(
+        input._tag === "listAudit" ? input : { ...input, actor },
+      );
+    }),
     webhooks: (target) =>
       changes(
         (event) =>
@@ -846,10 +986,12 @@ const make = Effect.gen(function* () {
                 .all(key)
                 .map((row) => [String(row.channel_id), String(row.token)]),
             );
+            const decisionConfigs = readAllDecisionRoutingEnabled();
             return {
               // Clients open a member's work in the channel as its T3 thread, not OpenBot's.
               channels: service.store.list(viewer.id).map((summary) => ({
                 ...summary,
+                decisionRoutingEnabled: decisionConfigs.get(summary.id) ?? true,
                 ...(reminders.has(summary.id)
                   ? { manualUnreadToken: reminders.get(summary.id) }
                   : {}),
@@ -891,7 +1033,19 @@ const make = Effect.gen(function* () {
         draft: toDraft(input.draft),
         ...(input.channelId === undefined ? {} : { update: true }),
       }));
-      return saved ?? service.store.get(channelId);
+      const channel = saved ?? service.store.get(channelId);
+      if (input.draft.decisionRoutingEnabled !== undefined) {
+        const enabled = input.draft.decisionRoutingEnabled;
+        yield* attempt(() => writeDecisionRoutingEnabled(channelId, enabled));
+        yield* PubSub.publish(channels.events, {
+          type: "changed",
+          channelId,
+          revision: channel.revision,
+          messagesOnly: false,
+        });
+      }
+      const decisionRoutingEnabled = yield* attempt(() => readDecisionRoutingEnabled(channelId));
+      return { ...channel, decisionRoutingEnabled };
     }),
     archive: Effect.fn("OpenBotChannelsApi.archive")(function* (channelId) {
       yield* requireAdmin;
@@ -907,13 +1061,96 @@ const make = Effect.gen(function* () {
       yield* requireAdmin;
       yield* known(channelId);
       yield* service.deleteChannel(channelId).pipe(Effect.mapError(failed));
-      yield* attempt(() =>
-        db.prepare("DELETE FROM t3_channel_unread WHERE channel_id=?").run(channelId),
-      );
+      yield* attempt(() => {
+        db.prepare("DELETE FROM t3_channel_unread WHERE channel_id=?").run(channelId);
+        db.prepare("DELETE FROM t3_channel_decision_config WHERE channel_id=?").run(channelId);
+        db.prepare("DELETE FROM t3_channel_decision_routes WHERE channel_id=?").run(channelId);
+      });
       yield* channels.sidebar.removeAgent(channelId).pipe(Effect.mapError(failed));
     }),
     send: Effect.fn("OpenBotChannelsApi.send")(function* (input) {
       yield* known(input.channelId);
+      const viewer = yield* ChannelViewer;
+      const beforePage = yield* attempt(() => service.page(input.channelId));
+      const beforeMaxSeq = beforePage.messages.at(-1)?.sequence ?? 0;
+      const decisionRoutingEnabled = yield* attempt(() =>
+        readDecisionRoutingEnabled(input.channelId),
+      );
+
+      let effectiveRecipientAgentId = input.recipientAgentId;
+      let effectiveText = input.text;
+      let decisionMetadata: OpenBotChannelDecisionRoute | null = null;
+
+      if (!input.recipientAgentId && decisionRoutingEnabled && Option.isSome(serverSettingsOpt)) {
+        const settings = yield* serverSettingsOpt.value.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (settings !== null) {
+          const resolveSecret = Option.isSome(secretResolverOpt)
+            ? (secret: Parameters<typeof requireSettingsSecret>[1]) =>
+                requireSettingsSecret(secretResolverOpt.value, secret).pipe(
+                  Effect.orElseSucceed(() => ""),
+                )
+            : undefined;
+          const decisionModel = yield* resolveDecisionModelFromSettings(settings, resolveSecret);
+          const members = beforePage.channel.members.flatMap((member) => {
+            const bot = channels.bots.get(member.agentId);
+            if (!bot) return [];
+            return [
+              {
+                id: bot.id,
+                name: bot.name,
+                title: bot.title,
+              },
+            ];
+          });
+          const recentMessages = beforePage.messages
+            .slice(-DEFAULT_DECISION_RECENT_MESSAGES)
+            .map((entry) => ({
+              authorName: entry.author.name,
+              authorKind: entry.author.kind,
+              text: entry.message.text,
+            }));
+          const channelTopic = [beforePage.channel.title, beforePage.channel.instructions]
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0)
+            .join("\n");
+          const decisionInput = {
+            channelName: beforePage.channel.name,
+            ...(channelTopic.length > 0 ? { channelTopic } : {}),
+            decisionRoutingEnabled,
+            members,
+            leadAgentId: beforePage.channel.leadAgentId,
+            recentMessages,
+            userMessage: input.text,
+            explicitRecipientAgentId: input.recipientAgentId,
+            model: decisionModel,
+          };
+          const decision = Option.isSome(decisionRouterOpt)
+            ? yield* decisionRouterOpt.value.decide(decisionInput)
+            : yield* decideChannelRoute(decisionInput);
+          if (
+            (decision.kind === "decision" || decision.kind === "fallback") &&
+            decision.targetBotIds.length > 0
+          ) {
+            effectiveRecipientAgentId = decision.targetBotIds[0] ?? null;
+            if (decision.targetBotIds.length > 1) {
+              const mentionPrefix = decision.targetBotIds
+                .map((botId, index) =>
+                  serializeChatTagReference(
+                    "agent",
+                    decision.targetBotNames[index] ?? botId,
+                    botId,
+                  ),
+                )
+                .join(" ");
+              effectiveText = `${mentionPrefix} ${input.text}`;
+            }
+            decisionMetadata = decision.metadata;
+          }
+        }
+      }
+
       const uploads = yield* claimPendingAttachments({
         threadId: `openbot-${input.channelId}`,
         attachments: input.attachments,
@@ -927,8 +1164,8 @@ const make = Effect.gen(function* () {
         type: "send",
         operationId,
         channelId: input.channelId,
-        text: input.text,
-        recipientAgentId: input.recipientAgentId,
+        text: effectiveText,
+        recipientAgentId: effectiveRecipientAgentId,
         replyToMessageId: input.replyToMessageId,
         attachmentDraftIds: ready.map((upload) => upload.id),
       })).pipe(
@@ -941,6 +1178,29 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
+      if (decisionMetadata !== null) {
+        const afterPage = yield* attempt(() => service.page(input.channelId));
+        const created =
+          afterPage.messages.findLast(
+            (entry) =>
+              entry.sequence > beforeMaxSeq &&
+              entry.author.kind === "member" &&
+              entry.author.id === viewer.id,
+          ) ??
+          afterPage.messages.findLast(
+            (entry) => entry.sequence > beforeMaxSeq && entry.author.kind === "member",
+          );
+        if (created !== undefined) {
+          const metadata = decisionMetadata;
+          yield* attempt(() => saveDecisionRoute(input.channelId, created.id, metadata));
+          yield* PubSub.publish(channels.events, {
+            type: "changed",
+            channelId: input.channelId,
+            revision: afterPage.channel.revision,
+            messagesOnly: true,
+          });
+        }
+      }
     }),
     task: Effect.fn("OpenBotChannelsApi.task")(function* (input) {
       yield* known(input.channelId);
@@ -1253,7 +1513,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(failed));
       }
       if (input.action == "delete-history") {
-        return yield* service
+        yield* service
           .deleteHistory(channelId, {
             busy: () => busy,
             forget: (forgotten) =>
@@ -1262,6 +1522,10 @@ const make = Effect.gen(function* () {
               }),
           })
           .pipe(Effect.mapError(failed));
+        yield* attempt(() =>
+          db.prepare("DELETE FROM t3_channel_decision_routes WHERE channel_id=?").run(channelId),
+        );
+        return;
       }
       const targets = memberThreads(
         yield* service.compactTargets(channelId).pipe(Effect.mapError(failed)),
@@ -1329,6 +1593,11 @@ const make = Effect.gen(function* () {
               : failed(error),
           ),
         );
+      yield* attempt(() =>
+        db
+          .prepare("DELETE FROM t3_channel_decision_routes WHERE channel_id=? AND message_id=?")
+          .run(channelId, messageId),
+      );
     }),
   });
 });

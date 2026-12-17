@@ -1,32 +1,56 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type AtomCommandResult, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  OpenBotCatalogPlugin,
-  OpenBotExtensionsAction,
-  OpenBotExtensionsResult,
-  OpenBotExtensionsSnapshot,
-  OpenBotHostedSiteVisibility,
-  OpenBotNearNetwork,
-  OpenBotOrgEdition,
-  OpenBotOrgRole,
-  OpenBotRemoteDesktopProvider,
+import {
+  OPENBOT_MCP_ACCESS_ACTIONS,
+  type EnvironmentId,
+  type OpenBotAgentExtrasAction,
+  type OpenBotCatalogPlugin,
+  type OpenBotClientComputerAccess,
+  type OpenBotClientComputerAction,
+  type OpenBotClientComputerDevice,
+  type OpenBotClientComputerPlatform,
+  type OpenBotClientComputerSession,
+  type OpenBotExtensionsAction,
+  type OpenBotExtensionsResult,
+  type OpenBotExtensionsSnapshot,
+  type OpenBotHostedSiteVisibility,
+  type OpenBotMcpAccessAction,
+  type OpenBotMcpAccessConnection,
+  type OpenBotMcpAccessPermissionAction,
+  type OpenBotNearNetwork,
+  type OpenBotOrgEdition,
+  type OpenBotOrgRole,
+  type OpenBotRemoteDesktopProvider,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { openUrl } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { confirmAlert, copyText } from "../../ui/uikit.ts";
+import { Switch } from "../settings/controls.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
-type ExtensionsTab = "plugins" | "sites" | "near" | "remoteDesktop" | "processes" | "orgs";
+type ExtensionsTab =
+  | "plugins"
+  | "sites"
+  | "near"
+  | "remoteDesktop"
+  | "processes"
+  | "orgs"
+  | "mcpAccess"
+  | "agentExtras"
+  | "clientComputers";
+
+const DEFAULT_MCP_ACTIONS: readonly OpenBotMcpAccessPermissionAction[] = ["tasks"];
 
 const SITE_VISIBILITIES: readonly OpenBotHostedSiteVisibility[] = ["public", "org", "private"];
 const NEAR_NETWORKS: readonly OpenBotNearNetwork[] = ["testnet", "mainnet"];
@@ -126,6 +150,9 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
     { id: "remoteDesktop", label: m(msg("Remote Desktop")) },
     { id: "processes", label: `${m(msg("Processes"))} (${snapshot.processes.length})` },
     { id: "orgs", label: `${m(msg("Organizations"))} (${snapshot.orgs.length})` },
+    { id: "mcpAccess", label: m(msg("MCP Access")) },
+    { id: "agentExtras", label: m(msg("Agent Extras & Voice")) },
+    { id: "clientComputers", label: m(msg("Client Computers")) },
   ];
 
   return (
@@ -160,6 +187,9 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
       {tab === "orgs" ? (
         <OrganizationsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
       ) : null}
+      {tab === "mcpAccess" ? <McpAccessSection environmentId={environmentId} /> : null}
+      {tab === "agentExtras" ? <AgentExtrasSection environmentId={environmentId} /> : null}
+      {tab === "clientComputers" ? <ClientComputersSection environmentId={environmentId} /> : null}
     </View>
   );
 }
@@ -1493,6 +1523,793 @@ function OrganizationsSection({
           </View>
         ))
       )}
+    </View>
+  );
+}
+
+interface CreatedMcpKeyBanner {
+  readonly name: string;
+  readonly connection: OpenBotMcpAccessConnection | null;
+  readonly config: string | null;
+}
+
+function platformLabel(platform: OpenBotClientComputerPlatform): string {
+  switch (platform) {
+    case "darwin":
+      return "macOS";
+    case "win32":
+      return "Windows";
+    case "linux":
+      return "Linux";
+  }
+}
+
+function accessModeLabel(access: OpenBotClientComputerAccess, m: MessageResolver): string {
+  switch (access) {
+    case "ask":
+      return m(msg("Ask before running"));
+    case "full":
+      return m(msg("Full access"));
+  }
+}
+
+function McpAccessSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const stateResult = useAtomValue(
+    serverEnvironment.openbotMcpAccess({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotMcpAccessAction.permissionAtom(environmentId),
+  );
+
+  const [busy, setBusy] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [formKey, setFormKey] = useState(0);
+  const [keyName, setKeyName] = useState("");
+  const [selectedActions, setSelectedActions] =
+    useState<readonly OpenBotMcpAccessPermissionAction[]>(DEFAULT_MCP_ACTIONS);
+  const [selectedAgentIds, setSelectedAgentIds] = useState<readonly string[]>([]);
+  const [createdKey, setCreatedKey] = useState<CreatedMcpKeyBanner | null>(null);
+
+  if (AsyncResult.isFailure(stateResult)) {
+    return (
+      <Text color={theme.danger} fontSize={13}>
+        {m(msg("Could not load MCP Access status."))}
+      </Text>
+    );
+  }
+  const state = AsyncResult.getOrElse(stateResult, () => null);
+  if (!state) {
+    return (
+      <Text color={theme.secondary} fontSize={13}>
+        {m(msg("Loading MCP Access…"))}
+      </Text>
+    );
+  }
+
+  const availableActions = state.actions.length > 0 ? state.actions : OPENBOT_MCP_ACCESS_ACTIONS;
+
+  const dispatch = async (input: OpenBotMcpAccessAction) => {
+    setBusy(true);
+    const res = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotMcpAccessAction, {
+      environmentId,
+      input,
+    });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("MCP Access")), res, m);
+    }
+    return res;
+  };
+
+  const copyValue = (target: string, value: string) => {
+    copyText(value);
+    setCopiedTarget(target);
+  };
+
+  const toggleAction = (action: OpenBotMcpAccessPermissionAction) => {
+    setSelectedActions((prev) =>
+      prev.includes(action) ? prev.filter((item) => item !== action) : [...prev, action],
+    );
+  };
+
+  const toggleAgent = (agentId: string) => {
+    setSelectedAgentIds((prev) =>
+      prev.includes(agentId) ? prev.filter((item) => item !== agentId) : [...prev, agentId],
+    );
+  };
+
+  const handleCreateKey = async () => {
+    const cleanName = keyName.trim();
+    if (!cleanName || selectedActions.length === 0) return;
+    const res = await dispatch({
+      _tag: "createKey",
+      name: cleanName,
+      agentIds: [...selectedAgentIds],
+      actions: [...selectedActions],
+    });
+    if (res._tag === "Success" && res.value._tag === "keyCreated") {
+      setCreatedKey({
+        name: cleanName,
+        connection: res.value.connection,
+        config: res.value.config,
+      });
+      setKeyName("");
+      setSelectedActions(DEFAULT_MCP_ACTIONS);
+      setSelectedAgentIds([]);
+      setFormKey((k) => k + 1);
+      setCreating(false);
+    }
+  };
+
+  const handleRevokeKey = async (name: string) => {
+    const confirmed = await confirmAlert({
+      title: m(msg("Revoke API key?")),
+      message: name,
+      confirmTitle: m(msg("Revoke")),
+      destructive: true,
+    });
+    if (!confirmed) return;
+    await dispatch({ _tag: "revokeKey", name });
+  };
+
+  return (
+    <View layout={{ gap: 10 }}>
+      <View layout={{ gap: 8, padding: 12 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
+        <View
+          layout={{
+            flexDirection: "row",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+          }}
+        >
+          <View layout={{ flex: 1, gap: 4 }}>
+            <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+              {m(msg("Enable MCP Access"))}
+            </Text>
+            <View layout={{ flexDirection: "row" }}>
+              <View
+                layout={{ paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}
+                style={{
+                  background: state.running ? theme.primary : theme.groupedCard,
+                  cornerRadius: 10,
+                }}
+              >
+                <Text
+                  fontSize={11}
+                  fontWeight="medium"
+                  color={state.running ? theme.primaryForeground : theme.secondary}
+                >
+                  {state.running ? m(msg("Running")) : m(msg("Stopped"))}
+                </Text>
+              </View>
+            </View>
+          </View>
+          <Switch
+            value={state.enabled}
+            disabled={busy || !canManage}
+            onChange={(enabled) => {
+              void dispatch({ _tag: "setEnabled", enabled });
+            }}
+          />
+        </View>
+
+        {state.endpointUrl ? (
+          <Pressable
+            onPress={() => copyValue("endpoint", state.endpointUrl!)}
+            layout={{ gap: 4, padding: 10 }}
+            style={{ background: theme.groupedCard, cornerRadius: 8 }}
+          >
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <Text color={theme.secondary} fontSize={12} fontWeight="medium">
+                {m(msg("Endpoint URL"))}
+              </Text>
+              <Text color={theme.primaryText} fontSize={12}>
+                {copiedTarget === "endpoint" ? m(msg("Copied")) : m(msg("Tap to copy"))}
+              </Text>
+            </View>
+            <Text color={theme.foreground} fontSize={12} numberOfLines={2}>
+              {state.endpointUrl}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("Enable MCP Access to expose an endpoint URL."))}
+          </Text>
+        )}
+      </View>
+
+      {createdKey ? (
+        <View
+          layout={{ gap: 8, padding: 12 }}
+          style={{ background: theme.subtleStrong, cornerRadius: 10 }}
+        >
+          <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+            {m(msg`API key created for ${{ name: createdKey.name }}`)}
+          </Text>
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("Copy this secret now. It will not be shown again."))}
+          </Text>
+          {createdKey.connection?.apiKey ? (
+            <View
+              layout={{ padding: 8 }}
+              style={{ background: theme.codeBackground, cornerRadius: 8 }}
+            >
+              <Text color={theme.foreground} fontSize={12}>
+                {createdKey.connection.apiKey}
+              </Text>
+            </View>
+          ) : null}
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {createdKey.connection?.apiKey ? (
+              <Button
+                compact
+                tone="primary"
+                label={copiedTarget === "apiKey" ? m(msg("Copied")) : m(msg("Copy API key"))}
+                onPress={() => copyValue("apiKey", createdKey.connection!.apiKey)}
+              />
+            ) : null}
+            {createdKey.config ? (
+              <Button
+                compact
+                tone="secondary"
+                label={copiedTarget === "config" ? m(msg("Copied")) : m(msg("Copy config"))}
+                onPress={() => copyValue("config", createdKey.config!)}
+              />
+            ) : null}
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg("Dismiss"))}
+              onPress={() => setCreatedKey(null)}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      <Button
+        compact
+        tone="secondary"
+        disabled={!canManage}
+        label={creating ? m(msg("Cancel")) : m(msg("Create API key"))}
+        onPress={() => {
+          setCreating((prev) => !prev);
+          setFormKey((k) => k + 1);
+        }}
+      />
+
+      {creating ? (
+        <View
+          key={`mcp-key-form-${formKey}`}
+          layout={{ gap: 8, padding: 12 }}
+          style={{ background: theme.subtle, cornerRadius: 10 }}
+        >
+          <TextInput
+            defaultValue={keyName}
+            onTextChanged={(event) => setKeyName(event.text)}
+            placeholder={m(msg("Key name"))}
+            layout={{ minHeight: 34 }}
+          />
+          <Text color={theme.secondary} fontSize={12} fontWeight="medium">
+            {m(msg("Permissions"))}
+          </Text>
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {availableActions.map((action) => (
+              <Button
+                key={action}
+                compact
+                tone={selectedActions.includes(action) ? "primary" : "secondary"}
+                label={action}
+                onPress={() => toggleAction(action)}
+              />
+            ))}
+          </View>
+          {state.agents.length > 0 ? (
+            <View layout={{ gap: 6 }}>
+              <Text color={theme.secondary} fontSize={12} fontWeight="medium">
+                {m(msg("Agents (leave unselected for all)"))}
+              </Text>
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {state.agents.map((agent) => (
+                  <Button
+                    key={agent.id}
+                    compact
+                    tone={selectedAgentIds.includes(agent.id) ? "primary" : "secondary"}
+                    label={agent.name}
+                    onPress={() => toggleAgent(agent.id)}
+                  />
+                ))}
+              </View>
+            </View>
+          ) : null}
+          <Button
+            compact
+            tone="primary"
+            disabled={busy || !canManage || !keyName.trim() || selectedActions.length === 0}
+            label={m(msg("Create key"))}
+            onPress={() => void handleCreateKey()}
+          />
+        </View>
+      ) : null}
+
+      <View layout={{ gap: 8 }}>
+        <Text color={theme.secondary} fontSize={12} fontWeight="semibold">
+          {`${m(msg("API Keys"))} (${state.grants.length})`}
+        </Text>
+        {state.grants.length === 0 ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("No API keys created yet."))}
+          </Text>
+        ) : (
+          state.grants.map((grant) => (
+            <View
+              key={grant.name}
+              layout={{ gap: 6, padding: 12 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
+            >
+              <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                {grant.name}
+              </Text>
+              <Text color={theme.secondary} fontSize={12}>
+                {`${grant.keyPreview} · ${grant.actions.join(", ")}`}
+              </Text>
+              <Text color={theme.secondary} fontSize={12}>
+                {m(msg`${{ used: grant.used }} / ${{ limit: grant.runsPerHour }} runs per hour`)}
+              </Text>
+              <View layout={{ flexDirection: "row" }}>
+                <Button
+                  compact
+                  tone="danger"
+                  disabled={busy || !canManage}
+                  label={m(msg("Revoke"))}
+                  onPress={() => void handleRevokeKey(grant.name)}
+                />
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+    </View>
+  );
+}
+
+function AgentExtrasSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const stateResult = useAtomValue(
+    serverEnvironment.openbotAgentExtras({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotAgentExtrasAction.permissionAtom(environmentId),
+  );
+
+  const [busy, setBusy] = useState(false);
+  const [keyFormKey, setKeyFormKey] = useState(0);
+  const [geminiKey, setGeminiKey] = useState("");
+
+  if (AsyncResult.isFailure(stateResult)) {
+    return (
+      <Text color={theme.danger} fontSize={13}>
+        {m(msg("Could not load Agent Extras & Voice settings."))}
+      </Text>
+    );
+  }
+  const extras = AsyncResult.getOrElse(stateResult, () => null);
+  if (!extras) {
+    return (
+      <Text color={theme.secondary} fontSize={13}>
+        {m(msg("Loading Agent Extras & Voice…"))}
+      </Text>
+    );
+  }
+
+  const dispatch = async (input: OpenBotAgentExtrasAction) => {
+    setBusy(true);
+    const res = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotAgentExtrasAction, {
+      environmentId,
+      input,
+    });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Agent Extras & Voice")), res, m);
+    }
+    return res;
+  };
+
+  const toggleItems: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly value: boolean;
+    readonly onChange: (next: boolean) => void;
+  }> = [
+    {
+      key: "backgroundCompaction",
+      label: m(msg("Background Compaction")),
+      value: extras.backgroundCompaction.enabled,
+      onChange: (enabled) => void dispatch({ _tag: "setBackgroundCompaction", enabled }),
+    },
+    {
+      key: "promptSuggestions",
+      label: m(msg("Prompt Suggestions")),
+      value: extras.promptSuggestions.enabled,
+      onChange: (enabled) => void dispatch({ _tag: "setPromptSuggestions", enabled }),
+    },
+    {
+      key: "apiReference",
+      label: m(msg("Automatic API Reference")),
+      value: extras.apiReference.enabled,
+      onChange: (enabled) => void dispatch({ _tag: "setApiReference", enabled }),
+    },
+    {
+      key: "spokenReplies",
+      label: m(msg("Spoken Replies")),
+      value: extras.voiceAudio.spokenReplies,
+      onChange: (spokenReplies) => void dispatch({ _tag: "setVoiceAudio", spokenReplies }),
+    },
+    {
+      key: "readRepliesAloud",
+      label: m(msg("Read Replies Aloud")),
+      value: extras.voiceAudio.readRepliesAloud,
+      onChange: (readRepliesAloud) => void dispatch({ _tag: "setVoiceAudio", readRepliesAloud }),
+    },
+  ];
+
+  const handleSaveKey = async () => {
+    const trimmed = geminiKey.trim();
+    if (!trimmed) return;
+    const res = await dispatch({ _tag: "setGeminiLiveKey", apiKey: trimmed });
+    if (res._tag === "Success") {
+      setGeminiKey("");
+      setKeyFormKey((k) => k + 1);
+    }
+  };
+
+  const handleClearKey = async () => {
+    const res = await dispatch({ _tag: "clearGeminiLiveKey" });
+    if (res._tag === "Success") {
+      setGeminiKey("");
+      setKeyFormKey((k) => k + 1);
+    }
+  };
+
+  return (
+    <View layout={{ gap: 10 }}>
+      <View
+        layout={{ gap: 10, padding: 12 }}
+        style={{ background: theme.subtle, cornerRadius: 10 }}
+      >
+        {toggleItems.map((item) => (
+          <View
+            key={item.key}
+            layout={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+            }}
+          >
+            <View layout={{ flex: 1 }}>
+              <Text color={theme.foreground} fontSize={13}>
+                {item.label}
+              </Text>
+            </View>
+            <Switch value={item.value} disabled={busy || !canManage} onChange={item.onChange} />
+          </View>
+        ))}
+      </View>
+
+      <View
+        key={`gemini-key-${keyFormKey}`}
+        layout={{ gap: 8, padding: 12 }}
+        style={{ background: theme.subtle, cornerRadius: 10 }}
+      >
+        <View
+          layout={{
+            flexDirection: "row",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+          }}
+        >
+          <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+            {m(msg("Gemini Live"))}
+          </Text>
+          <View
+            layout={{ paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}
+            style={{
+              background: extras.geminiLive.configured ? theme.primary : theme.groupedCard,
+              cornerRadius: 10,
+            }}
+          >
+            <Text
+              fontSize={11}
+              fontWeight="medium"
+              color={extras.geminiLive.configured ? theme.primaryForeground : theme.secondary}
+            >
+              {extras.geminiLive.configured ? m(msg("Configured")) : m(msg("Not configured"))}
+            </Text>
+          </View>
+        </View>
+
+        {extras.geminiLive.keyPreview ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {`${extras.geminiLive.keyPreview}${extras.geminiLive.keySource ? ` · ${extras.geminiLive.keySource}` : ""}`}
+          </Text>
+        ) : null}
+
+        {extras.geminiLive.activeSessionId ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 8,
+              padding: 10,
+            }}
+            style={{ background: theme.groupedCard, cornerRadius: 8 }}
+          >
+            <View layout={{ flex: 1, gap: 2 }}>
+              <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+                {m(msg("Active voice session"))}
+              </Text>
+              <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
+                {extras.geminiLive.activeAgentId ?? extras.geminiLive.activeSessionId}
+              </Text>
+            </View>
+            <Button
+              compact
+              tone="danger"
+              disabled={busy || !canManage}
+              label={m(msg("Stop"))}
+              onPress={() =>
+                void dispatch({
+                  _tag: "geminiLiveSessionStop",
+                  sessionId: extras.geminiLive.activeSessionId!,
+                })
+              }
+            />
+          </View>
+        ) : null}
+
+        <TextInput
+          defaultValue={geminiKey}
+          onTextChanged={(event) => setGeminiKey(event.text)}
+          placeholder={m(msg("Gemini Live API key"))}
+          layout={{ minHeight: 34 }}
+        />
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          <Button
+            compact
+            tone="primary"
+            disabled={busy || !canManage || !geminiKey.trim()}
+            label={m(msg("Save"))}
+            onPress={() => void handleSaveKey()}
+          />
+          {extras.geminiLive.configured ? (
+            <Button
+              compact
+              tone="danger"
+              disabled={busy || !canManage}
+              label={m(msg("Clear"))}
+              onPress={() => void handleClearKey()}
+            />
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function ClientComputersSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const stateResult = useAtomValue(
+    serverEnvironment.openbotClientComputer({ environmentId, input: {} }),
+  );
+  const canManage = useAtomValue(
+    serverEnvironment.openbotClientComputerAction.permissionAtom(environmentId),
+  );
+
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  if (AsyncResult.isFailure(stateResult)) {
+    return (
+      <Text color={theme.danger} fontSize={13}>
+        {m(msg("Could not load client computer status."))}
+      </Text>
+    );
+  }
+  const snapshot = AsyncResult.getOrElse(stateResult, () => null);
+  if (!snapshot) {
+    return (
+      <Text color={theme.secondary} fontSize={13}>
+        {m(msg("Loading connected client computers…"))}
+      </Text>
+    );
+  }
+
+  const dispatch = async (key: string, input: OpenBotClientComputerAction) => {
+    setBusyKey(key);
+    const res = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.openbotClientComputerAction,
+      { environmentId, input },
+    );
+    setBusyKey(null);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Client Computers")), res, m);
+    }
+    return res;
+  };
+
+  const handleDisconnectDevice = (device: OpenBotClientComputerDevice) => {
+    void dispatch(`device:${device.sessionId}`, {
+      _tag: "disconnectDevice",
+      sessionId: device.sessionId,
+      computerId: device.id,
+      memberId: device.memberId,
+    });
+  };
+
+  const handleStopSession = (session: OpenBotClientComputerSession) => {
+    void dispatch(`session:${session.tapId}`, {
+      _tag: "stopSession",
+      tapId: session.tapId,
+      serverId: session.serverId,
+      agentId: session.agentId,
+    });
+  };
+
+  return (
+    <View layout={{ gap: 10 }}>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        <View
+          layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
+          style={{ background: theme.subtle, cornerRadius: 12 }}
+        >
+          <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+            {m(msg`${{ count: snapshot.devices.length }} connected devices`)}
+          </Text>
+        </View>
+        <View
+          layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4 }}
+          style={{
+            background: snapshot.remoteComputerUseActive ? theme.primary : theme.subtle,
+            cornerRadius: 12,
+          }}
+        >
+          <Text
+            color={snapshot.remoteComputerUseActive ? theme.primaryForeground : theme.secondary}
+            fontSize={12}
+            fontWeight="medium"
+          >
+            {snapshot.remoteComputerUseActive
+              ? m(msg("Remote computer use active"))
+              : snapshot.remoteComputerUseAvailable
+                ? m(msg("Remote computer use ready"))
+                : m(msg("Remote computer use idle"))}
+          </Text>
+        </View>
+      </View>
+
+      <View layout={{ gap: 8 }}>
+        <Text color={theme.secondary} fontSize={12} fontWeight="semibold">
+          {m(msg("Connected Companion Devices"))}
+        </Text>
+        {snapshot.devices.length === 0 ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("No companion devices connected right now."))}
+          </Text>
+        ) : (
+          snapshot.devices.map((device) => (
+            <View
+              key={device.sessionId}
+              layout={{ gap: 6, padding: 12 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
+            >
+              <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+                {device.name}
+              </Text>
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <View
+                  layout={{ paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}
+                  style={{ background: theme.groupedCard, cornerRadius: 10 }}
+                >
+                  <Text color={theme.foreground} fontSize={11}>
+                    {platformLabel(device.platform)}
+                  </Text>
+                </View>
+                <View
+                  layout={{ paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}
+                  style={{ background: theme.groupedCard, cornerRadius: 10 }}
+                >
+                  <Text color={theme.secondary} fontSize={11}>
+                    {device.status === "connected" ? m(msg("Connected")) : m(msg("Reconnecting"))}
+                  </Text>
+                </View>
+                {device.computerUse ? (
+                  <View
+                    layout={{ paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}
+                    style={{ background: theme.primary, cornerRadius: 10 }}
+                  >
+                    <Text color={theme.primaryForeground} fontSize={11} fontWeight="medium">
+                      {m(msg("Computer Use"))}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
+                {`${accessModeLabel(device.access, m)} · ${device.shell}`}
+              </Text>
+              <View layout={{ flexDirection: "row" }}>
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={busyKey !== null || !canManage}
+                  label={m(msg("Disconnect"))}
+                  onPress={() => handleDisconnectDevice(device)}
+                />
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+
+      <View layout={{ gap: 8 }}>
+        <Text color={theme.secondary} fontSize={12} fontWeight="semibold">
+          {m(msg("Active Remote Computer-Use Sessions"))}
+        </Text>
+        {snapshot.sessions.length === 0 ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("No active remote computer-use sessions."))}
+          </Text>
+        ) : (
+          snapshot.sessions.map((session) => (
+            <View
+              key={session.tapId}
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+                padding: 12,
+              }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
+            >
+              <View layout={{ flex: 1, gap: 2 }}>
+                <Text
+                  color={theme.foreground}
+                  fontSize={13}
+                  fontWeight="semibold"
+                  numberOfLines={1}
+                >
+                  {session.agentName}
+                </Text>
+                <Text color={theme.secondary} fontSize={12} numberOfLines={1}>
+                  {`${session.serverName} · ${session.active && !session.stopped ? m(msg("Active")) : m(msg("Stopped"))}`}
+                </Text>
+              </View>
+              <Button
+                compact
+                tone="danger"
+                disabled={busyKey !== null || !canManage || !session.active || session.stopped}
+                label={m(msg("Stop"))}
+                onPress={() => handleStopSession(session)}
+              />
+            </View>
+          ))
+        )}
+      </View>
     </View>
   );
 }

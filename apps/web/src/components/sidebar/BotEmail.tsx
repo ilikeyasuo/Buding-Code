@@ -48,9 +48,11 @@ import {
   Wand2Icon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -67,6 +69,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Kbd } from "../ui/kbd";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
@@ -377,6 +380,17 @@ function messageKey(ref: OpenBotEmailMessageRef): string {
   return `${ref.folderPath}:${ref.uid}`;
 }
 
+function isEditableElement(node: EventTarget | Element | null): boolean {
+  if (!(node instanceof HTMLElement)) return false;
+  if (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.tagName === "SELECT") {
+    return true;
+  }
+  return (
+    node.isContentEditable ||
+    node.closest('[contenteditable="true"], [contenteditable=""]') !== null
+  );
+}
+
 function EmailHtmlBodyView({
   html,
   cidDataUrls,
@@ -469,6 +483,7 @@ export function BotEmailPanel({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const ownerWindow = useOwnerWindow();
   const emailResult = useAtomValue(serverEnvironment.openbotEmail({ environmentId, input: {} }));
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
@@ -553,6 +568,8 @@ export function BotEmailPanel({
   const composeFileInputRef = useRef<HTMLInputElement | null>(null);
   const composeCcInputRef = useRef<HTMLInputElement | null>(null);
   const composeBccInputRef = useRef<HTMLInputElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Rules & Tags form state
   const [newTagName, setNewTagName] = useState("");
@@ -739,6 +756,10 @@ export function BotEmailPanel({
       setThreadMessages(res.value.messages);
       void fetchInlineImages(thread.accountId, res.value.messages);
       if (thread.unread) {
+        setSelectedThread((prev) => (prev?.id === thread.id ? { ...prev, unread: false } : prev));
+        setThreads((prev) =>
+          prev.map((entry) => (entry.id === thread.id ? { ...entry, unread: false } : entry)),
+        );
         await runAction({
           environmentId,
           input: {
@@ -753,6 +774,95 @@ export function BotEmailPanel({
         });
       }
     }
+  };
+
+  const replyToSelectedThread = (replyAll = false) => {
+    if (!selectedThread) return;
+    const nonDrafts = threadMessages.filter((entry) => !entry.draft);
+    const last = nonDrafts[nonDrafts.length - 1] ?? threadMessages[threadMessages.length - 1];
+    if (!last) return;
+    openComposer({
+      replyTo: last,
+      ...(replyAll ? { replyAll: true } : {}),
+      threadRefs: selectedThread.refs,
+      messages: nonDrafts,
+    });
+  };
+
+  const toggleSelectedThreadStar = async () => {
+    if (!selectedThread) return;
+    const target = selectedThread;
+    const nextStarred = !target.starred;
+    setSelectedThread((prev) =>
+      prev?.id === target.id ? { ...prev, starred: nextStarred } : prev,
+    );
+    setThreads((prev) =>
+      prev.map((entry) => (entry.id === target.id ? { ...entry, starred: nextStarred } : entry)),
+    );
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "flags",
+          accountId: target.accountId,
+          refs: [...target.refs],
+          flagged: nextStarred,
+        },
+      },
+    });
+  };
+
+  const toggleSelectedThreadUnread = async () => {
+    if (!selectedThread) return;
+    const target = selectedThread;
+    const nextUnread = !target.unread;
+    setSelectedThread((prev) => (prev?.id === target.id ? { ...prev, unread: nextUnread } : prev));
+    setThreads((prev) =>
+      prev.map((entry) => (entry.id === target.id ? { ...entry, unread: nextUnread } : entry)),
+    );
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "flags",
+          accountId: target.accountId,
+          refs: [...target.refs],
+          seen: !nextUnread,
+        },
+      },
+    });
+  };
+
+  const archiveSelectedThread = async () => {
+    if (!selectedThread) return;
+    const target = selectedThread;
+    const currentIndex = threads.findIndex((entry) => entry.id === target.id);
+    const remaining = threads.filter((entry) => entry.id !== target.id);
+    setThreads(remaining);
+    const nextThread =
+      remaining.length === 0
+        ? null
+        : (remaining[Math.min(Math.max(currentIndex, 0), remaining.length - 1)] ?? null);
+    if (nextThread) {
+      void openThread(nextThread);
+    } else {
+      setSelectedThread(null);
+      setThreadMessages([]);
+      setSuggestions([]);
+    }
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "archive",
+          accountId: target.accountId,
+          refs: [...target.refs],
+        },
+      },
+    });
   };
 
   const loadReplySuggestions = async (instruction = "") => {
@@ -1290,6 +1400,95 @@ export function BotEmailPanel({
     resetSignatureForm();
   };
 
+  const handleMailKeyDown = useStableCallback((event: KeyboardEvent) => {
+    if (!snapshot?.enabled || tab !== "mail" || !activeAccount) return;
+    if (composing || addingAccount || renamingAccount || aliasesAccount || editingFolder) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+
+    const panel = panelRef.current;
+    if (!panel) return;
+    const doc = panel.ownerDocument;
+    const active = doc.activeElement;
+    if (isEditableElement(event.target) || isEditableElement(active)) return;
+
+    if (active instanceof HTMLElement) {
+      const activePanel = active.closest("[data-bot-email-panel]");
+      if (activePanel && activePanel !== panel) return;
+      if (!activePanel) {
+        const dialog = panel.closest('[role="dialog"]');
+        if (!dialog || !dialog.contains(active)) return;
+        if (dialog.querySelector("[data-bot-email-panel]") !== panel) return;
+      }
+    } else {
+      return;
+    }
+
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === "j" || key === "ArrowDown") {
+      if (threads.length === 0) return;
+      event.preventDefault();
+      const currentIndex = selectedThread
+        ? threads.findIndex((entry) => entry.id === selectedThread.id)
+        : -1;
+      const next = threads[Math.min(threads.length - 1, currentIndex + 1)];
+      if (next) void openThread(next);
+      return;
+    }
+    if (key === "k" || key === "ArrowUp") {
+      if (threads.length === 0) return;
+      event.preventDefault();
+      const currentIndex = selectedThread
+        ? threads.findIndex((entry) => entry.id === selectedThread.id)
+        : threads.length;
+      const prev = threads[Math.max(0, currentIndex - 1)];
+      if (prev) void openThread(prev);
+      return;
+    }
+    if (key === "/") {
+      event.preventDefault();
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+      return;
+    }
+    if (key === "c") {
+      if (!canManage) return;
+      event.preventDefault();
+      openComposer();
+      return;
+    }
+    if (key === "r") {
+      if (!canManage || !selectedThread) return;
+      event.preventDefault();
+      replyToSelectedThread(false);
+      return;
+    }
+    if (key === "s") {
+      if (!canManage || !selectedThread) return;
+      event.preventDefault();
+      void toggleSelectedThreadStar();
+      return;
+    }
+    if (key === "u") {
+      if (!canManage || !selectedThread) return;
+      event.preventDefault();
+      void toggleSelectedThreadUnread();
+      return;
+    }
+    if (key === "e") {
+      if (!canManage || !selectedThread) return;
+      event.preventDefault();
+      void archiveSelectedThread();
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes window keydown listener for email keyboard shortcuts
+  useEffect(() => {
+    ownerWindow.addEventListener("keydown", handleMailKeyDown);
+    return () => {
+      ownerWindow.removeEventListener("keydown", handleMailKeyDown);
+    };
+  }, [ownerWindow, handleMailKeyDown]);
+
   if (AsyncResult.isFailure(emailResult)) {
     return (
       <p className="text-sm text-destructive">
@@ -1322,7 +1521,7 @@ export function BotEmailPanel({
     .slice(0, 6);
 
   return (
-    <div className="space-y-4">
+    <div ref={panelRef} data-bot-email-panel="" tabIndex={-1} className="space-y-4 outline-none">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <MailIcon className="size-4 text-muted-foreground" />
@@ -1486,624 +1685,599 @@ export function BotEmailPanel({
                 <T>No mailboxes connected yet. Add an IMAP/SMTP account to begin syncing.</T>
               </p>
             ) : (
-              <div className="grid gap-3 md:grid-cols-[200px_250px_1fr]">
-                {/* Folders & Tags */}
-                <div className="space-y-2 rounded-lg border border-border p-2">
-                  <div className="space-y-0.5">
-                    <Button
-                      size="xs"
-                      variant={
-                        !filterFlag && !filterTagId && selectedFolder === "INBOX"
-                          ? "secondary"
-                          : "ghost"
-                      }
-                      className="w-full justify-start"
-                      onClick={() => {
-                        setFilterFlag(undefined);
-                        setFilterTagId(undefined);
-                        setSelectedFolder("INBOX");
-                        void loadFolder(activeAccount.id, "INBOX");
-                      }}
-                    >
-                      <T>Inbox</T>
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant={filterFlag === "unread" ? "secondary" : "ghost"}
-                      className="w-full justify-start"
-                      onClick={() => {
-                        setFilterFlag("unread");
-                        setFilterTagId(undefined);
-                        void loadFolder(activeAccount.id, "INBOX", { flag: "unread" });
-                      }}
-                    >
-                      <T>Unread</T>
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant={filterFlag === "starred" ? "secondary" : "ghost"}
-                      className="w-full justify-start"
-                      onClick={() => {
-                        setFilterFlag("starred");
-                        setFilterTagId(undefined);
-                        void loadFolder(activeAccount.id, "INBOX", { flag: "starred" });
-                      }}
-                    >
-                      <T>Starred</T>
-                    </Button>
-                    {accountFolders
-                      .filter((f) => f.path !== "INBOX")
-                      .map((folder) => (
-                        <div key={folder.path} className="group flex items-center gap-0.5">
+              <div className="space-y-2">
+                <div className="grid gap-3 md:grid-cols-[200px_250px_1fr]">
+                  {/* Folders & Tags */}
+                  <div className="space-y-2 rounded-lg border border-border p-2">
+                    <div className="space-y-0.5">
+                      <Button
+                        size="xs"
+                        variant={
+                          !filterFlag && !filterTagId && selectedFolder === "INBOX"
+                            ? "secondary"
+                            : "ghost"
+                        }
+                        className="w-full justify-start"
+                        onClick={() => {
+                          setFilterFlag(undefined);
+                          setFilterTagId(undefined);
+                          setSelectedFolder("INBOX");
+                          void loadFolder(activeAccount.id, "INBOX");
+                        }}
+                      >
+                        <T>Inbox</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={filterFlag === "unread" ? "secondary" : "ghost"}
+                        className="w-full justify-start"
+                        onClick={() => {
+                          setFilterFlag("unread");
+                          setFilterTagId(undefined);
+                          void loadFolder(activeAccount.id, "INBOX", { flag: "unread" });
+                        }}
+                      >
+                        <T>Unread</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={filterFlag === "starred" ? "secondary" : "ghost"}
+                        className="w-full justify-start"
+                        onClick={() => {
+                          setFilterFlag("starred");
+                          setFilterTagId(undefined);
+                          void loadFolder(activeAccount.id, "INBOX", { flag: "starred" });
+                        }}
+                      >
+                        <T>Starred</T>
+                      </Button>
+                      {accountFolders
+                        .filter((f) => f.path !== "INBOX")
+                        .map((folder) => (
+                          <div key={folder.path} className="group flex items-center gap-0.5">
+                            <Button
+                              size="xs"
+                              variant={
+                                !filterFlag && !filterTagId && selectedFolder === folder.path
+                                  ? "secondary"
+                                  : "ghost"
+                              }
+                              className="min-w-0 flex-1 justify-between"
+                              onClick={() => {
+                                setFilterFlag(undefined);
+                                setFilterTagId(undefined);
+                                setSelectedFolder(folder.path);
+                                void loadFolder(activeAccount.id, folder.path);
+                              }}
+                            >
+                              <span className="truncate">
+                                {folder.icon ? `${folder.icon} ${folder.name}` : folder.name}
+                              </span>
+                              {folder.unread > 0 ? (
+                                <span className="text-3xs text-muted-foreground">
+                                  {folder.unread}
+                                </span>
+                              ) : null}
+                            </Button>
+                            {canManage ? (
+                              <div className="flex shrink-0 items-center">
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={gt`Move folder up`}
+                                  onClick={() => void reorderFolder(folder.path, -1)}
+                                >
+                                  <ArrowUpIcon className="size-3" />
+                                </Button>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={gt`Move folder down`}
+                                  onClick={() => void reorderFolder(folder.path, 1)}
+                                >
+                                  <ArrowDownIcon className="size-3" />
+                                </Button>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={gt`Edit folder`}
+                                  onClick={() => {
+                                    setEditingFolder(folder);
+                                    setFolderRenameValue(folder.name);
+                                    setFolderIconValue(folder.icon ?? "");
+                                  }}
+                                >
+                                  <SmileIcon className="size-3" />
+                                </Button>
+                              </div>
+                            ) : null}
+                          </div>
+                        ))}
+                    </div>
+                    {snapshot.overview.tags.length > 0 ? (
+                      <div className="space-y-0.5 border-t border-border pt-2">
+                        {snapshot.overview.tags.map((tag) => (
                           <Button
+                            key={tag.id}
                             size="xs"
-                            variant={
-                              !filterFlag && !filterTagId && selectedFolder === folder.path
-                                ? "secondary"
-                                : "ghost"
-                            }
-                            className="min-w-0 flex-1 justify-between"
+                            variant={filterTagId === tag.id ? "secondary" : "ghost"}
+                            className="w-full justify-start"
                             onClick={() => {
                               setFilterFlag(undefined);
-                              setFilterTagId(undefined);
-                              setSelectedFolder(folder.path);
-                              void loadFolder(activeAccount.id, folder.path);
+                              setFilterTagId(tag.id);
+                              void loadFolder(activeAccount.id, "INBOX", { tagId: tag.id });
                             }}
                           >
-                            <span className="truncate">
-                              {folder.icon ? `${folder.icon} ${folder.name}` : folder.name}
-                            </span>
-                            {folder.unread > 0 ? (
-                              <span className="text-3xs text-muted-foreground">
-                                {folder.unread}
-                              </span>
-                            ) : null}
+                            <TagIcon className="size-3" />
+                            <span className="truncate">{tag.name}</span>
                           </Button>
-                          {canManage ? (
-                            <div className="flex shrink-0 items-center">
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={gt`Move folder up`}
-                                onClick={() => void reorderFolder(folder.path, -1)}
-                              >
-                                <ArrowUpIcon className="size-3" />
-                              </Button>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={gt`Move folder down`}
-                                onClick={() => void reorderFolder(folder.path, 1)}
-                              >
-                                <ArrowDownIcon className="size-3" />
-                              </Button>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={gt`Edit folder`}
-                                onClick={() => {
-                                  setEditingFolder(folder);
-                                  setFolderRenameValue(folder.name);
-                                  setFolderIconValue(folder.icon ?? "");
-                                }}
-                              >
-                                <SmileIcon className="size-3" />
-                              </Button>
-                            </div>
-                          ) : null}
-                        </div>
-                      ))}
-                  </div>
-                  {snapshot.overview.tags.length > 0 ? (
-                    <div className="space-y-0.5 border-t border-border pt-2">
-                      {snapshot.overview.tags.map((tag) => (
+                        ))}
+                      </div>
+                    ) : null}
+                    {canManage ? (
+                      <div className="flex gap-1 border-t border-border pt-2">
+                        <Input
+                          value={newFolderName}
+                          onChange={(e) => setNewFolderName(e.target.value)}
+                          placeholder={gt`New folder`}
+                          className="h-7"
+                        />
                         <Button
-                          key={tag.id}
-                          size="xs"
-                          variant={filterTagId === tag.id ? "secondary" : "ghost"}
-                          className="w-full justify-start"
-                          onClick={() => {
-                            setFilterFlag(undefined);
-                            setFilterTagId(tag.id);
-                            void loadFolder(activeAccount.id, "INBOX", { tagId: tag.id });
+                          size="icon-xs"
+                          variant="outline"
+                          aria-label={gt`Create folder`}
+                          disabled={!newFolderName.trim()}
+                          onClick={async () => {
+                            await runAction({
+                              environmentId,
+                              input: {
+                                _tag: "apply",
+                                change: {
+                                  kind: "folder-create",
+                                  accountId: activeAccount.id,
+                                  parentPath: null,
+                                  name: newFolderName.trim(),
+                                },
+                              },
+                            });
+                            setNewFolderName("");
                           }}
                         >
-                          <TagIcon className="size-3" />
-                          <span className="truncate">{tag.name}</span>
+                          <FolderPlusIcon className="size-3.5" />
                         </Button>
-                      ))}
-                    </div>
-                  ) : null}
-                  {canManage ? (
-                    <div className="flex gap-1 border-t border-border pt-2">
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Thread list */}
+                  <div className="space-y-2 rounded-lg border border-border p-2">
+                    <div className="flex gap-1">
                       <Input
-                        value={newFolderName}
-                        onChange={(e) => setNewFolderName(e.target.value)}
-                        placeholder={gt`New folder`}
+                        ref={searchInputRef}
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={gt`Search mail…`}
                         className="h-7"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            void loadFolder(activeAccount.id, selectedFolder, {
+                              query: searchQuery.trim() || undefined,
+                              flag: filterFlag,
+                              tagId: filterTagId,
+                            });
+                          }
+                        }}
                       />
                       <Button
                         size="icon-xs"
                         variant="outline"
-                        aria-label={gt`Create folder`}
-                        disabled={!newFolderName.trim()}
-                        onClick={async () => {
-                          await runAction({
-                            environmentId,
-                            input: {
-                              _tag: "apply",
-                              change: {
-                                kind: "folder-create",
-                                accountId: activeAccount.id,
-                                parentPath: null,
-                                name: newFolderName.trim(),
-                              },
-                            },
-                          });
-                          setNewFolderName("");
-                        }}
-                      >
-                        <FolderPlusIcon className="size-3.5" />
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Thread list */}
-                <div className="space-y-2 rounded-lg border border-border p-2">
-                  <div className="flex gap-1">
-                    <Input
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={gt`Search mail…`}
-                      className="h-7"
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          void loadFolder(activeAccount.id, selectedFolder, {
-                            query: searchQuery.trim() || undefined,
-                            flag: filterFlag,
-                            tagId: filterTagId,
-                          });
-                        }
-                      }}
-                    />
-                    <Button
-                      size="icon-xs"
-                      variant="outline"
-                      aria-label={gt`Refresh mail`}
-                      disabled={busy}
-                      onClick={() =>
-                        void loadFolder(activeAccount.id, selectedFolder, {
-                          query: searchQuery.trim() || undefined,
-                          flag: filterFlag,
-                          tagId: filterTagId,
-                        })
-                      }
-                    >
-                      {searchQuery.trim() ? (
-                        <SearchIcon className="size-3.5" />
-                      ) : (
-                        <RefreshCwIcon className="size-3.5" />
-                      )}
-                    </Button>
-                  </div>
-                  <div className="max-h-96 space-y-1 overflow-y-auto">
-                    {threads.length === 0 ? (
-                      <p className="p-2 text-xs text-muted-foreground">
-                        <T>Select a folder or click refresh to load messages.</T>
-                      </p>
-                    ) : (
-                      threads.map((thread) => (
-                        <button
-                          key={thread.id}
-                          type="button"
-                          onClick={() => void openThread(thread)}
-                          className={`w-full rounded-md border p-2 text-left text-xs transition ${
-                            selectedThread?.id === thread.id
-                              ? "border-primary bg-accent/60"
-                              : "border-transparent hover:bg-accent/30"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className={`truncate ${thread.unread ? "font-semibold" : ""}`}>
-                              {thread.from.name || thread.from.address}
-                            </span>
-                            <div className="flex shrink-0 items-center gap-1">
-                              {thread.attachments ? <PaperclipIcon className="size-3" /> : null}
-                              {thread.starred ? <StarIcon className="size-3" /> : null}
-                            </div>
-                          </div>
-                          <div className={`truncate ${thread.unread ? "font-medium" : ""}`}>
-                            {thread.subject || gt`(No subject)`}
-                          </div>
-                          <div className="truncate text-2xs text-muted-foreground">
-                            {thread.preview}
-                          </div>
-                        </button>
-                      ))
-                    )}
-                    {nextCursor !== null ? (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="w-full"
+                        aria-label={gt`Refresh mail`}
                         disabled={busy}
                         onClick={() =>
                           void loadFolder(activeAccount.id, selectedFolder, {
-                            before: nextCursor,
                             query: searchQuery.trim() || undefined,
                             flag: filterFlag,
                             tagId: filterTagId,
                           })
                         }
                       >
-                        <T>Load more</T>
+                        {searchQuery.trim() ? (
+                          <SearchIcon className="size-3.5" />
+                        ) : (
+                          <RefreshCwIcon className="size-3.5" />
+                        )}
                       </Button>
-                    ) : null}
-                  </div>
-                </div>
-
-                {/* Thread reader */}
-                <div className="space-y-3 rounded-lg border border-border p-3">
-                  {!selectedThread ? (
-                    <p className="text-xs text-muted-foreground">
-                      <T>Select a thread to read messages.</T>
-                    </p>
-                  ) : (
-                    <>
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-                        <h4 className="text-sm font-semibold">
-                          {selectedThread.subject || gt`(No subject)`}
-                        </h4>
-                        {canManage ? (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => {
-                                const nonDrafts = threadMessages.filter((entry) => !entry.draft);
-                                const last =
-                                  nonDrafts[nonDrafts.length - 1] ??
-                                  threadMessages[threadMessages.length - 1];
-                                if (last) {
-                                  openComposer({
-                                    replyTo: last,
-                                    threadRefs: selectedThread.refs,
-                                    messages: nonDrafts,
-                                  });
-                                }
-                              }}
-                            >
-                              <ReplyIcon className="size-3.5" />
-                              <T>Reply</T>
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => {
-                                const nonDrafts = threadMessages.filter((entry) => !entry.draft);
-                                const last =
-                                  nonDrafts[nonDrafts.length - 1] ??
-                                  threadMessages[threadMessages.length - 1];
-                                if (last) {
-                                  openComposer({
-                                    replyTo: last,
-                                    replyAll: true,
-                                    threadRefs: selectedThread.refs,
-                                    messages: nonDrafts,
-                                  });
-                                }
-                              }}
-                            >
-                              <ReplyAllIcon className="size-3.5" />
-                              <T>Reply all</T>
-                            </Button>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={gt`Mark unread`}
-                              onClick={() =>
-                                void runAction({
-                                  environmentId,
-                                  input: {
-                                    _tag: "apply",
-                                    change: {
-                                      kind: "flags",
-                                      accountId: selectedThread.accountId,
-                                      refs: [...selectedThread.refs],
-                                      seen: false,
-                                    },
-                                  },
-                                })
-                              }
-                            >
-                              <MailOpenIcon className="size-3.5" />
-                            </Button>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={gt`Toggle star`}
-                              onClick={() =>
-                                void runAction({
-                                  environmentId,
-                                  input: {
-                                    _tag: "apply",
-                                    change: {
-                                      kind: "flags",
-                                      accountId: selectedThread.accountId,
-                                      refs: [...selectedThread.refs],
-                                      flagged: !selectedThread.starred,
-                                    },
-                                  },
-                                })
-                              }
-                            >
-                              <StarIcon className="size-3.5" />
-                            </Button>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={gt`Archive`}
-                              onClick={() =>
-                                void runAction({
-                                  environmentId,
-                                  input: {
-                                    _tag: "apply",
-                                    change: {
-                                      kind: "archive",
-                                      accountId: selectedThread.accountId,
-                                      refs: [...selectedThread.refs],
-                                    },
-                                  },
-                                })
-                              }
-                            >
-                              <ArchiveIcon className="size-3.5" />
-                            </Button>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={gt`Move to trash`}
-                              onClick={() =>
-                                void runAction({
-                                  environmentId,
-                                  input: {
-                                    _tag: "apply",
-                                    change: {
-                                      kind: "trash",
-                                      accountId: selectedThread.accountId,
-                                      refs: [...selectedThread.refs],
-                                    },
-                                  },
-                                })
-                              }
-                            >
-                              <Trash2Icon className="size-3.5" />
-                            </Button>
-                          </div>
-                        ) : null}
-                      </div>
-
-                      {/* Smart Reply Suggestions */}
-                      {canManage && threadMessages.length > 0 ? (
-                        <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              disabled={suggesting}
-                              onClick={() => void loadReplySuggestions(suggestInstruction)}
-                            >
-                              <BotIcon className="size-3.5" />
-                              {suggesting ? <T>Generating…</T> : <T>Smart replies</T>}
-                            </Button>
-                            <div className="min-w-0 flex-1">
-                              <Input
-                                value={suggestInstruction}
-                                onChange={(e) => setSuggestInstruction(e.target.value)}
-                                placeholder={gt`Optional instruction (e.g. politely decline)…`}
-                                className="h-7"
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    void loadReplySuggestions(suggestInstruction);
-                                  }
-                                }}
-                              />
+                    </div>
+                    <div className="max-h-96 space-y-1 overflow-y-auto">
+                      {threads.length === 0 ? (
+                        <p className="p-2 text-xs text-muted-foreground">
+                          <T>Select a folder or click refresh to load messages.</T>
+                        </p>
+                      ) : (
+                        threads.map((thread) => (
+                          <button
+                            key={thread.id}
+                            type="button"
+                            onClick={() => void openThread(thread)}
+                            className={`w-full rounded-md border p-2 text-left text-xs transition ${
+                              selectedThread?.id === thread.id
+                                ? "border-primary bg-accent/60"
+                                : "border-transparent hover:bg-accent/30"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className={`truncate ${thread.unread ? "font-semibold" : ""}`}>
+                                {thread.from.name || thread.from.address}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {thread.attachments ? <PaperclipIcon className="size-3" /> : null}
+                                {thread.starred ? <StarIcon className="size-3" /> : null}
+                              </div>
                             </div>
-                          </div>
-                          {suggestions.length > 0 ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {suggestions.map((reply) => (
-                                <Button
-                                  key={`${reply.label}:${reply.text}`}
-                                  size="xs"
-                                  variant="secondary"
-                                  onClick={() => {
-                                    const nonDrafts = threadMessages.filter(
-                                      (entry) => !entry.draft,
-                                    );
-                                    const last =
-                                      nonDrafts[nonDrafts.length - 1] ??
-                                      threadMessages[threadMessages.length - 1];
-                                    if (last) {
-                                      openComposer({
-                                        replyTo: last,
-                                        prefillText: reply.text,
-                                        threadRefs: selectedThread.refs,
-                                        messages: nonDrafts,
-                                      });
-                                    }
-                                  }}
-                                >
-                                  {reply.label || gt`Suggested reply`}
-                                </Button>
-                              ))}
+                            <div className={`truncate ${thread.unread ? "font-medium" : ""}`}>
+                              {thread.subject || gt`(No subject)`}
+                            </div>
+                            <div className="truncate text-2xs text-muted-foreground">
+                              {thread.preview}
+                            </div>
+                          </button>
+                        ))
+                      )}
+                      {nextCursor !== null ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="w-full"
+                          disabled={busy}
+                          onClick={() =>
+                            void loadFolder(activeAccount.id, selectedFolder, {
+                              before: nextCursor,
+                              query: searchQuery.trim() || undefined,
+                              flag: filterFlag,
+                              tagId: filterTagId,
+                            })
+                          }
+                        >
+                          <T>Load more</T>
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Thread reader */}
+                  <div className="space-y-3 rounded-lg border border-border p-3">
+                    {!selectedThread ? (
+                      <p className="text-xs text-muted-foreground">
+                        <T>Select a thread to read messages.</T>
+                      </p>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+                          <h4 className="text-sm font-semibold">
+                            {selectedThread.subject || gt`(No subject)`}
+                          </h4>
+                          {canManage ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => replyToSelectedThread(false)}
+                              >
+                                <ReplyIcon className="size-3.5" />
+                                <T>Reply</T>
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => replyToSelectedThread(true)}
+                              >
+                                <ReplyAllIcon className="size-3.5" />
+                                <T>Reply all</T>
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={selectedThread.unread ? gt`Mark read` : gt`Mark unread`}
+                                onClick={() => void toggleSelectedThreadUnread()}
+                              >
+                                <MailOpenIcon className="size-3.5" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Toggle star`}
+                                onClick={() => void toggleSelectedThreadStar()}
+                              >
+                                <StarIcon className="size-3.5" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Archive`}
+                                onClick={() => void archiveSelectedThread()}
+                              >
+                                <ArchiveIcon className="size-3.5" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Move to trash`}
+                                onClick={() =>
+                                  void runAction({
+                                    environmentId,
+                                    input: {
+                                      _tag: "apply",
+                                      change: {
+                                        kind: "trash",
+                                        accountId: selectedThread.accountId,
+                                        refs: [...selectedThread.refs],
+                                      },
+                                    },
+                                  })
+                                }
+                              >
+                                <Trash2Icon className="size-3.5" />
+                              </Button>
                             </div>
                           ) : null}
                         </div>
-                      ) : null}
 
-                      <div className="max-h-96 space-y-3 overflow-y-auto">
-                        {threadMessages.map((entry) => {
-                          const key = messageKey(entry.ref);
-                          const showPlain = plainModeKeys.includes(key) || !entry.html;
-                          const cidMap = new Map(Object.entries(inlineDataUrls[key] ?? {}));
-                          return (
-                            <div
-                              key={key}
-                              className="space-y-2 rounded-md border border-border/60 p-2.5 text-xs"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
-                                <div className="min-w-0">
-                                  <div className="font-medium text-foreground">
-                                    {entry.from.name
-                                      ? `${entry.from.name} <${entry.from.address}>`
-                                      : entry.from.address}
+                        {/* Smart Reply Suggestions */}
+                        {canManage && threadMessages.length > 0 ? (
+                          <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={suggesting}
+                                onClick={() => void loadReplySuggestions(suggestInstruction)}
+                              >
+                                <BotIcon className="size-3.5" />
+                                {suggesting ? <T>Generating…</T> : <T>Smart replies</T>}
+                              </Button>
+                              <div className="min-w-0 flex-1">
+                                <Input
+                                  value={suggestInstruction}
+                                  onChange={(e) => setSuggestInstruction(e.target.value)}
+                                  placeholder={gt`Optional instruction (e.g. politely decline)…`}
+                                  className="h-7"
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      void loadReplySuggestions(suggestInstruction);
+                                    }
+                                  }}
+                                />
+                              </div>
+                            </div>
+                            {suggestions.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {suggestions.map((reply) => (
+                                  <Button
+                                    key={`${reply.label}:${reply.text}`}
+                                    size="xs"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      const nonDrafts = threadMessages.filter(
+                                        (entry) => !entry.draft,
+                                      );
+                                      const last =
+                                        nonDrafts[nonDrafts.length - 1] ??
+                                        threadMessages[threadMessages.length - 1];
+                                      if (last) {
+                                        openComposer({
+                                          replyTo: last,
+                                          prefillText: reply.text,
+                                          threadRefs: selectedThread.refs,
+                                          messages: nonDrafts,
+                                        });
+                                      }
+                                    }}
+                                  >
+                                    {reply.label || gt`Suggested reply`}
+                                  </Button>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        <div className="max-h-96 space-y-3 overflow-y-auto">
+                          {threadMessages.map((entry) => {
+                            const key = messageKey(entry.ref);
+                            const showPlain = plainModeKeys.includes(key) || !entry.html;
+                            const cidMap = new Map(Object.entries(inlineDataUrls[key] ?? {}));
+                            return (
+                              <div
+                                key={key}
+                                className="space-y-2 rounded-md border border-border/60 p-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-foreground">
+                                      {entry.from.name
+                                        ? `${entry.from.name} <${entry.from.address}>`
+                                        : entry.from.address}
+                                    </div>
+                                    {entry.to.length > 0 ? (
+                                      <div className="truncate text-2xs">
+                                        <T>
+                                          To: <Var>{entry.to.map((p) => p.address).join(", ")}</Var>
+                                        </T>
+                                      </div>
+                                    ) : null}
+                                    {entry.cc.length > 0 ? (
+                                      <div className="truncate text-2xs">
+                                        <T>
+                                          Cc: <Var>{entry.cc.map((p) => p.address).join(", ")}</Var>
+                                        </T>
+                                      </div>
+                                    ) : null}
+                                    {(entry.bcc?.length ?? 0) > 0 ? (
+                                      <div className="truncate text-2xs">
+                                        <T>
+                                          Bcc:{" "}
+                                          <Var>
+                                            {(entry.bcc ?? []).map((p) => p.address).join(", ")}
+                                          </Var>
+                                        </T>
+                                      </div>
+                                    ) : null}
                                   </div>
-                                  {entry.to.length > 0 ? (
-                                    <div className="truncate text-2xs">
-                                      <T>
-                                        To: <Var>{entry.to.map((p) => p.address).join(", ")}</Var>
-                                      </T>
-                                    </div>
-                                  ) : null}
-                                  {entry.cc.length > 0 ? (
-                                    <div className="truncate text-2xs">
-                                      <T>
-                                        Cc: <Var>{entry.cc.map((p) => p.address).join(", ")}</Var>
-                                      </T>
-                                    </div>
-                                  ) : null}
-                                  {(entry.bcc?.length ?? 0) > 0 ? (
-                                    <div className="truncate text-2xs">
-                                      <T>
-                                        Bcc:{" "}
-                                        <Var>
-                                          {(entry.bcc ?? []).map((p) => p.address).join(", ")}
-                                        </Var>
-                                      </T>
-                                    </div>
-                                  ) : null}
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  {entry.draft || activeFolderRole === "drafts" ? (
-                                    <Badge variant="outline">
-                                      <T>Draft</T>
-                                    </Badge>
-                                  ) : null}
-                                  <span>{entry.at}</span>
-                                  {canManage && (entry.draft || activeFolderRole === "drafts") ? (
-                                    <>
+                                  <div className="flex items-center gap-1.5">
+                                    {entry.draft || activeFolderRole === "drafts" ? (
+                                      <Badge variant="outline">
+                                        <T>Draft</T>
+                                      </Badge>
+                                    ) : null}
+                                    <span>{entry.at}</span>
+                                    {canManage && (entry.draft || activeFolderRole === "drafts") ? (
+                                      <>
+                                        <Button
+                                          size="xs"
+                                          variant="outline"
+                                          onClick={() => openComposer({ draft: entry })}
+                                        >
+                                          <PencilIcon className="size-3" />
+                                          <T>Edit draft</T>
+                                        </Button>
+                                        <Button
+                                          size="icon-xs"
+                                          variant="ghost"
+                                          aria-label={gt`Delete draft`}
+                                          onClick={async () => {
+                                            await runAction({
+                                              environmentId,
+                                              input: {
+                                                _tag: "deleteDraft",
+                                                accountId: selectedThread.accountId,
+                                                ref: entry.ref,
+                                              },
+                                            });
+                                            setThreadMessages((prev) =>
+                                              prev.filter((item) => messageKey(item.ref) !== key),
+                                            );
+                                          }}
+                                        >
+                                          <Trash2Icon className="size-3" />
+                                        </Button>
+                                      </>
+                                    ) : null}
+                                    {entry.html ? (
                                       <Button
                                         size="xs"
-                                        variant="outline"
-                                        onClick={() => openComposer({ draft: entry })}
-                                      >
-                                        <PencilIcon className="size-3" />
-                                        <T>Edit draft</T>
-                                      </Button>
-                                      <Button
-                                        size="icon-xs"
                                         variant="ghost"
-                                        aria-label={gt`Delete draft`}
-                                        onClick={async () => {
-                                          await runAction({
-                                            environmentId,
-                                            input: {
-                                              _tag: "deleteDraft",
-                                              accountId: selectedThread.accountId,
-                                              ref: entry.ref,
-                                            },
-                                          });
-                                          setThreadMessages((prev) =>
-                                            prev.filter((item) => messageKey(item.ref) !== key),
-                                          );
+                                        onClick={() =>
+                                          setPlainModeKeys((prev) =>
+                                            prev.includes(key)
+                                              ? prev.filter((item) => item !== key)
+                                              : [...prev, key],
+                                          )
+                                        }
+                                      >
+                                        <CodeIcon className="size-3" />
+                                        {showPlain ? <T>HTML</T> : <T>Plain text</T>}
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                </div>
+
+                                {showPlain || !entry.html ? (
+                                  <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed">
+                                    {entry.text}
+                                  </pre>
+                                ) : (
+                                  <EmailHtmlBodyView html={entry.html} cidDataUrls={cidMap} />
+                                )}
+
+                                {entry.attachments.length > 0 || (entry.inline?.length ?? 0) > 0 ? (
+                                  <div className="flex flex-wrap gap-1 pt-1">
+                                    {entry.attachments.map((att) => (
+                                      <Button
+                                        key={`${att.part ?? att.name}-${att.size}`}
+                                        size="xs"
+                                        variant="outline"
+                                        disabled={!att.part}
+                                        onClick={() => {
+                                          if (att.part) {
+                                            void downloadAttachment(
+                                              selectedThread.accountId,
+                                              entry.ref,
+                                              att.part,
+                                              att.name,
+                                            );
+                                          }
                                         }}
                                       >
-                                        <Trash2Icon className="size-3" />
+                                        <PaperclipIcon className="size-3" />
+                                        <span>
+                                          {att.name} ({formatBytes(att.size)})
+                                        </span>
                                       </Button>
-                                    </>
-                                  ) : null}
-                                  {entry.html ? (
-                                    <Button
-                                      size="xs"
-                                      variant="ghost"
-                                      onClick={() =>
-                                        setPlainModeKeys((prev) =>
-                                          prev.includes(key)
-                                            ? prev.filter((item) => item !== key)
-                                            : [...prev, key],
-                                        )
-                                      }
-                                    >
-                                      <CodeIcon className="size-3" />
-                                      {showPlain ? <T>HTML</T> : <T>Plain text</T>}
-                                    </Button>
-                                  ) : null}
-                                </div>
-                              </div>
-
-                              {showPlain || !entry.html ? (
-                                <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed">
-                                  {entry.text}
-                                </pre>
-                              ) : (
-                                <EmailHtmlBodyView html={entry.html} cidDataUrls={cidMap} />
-                              )}
-
-                              {entry.attachments.length > 0 || (entry.inline?.length ?? 0) > 0 ? (
-                                <div className="flex flex-wrap gap-1 pt-1">
-                                  {entry.attachments.map((att) => (
-                                    <Button
-                                      key={`${att.part ?? att.name}-${att.size}`}
-                                      size="xs"
-                                      variant="outline"
-                                      disabled={!att.part}
-                                      onClick={() => {
-                                        if (att.part) {
+                                    ))}
+                                    {(entry.inline ?? []).map((inlineItem) => (
+                                      <Button
+                                        key={`${inlineItem.part}:${inlineItem.contentId}`}
+                                        size="xs"
+                                        variant="ghost"
+                                        onClick={() =>
                                           void downloadAttachment(
                                             selectedThread.accountId,
                                             entry.ref,
-                                            att.part,
-                                            att.name,
-                                          );
+                                            inlineItem.part,
+                                            inlineItem.contentId,
+                                          )
                                         }
-                                      }}
-                                    >
-                                      <PaperclipIcon className="size-3" />
-                                      <span>
-                                        {att.name} ({formatBytes(att.size)})
-                                      </span>
-                                    </Button>
-                                  ))}
-                                  {(entry.inline ?? []).map((inlineItem) => (
-                                    <Button
-                                      key={`${inlineItem.part}:${inlineItem.contentId}`}
-                                      size="xs"
-                                      variant="ghost"
-                                      onClick={() =>
-                                        void downloadAttachment(
-                                          selectedThread.accountId,
-                                          entry.ref,
-                                          inlineItem.part,
-                                          inlineItem.contentId,
-                                        )
-                                      }
-                                    >
-                                      <ImageIcon className="size-3" />
-                                      <span>
-                                        {inlineItem.contentId} ({formatBytes(inlineItem.size)})
-                                      </span>
-                                    </Button>
-                                  ))}
-                                </div>
-                              ) : null}
-                            </div>
-                          );
-                        })}
-                      </div>
+                                      >
+                                        <ImageIcon className="size-3" />
+                                        <span>
+                                          {inlineItem.contentId} ({formatBytes(inlineItem.size)})
+                                        </span>
+                                      </Button>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1">
+                    <Kbd>j</Kbd>
+                    <Kbd>k</Kbd>
+                    <T>Navigate</T>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Kbd>/</Kbd>
+                    <T>Search</T>
+                  </span>
+                  {canManage ? (
+                    <>
+                      <span className="inline-flex items-center gap-1">
+                        <Kbd>c</Kbd>
+                        <T>Compose</T>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Kbd>r</Kbd>
+                        <T>Reply</T>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Kbd>s</Kbd>
+                        <T>Star</T>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Kbd>u</Kbd>
+                        <T>Unread</T>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Kbd>e</Kbd>
+                        <T>Archive</T>
+                      </span>
                     </>
-                  )}
+                  ) : null}
                 </div>
               </div>
             )

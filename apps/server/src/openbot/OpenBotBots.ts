@@ -12,6 +12,7 @@ import {
   type OpenBotMarketplaceInput,
   type OpenBotMarketplaceResult,
   OpenBotBotError,
+  OpenBotChannelError,
   type OpenBotBotList,
   type OpenBotNotificationLevel,
   type OpenBotBotMemories,
@@ -418,6 +419,8 @@ const make = Effect.gen(function* () {
           Effect.catch((error) =>
             Effect.logWarning("Could not forget the deleted bot’s folder.", error),
           ),
+          Effect.andThen(channels.dashboardPages.removeAgent(bot.id).pipe(Effect.ignore)),
+          Effect.andThen(channels.widgets.removeAgent(bot.id).pipe(Effect.ignore)),
           Effect.andThen(removePictures(config.attachmentsDir, pictureKey(bot.id))),
           Effect.andThen(changed),
         );
@@ -714,6 +717,8 @@ const make = Effect.gen(function* () {
       yield* channels.dashboard.service
         .removeAgent(botId)
         .pipe(Effect.mapError(failed("Could not remove this bot's dashboard cards")));
+      yield* channels.dashboardPages.removeAgent(botId).pipe(Effect.ignore);
+      yield* channels.widgets.removeAgent(botId).pipe(Effect.ignore);
       bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
       yield* changed;
     }),
@@ -799,12 +804,37 @@ const make = Effect.gen(function* () {
     channels.botMemories.actions.clear(id);
     bots.forget(id);
     yield* channels.webhooks.forget(id);
+    yield* channels.dashboardPages.removeAgent(id).pipe(Effect.ignore);
+    yield* channels.widgets.removeAgent(id).pipe(Effect.ignore);
     yield* removePictures(config.attachmentsDir, pictureKey(id));
     yield* fs
       .remove(path.join(config.stateDir, "bots", id), { recursive: true, force: true })
       .pipe(Effect.mapError(failed("Could not remove the imported workspace")));
     yield* changed;
   });
+  channels.bindOrchestratorBotCreator(
+    Effect.fn("OpenBotBots.createOrchestratorBot")(function* (preset) {
+      const created = yield* actions
+        .create({
+          name: preset.name,
+          title: preset.title,
+          duties: preset.description,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) => new OpenBotChannelError({ reason: "failed", message: error.message }),
+          ),
+        );
+      for (const memory of preset.memories) {
+        const trimmed = memory.trim();
+        if (trimmed.length > 0) {
+          channels.botMemories.createWithInclusion(created.id, trimmed, "essential");
+        }
+      }
+      yield* PubSub.publish(channels.events, { type: "botMemories", botId: created.id });
+      return { botId: created.id };
+    }),
+  );
   const transfer = yield* makeBotTransfer(channels, actions);
   return OpenBotBots.of({
     ...actions,

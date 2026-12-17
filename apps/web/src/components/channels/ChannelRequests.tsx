@@ -27,6 +27,7 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { BotEmailConfirmCard } from "../chat/BotEmailConfirmCard";
 import { BotVaultApprovalCard } from "../chat/BotVaultApprovalCard";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
@@ -89,6 +90,7 @@ export function ChannelRequests({
       ) : null}
       <BrowserTakeoverCard target={{ environmentId, threads, members }} />
       <BotVaultApprovalCard environmentId={environmentId} />
+      <BotEmailConfirmCard environmentId={environmentId} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}

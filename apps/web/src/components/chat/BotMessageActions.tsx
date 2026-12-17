@@ -27,7 +27,7 @@ import {
   useRef,
 } from "react";
 
-import { useProjectBot } from "../../state/botProjects";
+import { useOpenBotEnvironments, useProjectBot } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -40,6 +40,7 @@ const BotActions = createContext<{
   state: OpenBotMessageState;
   thread: ScopedThreadRef;
   botId: string;
+  hasBot: boolean;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, threadId?: ThreadId) => Promise<void>;
   canOperate: boolean;
@@ -71,10 +72,14 @@ function BotScope({
   open: (id: ThreadId) => void;
   children: ReactNode;
 }) {
+  const openBotEnv = useOpenBotEnvironments().find(
+    (entry) => entry.environmentId == thread.environmentId,
+  );
   const bot = useProjectBot(thread.environmentId, projectId);
-  if (!bot) return children;
+  if (!openBotEnv || AsyncResult.isInitial(openBotEnv.bots)) return children;
+  const agentId = bot?.id ?? "code";
   return (
-    <BotSession thread={thread} botId={bot.id} open={open}>
+    <BotSession key={agentId} thread={thread} botId={agentId} hasBot={bot != null} open={open}>
       {children}
     </BotSession>
   );
@@ -83,11 +88,13 @@ function BotScope({
 function BotSession({
   thread,
   botId,
+  hasBot,
   open,
   children,
 }: {
   thread: ScopedThreadRef;
   botId: string;
+  hasBot: boolean;
   open: (id: ThreadId) => void;
   children: ReactNode;
 }) {
@@ -135,7 +142,9 @@ function BotSession({
     reportChannelFailure(gt`Could not update the message.`, result);
   };
   return (
-    <BotActions value={state ? { state, thread, botId, canOperate, apply, markUnread } : null}>
+    <BotActions
+      value={state ? { state, thread, botId, hasBot, canOperate, apply, markUnread } : null}
+    >
       {state && state.pins.length ? (
         <div className="flex justify-start border-b px-4 py-1">
           <Popover open={showPins} onOpenChange={setShowPins}>
@@ -186,10 +195,10 @@ function BotSession({
           </Popover>
         </div>
       ) : null}
-      {state?.waits?.length ? (
+      {hasBot && state?.waits?.length ? (
         <BotWaits thread={thread} botId={botId} waits={state.waits} canOperate={canOperate} />
       ) : null}
-      {state?.skillSuggestion && canOperate ? (
+      {hasBot && state?.skillSuggestion && canOperate ? (
         <SkillQuestion
           key={state.skillSuggestion.id}
           thread={thread}
@@ -307,7 +316,7 @@ const RoutineCard = lazy(async () => ({
 
 export function BotRoutineCards({ id }: { id: string }) {
   const chat = use(BotActions);
-  if (!chat?.canOperate || !chat.state.routineCards) return null;
+  if (!chat?.hasBot || !chat.canOperate || !chat.state.routineCards) return null;
   const cards = chat.state.routineCards.filter((card) => card.messageId == id);
   if (!cards.length) return null;
   return (

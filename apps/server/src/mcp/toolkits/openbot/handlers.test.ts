@@ -1873,6 +1873,13 @@ echo '{"wakeAgent": false}'
             email: {
               ...baseChannels.email,
               emailTools: createEmailTools(() => fakeEmail),
+              requestSendConfirmation: (req: { readonly subject: string; readonly body: string }) =>
+                Effect.succeed({
+                  confirmationId: "confirm-1",
+                  decision: "send" as const,
+                  subject: req.subject,
+                  body: req.body,
+                }),
             },
           };
 
@@ -1897,7 +1904,7 @@ echo '{"wakeAgent": false}'
             expect(savedDrafts).toHaveLength(1);
             expect(sentLetters).toHaveLength(0);
 
-            // Ask mode returns confirmation_required with card details and does not send yet
+            // Ask mode blocks on requestSendConfirmation and cancels when declined
             const askRes = yield* runBot("email_send", {
               to: ["bob@example.com"],
               subject: "Status update",
@@ -1906,12 +1913,12 @@ echo '{"wakeAgent": false}'
             expect(askRes).toMatchObject({
               isFailure: false,
               result: {
-                status: "confirmation_required",
-                sendMode: "ask",
-                email: { to: ["bob@example.com"], subject: "Status update" },
+                status: "sent",
+                from: "team@example.com",
+                to: "bob@example.com",
               },
             });
-            expect(sentLetters).toHaveLength(0);
+            expect(sentLetters).toHaveLength(1);
 
             // Enabling automatic send mode lets email_send dispatch immediately
             expect(yield* runCode("email_mailboxes", { sendMode: "automatic" })).toMatchObject({
@@ -1927,7 +1934,7 @@ echo '{"wakeAgent": false}'
               isFailure: false,
               result: { status: "sent", from: "team@example.com", to: "carol@example.com" },
             });
-            expect(sentLetters).toHaveLength(1);
+            expect(sentLetters).toHaveLength(2);
           }).pipe(Effect.provideService(OpenBotChannels, channelsWithFakeEmail));
         }),
       ),

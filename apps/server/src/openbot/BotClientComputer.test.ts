@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import { makeBotClientComputer } from "./BotClientComputer.ts";
 
@@ -182,5 +183,224 @@ describe("OpenBot Client Computer", () => {
           expect(changeCount).toBeGreaterThan(0);
         }),
       ),
+  );
+
+  it.effect(
+    "bridges companion registerPresence -> pollPendingCommands -> submitCommandResult -> unregisterPresence end-to-end",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const clientComp = yield* makeBotClientComputer(() => {}, {
+            commandTimeoutMs: 5_000,
+          });
+
+          expect(clientComp.snapshot().remoteComputerUseAvailable).toBe(false);
+
+          // 1. Companion registers presence with displays & computerUseEnabled
+          const registered = yield* clientComp.action({
+            _tag: "registerPresence",
+            clientId: "companion-mac-1",
+            deviceName: "Alice's Mac Studio",
+            platform: "darwin",
+            displays: [{ id: "main", width: 2560, height: 1440, scaleFactor: 2, primary: true }],
+            computerUseEnabled: true,
+            capabilities: ["screenshot", "computer_use", "run"],
+          });
+          expect(registered._tag).toBe("snapshot");
+          if (registered._tag === "snapshot") {
+            expect(registered.snapshot.remoteComputerUseAvailable).toBe(true);
+            expect(registered.snapshot.devices).toHaveLength(1);
+            const device = registered.snapshot.devices[0]!;
+            expect(device.id).toBe("companion-mac-1");
+            expect(device.name).toBe("Alice's Mac Studio");
+            expect(device.computerUse).toBe(true);
+            expect(device.displays).toEqual([
+              { id: "main", width: 2560, height: 1440, scaleFactor: 2, primary: true },
+            ]);
+            expect(device.capabilities).toEqual(["screenshot", "computer_use", "run"]);
+          }
+
+          // 2. Dispatch a requestAction in a fiber while companion polls and submits result
+          const actionFiber = yield* Effect.forkChild(
+            clientComp.action({
+              _tag: "requestAction",
+              computerId: "companion-mac-1",
+              agentId: "bot-alpha",
+              agentName: "Alpha",
+              command: {
+                kind: "computer_use",
+                tool: "get_window_state",
+                arguments: { max_image_dimension: 1024 },
+              },
+            }),
+          );
+          yield* Effect.yieldNow;
+
+          const polled = yield* clientComp.action({
+            _tag: "pollPendingCommands",
+            clientId: "companion-mac-1",
+          });
+          expect(polled._tag).toBe("pendingCommands");
+          if (polled._tag !== "pendingCommands") return;
+          expect(polled.commands).toHaveLength(1);
+          const pending = polled.commands[0]!;
+          expect(pending.clientId).toBe("companion-mac-1");
+          expect(pending.agentId).toBe("bot-alpha");
+          expect(pending.command).toEqual({
+            kind: "computer_use",
+            tool: "get_window_state",
+            arguments: { max_image_dimension: 1024 },
+          });
+
+          // Subsequent poll does not re-deliver already drained command
+          const secondPoll = yield* clientComp.action({
+            _tag: "pollPendingCommands",
+            clientId: "companion-mac-1",
+          });
+          expect(secondPoll._tag).toBe("pendingCommands");
+          if (secondPoll._tag === "pendingCommands") {
+            expect(secondPoll.commands).toHaveLength(0);
+          }
+
+          // Submit result from companion
+          const submitted = yield* clientComp.action({
+            _tag: "submitCommandResult",
+            requestId: pending.requestId,
+            clientId: "companion-mac-1",
+            result: { text: "Window focused: Safari", image: "aW1hZ2U=" },
+          });
+          expect(submitted._tag).toBe("commandResultAccepted");
+          if (submitted._tag === "commandResultAccepted") {
+            expect(submitted.accepted).toBe(true);
+          }
+
+          const actionRes = yield* Fiber.join(actionFiber);
+          expect(actionRes._tag).toBe("actionResult");
+          if (actionRes._tag === "actionResult") {
+            expect(actionRes.result).toEqual({ text: "Window focused: Safari", image: "aW1hZ2U=" });
+          }
+
+          // 3. Hub-backed remoteCall dispatches through the companion bridge too
+          const remoteFiber = yield* Effect.forkChild(
+            clientComp.remoteCall(
+              {
+                serverId: "srv-remote",
+                serverName: "Office",
+                agentId: "bot-alpha",
+                agentName: "Alpha",
+                agentColor: "#3b82f6",
+              },
+              "click",
+              { x: 100, y: 200 },
+              "companion-mac-1",
+            ),
+          );
+          yield* Effect.yieldNow;
+
+          expect(clientComp.snapshot().remoteComputerUseActive).toBe(true);
+          const remotePolled = yield* clientComp.action({
+            _tag: "pollPendingCommands",
+            clientId: "companion-mac-1",
+          });
+          expect(remotePolled._tag).toBe("pendingCommands");
+          if (remotePolled._tag !== "pendingCommands") return;
+          expect(remotePolled.commands).toHaveLength(1);
+          const remoteCmd = remotePolled.commands[0]!;
+          expect(remoteCmd.command).toEqual({
+            kind: "computer_use",
+            tool: "click",
+            arguments: { x: 100, y: 200 },
+          });
+
+          yield* clientComp.action({
+            _tag: "submitCommandResult",
+            requestId: remoteCmd.requestId,
+            result: { text: "Clicked (100, 200)", image: null },
+          });
+          expect(yield* Fiber.join(remoteFiber)).toEqual({
+            text: "Clicked (100, 200)",
+            image: null,
+          });
+
+          // 4. Error result from companion surfaces as failure cleanly
+          const errFiber = yield* Effect.forkChild(
+            clientComp
+              .action({
+                _tag: "requestAction",
+                computerId: "companion-mac-1",
+                agentId: "bot-alpha",
+                agentName: "Alpha",
+                command: { kind: "screenshot" },
+              })
+              .pipe(Effect.exit),
+          );
+          yield* Effect.yieldNow;
+          const errPolled = yield* clientComp.action({
+            _tag: "pollPendingCommands",
+            clientId: "companion-mac-1",
+          });
+          if (errPolled._tag === "pendingCommands" && errPolled.commands[0]) {
+            yield* clientComp.action({
+              _tag: "submitCommandResult",
+              requestId: errPolled.commands[0].requestId,
+              error: "Screen recording permission denied",
+              errorCode: "denied",
+            });
+          }
+          const errExit = yield* Fiber.join(errFiber);
+          expect(errExit._tag).toBe("Failure");
+
+          // 5. Unregister presence clears device and flips remoteComputerUseAvailable back to false
+          const unregistered = yield* clientComp.action({
+            _tag: "unregisterPresence",
+            clientId: "companion-mac-1",
+          });
+          expect(unregistered._tag).toBe("snapshot");
+          if (unregistered._tag === "snapshot") {
+            expect(unregistered.snapshot.devices).toHaveLength(0);
+            expect(unregistered.snapshot.remoteComputerUseAvailable).toBe(false);
+          }
+
+          // Unknown requestId is rejected cleanly
+          const unknownSubmit = yield* clientComp.action({
+            _tag: "submitCommandResult",
+            requestId: "nonexistent-request",
+            result: { text: "ok", image: null },
+          });
+          expect(unknownSubmit._tag).toBe("commandResultAccepted");
+          if (unknownSubmit._tag === "commandResultAccepted") {
+            expect(unknownSubmit.accepted).toBe(false);
+          }
+        }),
+      ),
+  );
+
+  it.live("times out pending companion commands when no result is submitted", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const clientComp = yield* makeBotClientComputer(() => {}, {
+          commandTimeoutMs: 40,
+        });
+
+        yield* clientComp.action({
+          _tag: "registerPresence",
+          clientId: "companion-timeout",
+          deviceName: "Slow Laptop",
+          platform: "linux",
+          computerUseEnabled: true,
+        });
+
+        const exit = yield* clientComp
+          .action({
+            _tag: "requestAction",
+            computerId: "companion-timeout",
+            agentId: "bot-alpha",
+            agentName: "Alpha",
+            command: { kind: "screenshot" },
+          })
+          .pipe(Effect.exit);
+        expect(exit._tag).toBe("Failure");
+      }),
+    ),
   );
 });

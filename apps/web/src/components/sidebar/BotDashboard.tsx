@@ -1,11 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type {
-  OpenBotDashboardAction,
-  OpenBotDashboardCard,
-  OpenBotDashboardPage,
-  OpenBotDashboardPageAction,
-  OpenBotDashboardPageSummary,
+import {
+  OpenBotDashboardPageIcon as OpenBotDashboardPageIconSchema,
+  type OpenBotDashboardAction,
+  type OpenBotDashboardCard,
+  type OpenBotDashboardPage,
+  type OpenBotDashboardPageAction,
+  type OpenBotDashboardPageIcon,
+  type OpenBotDashboardPageSummary,
 } from "@t3tools/contracts";
 import {
   dashboardActions,
@@ -16,17 +18,40 @@ import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  BarChart3Icon,
+  BookOpenIcon,
+  BrainIcon,
+  BriefcaseIcon,
+  CalendarIcon,
+  Code2Icon,
+  CreditCardIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  GiftIcon,
   GlobeIcon,
   LayoutGridIcon,
+  LifeBuoyIcon,
   LockIcon,
+  MailIcon,
+  MegaphoneIcon,
+  MinusIcon,
   MoreHorizontalIcon,
+  PaletteIcon,
   PlusIcon,
+  SearchIcon,
+  SendIcon,
+  ShieldIcon,
   StarIcon,
+  StoreIcon,
+  SunIcon,
   Trash2Icon,
   UploadIcon,
+  WorkflowIcon,
   XIcon,
+  ZapIcon,
+  type LucideIcon,
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { create } from "zustand";
@@ -38,6 +63,7 @@ import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/bot
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import ChatMarkdown from "../ChatMarkdown";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -150,6 +176,7 @@ export default function BotDashboard({
                     key={environment.environmentId}
                     environment={environment}
                     showLabel={environments.length > 1}
+                    close={close}
                   />
                 ))}
           </div>
@@ -290,6 +317,254 @@ function DashboardGrid({
   );
 }
 
+const TREND_WIDTH = 100;
+const TREND_HEIGHT = 40;
+const TREND_INSET = 4;
+const RING_RADIUS = 15;
+
+type DashboardStatBody = Extract<OpenBotDashboardCard["body"], { readonly kind: "stat" }>;
+
+const PAGE_ICON_COMPONENTS: Readonly<Record<OpenBotDashboardPageIcon, LucideIcon>> = {
+  megaphone: MegaphoneIcon,
+  chart: BarChart3Icon,
+  lifebuoy: LifeBuoyIcon,
+  search: SearchIcon,
+  briefcase: BriefcaseIcon,
+  code: Code2Icon,
+  globe: GlobeIcon,
+  mail: MailIcon,
+  calendar: CalendarIcon,
+  gift: GiftIcon,
+  palette: PaletteIcon,
+  brain: BrainIcon,
+  book: BookOpenIcon,
+  sparkles: SunIcon,
+  star: StarIcon,
+  zap: ZapIcon,
+  shield: ShieldIcon,
+  store: StoreIcon,
+  workflow: WorkflowIcon,
+  card: CreditCardIcon,
+};
+
+const PAGE_ICON_OPTIONS: ReadonlyArray<OpenBotDashboardPageIcon> =
+  OpenBotDashboardPageIconSchema.literals;
+
+function DashboardPageGlyph({
+  icon,
+  className = "size-4 shrink-0",
+}: {
+  readonly icon?: OpenBotDashboardPageIcon | undefined;
+  readonly className?: string;
+}) {
+  const Icon = icon ? PAGE_ICON_COMPONENTS[icon] : LayoutGridIcon;
+  return <Icon className={className} aria-hidden />;
+}
+
+function progressPercent(value: number, max: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return 0;
+  return Math.round(Math.min(1, Math.max(0, value / max)) * 100);
+}
+
+function trendCoordinates(
+  values: readonly number[],
+): ReadonlyArray<{ readonly x: number; readonly y: number }> {
+  if (values.length < 2) return [];
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min;
+  const lastIndex = values.length - 1;
+  return values.map((value, index) => {
+    const x = (index / lastIndex) * TREND_WIDTH;
+    const y = span === 0 ? TREND_HEIGHT / 2 : TREND_HEIGHT - ((value - min) / span) * TREND_HEIGHT;
+    return { x, y };
+  });
+}
+
+function StatChange({ change }: { readonly change: NonNullable<DashboardStatBody["change"]> }) {
+  const toneClass =
+    change.tone === "good"
+      ? "text-success-foreground"
+      : change.tone === "bad"
+        ? "text-destructive"
+        : "text-muted-foreground";
+  return (
+    <span className={`inline-flex items-center gap-0.5 text-xs font-medium ${toneClass}`}>
+      {change.direction === "up" ? (
+        <ArrowUpIcon className="size-3 shrink-0" aria-hidden />
+      ) : change.direction === "down" ? (
+        <ArrowDownIcon className="size-3 shrink-0" aria-hidden />
+      ) : (
+        <MinusIcon className="size-3 shrink-0" aria-hidden />
+      )}
+      <span>{change.text}</span>
+    </span>
+  );
+}
+
+function StatRing({
+  progress,
+  label,
+}: {
+  readonly progress: NonNullable<DashboardStatBody["progress"]>;
+  readonly label: string;
+}) {
+  const percent = progressPercent(progress.value, progress.max);
+  return (
+    <div className="shrink-0">
+      <meter
+        className="sr-only"
+        aria-label={label}
+        min={0}
+        max={progress.max}
+        value={Math.min(progress.value, progress.max)}
+      />
+      <svg className="size-10" viewBox="0 0 36 36" aria-hidden="true">
+        <circle
+          className="stroke-muted"
+          cx="18"
+          cy="18"
+          r={RING_RADIUS}
+          fill="none"
+          strokeWidth={3.5}
+          pathLength={100}
+        />
+        <circle
+          className="stroke-primary"
+          cx="18"
+          cy="18"
+          r={RING_RADIUS}
+          fill="none"
+          strokeWidth={3.5}
+          strokeLinecap="round"
+          pathLength={100}
+          strokeDasharray={`${percent} 100`}
+          transform="rotate(-90 18 18)"
+        />
+      </svg>
+    </div>
+  );
+}
+
+function StatBar({
+  progress,
+  label,
+}: {
+  readonly progress: NonNullable<DashboardStatBody["progress"]>;
+  readonly label: string;
+}) {
+  const percent = progressPercent(progress.value, progress.max);
+  return (
+    <div className="w-full pt-1">
+      <meter
+        className="sr-only"
+        aria-label={label}
+        min={0}
+        max={progress.max}
+        value={Math.min(progress.value, progress.max)}
+      />
+      <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+        <div
+          className="h-full rounded-full bg-primary transition-[width]"
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function StatTrend({
+  values,
+  tone,
+}: {
+  readonly values: readonly number[];
+  readonly tone?: "good" | "bad" | "neutral" | undefined;
+}) {
+  const gt = useGT();
+  const gradientId = useId();
+  const points = trendCoordinates(values);
+  if (points.length < 2) return null;
+  const line = points.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(" ");
+  const last = points.at(-1);
+  const frameHeight = TREND_HEIGHT + TREND_INSET * 2;
+  const colorClass =
+    tone === "good"
+      ? "text-success-foreground"
+      : tone === "bad"
+        ? "text-destructive"
+        : "text-primary";
+
+  return (
+    <div className={`relative h-10 w-full ${colorClass}`}>
+      <svg
+        className="size-full overflow-visible"
+        viewBox={`0 ${-TREND_INSET} ${TREND_WIDTH} ${frameHeight}`}
+        preserveAspectRatio="none"
+        role="img"
+        aria-label={gt`Trend`}
+      >
+        <defs>
+          <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stopColor="currentColor" stopOpacity="0.22" />
+            <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <polygon
+          fill={`url(#${gradientId})`}
+          points={`0,${TREND_HEIGHT + TREND_INSET} ${line} ${TREND_WIDTH},${TREND_HEIGHT + TREND_INSET}`}
+        />
+        <polyline
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={line}
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      {last ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current"
+          style={{
+            left: `${(last.x / TREND_WIDTH) * 100}%`,
+            top: `${((last.y + TREND_INSET) / frameHeight) * 100}%`,
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function StatBody({ stat, title }: { readonly stat: DashboardStatBody; readonly title: string }) {
+  const ring = stat.progress?.shape === "ring" ? stat.progress : undefined;
+  const bar = stat.progress?.shape === "bar" ? stat.progress : undefined;
+  const trend = stat.trend && stat.trend.length >= 2 ? stat.trend : undefined;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col justify-between gap-2 overflow-auto">
+      <div className="flex items-center gap-3">
+        {ring ? <StatRing progress={ring} label={title} /> : null}
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="text-2xl font-semibold tracking-tight wrap-anywhere tabular-nums">
+            {stat.value}
+          </div>
+          {stat.change || stat.caption ? (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              {stat.change ? <StatChange change={stat.change} /> : null}
+              {stat.caption ? (
+                <span className="text-xs text-muted-foreground wrap-anywhere">{stat.caption}</span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {bar ? <StatBar progress={bar} label={title} /> : null}
+      {trend ? <StatTrend values={trend} tone={stat.change?.tone} /> : null}
+    </div>
+  );
+}
+
 function DashboardBody({
   card,
   locale,
@@ -329,27 +604,7 @@ function DashboardBody({
         ))}
       </div>
     );
-  return (
-    <div className="min-h-0 flex-1 overflow-auto">
-      <div className="text-2xl font-semibold tracking-tight wrap-anywhere tabular-nums">
-        {body.value}
-      </div>
-      {body.change ? (
-        <div
-          className={
-            body.change.tone == "good"
-              ? "text-xs font-medium text-success-foreground"
-              : body.change.tone == "bad"
-                ? "text-xs font-medium text-destructive"
-                : "text-xs text-muted-foreground"
-          }
-        >
-          {body.change.text}
-        </div>
-      ) : null}
-      <div className="text-xs text-muted-foreground">{body.caption}</div>
-    </div>
-  );
+  return <StatBody stat={body} title={card.title} />;
 }
 
 function formatPageUpdatedAt(iso: string, locale: string): string {
@@ -364,17 +619,21 @@ function formatPageUpdatedAt(iso: string, locale: string): string {
 function DashboardPagesSection({
   environment,
   showLabel,
+  close,
 }: {
   readonly environment: OpenBotEnvironment;
   readonly showLabel: boolean;
+  readonly close: () => void;
 }) {
   const { environmentId } = environment;
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
+  const createThread = useNewThreadHandler();
   const titleId = useId();
   const bodyId = useId();
   const passwordId = useId();
+  const askPromptId = useId();
   const snapshot = useAtomValue(
     serverEnvironment.openbotDashboardPages({ environmentId, input: {} }),
   );
@@ -390,6 +649,8 @@ function DashboardPagesSection({
   const [loadedPage, setLoadedPage] = useState<OpenBotDashboardPage | null>(null);
   const [readingPageId, setReadingPageId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [updatePrompt, setUpdatePrompt] = useState("");
+  const [askingUpdate, setAskingUpdate] = useState(false);
   const [protectionDraft, setProtectionDraft] = useState<{
     readonly pageId: string;
     readonly mode: "public" | "password";
@@ -469,6 +730,43 @@ function DashboardPagesSection({
   const handleSetMain = async (page: OpenBotDashboardPageSummary) => {
     if (busyAction !== null) return;
     await dispatch(`setMain:${page.id}`, { _tag: "setMain", pageId: page.id });
+  };
+
+  const handleSetIcon = async (
+    page: OpenBotDashboardPageSummary,
+    icon: OpenBotDashboardPageIcon | null,
+  ) => {
+    if (busyAction !== null) return;
+    const result = await dispatch(`setIcon:${page.id}`, {
+      _tag: "setIcon",
+      pageId: page.id,
+      icon,
+    });
+    if (result._tag === "Success") {
+      await readPage(page.id);
+    }
+  };
+
+  const handleAskUpdatePage = async (page: OpenBotDashboardPageSummary) => {
+    const trimmed = updatePrompt.trim();
+    if (!trimmed || askingUpdate) return;
+    const ownerBot = bots.find((bot) => bot.id === page.agentId) ?? bots[0];
+    if (!ownerBot) {
+      toastManager.add({
+        type: "error",
+        title: gt`No bot available to update this page`,
+      });
+      return;
+    }
+    setAskingUpdate(true);
+    const draft = await createThread(scopeProjectRef(environmentId, ownerBot.projectId), {
+      prompt: gt`Update the dashboard page "${{ title: page.title }}" (${{ id: page.id }}): ${{ request: trimmed }}`,
+    }).catch(() => null);
+    setAskingUpdate(false);
+    if (draft) {
+      setUpdatePrompt("");
+      close();
+    }
   };
 
   const handlePublish = async (page: OpenBotDashboardPageSummary) => {
@@ -669,6 +967,10 @@ function DashboardPagesSection({
                   }
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <DashboardPageGlyph
+                      icon={page.icon}
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">
                       {page.title}
                     </span>
@@ -722,6 +1024,58 @@ function DashboardPagesSection({
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {canEdit ? (
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="outline"
+                                disabled={busyAction !== null}
+                                aria-label={gt`Change page icon`}
+                              >
+                                <DashboardPageGlyph
+                                  icon={selectedSummary.icon}
+                                  className="size-3.5"
+                                />
+                              </Button>
+                            }
+                          />
+                          <MenuPopup align="start" className="w-60">
+                            <div className="grid grid-cols-5 gap-1 p-1.5">
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant={selectedSummary.icon === undefined ? "secondary" : "ghost"}
+                                aria-label={gt`Default icon`}
+                                onClick={() => void handleSetIcon(selectedSummary, null)}
+                              >
+                                <LayoutGridIcon className="size-3.5" aria-hidden />
+                              </Button>
+                              {PAGE_ICON_OPTIONS.map((iconName) => (
+                                <Button
+                                  key={iconName}
+                                  type="button"
+                                  size="icon-xs"
+                                  variant={
+                                    selectedSummary.icon === iconName ? "secondary" : "ghost"
+                                  }
+                                  aria-label={iconName}
+                                  onClick={() => void handleSetIcon(selectedSummary, iconName)}
+                                >
+                                  <DashboardPageGlyph icon={iconName} className="size-3.5" />
+                                </Button>
+                              ))}
+                            </div>
+                          </MenuPopup>
+                        </Menu>
+                      ) : (
+                        <DashboardPageGlyph
+                          icon={selectedSummary.icon}
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                      )}
                       <h4 className="truncate text-base font-semibold">{selectedSummary.title}</h4>
                       {list.mainPageId === selectedSummary.id ? (
                         <Badge variant="info" size="sm">
@@ -920,16 +1274,51 @@ function DashboardPagesSection({
                     srcDoc={activePage.html}
                   />
                 ) : (
-                  <div className="max-h-96 overflow-auto rounded-lg border bg-background p-4 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
+                  <div className="max-h-[32rem] overflow-auto rounded-lg border bg-background p-4">
                     {activePage.markdown && activePage.markdown.length > 0 ? (
-                      activePage.markdown
+                      <ChatMarkdown
+                        text={activePage.markdown}
+                        cwd={undefined}
+                        isStreaming={false}
+                      />
                     ) : (
-                      <span className="text-muted-foreground">
+                      <span className="text-sm text-muted-foreground">
                         <T>This page has no content yet.</T>
                       </span>
                     )}
                   </div>
                 )}
+
+                {bots.length > 0 ? (
+                  <form
+                    className="flex flex-wrap items-center gap-2 border-t pt-3"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void handleAskUpdatePage(selectedSummary);
+                    }}
+                  >
+                    <Label htmlFor={askPromptId} className="sr-only">
+                      <T>Ask agent to update this page</T>
+                    </Label>
+                    <Input
+                      id={askPromptId}
+                      size="sm"
+                      className="min-w-48 flex-1"
+                      value={updatePrompt}
+                      disabled={askingUpdate}
+                      placeholder={gt`Ask ${{ agent: botNameOf(selectedSummary.agentId) }} to update this page…`}
+                      onChange={(event) => setUpdatePrompt(event.target.value)}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={askingUpdate || updatePrompt.trim().length === 0}
+                    >
+                      <SendIcon className="size-3.5" aria-hidden />
+                      <T>Ask agent</T>
+                    </Button>
+                  </form>
+                ) : null}
               </div>
             )}
           </div>

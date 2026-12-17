@@ -19,17 +19,26 @@ import * as NodeHttp from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
+import {
+  EnvironmentHttpApi,
+  type ManagedLoginClientSurface,
+  type ManagedLoginSession,
+  type RemoteDeviceSummary,
+  type RepositoryIdentity,
+} from "@t3tools/contracts";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -242,6 +251,8 @@ import {
 } from "./cloud/managedTunnelStartup.ts";
 import * as CloudCliTokenManager from "./cloud/CliTokenManager.ts";
 import * as CloudCliState from "./cloud/CliState.ts";
+import * as DeviceManagementService from "./cloud/DeviceManagementService.ts";
+import * as NativeRemoteDesktop from "./remoteDesktop/NativeRemoteDesktop.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
@@ -987,6 +998,202 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+const classifyPeerConnectionKind = (urls: ReadonlyArray<string>) => {
+  const firstUrl = urls[0];
+  if (!firstUrl) return "relay" as const;
+  try {
+    const hostname = new URL(firstUrl).hostname.toLowerCase();
+    if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1") {
+      return "local" as const;
+    }
+    if (hostname.endsWith(".ts.net") || hostname.startsWith("100.")) {
+      return "tailscale" as const;
+    }
+  } catch {
+    return "p2p" as const;
+  }
+  return "p2p" as const;
+};
+
+const toManagedLoginClientSurface = (deviceType: string | undefined): ManagedLoginClientSurface => {
+  switch (deviceType) {
+    case "desktop":
+      return "desktop";
+    case "mobile":
+      return "mobile";
+    case "cli":
+      return "cli";
+    default:
+      return "web";
+  }
+};
+
+const layerRemoteDesktopAndDeviceManagement = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const hostEnv = yield* HostProcess.Environment;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    const descriptor = yield* serverEnvironment.getDescriptor;
+    const openbotChannels = yield* OpenBotChannels;
+    const peerLinks = yield* PeerLinks.PeerLinks;
+    const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const cloudCliTokens = yield* CloudCliTokenManager.CloudCliTokenManager;
+    const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+
+    const remoteDesktopBus = yield* PubSub.unbounded<void>();
+    const deviceManagementBus = yield* PubSub.unbounded<void>();
+
+    const readRelayUrl = Effect.gen(function* () {
+      const fromEnv = hostEnv.T3CODE_RELAY_URL?.trim();
+      if (fromEnv && fromEnv.length > 0) return fromEnv;
+      const fromSecret = yield* secrets
+        .get(RELAY_URL_SECRET)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(fromSecret)) return null;
+      const decoded = new TextDecoder().decode(fromSecret.value).trim();
+      return decoded.length > 0 ? decoded : null;
+    });
+
+    const initialRelayUrl = yield* readRelayUrl;
+
+    const remoteDesktop = yield* NativeRemoteDesktop.makeNativeRemoteDesktop({
+      stateDir: config.stateDir,
+      changed: () => {
+        runSync(PubSub.publish(remoteDesktopBus, undefined));
+        runSync(PubSub.publish(deviceManagementBus, undefined));
+      },
+      computerUse: {
+        mouseMove: (input) => openbotChannels.computerUse.mouseMove(input),
+        mouseClick: (input) => openbotChannels.computerUse.mouseClick(input),
+        mouseScroll: (input) => openbotChannels.computerUse.mouseScroll(input),
+        keyPress: (input) => openbotChannels.computerUse.keyPress(input.key, input.modifiers),
+        typeText: (input) => openbotChannels.computerUse.typeText(input.text),
+      },
+      ...(initialRelayUrl !== null ? { relayConfig: { relayUrl: initialRelayUrl } } : {}),
+      deviceInfo: {
+        deviceId: descriptor.environmentId,
+        environmentId: descriptor.environmentId,
+        name: descriptor.label,
+        platform: descriptor.platform.os,
+        roleTag: "primary",
+        cliStatus: "ready",
+      },
+      peerDevices: () =>
+        peerLinks.list.pipe(
+          Effect.map((links): ReadonlyArray<RemoteDeviceSummary> =>
+            links.map((link) => {
+              const p2pEndpoints = link.urls.filter((url) => url.length > 0);
+              const reachable = link.status === "reachable";
+              return {
+                deviceId: link.environmentId,
+                environmentId: link.environmentId,
+                name: link.label,
+                platform: "remote",
+                roleTag: "peer",
+                isOwnDevice: false,
+                online: reachable,
+                desktopStatus: reachable ? "ready" : "disabled",
+                cliStatus: reachable ? "ready" : "unavailable",
+                connectionKind: classifyPeerConnectionKind(p2pEndpoints),
+                transportPreference: "prefer_p2p",
+                p2pEndpoints,
+                lastSeenAt: DateTime.formatIso(link.lastReachedAt ?? link.linkedAt),
+              };
+            }),
+          ),
+          Effect.orElseSucceed(() => [] as ReadonlyArray<RemoteDeviceSummary>),
+        ),
+    });
+
+    const deviceManagement = yield* DeviceManagementService.makeDeviceManagementService({
+      stateDir: config.stateDir,
+      changed: () => {
+        runSync(PubSub.publish(deviceManagementBus, undefined));
+      },
+      currentDevice: () => ({
+        deviceId: descriptor.environmentId,
+        name: descriptor.label,
+        platform: descriptor.platform.os,
+        roleTag: "primary",
+        ownerUserId: "local-owner",
+        ownerLabel: "Local Owner",
+        desktopReady: true,
+        cliReady: true,
+        connectionKind: "local",
+      }),
+      getRuntimeCounts: Effect.fn("Server.deviceManagementRuntimeCounts")(function* () {
+        const [rdSnap, links, sessions] = yield* Effect.all([
+          remoteDesktop.snapshot().pipe(Effect.orElseSucceed(() => null)),
+          peerLinks.list.pipe(Effect.orElseSucceed(() => [])),
+          environmentAuth.listSessions().pipe(Effect.orElseSucceed(() => [])),
+        ]);
+        const pairedPeers: ReadonlyArray<DeviceManagementService.DeviceManagementPeerSummary> =
+          links.map((link) => {
+            const reachable = link.status === "reachable";
+            return {
+              deviceId: link.environmentId,
+              name: link.label,
+              platform: "remote",
+              roleTag: "peer",
+              online: reachable,
+              desktopReady: reachable,
+              cliReady: reachable,
+              connectionKind: classifyPeerConnectionKind(link.urls),
+              lastSeenAt: DateTime.formatIso(link.lastReachedAt ?? link.linkedAt),
+              createdAt: DateTime.formatIso(link.linkedAt),
+            };
+          });
+        const loginSessions: ReadonlyArray<ManagedLoginSession> = sessions.map((session) => ({
+          sessionId: session.sessionId,
+          deviceName: session.client.label ?? session.subject,
+          clientSurface: toManagedLoginClientSurface(session.client.deviceType),
+          ipHint: session.client.ipAddress ?? null,
+          lastActiveAt: DateTime.formatIso(session.lastConnectedAt ?? session.issuedAt),
+          current: session.current,
+        }));
+        return {
+          bots: openbotChannels.bots.all().length,
+          imBridges: openbotChannels.messaging.snapshot().connections.length,
+          remoteControlDevices:
+            rdSnap !== null
+              ? rdSnap.devices.filter((device) => device.desktopStatus !== "disabled").length
+              : 0,
+          pairedPeers,
+          loginSessions,
+        };
+      }),
+      getRelayInfo: Effect.fn("Server.deviceManagementRelayInfo")(function* () {
+        const relayUrl = yield* readRelayUrl;
+        const token = yield* cloudCliTokens.getExisting.pipe(
+          Effect.map((entry) => (Option.isSome(entry) ? entry.value.accessToken : null)),
+          Effect.orElseSucceed(() => null),
+        );
+        if (relayUrl === null && token === null) return null;
+        return { relayUrl, token };
+      }),
+      getOrganizations: () =>
+        openbotChannels.extensions.snapshot().orgs.map((org) => ({
+          id: org.id,
+          name: org.name,
+          role: org.role,
+          members: org.members.map((member) => ({
+            userId: member.id,
+            label: member.displayName || member.email,
+            role: member.role,
+          })),
+        })),
+    });
+
+    return Layer.mergeAll(
+      Layer.succeed(NativeRemoteDesktop.NativeRemoteDesktop, remoteDesktop),
+      Layer.succeed(Ws.RemoteDesktopChangeBus, remoteDesktopBus),
+      Layer.succeed(DeviceManagementService.DeviceManagementService, deviceManagement),
+      Layer.succeed(Ws.DeviceManagementChangeBus, deviceManagementBus),
+    );
+  }),
+).pipe(Layer.provide(SecureRandom.layerWebCrypto));
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -1081,7 +1288,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
     ),
   ),
-  Layer.provide(PreviewBrowser.layer),
+  Layer.provide(Layer.merge(PreviewBrowser.layer, layerRemoteDesktopAndDeviceManagement)),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
     Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(

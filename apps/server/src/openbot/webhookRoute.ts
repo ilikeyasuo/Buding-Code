@@ -20,12 +20,16 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { OPENBOT_DASHBOARD_PAGE_PATH_PREFIX } from "./BotDashboardPages.ts";
 import { OPENBOT_GITHUB_WEBHOOK_PATH } from "./BotGitHub.ts";
+import { OPENBOT_MCP_LINK_ROUTE } from "./BotMcpAccess.ts";
 import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/iu;
+const MCP_LINK_MAX_BYTES = 512 * 1024;
+const PUBLISHED_PAGE_FORM_MAX_BYTES = 16_384;
 
 const sets = [
   {
@@ -94,11 +98,85 @@ const answer = (status: number) =>
 
 export const layerBotWebhookRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    const { webhooks, github, messaging, workflows, extensions } = yield* OpenBotChannels;
+    const { webhooks, github, messaging, workflows, extensions, mcpAccess, dashboardPages } =
+      yield* OpenBotChannels;
     const random = yield* SecureRandom.SecureRandom;
     const maybeBots = yield* Effect.serviceOption(OpenBotBots);
     const maybeAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
     const windows = new Map<string, { since: number; count: number }>();
+
+    const servePublishedPage = Effect.fn("OpenBotWebhookRoute.servePublishedPage")(
+      function* (request: HttpServerRequest.HttpServerRequest) {
+        const { slug } = yield* HttpRouter.params;
+        if (!slug) return answer(404);
+        const method = request.method.toUpperCase();
+        let bodyText: string | undefined;
+        if (method === "POST") {
+          const length = Number(request.headers["content-length"] ?? "0");
+          if (!Number.isFinite(length) || length > PUBLISHED_PAGE_FORM_MAX_BYTES) {
+            return answer(413);
+          }
+          const body = yield* request.arrayBuffer.pipe(
+            Effect.provideService(
+              HttpIncomingMessage.MaxBodySize,
+              ByteSize.bytes(PUBLISHED_PAGE_FORM_MAX_BYTES),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(body) || body.value.byteLength > PUBLISHED_PAGE_FORM_MAX_BYTES) {
+            return answer(413);
+          }
+          bodyText = Buffer.from(body.value).toString("utf8");
+        }
+        const response = yield* dashboardPages.handlePublishedPageRequest(slug, {
+          method,
+          cookieHeader: request.headers["cookie"],
+          contentType: request.headers["content-type"],
+          body: bodyText,
+        });
+        if (response.body.length === 0) {
+          return HttpServerResponse.empty({
+            status: response.status,
+            headers: response.headers,
+          });
+        }
+        return HttpServerResponse.text(response.body, {
+          status: response.status,
+          contentType: response.headers["content-type"] ?? "text/html; charset=utf-8",
+          headers: response.headers,
+        });
+      },
+      Effect.catchCause(() => Effect.succeed(answer(500))),
+    );
+
+    yield* router.add("GET", `${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/:slug`, servePublishedPage);
+    yield* router.add("POST", `${OPENBOT_DASHBOARD_PAGE_PATH_PREFIX}/:slug`, servePublishedPage);
+
+    yield* router.add("POST", OPENBOT_MCP_LINK_ROUTE, (request) =>
+      Effect.gen(function* () {
+        const length = Number(request.headers["content-length"] ?? "0");
+        if (!Number.isFinite(length) || length > MCP_LINK_MAX_BYTES) return answer(413);
+        const body = yield* request.arrayBuffer.pipe(
+          Effect.provideService(
+            HttpIncomingMessage.MaxBodySize,
+            ByteSize.bytes(MCP_LINK_MAX_BYTES),
+          ),
+          Effect.option,
+        );
+        if (Option.isNone(body) || body.value.byteLength > MCP_LINK_MAX_BYTES) return answer(413);
+        const outcome = yield* mcpAccess.receiveLinkRequest(
+          request.headers,
+          new Uint8Array(body.value),
+        );
+        if (outcome.body === null) {
+          return answer(outcome.status);
+        }
+        return HttpServerResponse.jsonUnsafe(outcome.body, {
+          status: outcome.status,
+          headers: { "cache-control": "no-store" },
+        });
+      }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+    );
 
     const serveSiteFile = (slug: string, filePath: string) =>
       extensions.readSiteFile(slug, filePath).pipe(

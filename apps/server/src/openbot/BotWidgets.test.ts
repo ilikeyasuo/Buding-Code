@@ -199,4 +199,69 @@ describe("BotWidgets", () => {
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "renders SVG widget previews by default, supports bindCapture, and removes agent widgets",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-widgets-cap-" });
+          const widgets = yield* makeBotWidgets({ stateDir });
+          try {
+            // Default SVG preview capture works out of the box
+            const preview = yield* widgets.runTool(
+              { action: "preview", design: sampleDesign() },
+              { agentId: "bot-alpha", threadId: "thread-3" },
+            );
+            expect(preview.success).toBe(true);
+            const imageItems = preview.contentItems.filter((item) => item.type === "inputImage");
+            expect(imageItems).toHaveLength(2);
+            for (const item of imageItems) {
+              if (item.type === "inputImage") {
+                expect(item.imageUrl.startsWith("data:image/svg+xml;base64,")).toBe(true);
+              }
+            }
+
+            // bindCapture overrides the capture hook cleanly
+            const appearances: string[] = [];
+            widgets.bindCapture((_html, _width, appearance) =>
+              Effect.sync(() => {
+                appearances.push(appearance);
+                return `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`;
+              }),
+            );
+            const customPreview = yield* widgets.runTool(
+              { action: "preview", design: sampleDesign() },
+              { agentId: "bot-alpha", threadId: "thread-3" },
+            );
+            expect(customPreview.success).toBe(true);
+            expect(appearances).toEqual(["light", "dark"]);
+
+            // removeAgent removes only that agent's widgets
+            yield* widgets.action({
+              _tag: "create",
+              agentId: "bot-alpha",
+              name: "Alpha Metric",
+              accent: "blue",
+              body: { layout: "number", value: "10" },
+            });
+            yield* widgets.action({
+              _tag: "create",
+              agentId: "bot-beta",
+              name: "Beta Metric",
+              accent: "green",
+              body: { layout: "number", value: "20" },
+            });
+            expect(widgets.snapshot().widgets).toHaveLength(2);
+
+            const remaining = yield* widgets.removeAgent("bot-alpha");
+            expect(remaining.widgets).toHaveLength(1);
+            expect(remaining.widgets[0]?.agentId).toBe("bot-beta");
+          } finally {
+            yield* widgets.close();
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

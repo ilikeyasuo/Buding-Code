@@ -13,6 +13,7 @@ import {
   type TextGeneratorConfig,
   type TextGeneratorKind,
   type TextGeneratorModel,
+  type TextGeneratorPresetId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { getMessages, mSource, msg, useMessages } from "gt-react";
@@ -28,12 +29,18 @@ import { appAtomRegistry } from "./rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./state/query";
 import { serverEnvironment } from "./state/server";
 
+const DEFAULT_GEMINI_DECISION_MODEL = "gemini-2.5-flash";
+
 export interface TextGeneratorPreset {
-  readonly id: "openai" | "openrouter" | "anthropic" | "custom";
+  readonly id: TextGeneratorPresetId;
   readonly label: string;
   readonly kind: TextGeneratorKind;
   /** Empty for a custom server, whose URL the user enters. */
   readonly baseUrl: string;
+  /** Recommended fast model when selecting this preset. */
+  readonly defaultModel?: string | undefined;
+  /** True when the preset is tailored for multi-bot channel decision routing. */
+  readonly decisionDedicated?: boolean | undefined;
 }
 
 export const TEXT_GENERATOR_PRESETS: ReadonlyArray<TextGeneratorPreset> = [
@@ -51,6 +58,22 @@ export const TEXT_GENERATOR_PRESETS: ReadonlyArray<TextGeneratorPreset> = [
     baseUrl: "https://api.anthropic.com/v1",
   },
   {
+    id: "google-gemini",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- Provider brand name stays English.
+    label: "Google Gemini",
+    kind: "openaiCompatible",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModel: DEFAULT_GEMINI_DECISION_MODEL,
+  },
+  {
+    id: "gemini-decision",
+    label: msg("Gemini Decision"),
+    kind: "openaiCompatible",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModel: DEFAULT_GEMINI_DECISION_MODEL,
+    decisionDedicated: true,
+  },
+  {
     id: "custom",
     label: msg("Custom (OpenAI-compatible)"),
     kind: "openaiCompatible",
@@ -58,14 +81,35 @@ export const TEXT_GENERATOR_PRESETS: ReadonlyArray<TextGeneratorPreset> = [
   },
 ];
 
+export function pickPreferredDecisionModel(
+  models: ReadonlyArray<TextGeneratorModel>,
+  preferred = DEFAULT_GEMINI_DECISION_MODEL,
+): string {
+  const byId = (target: string) =>
+    models.find((model) => model.id === target || model.id === `models/${target}`)?.id;
+  return (
+    byId(preferred) ??
+    byId("gemini-2.5-flash") ??
+    byId("gemini-2.0-flash") ??
+    models.find((model) => /gemini.*flash/i.test(model.id))?.id ??
+    models.find((model) => /flash|mini|haiku|nano/i.test(model.id))?.id ??
+    models[0]?.id ??
+    preferred
+  );
+}
+
 export function textGeneratorDisplayName(
   config: TextGeneratorConfig,
   resolve: MessageResolver = mSource,
 ): string {
   if (config.label) return config.label;
-  const preset = TEXT_GENERATOR_PRESETS.find(
-    (candidate) => candidate.baseUrl === config.baseUrl && candidate.kind === config.kind,
-  );
+  const preset =
+    (config.preset
+      ? TEXT_GENERATOR_PRESETS.find((candidate) => candidate.id === config.preset)
+      : undefined) ??
+    TEXT_GENERATOR_PRESETS.find(
+      (candidate) => candidate.baseUrl === config.baseUrl && candidate.kind === config.kind,
+    );
   if (preset) return resolve(preset.label);
   try {
     return new URL(config.baseUrl).host;

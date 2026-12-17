@@ -28,6 +28,7 @@ import { DASHBOARD_PAGE_TOOL_NAME } from "../../../openbot/BotDashboardPages.ts"
 import { EMAIL_TOOL_DEFINITIONS } from "../../../openbot/BotEmail.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { OPENBOT_EXTRA_TOOLS } from "./extraTools.ts";
 
 const botTool = <Name extends string>(name: Name, tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
   (
@@ -54,7 +55,7 @@ const channelTool = (tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
   botTool(tool.name, tool).annotate(
     McpSchema.EnabledWhen,
     tool.name == "routine_no_update" || tool.name == "routine_report_failure"
-      ? McpInvocationContext.hiddenUnlessOpenBotBot
+      ? McpInvocationContext.hiddenFromOutsideClients
       : McpInvocationContext.hiddenUnlessOpenBotChannel,
   );
 
@@ -379,7 +380,7 @@ const RememberTool = Tool.make("openbot_remember", {
   ],
 })
   .annotate(Tool.Title, "Remember bot memory")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ForgetMemoryTool = Tool.make("openbot_forget_memory", {
   description:
@@ -396,7 +397,7 @@ const ForgetMemoryTool = Tool.make("openbot_forget_memory", {
   ],
 })
   .annotate(Tool.Title, "Forget bot memory")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SearchMemoriesTool = Tool.make("openbot_search_memories", {
   description:
@@ -415,7 +416,7 @@ const SearchMemoriesTool = Tool.make("openbot_search_memories", {
 })
   .annotate(Tool.Title, "Search bot memories")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ListMemoriesTool = Tool.make("openbot_list_memories", {
   description:
@@ -430,7 +431,7 @@ const ListMemoriesTool = Tool.make("openbot_list_memories", {
   ],
 })
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SetMemoryInclusionTool = Tool.make("openbot_set_memory_inclusion", {
   description:
@@ -451,7 +452,7 @@ const SetMemoryInclusionTool = Tool.make("openbot_set_memory_inclusion", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
   ],
-}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const skillId = TrimmedNonEmptyString;
 const revision = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
@@ -479,7 +480,7 @@ function skillTool<const Name extends string, Parameters extends Schema.Constrai
       McpInvocationContext.McpInvocationContext,
       ThreadManagementService.ThreadManagementService,
     ],
-  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
   return name == "list_local_skills" || name == "read_local_skill"
     ? tool.annotate(Tool.Readonly, true)
     : tool;
@@ -488,7 +489,7 @@ function skillTool<const Name extends string, Parameters extends Schema.Constrai
 const openBotTool = <Name extends string>(name: Name) =>
   botTool(name, botToolSchema(name)).annotate(
     McpSchema.EnabledWhen,
-    McpInvocationContext.hiddenUnlessOpenBotBot,
+    McpInvocationContext.hiddenFromOutsideClients,
   );
 
 const zodInputSchema = (schema: { readonly _zod: unknown }): Record<string, unknown> => {
@@ -526,7 +527,9 @@ const ListExternalConnectionsTool = Tool.make("openbot_list_external_connections
   description:
     "List connected external messaging platforms (Telegram, Discord, Slack, WhatsApp) so you can send updates to a connected channel or chat.",
   parameters: Schema.Struct({
-    platform: Schema.optional(Schema.Literals(["telegram", "discord", "slack", "whatsapp"])),
+    platform: Schema.optional(
+      Schema.Literals(["telegram", "discord", "slack", "whatsapp", "whatsapp-agent"]),
+    ),
   }),
   success: Schema.Struct({
     connections: Schema.Array(
@@ -549,7 +552,7 @@ const ListExternalConnectionsTool = Tool.make("openbot_list_external_connections
 })
   .annotate(Tool.Title, "List external messaging connections")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SendExternalMessageTool = Tool.make("openbot_send_external_message", {
   description:
@@ -568,7 +571,104 @@ const SendExternalMessageTool = Tool.make("openbot_send_external_message", {
   ],
 })
   .annotate(Tool.Title, "Send external message")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const MessagingHistoryTool = Tool.make("messaging_history", {
+  description:
+    "Read archived external messaging history for a connected Telegram, Discord, Slack, or WhatsApp connection, with optional chat, keyword, cursor, and limit filters.",
+  parameters: Schema.Struct({
+    connectionId: TrimmedNonEmptyString,
+    chatId: Schema.optional(TrimmedNonEmptyString),
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+    query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+    before: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read messaging history")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const MessagingListPlacesTool = Tool.make("messaging_list_places", {
+  description:
+    "List available channels, groups, and chats across connected external messaging platforms, or inspect places for a specific connectionId.",
+  parameters: Schema.Struct({
+    connectionId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List messaging places")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const MessagingRememberTool = Tool.make("messaging_remember", {
+  description:
+    "Save or update a durable platform note (key/value) attached to an external messaging connection.",
+  parameters: Schema.Struct({
+    connectionId: TrimmedNonEmptyString,
+    key: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    value: TrimmedNonEmptyString.check(Schema.isMaxLength(2_000)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Remember messaging note")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const MessagingForgetMemoryTool = Tool.make("messaging_forget_memory", {
+  description: "Delete a saved platform note by key from an external messaging connection.",
+  parameters: Schema.Struct({
+    connectionId: TrimmedNonEmptyString,
+    key: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  }),
+  success: Schema.Struct({ deleted: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Forget messaging note")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const MessagingPostTool = Tool.make("messaging_post", {
+  description:
+    "Post a message (with optional reply target and local file attachments) to a specific chat or channel on a connected Telegram, Discord, Slack, or WhatsApp connection.",
+  parameters: Schema.Struct({
+    connectionId: TrimmedNonEmptyString,
+    chatId: TrimmedNonEmptyString,
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+    replyTo: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    files: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(10))),
+  }),
+  success: Schema.Struct({ posted: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Post external message")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const EmailListTool = Tool.make("openbot_email_list", {
   description:
@@ -633,7 +733,7 @@ const EmailSendTool = Tool.make("openbot_email_send", {
 
 const VaultLookupLoginTool = Tool.make("vault_lookup_login", {
   description:
-    "Look up authorized logins (across OpenBot Vault, Bitwarden, and 1Password) for a website origin (e.g. https://github.com). Pass loginId to fetch credentials for browser sign-in.",
+    "Look up authorized login metadata (across OpenBot Vault, Bitwarden, 1Password, and Proton Pass) for a website origin (e.g. https://github.com). Never returns plaintext passwords or 2FA secrets; pass the returned login id to submit_secret to autofill into the browser.",
   parameters: Schema.Struct({
     origin: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
     loginId: Schema.optional(TrimmedNonEmptyString),
@@ -648,7 +748,7 @@ const VaultLookupLoginTool = Tool.make("vault_lookup_login", {
 })
   .annotate(Tool.Title, "Lookup Vault login")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const VaultTwoStepCodeTool = Tool.make("vault_two_step_code", {
   description:
@@ -667,7 +767,7 @@ const VaultTwoStepCodeTool = Tool.make("vault_two_step_code", {
 })
   .annotate(Tool.Title, "Generate 2FA code")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ScreenCaptureTool = Tool.make("openbot_screen_capture", {
   description:
@@ -686,7 +786,7 @@ const ScreenCaptureTool = Tool.make("openbot_screen_capture", {
 })
   .annotate(Tool.Title, "Capture host screen")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const DesktopWindowsTool = Tool.make("openbot_desktop_windows", {
   description:
@@ -705,7 +805,7 @@ const DesktopWindowsTool = Tool.make("openbot_desktop_windows", {
 })
   .annotate(Tool.Title, "List desktop windows")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const DesktopActionTool = Tool.make("openbot_desktop_action", {
   description:
@@ -726,7 +826,7 @@ const DesktopActionTool = Tool.make("openbot_desktop_action", {
   ],
 })
   .annotate(Tool.Title, "Control desktop application")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SubmitSecretTool = Tool.make("submit_secret", {
   description:
@@ -754,7 +854,7 @@ const SubmitSecretTool = Tool.make("submit_secret", {
   ],
 })
   .annotate(Tool.Title, "Submit Vault login")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const FillCardTool = Tool.make("fill_card", {
   description:
@@ -780,20 +880,21 @@ const FillCardTool = Tool.make("fill_card", {
   ],
 })
   .annotate(Tool.Title, "Fill Vault payment card")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const RequestApiKeyTool = Tool.make("request_api_key", {
   description:
-    "Fetch an accessible Vault API key by name or request interactive user approval to supply one.",
+    "Fetch an accessible Vault API key by name or request interactive user approval to supply one. Writes the key to an isolated 0600 file and returns its path without exposing the plaintext secret.",
   parameters: Schema.Struct({
     name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
     reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
   }),
   success: Schema.Struct({
-    itemId: Schema.NullOr(Schema.String),
+    status: Schema.Literal("saved"),
     name: Schema.String,
+    path: Schema.String,
+    itemId: Schema.NullOr(Schema.String),
     masked: Schema.String,
-    value: Schema.String,
     source: Schema.Literals(["vault", "manual"]),
   }),
   failure: OrchestratorMcpFailure,
@@ -804,7 +905,7 @@ const RequestApiKeyTool = Tool.make("request_api_key", {
   ],
 })
   .annotate(Tool.Title, "Request Vault API key")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const RequestVaultItemTool = Tool.make("request_vault_item", {
   description:
@@ -832,7 +933,7 @@ const RequestVaultItemTool = Tool.make("request_vault_item", {
   ],
 })
   .annotate(Tool.Title, "Request Vault item")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ComputerMouseClickTool = Tool.make("computer_mouse_click", {
   description:
@@ -852,7 +953,7 @@ const ComputerMouseClickTool = Tool.make("computer_mouse_click", {
   ],
 })
   .annotate(Tool.Title, "Computer mouse click")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ComputerMouseMoveTool = Tool.make("computer_mouse_move", {
   description: "Move the host mouse cursor to screen coordinates.",
@@ -869,7 +970,7 @@ const ComputerMouseMoveTool = Tool.make("computer_mouse_move", {
   ],
 })
   .annotate(Tool.Title, "Computer mouse move")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ComputerMouseDragTool = Tool.make("computer_mouse_drag", {
   description: "Drag the host mouse from one screen coordinate to another.",
@@ -888,7 +989,7 @@ const ComputerMouseDragTool = Tool.make("computer_mouse_drag", {
   ],
 })
   .annotate(Tool.Title, "Computer mouse drag")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ComputerMouseScrollTool = Tool.make("computer_mouse_scroll", {
   description: "Scroll at screen coordinates on the host desktop.",
@@ -907,7 +1008,7 @@ const ComputerMouseScrollTool = Tool.make("computer_mouse_scroll", {
   ],
 })
   .annotate(Tool.Title, "Computer mouse scroll")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ComputerSetTargetAppTool = Tool.make("computer_set_target_app", {
   description:
@@ -924,7 +1025,7 @@ const ComputerSetTargetAppTool = Tool.make("computer_set_target_app", {
   ],
 })
   .annotate(Tool.Title, "Set Computer Use target app")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ComputerKeepAwakeTool = Tool.make("computer_keep_awake", {
   description: "Toggle host display keep-awake (caffeinate) while Computer Use is enabled.",
@@ -940,7 +1041,7 @@ const ComputerKeepAwakeTool = Tool.make("computer_keep_awake", {
   ],
 })
   .annotate(Tool.Title, "Toggle display keep-awake")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ComputerIdleTimeTool = Tool.make("computer_idle_time", {
   description: "Return seconds since the last local keyboard or mouse input on the host.",
@@ -955,7 +1056,96 @@ const ComputerIdleTimeTool = Tool.make("computer_idle_time", {
 })
   .annotate(Tool.Title, "Read host idle time")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ComputerWindowStateTool = Tool.make("computer_window_state", {
+  description:
+    "Read the structured accessibility UI tree and window state of a host desktop app (via cua-driver when available, or visible windows fallback).",
+  parameters: Schema.Struct({
+    app: Schema.optional(TrimmedNonEmptyString),
+    pid: Schema.optional(Schema.Int),
+    windowId: Schema.optional(Schema.Int),
+    query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+    maxDepth: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
+    maxElements: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 }))),
+    includeScreenshot: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read desktop window accessibility tree")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ComputerInvokeMenuTool = Tool.make("computer_invoke_menu", {
+  description:
+    "Invoke an application menu bar item by path (e.g. ['File', 'Save As…']) via cua-driver when Computer Use input control is enabled.",
+  parameters: Schema.Struct({
+    app: Schema.optional(TrimmedNonEmptyString),
+    pid: Schema.optional(Schema.Int),
+    path: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(10)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Invoke desktop app menu")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ComputerSetValueTool = Tool.make("computer_set_value", {
+  description:
+    "Set the accessibility value of a desktop UI element (by elementToken or pid/windowId/snapshotId/elementIndex) via cua-driver when Computer Use input control is enabled.",
+  parameters: Schema.Struct({
+    value: Schema.String.check(Schema.isMaxLength(10_000)),
+    elementToken: Schema.optional(TrimmedNonEmptyString),
+    pid: Schema.optional(Schema.Int),
+    windowId: Schema.optional(Schema.Int),
+    snapshotId: Schema.optional(TrimmedNonEmptyString),
+    elementIndex: Schema.optional(Schema.Int),
+    app: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Set desktop element value")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ComputerSetWindowFrameTool = Tool.make("computer_set_window_frame", {
+  description:
+    "Move or resize a desktop application window via cua-driver when Computer Use input control is enabled.",
+  parameters: Schema.Struct({
+    app: Schema.optional(TrimmedNonEmptyString),
+    pid: Schema.optional(Schema.Int),
+    windowId: Schema.optional(Schema.Int),
+    x: Schema.optional(Schema.Finite),
+    y: Schema.optional(Schema.Finite),
+    width: Schema.optional(Schema.Finite),
+    height: Schema.optional(Schema.Finite),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Set desktop window frame")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const MacAutomationTool = Tool.make("mac_automation", {
   description:
@@ -977,7 +1167,7 @@ const MacAutomationTool = Tool.make("mac_automation", {
   ],
 })
   .annotate(Tool.Title, "Run macOS app automation")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const HistorySearchTool = Tool.make("history_search", {
   description: "Search OpenBot channel message history by keywords and return matching snippets.",
@@ -1062,7 +1252,7 @@ const ListMcpServersTool = Tool.make("list_mcp_servers", {
 })
   .annotate(Tool.Title, "List MCP servers")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SaveMcpServerTool = Tool.make("save_mcp_server", {
   description: "Add or update an MCP server configuration (stdio or http) in server settings.",
@@ -1084,7 +1274,7 @@ const SaveMcpServerTool = Tool.make("save_mcp_server", {
   ],
 })
   .annotate(Tool.Title, "Save MCP server")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SetMcpServerEnabledTool = Tool.make("set_mcp_server_enabled", {
   description: "Enable or disable a configured MCP server.",
@@ -1101,7 +1291,7 @@ const SetMcpServerEnabledTool = Tool.make("set_mcp_server_enabled", {
   ],
 })
   .annotate(Tool.Title, "Set MCP server enabled")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const RemoveMcpServerTool = Tool.make("remove_mcp_server", {
   description: "Remove a configured MCP server from server settings.",
@@ -1117,7 +1307,7 @@ const RemoveMcpServerTool = Tool.make("remove_mcp_server", {
   ],
 })
   .annotate(Tool.Title, "Remove MCP server")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const AgentFoldersTool = Tool.make("agent_folders", {
   description: "List, create, rename, delete sidebar bot folders, or move a bot into a folder.",
@@ -1250,7 +1440,7 @@ const BackgroundProcessStartTool = Tool.make("background_process_start", {
   ],
 })
   .annotate(Tool.Title, "Start background process")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const BackgroundProcessStopTool = Tool.make("background_process_stop", {
   description: "Stop a running OpenBot background process by processId.",
@@ -1266,7 +1456,7 @@ const BackgroundProcessStopTool = Tool.make("background_process_stop", {
   ],
 })
   .annotate(Tool.Title, "Stop background process")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const BackgroundProcessListTool = Tool.make("background_process_list", {
   description: "List managed OpenBot background processes and their statuses.",
@@ -1281,7 +1471,7 @@ const BackgroundProcessListTool = Tool.make("background_process_list", {
 })
   .annotate(Tool.Title, "List background processes")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const BackgroundProcessLogsTool = Tool.make("background_process_logs", {
   description: "Read recent stdout/stderr log lines from an OpenBot background process.",
@@ -1303,7 +1493,7 @@ const BackgroundProcessLogsTool = Tool.make("background_process_logs", {
 })
   .annotate(Tool.Title, "Read background process logs")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const HostedSitePublishTool = Tool.make("hosted_site_publish", {
   description: "Publish static files to an OpenBot hosted site under a URL slug.",
@@ -1329,7 +1519,72 @@ const HostedSitePublishTool = Tool.make("hosted_site_publish", {
   ],
 })
   .annotate(Tool.Title, "Publish hosted site")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const HostedSiteListTool = Tool.make("hosted_site_list", {
+  description:
+    "List published OpenBot hosted sites with their slugs, titles, URLs, visibility, and file counts.",
+  parameters: Schema.Struct({
+    botId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "List hosted sites")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const HostedSiteReplaceTool = Tool.make("hosted_site_replace", {
+  description:
+    "Replace all files (and optionally update title, description, or visibility) of an existing OpenBot hosted site by slug.",
+  parameters: Schema.Struct({
+    slug: TrimmedNonEmptyString,
+    title: Schema.optional(TrimmedNonEmptyString),
+    description: Schema.optional(Schema.String),
+    visibility: Schema.optional(Schema.Literals(["public", "org", "private"])),
+    files: Schema.Array(
+      Schema.Struct({
+        path: TrimmedNonEmptyString,
+        content: Schema.String,
+        contentType: Schema.optional(Schema.String),
+      }),
+    ).check(Schema.isMinLength(1)),
+  }),
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Replace hosted site")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const HostedSiteDeleteTool = Tool.make("hosted_site_delete", {
+  description: "Delete a published OpenBot hosted site by its URL slug.",
+  parameters: Schema.Struct({
+    slug: TrimmedNonEmptyString,
+  }),
+  success: Schema.Struct({
+    deleted: Schema.Boolean,
+    slug: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Delete hosted site")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const PluginCatalogListTool = Tool.make("plugin_catalog_list", {
   description: "List installed and catalog OpenBot plugins.",
@@ -1344,7 +1599,7 @@ const PluginCatalogListTool = Tool.make("plugin_catalog_list", {
 })
   .annotate(Tool.Title, "List plugin catalog")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const PluginInstallTool = Tool.make("plugin_install", {
   description: "Install or update an OpenBot plugin by slug and name.",
@@ -1365,7 +1620,7 @@ const PluginInstallTool = Tool.make("plugin_install", {
   ],
 })
   .annotate(Tool.Title, "Install plugin")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const NearWalletStatusTool = Tool.make("near_wallet_status", {
   description: "Read the connected NEAR Wallet status, balance, and pending signing requests.",
@@ -1380,7 +1635,7 @@ const NearWalletStatusTool = Tool.make("near_wallet_status", {
 })
   .annotate(Tool.Title, "Read NEAR wallet status")
   .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const NearWalletRequestSignTool = Tool.make("near_wallet_request_sign", {
   description: "Queue a NEAR Wallet message sign, transfer, or function call for user approval.",
@@ -1400,11 +1655,11 @@ const NearWalletRequestSignTool = Tool.make("near_wallet_request_sign", {
   ],
 })
   .annotate(Tool.Title, "Request NEAR wallet signature")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const BrowserProfileTool = Tool.make("browser_profile", {
   description:
-    'Manage browser profiles: list profiles (always includes "default"), get or set the active profile, or delete a custom profile.',
+    'Manage browser profiles: list profiles (always includes "default"), get or set the active profile (synced with T3 ServerBrowser when available), or delete a custom profile.',
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "get", "set", "delete"]),
     profileName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(80))),
@@ -1419,7 +1674,7 @@ const BrowserProfileTool = Tool.make("browser_profile", {
   ],
 })
   .annotate(Tool.Title, "Manage browser profiles")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const LibraryFoldersTool = Tool.make("library_folders", {
   description:
@@ -1441,7 +1696,39 @@ const LibraryFoldersTool = Tool.make("library_folders", {
   ],
 })
   .annotate(Tool.Title, "Manage library folders")
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessOpenBotBot);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ReadImageTool = Tool.make("openbot_read_image", {
+  description:
+    "Read a local PNG, JPEG, or WebP image file safely, validating its size and magic bytes, and return its dimensions, MIME type, and base64 image block.",
+  parameters: Schema.Struct({
+    path: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+    includeBase64: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    path: Schema.String,
+    mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp"]),
+    sizeBytes: Schema.Int,
+    width: Schema.NullOr(Schema.Int),
+    height: Schema.NullOr(Schema.Int),
+    image: Schema.optional(
+      Schema.Struct({
+        type: Schema.Literal("image"),
+        mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp"]),
+        data: Schema.String,
+      }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Read local image")
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const DashboardPageTool = sharedBotTool(
   DASHBOARD_PAGE_TOOL_NAME,
@@ -1585,7 +1872,7 @@ export const OpenBotBotToolkit = Toolkit.make(
   openBotTool("delete_table"),
   botTool("dashboard", DASHBOARD_TOOL).annotate(
     McpSchema.EnabledWhen,
-    McpInvocationContext.hiddenUnlessOpenBotBot,
+    McpInvocationContext.hiddenFromOutsideClients,
   ),
   skillTool("create_skill", Schema.Struct({ sourcePath })),
   skillTool("revise_skill", Schema.Struct({ sourcePath, skillId, expectedRevision: revision })),
@@ -1609,6 +1896,11 @@ export const OpenBotBotToolkit = Toolkit.make(
   SetMemoryInclusionTool,
   ListExternalConnectionsTool,
   SendExternalMessageTool,
+  MessagingHistoryTool,
+  MessagingListPlacesTool,
+  MessagingRememberTool,
+  MessagingForgetMemoryTool,
+  MessagingPostTool,
   EmailListTool,
   EmailReadTool,
   EmailSendTool,
@@ -1640,6 +1932,10 @@ export const OpenBotBotToolkit = Toolkit.make(
   ComputerSetTargetAppTool,
   ComputerKeepAwakeTool,
   ComputerIdleTimeTool,
+  ComputerWindowStateTool,
+  ComputerInvokeMenuTool,
+  ComputerSetValueTool,
+  ComputerSetWindowFrameTool,
   MacAutomationTool,
   HistorySearchTool,
   HistoryReadTool,
@@ -1658,10 +1954,15 @@ export const OpenBotBotToolkit = Toolkit.make(
   BackgroundProcessListTool,
   BackgroundProcessLogsTool,
   HostedSitePublishTool,
+  HostedSiteListTool,
+  HostedSiteReplaceTool,
+  HostedSiteDeleteTool,
   PluginCatalogListTool,
   PluginInstallTool,
   NearWalletStatusTool,
   NearWalletRequestSignTool,
   BrowserProfileTool,
   LibraryFoldersTool,
+  ReadImageTool,
+  ...OPENBOT_EXTRA_TOOLS,
 );

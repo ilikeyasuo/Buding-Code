@@ -618,6 +618,28 @@ import {
   OpenBotClientComputerResult,
   OpenBotClientComputerSnapshot,
 } from "./openbotClientComputer.ts";
+import { OpenBotRoutineResultAction, OpenBotRoutineResultResult } from "./openbotRoutineResults.ts";
+import {
+  OpenBotLibraryAction,
+  OpenBotLibraryResult,
+  OpenBotLibrarySnapshot,
+} from "./openbotLibrary.ts";
+import {
+  OpenBotAdminPoliciesAction,
+  OpenBotAdminPoliciesResult,
+  OpenBotAdminPoliciesSnapshot,
+} from "./openbotAdminPolicies.ts";
+import {
+  RemoteDesktopAction,
+  RemoteDesktopActionResult,
+  RemoteDesktopError,
+  RemoteDesktopSnapshot,
+} from "./remoteDesktop.ts";
+import {
+  DeviceManagementAction,
+  DeviceManagementError,
+  DeviceManagementSnapshot,
+} from "./deviceManagement.ts";
 import {
   HomeWidgetApplyEditsInput,
   HomeWidgetApplyEditsResult,
@@ -899,6 +921,15 @@ export const WS_METHODS = {
   openbotMcpAccessAction: "openbot.mcpAccess.action",
   openbotClientComputer: "openbot.clientComputer",
   openbotClientComputerAction: "openbot.clientComputer.action",
+  openbotRoutineResultsAction: "openbot.routineResults.action",
+  openbotLibrary: "openbot.library.snapshot",
+  openbotLibraryAction: "openbot.library.action",
+  openbotAdminPolicies: "openbot.adminPolicies.snapshot",
+  openbotAdminPoliciesAction: "openbot.adminPolicies.action",
+  remoteDesktopSnapshot: "remoteDesktop.snapshot",
+  remoteDesktopAction: "remoteDesktop.action",
+  deviceManagementSnapshot: "deviceManagement.snapshot",
+  deviceManagementAction: "deviceManagement.action",
   agentSkillsAction: "agentSkills.action",
   openbotWebhooks: "openbot.webhooks",
   openbotWebhookChange: "openbot.webhooks.change",
@@ -3242,6 +3273,60 @@ const WsOpenBotClientComputerActionRpc = Rpc.make(WS_METHODS.openbotClientComput
   success: OpenBotClientComputerResult,
   error: OpenBotChannelRpcError,
 });
+const WsOpenBotRoutineResultsActionRpc = Rpc.make(WS_METHODS.openbotRoutineResultsAction, {
+  payload: OpenBotRoutineResultAction,
+  success: OpenBotRoutineResultResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotLibraryRpc = Rpc.make(WS_METHODS.openbotLibrary, {
+  payload: Schema.Struct({}),
+  success: OpenBotLibrarySnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotLibraryActionRpc = Rpc.make(WS_METHODS.openbotLibraryAction, {
+  payload: OpenBotLibraryAction,
+  success: OpenBotLibraryResult,
+  error: OpenBotChannelRpcError,
+});
+const WsOpenBotAdminPoliciesRpc = Rpc.make(WS_METHODS.openbotAdminPolicies, {
+  payload: Schema.Struct({}),
+  success: OpenBotAdminPoliciesSnapshot,
+  error: OpenBotChannelRpcError,
+  stream: true,
+});
+const WsOpenBotAdminPoliciesActionRpc = Rpc.make(WS_METHODS.openbotAdminPoliciesAction, {
+  payload: OpenBotAdminPoliciesAction,
+  success: OpenBotAdminPoliciesResult,
+  error: OpenBotChannelRpcError,
+});
+const RemoteDesktopRpcError = Schema.Union([RemoteDesktopError, EnvironmentAuthorizationError]);
+const WsRemoteDesktopSnapshotRpc = Rpc.make(WS_METHODS.remoteDesktopSnapshot, {
+  payload: Schema.Struct({}),
+  success: RemoteDesktopSnapshot,
+  error: RemoteDesktopRpcError,
+  stream: true,
+});
+const WsRemoteDesktopActionRpc = Rpc.make(WS_METHODS.remoteDesktopAction, {
+  payload: RemoteDesktopAction,
+  success: RemoteDesktopActionResult,
+  error: RemoteDesktopRpcError,
+});
+const DeviceManagementRpcError = Schema.Union([
+  DeviceManagementError,
+  EnvironmentAuthorizationError,
+]);
+const WsDeviceManagementSnapshotRpc = Rpc.make(WS_METHODS.deviceManagementSnapshot, {
+  payload: Schema.Struct({}),
+  success: DeviceManagementSnapshot,
+  error: DeviceManagementRpcError,
+  stream: true,
+});
+const WsDeviceManagementActionRpc = Rpc.make(WS_METHODS.deviceManagementAction, {
+  payload: DeviceManagementAction,
+  success: DeviceManagementSnapshot,
+  error: DeviceManagementRpcError,
+});
 const WsOpenBotExtensionsRpc = Rpc.make(WS_METHODS.openbotExtensions, {
   payload: Schema.Struct({}),
   success: OpenBotExtensionsSnapshot,
@@ -3659,6 +3744,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenBotMcpAccessActionRpc,
   WsOpenBotClientComputerRpc,
   WsOpenBotClientComputerActionRpc,
+  WsOpenBotRoutineResultsActionRpc,
+  WsOpenBotLibraryRpc,
+  WsOpenBotLibraryActionRpc,
+  WsOpenBotAdminPoliciesRpc,
+  WsOpenBotAdminPoliciesActionRpc,
+  WsRemoteDesktopSnapshotRpc,
+  WsRemoteDesktopActionRpc,
+  WsDeviceManagementSnapshotRpc,
+  WsDeviceManagementActionRpc,
   WsAgentSkillsActionRpc,
   WsOpenBotWebhooksRpc,
   WsOpenBotWebhookChangeRpc,

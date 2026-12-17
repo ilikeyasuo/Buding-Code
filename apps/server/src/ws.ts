@@ -1,9 +1,11 @@
 import {
   AgentToolsListError,
+  DeviceManagementError,
   GitCommandError,
   OpenBotBotError,
   OpenBotChannelError,
   OrchestrationDispatchCommandError,
+  RemoteDesktopError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -36,6 +38,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -174,6 +177,8 @@ import * as OpenBotVoice from "./openbot/OpenBotVoice.ts";
 import * as OpenBotBots from "./openbot/OpenBotBots.ts";
 import { handleAgentSkillsAction } from "./agentSkills/AgentSkillsService.ts";
 import * as OpenBotChannelsApi from "./openbot/OpenBotChannelsApi.ts";
+import * as NativeRemoteDesktop from "./remoteDesktop/NativeRemoteDesktop.ts";
+import * as DeviceManagementService from "./cloud/DeviceManagementService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -1291,6 +1296,16 @@ const TERMINAL_WS_RPC_TAGS = [
 ] as const;
 export const TerminalWsRpcGroup = pickServerWsRpcGroup(TERMINAL_WS_RPC_TAGS);
 
+const REMOTE_DESKTOP_AND_DEVICE_MANAGEMENT_WS_RPC_TAGS = [
+  WS_METHODS.remoteDesktopSnapshot,
+  WS_METHODS.remoteDesktopAction,
+  WS_METHODS.deviceManagementSnapshot,
+  WS_METHODS.deviceManagementAction,
+] as const;
+const RemoteDesktopAndDeviceManagementWsRpcGroup = pickServerWsRpcGroup(
+  REMOTE_DESKTOP_AND_DEVICE_MANAGEMENT_WS_RPC_TAGS,
+);
+
 const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
@@ -1299,6 +1314,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
+  ...REMOTE_DESKTOP_AND_DEVICE_MANAGEMENT_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1307,12 +1323,13 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
-  | (typeof TERMINAL_WS_RPC_TAGS)[number];
+  | (typeof TERMINAL_WS_RPC_TAGS)[number]
+  | (typeof REMOTE_DESKTOP_AND_DEVICE_MANAGEMENT_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
 // the group, so its type cost grows with handlers × RPCs. Register remaining
-// handlers in two disjoint groups to stay below TypeScript's instantiation limit.
+// handlers in three disjoint groups to stay below TypeScript's instantiation limit.
 const SPLIT_WS_RPC_PREFIXES = [
   "server",
   "pullRequests",
@@ -1320,20 +1337,24 @@ const SPLIT_WS_RPC_PREFIXES = [
   "issueTrackers",
   "provider",
   "orchestration",
-  "openbot",
 ] as const;
 type SplitWsRpc = Extract<
   RemainingWsRpc,
   { readonly _tag: `${(typeof SPLIT_WS_RPC_PREFIXES)[number]}.${string}` }
 >;
+type OpenBotWsRpc = Extract<RemainingWsRpc, { readonly _tag: `openbot.${string}` }>;
+type OtherWsRpc = Exclude<RemainingWsRpc, SplitWsRpc | OpenBotWsRpc>;
 const isRemainingWsRpc = (rpc: ServerWsRpc): rpc is RemainingWsRpc =>
   !EXTRACTED_WS_RPC_TAGS.has(rpc._tag);
 const isSplitWsRpc = (rpc: RemainingWsRpc): rpc is SplitWsRpc =>
   SPLIT_WS_RPC_PREFIXES.some((prefix) => rpc._tag.startsWith(`${prefix}.`));
-const isOtherWsRpc = (rpc: RemainingWsRpc): rpc is Exclude<RemainingWsRpc, SplitWsRpc> =>
-  !isSplitWsRpc(rpc);
+const isOpenBotWsRpc = (rpc: RemainingWsRpc): rpc is OpenBotWsRpc =>
+  rpc._tag.startsWith("openbot.");
+const isOtherWsRpc = (rpc: RemainingWsRpc): rpc is OtherWsRpc =>
+  !isSplitWsRpc(rpc) && !isOpenBotWsRpc(rpc);
 const remainingWsRpcs = serverWsRpcs.filter(isRemainingWsRpc);
 const SplitWsRpcGroup = RpcGroup.make(...remainingWsRpcs.filter(isSplitWsRpc));
+const OpenBotWsRpcGroup = RpcGroup.make(...remainingWsRpcs.filter(isOpenBotWsRpc));
 const OtherWsRpcGroup = RpcGroup.make(...remainingWsRpcs.filter(isOtherWsRpc));
 const RemainingWsRpcGroup = RpcGroup.make(...remainingWsRpcs);
 function toAuthAccessStreamEvent(
@@ -3316,6 +3337,82 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+const layerRemoteDesktopAndDeviceManagementWsRpc =
+  RemoteDesktopAndDeviceManagementWsRpcGroup.toLayer(
+    Effect.gen(function* () {
+      const remoteDesktop = yield* Effect.serviceOption(NativeRemoteDesktop.NativeRemoteDesktop);
+      const remoteDesktopBus = yield* Effect.serviceOption(RemoteDesktopChangeBus);
+      const deviceManagement = yield* Effect.serviceOption(
+        DeviceManagementService.DeviceManagementService,
+      );
+      const deviceManagementBus = yield* Effect.serviceOption(DeviceManagementChangeBus);
+      const remoteDesktopUnavailable = () =>
+        new RemoteDesktopError({
+          reason: "disabled",
+          message: "Remote desktop is not running on this server.",
+        });
+      const deviceManagementUnavailable = () =>
+        new DeviceManagementError({
+          reason: "failed",
+          message: "Device management is not running on this server.",
+        });
+      return RemoteDesktopAndDeviceManagementWsRpcGroup.of({
+        [WS_METHODS.remoteDesktopSnapshot]: () => {
+          if (Option.isNone(remoteDesktop)) return Stream.fail(remoteDesktopUnavailable());
+          const service = remoteDesktop.value;
+          if (Option.isNone(remoteDesktopBus)) return Stream.fromEffect(service.snapshot());
+          const bus = remoteDesktopBus.value;
+          return Stream.unwrap(
+            Effect.gen(function* () {
+              const subscription = yield* PubSub.subscribe(bus);
+              return Stream.concat(
+                Stream.fromEffect(service.snapshot()),
+                Stream.fromSubscription(subscription).pipe(
+                  Stream.buffer({ capacity: 1, strategy: "sliding" }),
+                  Stream.mapEffect(() => service.snapshot()),
+                ),
+              );
+            }),
+          );
+        },
+        [WS_METHODS.remoteDesktopAction]: (input) =>
+          Option.isSome(remoteDesktop)
+            ? remoteDesktop.value.action(input)
+            : Effect.fail(remoteDesktopUnavailable()),
+        [WS_METHODS.deviceManagementSnapshot]: () => {
+          if (Option.isNone(deviceManagement)) return Stream.fail(deviceManagementUnavailable());
+          const service = deviceManagement.value;
+          if (Option.isNone(deviceManagementBus)) return Stream.fromEffect(service.snapshot());
+          const bus = deviceManagementBus.value;
+          return Stream.unwrap(
+            Effect.gen(function* () {
+              const subscription = yield* PubSub.subscribe(bus);
+              return Stream.concat(
+                Stream.fromEffect(service.snapshot()),
+                Stream.fromSubscription(subscription).pipe(
+                  Stream.buffer({ capacity: 1, strategy: "sliding" }),
+                  Stream.mapEffect(() => service.snapshot()),
+                ),
+              );
+            }),
+          );
+        },
+        [WS_METHODS.deviceManagementAction]: (input) =>
+          Option.isSome(deviceManagement)
+            ? deviceManagement.value
+                .action(input)
+                .pipe(
+                  Effect.tap(() =>
+                    Option.isSome(deviceManagementBus)
+                      ? PubSub.publish(deviceManagementBus.value, undefined).pipe(Effect.asVoid)
+                      : Effect.void,
+                  ),
+                )
+            : Effect.fail(deviceManagementUnavailable()),
+      });
+    }),
+  );
+
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -3340,6 +3437,7 @@ const layerWsRpc = (
     }),
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
+    layerRemoteDesktopAndDeviceManagementWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;
@@ -4137,6 +4235,20 @@ const layerWsRpc = (
               : Stream.fail(channelsUnavailable()),
           [WS_METHODS.openbotClientComputerAction]: (input) =>
             withChannels((api) => api.clientComputerAction(input)),
+          [WS_METHODS.openbotRoutineResultsAction]: (input) =>
+            withChannels((api) => api.routineResultsAction(input)),
+          [WS_METHODS.openbotLibrary]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.library
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotLibraryAction]: (input) =>
+            withChannels((api) => api.libraryAction(input)),
+          [WS_METHODS.openbotAdminPolicies]: () =>
+            Option.isSome(openbotChannels)
+              ? openbotChannels.value.adminPolicies
+              : Stream.fail(channelsUnavailable()),
+          [WS_METHODS.openbotAdminPoliciesAction]: (input) =>
+            withChannels((api) => api.adminPoliciesAction(input)),
           [WS_METHODS.agentSkillsAction]: (input) => handleAgentSkillsAction(input),
           [WS_METHODS.openbotWebhooks]: ({ target }) =>
             Option.isSome(openbotChannels)
@@ -5268,10 +5380,13 @@ const layerWsRpc = (
             ),
         });
         const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
-        const otherHandlers: Pick<typeof handlers, Exclude<RemainingWsRpc, SplitWsRpc>["_tag"]> =
-          handlers;
+        const openbotHandlers: Pick<typeof handlers, OpenBotWsRpc["_tag"]> = handlers;
+        const otherHandlers: Pick<typeof handlers, OtherWsRpc["_tag"]> = handlers;
         return Context.merge(
-          yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+          Context.merge(
+            yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+            yield* OpenBotWsRpcGroup.toHandlers(openbotHandlers),
+          ),
           yield* OtherWsRpcGroup.toHandlers(otherHandlers),
         );
       }),
@@ -5420,6 +5535,16 @@ export const makeWsRoute = <E, R>(
     ),
   );
 
+export class RemoteDesktopChangeBus extends Context.Service<
+  RemoteDesktopChangeBus,
+  PubSub.PubSub<void>
+>()("t3/ws/RemoteDesktopChangeBus") {}
+
+export class DeviceManagementChangeBus extends Context.Service<
+  DeviceManagementChangeBus,
+  PubSub.PubSub<void>
+>()("t3/ws/DeviceManagementChangeBus") {}
+
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
@@ -5437,6 +5562,26 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
+    const remoteDesktop = yield* Effect.serviceOption(NativeRemoteDesktop.NativeRemoteDesktop);
+    const remoteDesktopBus = yield* Effect.serviceOption(RemoteDesktopChangeBus);
+    const deviceManagement = yield* Effect.serviceOption(
+      DeviceManagementService.DeviceManagementService,
+    );
+    const deviceManagementBus = yield* Effect.serviceOption(DeviceManagementChangeBus);
+    const optionalRemoteDesktopAndDeviceLayer = Layer.mergeAll(
+      Option.isSome(remoteDesktop)
+        ? Layer.succeed(NativeRemoteDesktop.NativeRemoteDesktop, remoteDesktop.value)
+        : Layer.empty,
+      Option.isSome(remoteDesktopBus)
+        ? Layer.succeed(RemoteDesktopChangeBus, remoteDesktopBus.value)
+        : Layer.empty,
+      Option.isSome(deviceManagement)
+        ? Layer.succeed(DeviceManagementService.DeviceManagementService, deviceManagement.value)
+        : Layer.empty,
+      Option.isSome(deviceManagementBus)
+        ? Layer.succeed(DeviceManagementChangeBus, deviceManagementBus.value)
+        : Layer.empty,
+    );
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5486,6 +5631,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
+              Layer.provide(optionalRemoteDesktopAndDeviceLayer),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

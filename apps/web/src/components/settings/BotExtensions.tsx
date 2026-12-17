@@ -92,44 +92,6 @@ function processStatusVariant(
   }
 }
 
-export function BotRemoteDesktopPanel({
-  environmentId,
-}: {
-  readonly environmentId: EnvironmentId;
-}) {
-  const messages = useMessages();
-  const live = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
-  const canManage = useAtomValue(
-    serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
-  );
-  const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction);
-  const dispatch: DispatchAction = (input) => runAction({ environmentId, input });
-
-  if (AsyncResult.isFailure(live)) {
-    return (
-      <p role="alert" className="text-xs text-destructive">
-        {formatEnvironmentQueryError(live.cause, messages)}
-      </p>
-    );
-  }
-  const snapshot = AsyncResult.getOrElse(live, () => null);
-  if (!snapshot) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        <T>Loading remote desktop…</T>
-      </p>
-    );
-  }
-  return (
-    <RemoteDesktopTab
-      environmentId={environmentId}
-      snapshot={snapshot}
-      canManage={canManage}
-      dispatch={dispatch}
-    />
-  );
-}
-
 export function BotPluginsPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const messages = useMessages();
   const live = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));

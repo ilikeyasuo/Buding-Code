@@ -15,6 +15,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { RelayApi } from "@t3tools/contracts/relay";
 import * as AgentActivityRows from "t3code-relay/src/agentActivity/AgentActivityRows.ts";
@@ -30,8 +31,12 @@ import * as RelayNodeDb from "./db.ts";
 import { handlePluginOperation } from "./frp/FrpPlugin.ts";
 import * as FrpTunnels from "./frp/FrpTunnels.ts";
 import { loadOrCreateCloudMintKeyPair } from "./keys.ts";
+import * as OpenBotAuth from "./openbot/OpenBotAuth.ts";
 import * as OpenBotRoutes from "./openbot/OpenBotRoutes.ts";
+import * as OpenBotStore from "./openbot/OpenBotStore.ts";
 import * as RelayLayers from "./relayLayers.ts";
+import * as DeviceFleetStore from "./remote/DeviceFleetStore.ts";
+import * as RemoteDesktopRelay from "./remote/RemoteDesktopRelay.ts";
 
 /** Same sweep the hosted relay runs from its five-minute cron. */
 const pruneExpiredState = Effect.gen(function* () {
@@ -40,6 +45,7 @@ const pruneExpiredState = Effect.gen(function* () {
   yield* (yield* DeliveryAttempts.DeliveryAttempts).pruneExpired;
   yield* (yield* HostRequests.HostRequests).pruneExpired;
   yield* (yield* ManagedEndpointReaper.ManagedEndpointReaper).sweep;
+  yield* (yield* RemoteDesktopRelay.RemoteDesktopRelay).pruneExpired;
 }).pipe(
   Effect.catchCause((cause) =>
     Cause.hasInterrupts(cause)
@@ -106,9 +112,11 @@ const relayNodeCorsMiddleware = HttpMiddleware.cors({
     "content-type",
     "dpop",
     "x-openbot-org-id",
+    "x-relay-ticket",
+    "x-host-secret",
     "idempotency-key",
   ],
-  exposedHeaders: ["traceparent", "www-authenticate"],
+  exposedHeaders: ["traceparent", "www-authenticate", "retry-after"],
   maxAge: 86_400,
 });
 
@@ -133,11 +141,35 @@ const layerRelayNodeCors = HttpRouter.middleware(
   { global: true },
 );
 
+const migrateDeviceFleet = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const statements = DeviceFleetStore.DEVICE_FLEET_MIGRATION_SQL.split("--> statement-breakpoint")
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.length > 0);
+  for (const statement of statements) {
+    yield* sql.unsafe(statement);
+  }
+});
+
+const layerDeviceFleetRoutes = (settings: RelayNodeSettings) =>
+  DeviceFleetStore.layerRoutesWithServices({
+    publicUrl: settings.publicUrl,
+  }).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        DeviceFleetStore.layerPg,
+        OpenBotAuth.layer.pipe(Layer.provideMerge(OpenBotStore.layerPg)),
+      ),
+    ),
+  );
+
 const layerRelayHttpServer = (settings: RelayNodeSettings) =>
   HttpRouter.serve(
     Layer.mergeAll(
       HttpApiBuilder.layer(RelayApi).pipe(Layer.provide(RelayLayers.layerRelayApiGroups)),
       OpenBotRoutes.layer(settings),
+      RemoteDesktopRelay.layerRoutes,
+      layerDeviceFleetRoutes(settings),
       RelayHttpApi.layerNotFoundRoute,
     ).pipe(Layer.provide([Etag.layerWeak, layerRelayNodeCors])),
     {
@@ -155,8 +187,10 @@ const program = Effect.gen(function* () {
   const keys = yield* loadOrCreateCloudMintKeyPair(settings.dataDir);
   const layerDb = RelayNodeDb.layer(settings.databaseUrl);
   yield* RelayNodeDb.migrate.pipe(Effect.provide(layerDb));
+  yield* migrateDeviceFleet.pipe(Effect.provide(layerDb));
 
-  const layerRuntime = RelayLayers.layerRuntime(settings, keys).pipe(
+  const layerRuntime = RemoteDesktopRelay.layer.pipe(
+    Layer.provideMerge(RelayLayers.layerRuntime(settings, keys)),
     Layer.provideMerge(layerDb),
     Layer.provideMerge(FetchHttpClient.layer),
   );

@@ -24,6 +24,7 @@ import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog"
 import { ThreadGroupDialogHost } from "../components/ThreadGroupDialog";
 import { BotDialogHost } from "../components/BotDialog";
 import { BotDashboardHost } from "../components/sidebar/BotDashboard";
+import { OpenBotWorkspaceModalsHost } from "../components/sidebar/OpenBotWorkspaceModalsHost";
 import { RemoteDesktopWorkspaceHost } from "../components/remoteDesktop/RemoteDesktopWorkspace";
 import { ChannelDialogHost } from "../components/channels/ChannelDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
@@ -220,6 +221,7 @@ function RootRouteBranch() {
       <ThreadGroupDialogHost />
       <BotDialogHost />
       <BotDashboardHost />
+      <OpenBotWorkspaceModalsHost />
       <RemoteDesktopWorkspaceHost />
       <ChannelDialogHost />
       <GuestShareDialogHost />

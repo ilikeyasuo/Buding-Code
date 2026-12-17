@@ -348,6 +348,16 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "browser",
     "browser",
   ),
+  preview_fill_fields: tool(
+    ["Fill fields in", "Filling fields in", "Filled fields in", "the preview browser"],
+    "browser",
+    "browser",
+  ),
+  preview_run_script: tool(
+    ["Run steps in", "Running steps in", "Ran steps in", "the preview browser"],
+    "browser",
+    "browser",
+  ),
   preview_set_appearance: tool(
     ["Set", "Setting", "Set", "preview browser appearance"],
     "browser",

@@ -18,6 +18,15 @@ export type OpenBotClientComputerFailureCode = typeof OpenBotClientComputerFailu
 export const OpenBotClientComputerDeviceStatus = Schema.Literals(["connected", "reconnecting"]);
 export type OpenBotClientComputerDeviceStatus = typeof OpenBotClientComputerDeviceStatus.Type;
 
+export const OpenBotClientComputerDisplay = Schema.Struct({
+  id: Schema.String,
+  width: Schema.Int,
+  height: Schema.Int,
+  scaleFactor: Schema.optionalKey(Schema.Number),
+  primary: Schema.optionalKey(Schema.Boolean),
+});
+export type OpenBotClientComputerDisplay = typeof OpenBotClientComputerDisplay.Type;
+
 export const OpenBotClientComputerDevice = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -31,6 +40,8 @@ export const OpenBotClientComputerDevice = Schema.Struct({
   status: OpenBotClientComputerDeviceStatus,
   connectedAt: Schema.String,
   lastSeenAt: Schema.String,
+  displays: Schema.optionalKey(Schema.Array(OpenBotClientComputerDisplay)),
+  capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type OpenBotClientComputerDevice = typeof OpenBotClientComputerDevice.Type;
 
@@ -98,6 +109,18 @@ export const OpenBotClientComputerCommandResult = Schema.Struct({
 });
 export type OpenBotClientComputerCommandResult = typeof OpenBotClientComputerCommandResult.Type;
 
+export const OpenBotClientComputerPendingCommand = Schema.Struct({
+  requestId: Schema.String,
+  clientId: Schema.String,
+  memberId: Schema.String,
+  agentId: Schema.String,
+  agentName: Schema.String,
+  agentColor: Schema.NullOr(Schema.String),
+  command: OpenBotClientComputerCommand,
+  createdAt: Schema.String,
+});
+export type OpenBotClientComputerPendingCommand = typeof OpenBotClientComputerPendingCommand.Type;
+
 export const OpenBotClientComputerSnapshot = Schema.Struct({
   devices: Schema.Array(OpenBotClientComputerDevice),
   sessions: Schema.Array(OpenBotClientComputerSession),
@@ -127,6 +150,34 @@ export const OpenBotClientComputerAction = Schema.Union([
     agentName: Schema.String,
     command: OpenBotClientComputerCommand,
   }),
+  Schema.TaggedStruct("registerPresence", {
+    clientId: Schema.String,
+    deviceName: Schema.String,
+    platform: OpenBotClientComputerPlatform,
+    displays: Schema.optionalKey(Schema.Array(OpenBotClientComputerDisplay)),
+    computerUseEnabled: Schema.optionalKey(Schema.Boolean),
+    capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
+    memberId: Schema.optionalKey(Schema.String),
+    home: Schema.optionalKey(Schema.String),
+    shell: Schema.optionalKey(Schema.String),
+    access: Schema.optionalKey(OpenBotClientComputerAccess),
+  }),
+  Schema.TaggedStruct("unregisterPresence", {
+    clientId: Schema.String,
+    memberId: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("submitCommandResult", {
+    requestId: Schema.String,
+    clientId: Schema.optionalKey(Schema.String),
+    memberId: Schema.optionalKey(Schema.String),
+    result: Schema.optionalKey(Schema.NullOr(OpenBotClientComputerCommandResult)),
+    error: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    errorCode: Schema.optionalKey(OpenBotClientComputerFailureCode),
+  }),
+  Schema.TaggedStruct("pollPendingCommands", {
+    clientId: Schema.String,
+    memberId: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type OpenBotClientComputerAction = typeof OpenBotClientComputerAction.Type;
 
@@ -140,6 +191,14 @@ export const OpenBotClientComputerResult = Schema.Union([
   }),
   Schema.TaggedStruct("stopped", {
     stopped: Schema.Boolean,
+    snapshot: OpenBotClientComputerSnapshot,
+  }),
+  Schema.TaggedStruct("pendingCommands", {
+    commands: Schema.Array(OpenBotClientComputerPendingCommand),
+    snapshot: OpenBotClientComputerSnapshot,
+  }),
+  Schema.TaggedStruct("commandResultAccepted", {
+    accepted: Schema.Boolean,
     snapshot: OpenBotClientComputerSnapshot,
   }),
 ]);

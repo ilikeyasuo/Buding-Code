@@ -7,6 +7,12 @@ import {
   DatabaseMigrationProgress,
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
+  DesktopRemoteDesktopCapturedJpegFrameSchema,
+  DesktopRemoteDesktopCaptureJpegInputSchema,
+  DesktopRemoteDesktopCapturerStatusSchema,
+  DesktopRemoteDesktopDisplayInventorySchema,
+  DesktopRemoteDesktopStreamSourceOptionsSchema,
+  DesktopRemoteDesktopStreamSourceSchema,
   DesktopThemeSchema,
   EDITORS,
   EditorId,
@@ -58,6 +64,7 @@ import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import { botPanelsFor } from "../../window/BotPanels.ts";
+import * as RemoteDesktopCapturer from "../../window/RemoteDesktopCapturer.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
@@ -165,6 +172,7 @@ export const installRelayTelemetryEnabled = Effect.fn("desktop.ipc.window.instal
           ),
       }),
     );
+    yield* installRemoteDesktopCapturerHandlers();
   },
 );
 
@@ -820,4 +828,54 @@ export const restartAudioService = DesktopIpc.makeIpcMethod({
   payload: Schema.Void,
   result: Schema.Boolean,
   handler: ElectronAudio.restart,
+});
+
+const REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL = "desktop:remote-desktop-get-display-status";
+
+const remoteDesktopListDisplays = DesktopIpc.makeIpcMethod({
+  channel: RemoteDesktopCapturer.REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopRemoteDesktopDisplayInventorySchema,
+  handler: Effect.fn("desktop.ipc.window.remoteDesktopListDisplays")(() =>
+    Effect.promise(() => RemoteDesktopCapturer.listDisplays()),
+  ),
+});
+
+const remoteDesktopGetDisplayStatus = DesktopIpc.makeIpcMethod({
+  channel: REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopRemoteDesktopCapturerStatusSchema,
+  handler: Effect.fn("desktop.ipc.window.remoteDesktopGetDisplayStatus")(() =>
+    Effect.promise(() => RemoteDesktopCapturer.getDisplayStatus()),
+  ),
+});
+
+const remoteDesktopGetStreamSource = DesktopIpc.makeIpcMethod({
+  channel: RemoteDesktopCapturer.REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
+  payload: Schema.UndefinedOr(DesktopRemoteDesktopStreamSourceOptionsSchema),
+  result: Schema.NullOr(DesktopRemoteDesktopStreamSourceSchema),
+  handler: Effect.fn("desktop.ipc.window.remoteDesktopGetStreamSource")((options) =>
+    Effect.promise(() => RemoteDesktopCapturer.getStreamSource(options)),
+  ),
+});
+
+const remoteDesktopCaptureDisplayJpeg = DesktopIpc.makeIpcMethod({
+  channel: RemoteDesktopCapturer.REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL,
+  payload: Schema.UndefinedOr(DesktopRemoteDesktopCaptureJpegInputSchema),
+  result: Schema.NullOr(DesktopRemoteDesktopCapturedJpegFrameSchema),
+  handler: Effect.fn("desktop.ipc.window.remoteDesktopCaptureDisplayJpeg")((input) =>
+    Effect.promise(() =>
+      RemoteDesktopCapturer.captureDisplayJpeg(input?.displayId, input?.maxWidth, input?.quality),
+    ),
+  ),
+});
+
+const installRemoteDesktopCapturerHandlers = Effect.fn(
+  "desktop.ipc.window.installRemoteDesktopCapturer",
+)(function* () {
+  const ipc = yield* DesktopIpc.DesktopIpc;
+  yield* ipc.handle(remoteDesktopListDisplays);
+  yield* ipc.handle(remoteDesktopGetDisplayStatus);
+  yield* ipc.handle(remoteDesktopGetStreamSource);
+  yield* ipc.handle(remoteDesktopCaptureDisplayJpeg);
 });

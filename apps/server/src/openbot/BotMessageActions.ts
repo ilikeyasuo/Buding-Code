@@ -22,6 +22,8 @@ import type { ChannelEvent } from "./channelHooks.ts";
 import type { ChannelThreadError, ChannelThreads } from "./ChannelThreads.ts";
 import type { OpenBotChannels } from "./OpenBotChannels.ts";
 
+const CODE_BOT_ID = "code";
+
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
 const unavailable = () =>
   new OpenBotChannelError({
@@ -51,8 +53,9 @@ export function makeBotMessageActions(
   CREATE INDEX IF NOT EXISTS t3_bot_pins ON t3_bot_message_marks(bot_id, pinned_at DESC) WHERE pinned_at IS NOT NULL;`);
   const lock = Semaphore.makeUnsafe(1);
   const read = Effect.fn("BotMessageActions.read")(function* ({ botId, threadId }: OpenBotChatRef) {
-    const bot = channels.bots.get(botId);
-    if (!bot) return yield* unavailable();
+    const isCode = botId === CODE_BOT_ID;
+    const bot = isCode ? undefined : channels.bots.get(botId);
+    if (!isCode && !bot) return yield* unavailable();
     const pins = db
       .prepare(
         "SELECT thread_id,message_id,pinned_at,pinned_by FROM t3_bot_message_marks WHERE bot_id=? AND pinned_at IS NOT NULL ORDER BY pinned_at DESC,rowid DESC LIMIT ?",
@@ -68,9 +71,14 @@ export function makeBotMessageActions(
     const byId = new Map(pins.map((pin) => [pin.thread_id + "\u0000" + pin.message_id, pin]));
     const resolved = new Map<string, OpenBotMessageState["pins"][number]>();
     for (const [id, ids] of groups) {
-      const chat = yield* threads
-        .chatMessages(bot.projectId, id, ids)
-        .pipe(Effect.mapError(failed));
+      const projectId = bot
+        ? bot.projectId
+        : yield* threads.botChatProject(id).pipe(Effect.mapError(failed));
+      if (!projectId) {
+        if (id == threadId) return yield* unavailable();
+        continue;
+      }
+      const chat = yield* threads.chatMessages(projectId, id, ids).pipe(Effect.mapError(failed));
       if (!chat && id == threadId) return yield* unavailable();
       if (!chat) continue;
       for (const item of chat.messages) {
@@ -132,10 +140,15 @@ export function makeBotMessageActions(
     { botId, threadId, messageId, change }: OpenBotMessageChange,
     agent: boolean,
   ) {
-    const bot = channels.bots.profile(botId);
-    if (!bot) return yield* unavailable();
+    const isCode = botId === CODE_BOT_ID;
+    const bot = isCode ? undefined : channels.bots.profile(botId);
+    if (!isCode && !bot) return yield* unavailable();
+    const projectId = bot
+      ? bot.projectId
+      : yield* threads.botChatProject(threadId).pipe(Effect.mapError(failed));
+    if (!projectId) return yield* unavailable();
     const chat = yield* threads
-      .chatMessages(bot.projectId, threadId, [messageId])
+      .chatMessages(projectId, threadId, [messageId])
       .pipe(Effect.mapError(failed));
     const message = chat?.messages.find((item) => item.id == messageId);
     if (!message) return yield* unavailable();
@@ -159,7 +172,7 @@ export function makeBotMessageActions(
           return yield* refused("This chat has reached its pin limit.");
       }
       const now = DateTime.formatIso(yield* DateTime.now);
-      const person = agent ? bot : yield* viewer;
+      const person = agent ? { name: bot?.name ?? "Code" } : yield* viewer;
       db.prepare(`INSERT INTO t3_bot_message_marks (bot_id,thread_id,message_id,pinned_at,pinned_by,agent_pin) VALUES(?,?,?,?,?,?)
       ON CONFLICT(bot_id,thread_id,message_id) DO UPDATE SET pinned_at=excluded.pinned_at,pinned_by=excluded.pinned_by,agent_pin=excluded.agent_pin`).run(
         ...key,
@@ -174,7 +187,7 @@ export function makeBotMessageActions(
         return yield* refused("React to the current user message only.");
       const column = agent ? "agent_emoji" : "emoji";
       if ((previous?.[column] ?? null) == emoji) return;
-      if (emoji && message.author == "assistant" && message.completed) {
+      if (emoji && message.author == "assistant" && message.completed && bot) {
         const id = yield* random.uuidV4();
         yield* threads
           .start({
@@ -206,11 +219,16 @@ export function makeBotMessageActions(
     runId: string,
     action: { emoji: string } | { quote?: string | undefined; pinned?: boolean | undefined },
   ) {
-    const bot = channels.bots.get(ref.botId);
-    if (!bot) return yield* unavailable();
+    const isCode = ref.botId === CODE_BOT_ID;
+    const bot = isCode ? undefined : channels.bots.get(ref.botId);
+    if (!isCode && !bot) return yield* unavailable();
+    const projectId = bot
+      ? bot.projectId
+      : yield* threads.botChatProject(ref.threadId).pipe(Effect.mapError(failed));
+    if (!projectId) return yield* unavailable();
     const quote = "quote" in action ? action.quote?.trim() : undefined;
     const targets = yield* threads
-      .chatTargets(bot.projectId, ref.threadId, runId, quote)
+      .chatTargets(projectId, ref.threadId, runId, quote)
       .pipe(Effect.mapError(failed));
     const pinned = !("pinned" in action) || action.pinned != false;
     const pins = () =>
@@ -233,7 +251,7 @@ export function makeBotMessageActions(
     const rows = pins();
     const chat = yield* threads
       .chatMessages(
-        bot.projectId,
+        projectId,
         ref.threadId,
         rows.map((row) => MessageId.make(String(row.message_id))),
       )

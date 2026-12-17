@@ -9,15 +9,19 @@ import {
   type OpenBotChannel,
   type OpenBotChannelDraft,
   type OpenBotChannelRetryRule,
+  textGeneratorForSelection,
 } from "@t3tools/contracts";
 import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChannelPresentation";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { textGeneratorDisplayName } from "../../textGenerators";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
@@ -95,6 +99,13 @@ const RETRY_OPTIONS: ReadonlyArray<{
   },
 ];
 
+const channelDraftOf = (channel: OpenBotChannel): OpenBotChannelDraft => ({
+  ...draftOf(channel),
+  ...(channel.decisionRoutingEnabled !== undefined
+    ? { decisionRoutingEnabled: channel.decisionRoutingEnabled }
+    : {}),
+});
+
 function ChannelSettingsForm(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: OpenBotChannel;
@@ -103,6 +114,7 @@ function ChannelSettingsForm(props: {
   const gt = useGT();
   const m = useMessages();
   const { environmentId, channel, bots } = props;
+  const settings = useEnvironmentSettings(environmentId);
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const canSetRetry = useAtomValue(
     serverEnvironment.setOpenBotChannelRetry.permissionAtom(environmentId),
@@ -111,6 +123,7 @@ function ChannelSettingsForm(props: {
   const titleId = useId();
   const instructionsId = useId();
   const isolatedId = useId();
+  const decisionRoutingId = useId();
   const save = useAtomCommand(serverEnvironment.saveOpenBotChannel, { reportFailure: false });
   const setRetry = useAtomCommand(serverEnvironment.setOpenBotChannelRetry, {
     reportFailure: false,
@@ -123,11 +136,21 @@ function ChannelSettingsForm(props: {
   const [editing, setEditing] = useState<
     Partial<Pick<OpenBotChannelDraft, "name" | "title" | "instructions">>
   >({});
-  const draft = draftOf(current);
+  const draft = channelDraftOf(current);
   for (const patch of pending) Object.assign(draft, patch);
   const members = draft.members.map((member) => member.agentId);
   const memberBots = bots.filter((bot) => members.includes(bot.id));
   const retryRule: OpenBotChannelRetryRule = pendingRetryRule ?? current.retryRule ?? "wait";
+  const decisionModel = settings.channelDecisionModel;
+  const decisionGenerator = decisionModel
+    ? textGeneratorForSelection(settings, decisionModel.instanceId)
+    : undefined;
+  const decisionModelLabel = decisionModel
+    ? decisionGenerator
+      ? `${textGeneratorDisplayName(decisionGenerator, m)} · ${decisionModel.model}`
+      : decisionModel.model
+    : null;
+  const decisionRoutingEnabled = draft.decisionRoutingEnabled !== false;
 
   const onRetryRuleChange = async (value: unknown) => {
     if (value !== "wait" && value !== "backup" && value !== "lead") return;
@@ -150,7 +173,7 @@ function ChannelSettingsForm(props: {
     const write = async () => {
       const prior = await previous;
       const base = prior && prior.revision > current.revision ? prior : current;
-      const next = { ...draftOf(base), ...patch };
+      const next = { ...channelDraftOf(base), ...patch };
       const browser = next.browser;
       if (
         browser?.kind == "member" &&
@@ -239,6 +262,51 @@ function ChannelSettingsForm(props: {
           {...textField("instructions")}
           maxLength={OPENBOT_CHANNEL_INSTRUCTIONS_MAX_LENGTH}
           rows={6}
+        />
+      </div>
+      <div className="flex items-start justify-between gap-4">
+        <div className="grid gap-1">
+          <Label htmlFor={decisionRoutingId}>
+            <T>Decision model auto-routing</T>
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            <T>
+              Automatically choose which bot handles messages sent without an @mention when this
+              channel has multiple bots.
+            </T>
+          </p>
+          {decisionModelLabel ? (
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Using <Var>{decisionModelLabel}</Var> ·{" "}
+                <Link
+                  to="/settings/providers"
+                  onClick={() => closeChannelSettings()}
+                  className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
+                >
+                  Change in Text Generators
+                </Link>
+              </T>
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              <T>
+                No decision model configured yet.{" "}
+                <Link
+                  to="/settings/providers"
+                  onClick={() => closeChannelSettings()}
+                  className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
+                >
+                  Configure in Text Generators
+                </Link>
+              </T>
+            </p>
+          )}
+        </div>
+        <Switch
+          id={decisionRoutingId}
+          checked={decisionRoutingEnabled}
+          onCheckedChange={(checked) => void commit({ decisionRoutingEnabled: checked })}
         />
       </div>
       <div className="flex items-start justify-between gap-4">

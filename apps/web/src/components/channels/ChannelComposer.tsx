@@ -1,24 +1,29 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   type ChatAttachment,
   type EnvironmentId,
   OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   type OpenBotBot,
   type OpenBotChannelMessage,
+  openBotChannelWorkerIds,
 } from "@t3tools/contracts";
 import { ChannelQuote } from "./ChannelQuote";
 import {
+  appendOpenBotMention,
   editOpenBotMentionDraft,
   emptyOpenBotMentionDraft,
   insertOpenBotMention,
   serializeOpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { AsyncResult } from "effect/reactivity";
+import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   AtSignIcon,
   CircleAlertIcon,
   PaperclipIcon,
+  RouteIcon,
   UsersIcon,
   XIcon,
 } from "lucide-react";
@@ -31,6 +36,7 @@ import {
   useChannelDraft,
   updateChannelDraft,
 } from "./channelDraftStore";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { readAloudController } from "../../speech/readAloud";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "../../speech/useTextFieldSpeech";
 import { useTheme } from "../../hooks/useTheme";
@@ -43,6 +49,7 @@ import {
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
 import { cn } from "../../lib/utils";
+import { serverEnvironment } from "../../state/server";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { ReadAloudBar } from "../chat/ReadAloudBar";
@@ -61,6 +68,25 @@ function typedMention(text: string, caret: number) {
 
 const EVERYONE = "everyone";
 
+/** Extracts `channelId` from `ChannelPage`'s `JSON.stringify([environmentId, channelId])` draft key. */
+function channelIdFromDraftKey(draftKey: string, environmentId: EnvironmentId): string | null {
+  try {
+    const parsed: unknown = JSON.parse(draftKey);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      parsed[0] === environmentId &&
+      typeof parsed[1] === "string" &&
+      parsed[1].length > 0
+    ) {
+      return parsed[1];
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly draftKey: string;
@@ -68,6 +94,8 @@ export function ChannelComposer(props: {
   readonly members: ReadonlyArray<OpenBotBot>;
   readonly lead: OpenBotBot | undefined;
   readonly directTo?: string;
+  readonly decisionRoutingEnabled?: boolean | undefined;
+  readonly workingCount?: number | undefined;
   readonly reply: OpenBotChannelMessage | null;
   readonly onSend: (
     text: string,
@@ -183,6 +211,21 @@ export function ChannelComposer(props: {
     }));
     inputRef.current?.focus();
   };
+  const quickMention = (member: OpenBotBot | null) => {
+    const next = appendOpenBotMention(body, member);
+    if (next !== body) {
+      updateChannelDraft(draftKey, () => ({ body: next }));
+      setCaret(next.text.length);
+    }
+    requestAnimationFrame(() => {
+      const textarea = inputRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(next.text.length, next.text.length);
+    });
+  };
+  const showQuickMentionBar = !props.directTo && props.members.length > 0;
+  const channelId = props.directTo ? null : channelIdFromDraftKey(draftKey, props.environmentId);
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-4 [--chat-composer-drawer-inset:1.375rem]">
@@ -191,6 +234,49 @@ export function ChannelComposer(props: {
           <ReadAloudBar />
         </ComposerBanner.Column>
       </ComposerBanner.Dock>
+      {showQuickMentionBar ? (
+        <div
+          role="group"
+          aria-label={gt`Quick mention members`}
+          className="mb-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+        >
+          <span
+            aria-hidden
+            className="inline-flex shrink-0 items-center text-xs text-muted-foreground"
+          >
+            <AtSignIcon className="size-3.5" />
+          </span>
+          {props.members.map((member) => (
+            <button
+              key={member.id}
+              type="button"
+              onClick={() => quickMention(member)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+            >
+              <MemberAvatar
+                id={member.id}
+                name={member.name}
+                environmentId={props.environmentId}
+                avatarUrl={member.avatarUrl}
+                avatarHue={member.avatarHue}
+                avatarSeed={member.avatarSeed}
+                className="size-4 text-3xs"
+              />
+              <span className="max-w-32 truncate">@{member.name}</span>
+            </button>
+          ))}
+          {props.members.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => quickMention(null)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+            >
+              <UsersIcon aria-hidden className="size-3" />
+              <span>@everyone</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <div
         className="relative rounded-2xl border bg-card shadow-xs/5 focus-within:border-ring"
         onDragOver={(event) => {
@@ -407,6 +493,145 @@ export function ChannelComposer(props: {
           </Button>
         </div>
       </div>
+      {showQuickMentionBar ? (
+        channelId !== null &&
+        (props.decisionRoutingEnabled === undefined || props.workingCount === undefined) ? (
+          <LiveChannelComposerStatus
+            environmentId={props.environmentId}
+            channelId={channelId}
+            members={props.members}
+            lead={props.lead}
+            decisionRoutingEnabled={props.decisionRoutingEnabled}
+            workingCount={props.workingCount}
+          />
+        ) : (
+          <ChannelComposerStatusLine
+            environmentId={props.environmentId}
+            members={props.members}
+            lead={props.lead}
+            decisionRoutingEnabled={props.decisionRoutingEnabled}
+            workingCount={props.workingCount ?? 0}
+          />
+        )
+      ) : null}
+    </div>
+  );
+}
+
+function LiveChannelComposerStatus(props: {
+  readonly environmentId: EnvironmentId;
+  readonly channelId: string;
+  readonly members: ReadonlyArray<OpenBotBot>;
+  readonly lead: OpenBotBot | undefined;
+  readonly decisionRoutingEnabled?: boolean | undefined;
+  readonly workingCount?: number | undefined;
+}) {
+  const result = useAtomValue(
+    serverEnvironment.openbotChannelLive({
+      environmentId: props.environmentId,
+      input: { channelId: props.channelId },
+    }),
+  );
+  const page = AsyncResult.getOrElse(result, () => null);
+  const decisionRoutingEnabled =
+    props.decisionRoutingEnabled ?? page?.channel.decisionRoutingEnabled;
+  const workingCount = props.workingCount ?? (page ? openBotChannelWorkerIds(page).length : 0);
+  return (
+    <ChannelComposerStatusLine
+      environmentId={props.environmentId}
+      members={props.members}
+      lead={props.lead}
+      decisionRoutingEnabled={decisionRoutingEnabled}
+      workingCount={workingCount}
+    />
+  );
+}
+
+function ChannelComposerStatusLine(props: {
+  readonly environmentId: EnvironmentId;
+  readonly members: ReadonlyArray<OpenBotBot>;
+  readonly lead: OpenBotBot | undefined;
+  readonly decisionRoutingEnabled: boolean | undefined;
+  readonly workingCount: number;
+}) {
+  const settings = useEnvironmentSettings(props.environmentId);
+  const decisionConfigured = settings.channelDecisionModel !== null;
+  const decisionActive =
+    decisionConfigured && props.decisionRoutingEnabled !== false && props.members.length >= 2;
+  const memberCount = props.members.length;
+  return (
+    <div className="mt-1.5 flex items-center justify-between gap-3 px-1 text-xs text-muted-foreground">
+      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+        {decisionActive ? (
+          <>
+            <RouteIcon aria-hidden className="size-3 shrink-0 text-primary" />
+            <span className="truncate">
+              <T>
+                Auto-dispatched by decision model ·{" "}
+                <Plural
+                  n={memberCount}
+                  one={
+                    <>
+                      <Var>{memberCount}</Var> bot
+                    </>
+                  }
+                >
+                  <Var>{memberCount}</Var> bots
+                </Plural>
+              </T>
+            </span>
+          </>
+        ) : props.lead ? (
+          <span className="truncate">
+            <T>
+              Routed to <Var>{props.lead.name}</Var> ·{" "}
+              <Plural
+                n={memberCount}
+                one={
+                  <>
+                    <Var>{memberCount}</Var> bot
+                  </>
+                }
+              >
+                <Var>{memberCount}</Var> bots
+              </Plural>
+            </T>
+          </span>
+        ) : (
+          <span className="truncate">
+            <T>
+              Use @ to mention a bot ·{" "}
+              <Plural
+                n={memberCount}
+                one={
+                  <>
+                    <Var>{memberCount}</Var> bot
+                  </>
+                }
+              >
+                <Var>{memberCount}</Var> bots
+              </Plural>
+            </T>
+          </span>
+        )}
+      </span>
+      {props.workingCount > 0 ? (
+        <span className="inline-flex shrink-0 items-center gap-1.5 tabular-nums text-foreground">
+          <span aria-hidden className="size-1.5 rounded-full bg-success" />
+          <T>
+            <Plural
+              n={props.workingCount}
+              one={
+                <>
+                  <Var>{props.workingCount}</Var> bot working
+                </>
+              }
+            >
+              <Var>{props.workingCount}</Var> bots working
+            </Plural>
+          </T>
+        </span>
+      ) : null}
     </div>
   );
 }

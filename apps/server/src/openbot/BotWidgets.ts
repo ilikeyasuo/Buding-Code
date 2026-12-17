@@ -34,6 +34,48 @@ import type {
 } from "@t3tools/contracts";
 
 export type CustomWidgetToolResponse = Effect.Success<ReturnType<typeof runCustomWidgetTool>>;
+export type BotWidgetPreviewCapture = NonNullable<CustomWidgetToolContext["capture"]>;
+
+const PREVIEW_BG: Readonly<Record<"light" | "dark", string>> = {
+  light: "#E5E5EA",
+  dark: "#000000",
+};
+
+const extractHtmlBodyAndStyles = (
+  html: string,
+): { readonly styles: string; readonly body: string } => {
+  const styles: string[] = [];
+  for (const match of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/giu)) {
+    if (match[1]) styles.push(match[1]);
+  }
+  const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/iu.exec(html);
+  const rawBody = bodyMatch?.[1] ?? html;
+  // Close common HTML void elements so embedded XHTML inside SVG foreignObject stays well-formed XML.
+  const xhtmlBody = rawBody
+    .replace(/<(img|br|hr|input|meta|link)(\b[^>]*?)(?<!\/)>/giu, "<$1$2 />")
+    .replace(/&(?!(?:[a-zA-Z]+|#\d+|#x[\da-fA-F]+);)/gu, "&amp;");
+  return { styles: styles.join("\n"), body: xhtmlBody };
+};
+
+const captureWidgetPreviewSvg: BotWidgetPreviewCapture = (html, width, appearance) =>
+  Effect.sync(() => {
+    const safeWidth = Math.max(120, Math.min(2048, Math.round(width)));
+    const safeHeight = Math.round(safeWidth * 1.15);
+    const { styles, body } = extractHtmlBodyAndStyles(html);
+    const safeCss = styles.replaceAll("]]>", "]]&gt;");
+    const svg = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${safeWidth}" height="${safeHeight}" viewBox="0 0 ${safeWidth} ${safeHeight}">`,
+      `<rect width="100%" height="100%" fill="${PREVIEW_BG[appearance]}" />`,
+      `<foreignObject x="0" y="0" width="${safeWidth}" height="${safeHeight}">`,
+      `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${safeWidth}px;height:${safeHeight}px;overflow:hidden;background:${PREVIEW_BG[appearance]};">`,
+      ...(safeCss ? [`<style><![CDATA[${safeCss}]]></style>`] : []),
+      body,
+      "</div>",
+      "</foreignObject>",
+      "</svg>",
+    ].join("");
+    return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
+  });
 
 export interface BotWidgetsOptions {
   readonly stateDir: string;
@@ -41,6 +83,7 @@ export interface BotWidgetsOptions {
   readonly workspaceForAgent?: (agentId: string) => string | undefined;
   readonly fullAccessAllowed?: () => boolean;
   readonly runCommand?: CustomWidgetRefresherSources["runCommand"];
+  readonly capture?: CustomWidgetToolContext["capture"];
   readonly changed?: () => void;
 }
 
@@ -151,6 +194,8 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
   }
 
   const unsubscribe = options.changed ? store.onChanged(options.changed) : null;
+  let boundCapture: CustomWidgetToolContext["capture"] =
+    options.capture !== undefined ? options.capture : captureWidgetPreviewSvg;
 
   const canRefreshAgent = (agentId: string): boolean => {
     if (options.fullAccessAllowed && !options.fullAccessAllowed()) return false;
@@ -322,7 +367,7 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
       mayUse: context.mayUse ?? (() => true),
       onSaved: context.onSaved ?? (() => {}),
       readPicture: context.readPicture ?? defaultReadPicture,
-      capture: context.capture ?? null,
+      capture: context.capture !== undefined ? context.capture : boundCapture,
     };
     return yield* runCustomWidgetTool(store, parsed.data, toolContext).pipe(
       Effect.mapError(widgetFailure),
@@ -358,6 +403,9 @@ export const makeBotWidgets = Effect.fn("OpenBot.widgets")(function* (options: B
     snapshot,
     action,
     runTool,
+    bindCapture: (capture: CustomWidgetToolContext["capture"]) => {
+      boundCapture = capture;
+    },
     removeAgent,
     reconcileAgents,
     permissionsChanged: () => syncRefresher?.(),

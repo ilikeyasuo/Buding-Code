@@ -112,6 +112,11 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 // Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
 let cachedLocalEnvironmentEnabled: boolean | undefined;
 
+const REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL = "desktop:remote-desktop-list-displays";
+const REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL = "desktop:remote-desktop-get-display-status";
+const REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL = "desktop:remote-desktop-get-stream-source";
+const REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL = "desktop:remote-desktop-capture-frame";
+
 contextBridge.exposeInMainWorld("desktopBridge", {
   connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
   isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
@@ -316,6 +321,28 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_PREPARE_CHANNEL, locale),
     transcribe: (input: { locale: string; pcm: Uint8Array }) =>
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TRANSCRIBE_CHANNEL, input),
+  },
+  remoteDesktopCapturer: {
+    listDisplays: () => ipcRenderer.invoke(REMOTE_DESKTOP_LIST_DISPLAYS_CHANNEL),
+    getDisplayStatus: () => ipcRenderer.invoke(REMOTE_DESKTOP_GET_DISPLAY_STATUS_CHANNEL),
+    getStreamSource: (options) =>
+      ipcRenderer.invoke(
+        REMOTE_DESKTOP_GET_STREAM_SOURCE_CHANNEL,
+        options === undefined
+          ? undefined
+          : {
+              ...(options.displayId === undefined ? {} : { displayId: options.displayId }),
+              ...(options.maxFrameRate === undefined ? {} : { maxFrameRate: options.maxFrameRate }),
+              ...(options.maxWidth === undefined ? {} : { maxWidth: options.maxWidth }),
+              ...(options.maxHeight === undefined ? {} : { maxHeight: options.maxHeight }),
+            },
+      ),
+    captureDisplayJpeg: (displayId, maxWidth, quality) =>
+      ipcRenderer.invoke(REMOTE_DESKTOP_CAPTURE_FRAME_CHANNEL, {
+        ...(displayId === undefined ? {} : { displayId }),
+        ...(maxWidth === undefined ? {} : { maxWidth }),
+        ...(quality === undefined ? {} : { quality }),
+      }),
   },
   openSystemSettings: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),

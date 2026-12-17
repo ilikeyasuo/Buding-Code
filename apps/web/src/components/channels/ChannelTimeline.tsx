@@ -1,10 +1,15 @@
 import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
-import type { EnvironmentId, OpenBotBot, OpenBotChannelMessage } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenBotBot,
+  OpenBotChannelDecisionRoute,
+  OpenBotChannelMessage,
+} from "@t3tools/contracts";
 import { isOwnOpenBotMessage } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
-import { T, useGT, useLocale } from "gt-react";
-import { ChevronRightIcon, CornerUpLeftIcon, Trash2Icon } from "lucide-react";
+import { T, useGT, useLocale, Var } from "gt-react";
+import { ChevronRightIcon, CornerUpLeftIcon, RouteIcon, Trash2Icon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
@@ -16,6 +21,7 @@ import { ReadAloudButton } from "../chat/ReadAloudButton";
 import { Badge } from "../ui/badge";
 import { runStatusVariant, useRunStatusLabel } from "./ChannelRoutines";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { botLook, MemberAvatar } from "./ChannelAvatar";
 import { ChannelQuote } from "./ChannelQuote";
@@ -42,6 +48,7 @@ export function ChannelTimeline(props: {
   readonly waits: ReadonlyMap<string, ReactNode[]>;
   readonly unreadFromId: string | null;
   readonly archived: boolean;
+  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>>;
   readonly actions: ChannelTimelineActions;
 }) {
   const { rows, bots } = props;
@@ -113,6 +120,7 @@ export function ChannelTimeline(props: {
               messages={props.messages}
               bots={bots}
               archived={props.archived}
+              decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
               actions={props.actions}
             />
           )}
@@ -184,6 +192,46 @@ function Commentary({
   );
 }
 
+function DecisionRoutePill({
+  route,
+  bots,
+}: {
+  readonly route: OpenBotChannelDecisionRoute;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+}) {
+  const names =
+    route.targetBotNames.length > 0
+      ? route.targetBotNames
+      : route.targetBotIds.map((id) => bots.find((bot) => bot.id === id)?.name ?? id);
+  if (names.length === 0) return null;
+  const targets = names.join(", ");
+  const confidence = Math.round(Math.min(100, Math.max(0, route.confidence)));
+  const tooltip = [route.reason, route.modelLabel].filter(Boolean).join(" · ") || undefined;
+  const pill = (
+    <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground">
+      <RouteIcon aria-hidden className="size-3 shrink-0 text-primary" />
+      <span className="truncate">
+        {route.mode === "fallback" ? (
+          <T>
+            Fallback route · <Var>{targets}</Var>
+          </T>
+        ) : (
+          <T>
+            Dispatched by decision model · <Var>{targets}</Var> (<Var>{confidence}</Var>%
+            confidence)
+          </T>
+        )}
+      </span>
+    </span>
+  );
+  if (!tooltip) return pill;
+  return (
+    <SharedTooltipTrigger render={<span className="inline-flex max-w-full" />} label={tooltip}>
+      {pill}
+    </SharedTooltipTrigger>
+  );
+}
+
 function MessageRow(props: {
   readonly canAdmin: boolean;
   readonly environmentId: EnvironmentId;
@@ -192,6 +240,7 @@ function MessageRow(props: {
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly archived: boolean;
+  readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
   readonly actions: ChannelTimelineActions;
 }) {
   const gt = useGT();
@@ -282,6 +331,9 @@ function MessageRow(props: {
             />
           </div>
         ) : null}
+        {props.decisionRoute ? (
+          <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+        ) : null}
         <div className="flex items-center gap-2 pe-1 text-xs text-muted-foreground tabular-nums">
           {status}
           {tools}
@@ -321,6 +373,11 @@ function MessageRow(props: {
           </div>
         )}
         {quote}
+        {props.decisionRoute ? (
+          <div className="mt-0.5 mb-1">
+            <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+          </div>
+        ) : null}
         <ChatMarkdown
           text={text}
           cwd={bot?.workspacePath}

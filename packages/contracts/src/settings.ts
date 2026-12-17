@@ -1026,6 +1026,16 @@ export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 export const TextGeneratorKind = Schema.Literals(["openaiCompatible", "anthropic"]);
 export type TextGeneratorKind = typeof TextGeneratorKind.Type;
 
+export const TextGeneratorPresetId = Schema.Literals([
+  "openai",
+  "openrouter",
+  "anthropic",
+  "google-gemini",
+  "gemini-decision",
+  "custom",
+]);
+export type TextGeneratorPresetId = typeof TextGeneratorPresetId.Type;
+
 const TextGeneratorBaseUrl = TrimmedNonEmptyString.check(
   Schema.isMaxLength(2048),
   Schema.makeFilter((value) => {
@@ -1047,6 +1057,7 @@ const TextGeneratorBaseUrl = TrimmedNonEmptyString.check(
 /** A model API that only generates text. Its key shares the id namespace with provider instances. */
 export const TextGeneratorConfig = Schema.Struct({
   kind: TextGeneratorKind,
+  preset: Schema.optional(TextGeneratorPresetId),
   label: Schema.optional(TrimmedNonEmptyString),
   baseUrl: TextGeneratorBaseUrl,
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
@@ -1767,6 +1778,10 @@ export const ServerSettings = Schema.Struct({
   textGenerators: Schema.Record(ProviderInstanceId, TextGeneratorConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /** Optional text generator model that dispatches non-@mentioned messages in multi-bot channels. */
+  channelDecisionModel: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2447,6 +2462,7 @@ export const ServerSettingsPatch = Schema.Struct({
       Schema.NullOr(Schema.Union([TextGeneratorConfig, TextGeneratorUpdate])),
     ),
   ),
+  channelDecisionModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),

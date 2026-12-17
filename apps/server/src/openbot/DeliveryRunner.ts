@@ -256,6 +256,20 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     }
   });
 
+  const forwardExternalReply = Effect.fn("DeliveryRunner.forwardExternalReply")(function* (
+    keys: ReadonlyArray<string>,
+    text: string,
+  ) {
+    for (const key of keys) {
+      const outcome = yield* channels.messaging
+        .forwardReplyToExternal(key, text)
+        .pipe(
+          Effect.orElseSucceed(() => ({ posted: false as const, failure: "unknown" as const })),
+        );
+      if (outcome.posted) return;
+    }
+  });
+
   type FollowOutcome =
     | { readonly _tag: "done" }
     | { readonly _tag: "retry"; readonly selection: ModelSelection };
@@ -399,6 +413,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     if (openbotThreadId === null) {
       const { delivery, senderTaskId } = context;
       if (failure != null) {
+        channels.recordDeliveryAnswer({
+          agentId,
+          deliveryId: delivery.id,
+          turnId: turn.turnId,
+          text: null,
+          status: "failed",
+        });
         yield* failDelivery(context, failure);
         return { _tag: "done" as const };
       }
@@ -409,6 +430,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           item.phase != "commentary" &&
           item.text.trim().length > 0,
       );
+      channels.recordDeliveryAnswer({
+        agentId,
+        deliveryId: delivery.id,
+        turnId: turn.turnId,
+        text: answer?.text ?? null,
+        status: ended.status,
+      });
       if (
         delivery.sender.kind == "routine" &&
         !context.continuesWait &&
@@ -444,6 +472,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           .pipe(Effect.mapError((error) => channelFailure(error.cause)));
       }
       mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
+      if (
+        ended.status == "completed" &&
+        answer &&
+        !turns.quietTurn(turn.turnId) &&
+        delivery.sender.kind !== "agent"
+      ) {
+        yield* forwardExternalReply(
+          [`thread:${turn.threadId}`, `bot:${agentId}`],
+          answer.text,
+        ).pipe(Effect.ignore);
+      }
       return { _tag: "done" as const };
     }
     const previous = snapshots.get(openbotThreadId);
@@ -480,6 +519,31 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       turnId: turn.turnId,
       status: ended.status,
     });
+    const channelAnswer =
+      ended.status == "completed" && !turns.quietTurn(turn.turnId)
+        ? ended.messages.findLast(
+            (item) =>
+              item.turnId == turn.turnId &&
+              !item.streaming &&
+              item.phase != "commentary" &&
+              item.text.trim().length > 0,
+          )
+        : undefined;
+    channels.recordDeliveryAnswer({
+      agentId,
+      deliveryId: context.delivery.id,
+      turnId: turn.turnId,
+      text: channelAnswer?.text ?? null,
+      status: ended.status,
+    });
+    if (channelAnswer) {
+      const keys = [
+        ...(context.channelId ? [context.channelId] : []),
+        `thread:${turn.threadId}`,
+        `bot:${agentId}`,
+      ];
+      yield* forwardExternalReply(keys, channelAnswer.text).pipe(Effect.ignore);
+    }
     return { _tag: "done" as const };
   });
 

@@ -2471,6 +2471,48 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotRoutineResultsAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-routine-results.action",
+      tag: WS_METHODS.openbotRoutineResultsAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotLibrary: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-library",
+      tag: WS_METHODS.openbotLibrary,
+    }),
+    openbotLibraryAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-library.action",
+      tag: WS_METHODS.openbotLibraryAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotAdminPolicies: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-admin-policies",
+      tag: WS_METHODS.openbotAdminPolicies,
+    }),
+    openbotAdminPoliciesAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-admin-policies.action",
+      tag: WS_METHODS.openbotAdminPoliciesAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    remoteDesktop: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:remote-desktop",
+      tag: WS_METHODS.remoteDesktopSnapshot,
+    }),
+    remoteDesktopAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:remote-desktop.action",
+      tag: WS_METHODS.remoteDesktopAction,
+    }),
+    deviceManagement: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:device-management",
+      tag: WS_METHODS.deviceManagementSnapshot,
+    }),
+    deviceManagementAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:device-management.action",
+      tag: WS_METHODS.deviceManagementAction,
+    }),
     agentSkillsAction: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:agent-skills.action",
       tag: WS_METHODS.agentSkillsAction,

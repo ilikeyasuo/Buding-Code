@@ -1,4 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   OpenBotCustomWidget,
@@ -17,6 +23,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { SecretInput } from "./SecretInput";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 function widgetLayoutLabel(
@@ -73,63 +80,112 @@ export function OpenBotAgentExtrasSettings({
   const runWidgetsAction = useAtomCommand(serverEnvironment.openbotWidgetsAction);
 
   const [extrasBusy, setExtrasBusy] = useState(false);
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState("");
   const [widgetBusyId, setWidgetBusyId] = useState<string | null>(null);
 
   const extras = AsyncResult.getOrElse(extrasResult, () => null);
   const widgetsSnapshot = AsyncResult.getOrElse(widgetsResult, () => null);
 
+  const showFailureToast = (title: string, result: AtomCommandResult<unknown, unknown>) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    toastManager.add({
+      type: "error",
+      title,
+      description: thrownErrorMessage(error, messages) ?? gt`Please try again.`,
+    });
+  };
+
   const handleToggleBackgroundCompaction = async (enabled: boolean) => {
     setExtrasBusy(true);
-    await runExtrasAction({
+    const res = await runExtrasAction({
       environmentId,
       input: { _tag: "setBackgroundCompaction", enabled },
     });
     setExtrasBusy(false);
+    showFailureToast(gt`Could not update background compaction`, res);
   };
 
   const handleTogglePromptSuggestions = async (enabled: boolean) => {
     setExtrasBusy(true);
-    await runExtrasAction({
+    const res = await runExtrasAction({
       environmentId,
       input: { _tag: "setPromptSuggestions", enabled },
     });
     setExtrasBusy(false);
+    showFailureToast(gt`Could not update prompt suggestions`, res);
   };
 
   const handleToggleApiReference = async (enabled: boolean) => {
     setExtrasBusy(true);
-    await runExtrasAction({
+    const res = await runExtrasAction({
       environmentId,
       input: { _tag: "setApiReference", enabled },
     });
     setExtrasBusy(false);
+    showFailureToast(gt`Could not update API reference setting`, res);
   };
 
   const handleToggleSpokenReplies = async (spokenReplies: boolean) => {
     setExtrasBusy(true);
-    await runExtrasAction({
+    const res = await runExtrasAction({
       environmentId,
       input: { _tag: "setVoiceAudio", spokenReplies },
     });
     setExtrasBusy(false);
+    showFailureToast(gt`Could not update spoken replies setting`, res);
   };
 
   const handleToggleReadRepliesAloud = async (readRepliesAloud: boolean) => {
     setExtrasBusy(true);
-    await runExtrasAction({
+    const res = await runExtrasAction({
       environmentId,
       input: { _tag: "setVoiceAudio", readRepliesAloud },
     });
     setExtrasBusy(false);
+    showFailureToast(gt`Could not update read replies aloud setting`, res);
   };
 
   const handleToggleVoiceProvider = async (provider: string, enabled: boolean) => {
     setExtrasBusy(true);
-    await runExtrasAction({
+    const res = await runExtrasAction({
       environmentId,
       input: { _tag: "setVoiceAudio", provider, enabled },
     });
     setExtrasBusy(false);
+    showFailureToast(gt`Could not update voice audio provider`, res);
+  };
+
+  const handleSaveGeminiLiveKey = async () => {
+    const trimmed = geminiKeyDraft.trim();
+    if (trimmed.length === 0) return;
+    setExtrasBusy(true);
+    const res = await runExtrasAction({
+      environmentId,
+      input: { _tag: "setGeminiLiveKey", apiKey: trimmed },
+    });
+    setExtrasBusy(false);
+    if (res._tag === "Success") {
+      setGeminiKeyDraft("");
+      toastManager.add({ type: "success", title: gt`Gemini Live API key saved` });
+    } else {
+      showFailureToast(gt`Could not save Gemini Live API key`, res);
+    }
+  };
+
+  const handleClearGeminiLiveKey = async () => {
+    setExtrasBusy(true);
+    const res = await runExtrasAction({
+      environmentId,
+      input: { _tag: "clearGeminiLiveKey" },
+    });
+    setExtrasBusy(false);
+    if (res._tag === "Success") {
+      setGeminiKeyDraft("");
+      toastManager.add({ type: "info", title: gt`Gemini Live API key cleared` });
+    } else {
+      showFailureToast(gt`Could not clear Gemini Live API key`, res);
+    }
   };
 
   const handleStopGeminiLive = async (sessionId: string) => {
@@ -141,6 +197,8 @@ export function OpenBotAgentExtrasSettings({
     setExtrasBusy(false);
     if (res._tag === "Success") {
       toastManager.add({ type: "info", title: gt`Gemini Live session stopped` });
+    } else {
+      showFailureToast(gt`Could not stop Gemini Live session`, res);
     }
   };
 
@@ -369,6 +427,76 @@ export function OpenBotAgentExtrasSettings({
               />
             ) : null}
             <SettingsRow
+              title={gt`Gemini Live API Key`}
+              description={
+                extras.geminiLive.configured ? (
+                  extras.geminiLive.keySource === "env" ? (
+                    <T>
+                      Using the server environment GEMINI_API_KEY. Save a key below to override it.
+                    </T>
+                  ) : extras.geminiLive.keyPreview ? (
+                    <T>
+                      Saved key (<Var>{extras.geminiLive.keyPreview}</Var>) is stored encrypted on
+                      this server.
+                    </T>
+                  ) : (
+                    <T>A Gemini API key is configured for Gemini Live Voice calls.</T>
+                  )
+                ) : (
+                  <T>Add a Google Gemini API key to enable Gemini Live Voice calls.</T>
+                )
+              }
+              control={
+                <Badge variant={extras.geminiLive.configured ? "success" : "outline"}>
+                  {extras.geminiLive.configured ? <T>Configured</T> : <T>Not configured</T>}
+                </Badge>
+              }
+            >
+              <form
+                className="mt-2.5 flex flex-wrap items-center gap-2 pb-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleSaveGeminiLiveKey();
+                }}
+              >
+                <div className="min-w-52 flex-1">
+                  <SecretInput
+                    size="sm"
+                    value={geminiKeyDraft}
+                    configured={extras.geminiLive.configured}
+                    disabled={!canManageExtras || extrasBusy}
+                    maxLength={4096}
+                    aria-label={gt`Gemini Live API Key`}
+                    placeholder={gt`Enter Gemini API key`}
+                    onChange={(event) => {
+                      setGeminiKeyDraft(event.target.value);
+                    }}
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="default"
+                  disabled={!canManageExtras || extrasBusy || geminiKeyDraft.trim().length === 0}
+                >
+                  <T>Save key</T>
+                </Button>
+                {extras.geminiLive.configured && extras.geminiLive.keySource !== "env" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!canManageExtras || extrasBusy}
+                    onClick={() => {
+                      void handleClearGeminiLiveKey();
+                    }}
+                  >
+                    <T>Clear key</T>
+                  </Button>
+                ) : null}
+              </form>
+            </SettingsRow>
+            <SettingsRow
               title={gt`Gemini Live Voice`}
               description={
                 extras.geminiLive.activeSessionId ? (
@@ -382,7 +510,7 @@ export function OpenBotAgentExtrasSettings({
                 ) : extras.geminiLive.configured ? (
                   <T>Gemini Live Voice is configured and ready for live calls.</T>
                 ) : (
-                  <T>Connect a Gemini API key in Providers to enable Gemini Live Voice calls.</T>
+                  <T>Add a Gemini API key above to enable Gemini Live Voice calls.</T>
                 )
               }
               control={

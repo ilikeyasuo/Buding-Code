@@ -6,6 +6,7 @@ import {
   PasswordManagersService,
   ProtonPassDriver,
 } from "@t3tools/openbot-vendor/password-managers";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -536,6 +537,84 @@ describe("OpenBot Vault and CRM", () => {
             expect(cancelled._tag).toBe("state");
             const opDisconnected = yield* vault.action({ _tag: "onePasswordDisconnect" });
             expect(opDisconnected._tag).toBe("state");
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "writes secrets to isolated 0o600 files, returns zero-exposure login metadata, and enforces agentIds scope",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-vault-sec-" });
+
+          yield* Effect.gen(function* () {
+            const { vault, bots } = yield* OpenBotChannels;
+            bots.upsert(designBot);
+
+            const isolated = yield* vault.writeSecretToIsolatedFile(
+              "STRIPE_SECRET/KEY",
+              "sk_live_never_expose_to_llm",
+            );
+            expect(isolated.path).toContain("vault-secrets");
+            expect(isolated.path).toContain("stripe_secret-key-");
+            expect(yield* fs.readFileString(isolated.path)).toBe("sk_live_never_expose_to_llm");
+            const stat = yield* fs.stat(isolated.path);
+            const platform = yield* HostProcess.Platform;
+            if (platform !== "win32") {
+              expect(stat.mode & 0o777).toBe(0o600);
+            }
+
+            // Save login using agentIds alias scoped only to designBot
+            yield* vault.action({
+              _tag: "save",
+              item: {
+                kind: "login",
+                id: null,
+                website: "https://console.acme.test",
+                username: "admin@acme.test",
+                password: "ultra-secret-password-value",
+                notes: "",
+                twoStepKey: "JBSWY3DPEHPK3PXP",
+                agentIds: [designBot.id],
+              },
+            });
+
+            const metadata = yield* vault.lookupLoginMetadata(
+              "https://console.acme.test/login",
+              designBot.id,
+            );
+            expect(metadata).toHaveLength(1);
+            expect(metadata[0]).toEqual({
+              id: expect.any(String),
+              title: "https://console.acme.test",
+              site: "https://console.acme.test",
+              username: "admin@acme.test",
+              hasPassword: true,
+              hasTwoStep: true,
+              provider: "vault",
+            });
+            expect(JSON.stringify(metadata)).not.toContain("ultra-secret-password-value");
+
+            // Another agent outside the scope sees no login metadata or credentials
+            const otherMeta = yield* vault.lookupLoginMetadata(
+              "https://console.acme.test/login",
+              "code",
+            );
+            expect(otherMeta).toEqual([]);
+            const otherLookup = yield* vault.lookupLogin("https://console.acme.test/login", "code");
+            expect(otherLookup).toBeNull();
+
+            // Internal CDP autofill lookup returns credentials for the allowed agent
+            const resolved = yield* vault.lookupLogin(
+              "https://console.acme.test/login",
+              designBot.id,
+            );
+            expect(resolved?.username).toBe("admin@acme.test");
+            expect(resolved?.injectValues.password).toBe("ultra-secret-password-value");
+            expect(resolved?.injectValues.totp).toMatch(/^\d{6}$/);
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),

@@ -272,7 +272,7 @@ const draftFromItem = (item: OpenBotVaultItemSummary): VaultDraft => {
 };
 
 const toSavePayload = (draft: VaultDraft): Record<string, unknown> => {
-  const scope = { agents: draft.agents };
+  const scope = { agents: draft.agents, agentIds: draft.agents };
   switch (draft.kind) {
     case "login":
       return {
@@ -475,6 +475,11 @@ function VaultEnvironmentPanel({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const bots: readonly OpenBotBot[] = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+  const agentOptions = [
+    ...(bots.some((bot) => bot.id === "code") ? [] : [{ id: "code", name: gt`Code` }]),
+    ...bots.map((bot) => ({ id: bot.id, name: bot.name })),
+  ];
+  const agentNameById = new Map(agentOptions.map((agent) => [agent.id, agent.name]));
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return (
@@ -1032,13 +1037,17 @@ function VaultEnvironmentPanel({
                       <span className="font-medium text-sm wrap-anywhere">{itemTitle(item)}</span>
                       {item.agents && item.agents.length > 0 ? (
                         <Badge variant="outline">
-                          <T>
-                            <Var>{item.agents.length}</Var> bots
-                          </T>
+                          {item.agents.length === 1 ? (
+                            (agentNameById.get(item.agents[0]!) ?? item.agents[0])
+                          ) : (
+                            <T>
+                              <Var>{item.agents.length}</Var> agents
+                            </T>
+                          )}
                         </Badge>
                       ) : (
                         <Badge variant="secondary">
-                          <T>All bots</T>
+                          <T>All agents</T>
                         </Badge>
                       )}
                       {item.kind === "login" && item.hasTwoStep ? (
@@ -1787,13 +1796,14 @@ function VaultEnvironmentPanel({
                   </div>
                 ) : null}
 
-                {bots.length > 0 ? (
-                  <div className="space-y-1.5 rounded-lg border p-2.5">
+                <div className="space-y-2 rounded-lg border p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-medium">
-                      <T>Bot access</T>
+                      <T>Agent access scope</T>
                     </p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex items-center gap-1">
                       <Button
+                        type="button"
                         size="xs"
                         variant={draft.agents === null ? "secondary" : "outline"}
                         onClick={() => setDraft({ ...draft, agents: null })}
@@ -1801,38 +1811,73 @@ function VaultEnvironmentPanel({
                         {draft.agents === null ? (
                           <CheckIcon className="size-3" aria-hidden />
                         ) : null}
-                        <T>All bots</T>
+                        <T>All agents</T>
                       </Button>
-                      {bots.map((bot) => {
-                        const selected = draft.agents?.includes(bot.id) ?? false;
-                        return (
-                          <Button
-                            key={bot.id}
-                            size="xs"
-                            variant={selected ? "secondary" : "outline"}
-                            onClick={() => {
-                              const current = draft.agents ?? [];
-                              const next = selected
-                                ? current.filter((id) => id !== bot.id)
-                                : [...current, bot.id];
-                              setDraft({ ...draft, agents: next.length > 0 ? next : null });
-                            }}
-                          >
-                            {selected ? <CheckIcon className="size-3" aria-hidden /> : null}
-                            {bot.name}
-                          </Button>
-                        );
-                      })}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={draft.agents !== null ? "secondary" : "outline"}
+                        onClick={() => {
+                          if (draft.agents === null) {
+                            const firstId = agentOptions[0]?.id;
+                            setDraft({ ...draft, agents: firstId ? [firstId] : [] });
+                          }
+                        }}
+                      >
+                        {draft.agents !== null ? (
+                          <CheckIcon className="size-3" aria-hidden />
+                        ) : null}
+                        <T>Selected agents</T>
+                      </Button>
                     </div>
                   </div>
-                ) : null}
+                  {draft.agents !== null ? (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {agentOptions.map((agent) => {
+                          const selected = draft.agents?.includes(agent.id) ?? false;
+                          return (
+                            <Button
+                              key={agent.id}
+                              type="button"
+                              size="xs"
+                              variant={selected ? "secondary" : "outline"}
+                              onClick={() => {
+                                const current = draft.agents ?? [];
+                                const next = selected
+                                  ? current.filter((id) => id !== agent.id)
+                                  : [...current, agent.id];
+                                setDraft({ ...draft, agents: next });
+                              }}
+                            >
+                              {selected ? <CheckIcon className="size-3" aria-hidden /> : null}
+                              {agent.name}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                      {draft.agents.length === 0 ? (
+                        <p className="text-xs text-destructive">
+                          <T>Select at least one agent or switch to All agents.</T>
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      <T>Available to Code and all bots.</T>
+                    </p>
+                  )}
+                </div>
               </div>
             </DialogPanel>
             <DialogFooter>
               <Button variant="ghost" onClick={() => setDraft(null)}>
                 <T>Cancel</T>
               </Button>
-              <Button disabled={saving} onClick={handleSave}>
+              <Button
+                disabled={saving || (draft.agents !== null && draft.agents.length === 0)}
+                onClick={handleSave}
+              >
                 <T>Save</T>
               </Button>
             </DialogFooter>

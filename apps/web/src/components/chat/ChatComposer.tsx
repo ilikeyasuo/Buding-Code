@@ -2251,10 +2251,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const readComposerSnapshotStable = useStableCallback(readComposerSnapshot);
 
-  const botDm =
+  const directThread =
     activeThread &&
     activeProjectId &&
-    projectBot &&
     isListedThreadLineage(activeThread.lineage) &&
     !isOpenBotWorkThreadId(activeThread.id);
   const dictationDisabled =
@@ -2325,7 +2324,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text, Boolean(botDm));
+            if (live !== null) setComposerDraftPrompt(live, text, Boolean(directThread));
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: openDraftRoute,
@@ -2345,20 +2344,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     commitDraft: (text, selection) => {
       const snapshot = readComposerSnapshot();
       applyPromptReplacement(0, snapshot.value.length, text, {
-        dictated: Boolean(botDm),
+        dictated: Boolean(directThread),
         expectedText: snapshot.value,
         selectionAfterReplace: selection,
         focusEditorAfterReplace: false,
       });
     },
   });
-  const recordingDm = botDm && !questionAttachmentTarget && speechInput.state.phase == "recording";
+  const recordingDirect =
+    directThread && !questionAttachmentTarget && speechInput.state.phase == "recording";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- New dictation takes the microphone back from any pending or playing voice reply.
   useEffect(() => {
-    if (!recordingDm) return;
+    if (!recordingDirect) return;
     followDictatedBotReply(routeThreadRef, null);
     readAloudController.stop();
-  }, [recordingDm, routeThreadRef]);
+  }, [recordingDirect, routeThreadRef]);
   const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
   // Another question in the same card may still be recording or transcribing while on the last question.
   const otherQuestionVoiceActive =
@@ -4597,7 +4597,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
-      botDm &&
+      directThread &&
       canOperateThread &&
       !hiddenThread &&
       !questionAttachmentTarget &&
@@ -4606,7 +4606,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           key={scopedThreadKey(routeThreadRef)}
           {...attachActions}
           target={{
-            name: projectBot.name,
+            name: projectBot?.name ?? gt`Code`,
             thread: routeThreadRef,
             projectId: activeProjectId,
             modelSelection: selectedModelSelection,
@@ -5139,8 +5139,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {botDm &&
-                    activeProjectId &&
+                    {directThread &&
                     !hiddenThread &&
                     !questionAttachmentTarget &&
                     !isEditingQueuedMessage ? (

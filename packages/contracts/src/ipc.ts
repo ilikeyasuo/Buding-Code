@@ -1226,6 +1226,75 @@ export const DesktopBotPanelCommand = Schema.Union([
 ]);
 export type DesktopBotPanelCommand = typeof DesktopBotPanelCommand.Type;
 
+export const DesktopRemoteDesktopCapturerStatusSchema = Schema.Literals(["ready", "no_display"]);
+export type DesktopRemoteDesktopCapturerStatus =
+  typeof DesktopRemoteDesktopCapturerStatusSchema.Type;
+
+export const DesktopRemoteDesktopDisplayInfoSchema = Schema.Struct({
+  displayId: Schema.String,
+  sourceId: Schema.String,
+  name: Schema.String,
+  width: Schema.Number,
+  height: Schema.Number,
+  scaleFactor: Schema.Number,
+  isPrimary: Schema.Boolean,
+});
+export type DesktopRemoteDesktopDisplayInfo = typeof DesktopRemoteDesktopDisplayInfoSchema.Type;
+
+export const DesktopRemoteDesktopDisplayInventorySchema = Schema.Struct({
+  status: DesktopRemoteDesktopCapturerStatusSchema,
+  displays: Schema.Array(DesktopRemoteDesktopDisplayInfoSchema),
+});
+export type DesktopRemoteDesktopDisplayInventory =
+  typeof DesktopRemoteDesktopDisplayInventorySchema.Type;
+
+export const DesktopRemoteDesktopWebRtcVideoConstraintsSchema = Schema.Struct({
+  mandatory: Schema.Struct({
+    chromeMediaSource: Schema.Literal("desktop"),
+    chromeMediaSourceId: Schema.String,
+    maxFrameRate: Schema.Number,
+    maxWidth: Schema.optionalKey(Schema.Number),
+    maxHeight: Schema.optionalKey(Schema.Number),
+  }),
+});
+export type DesktopRemoteDesktopWebRtcVideoConstraints =
+  typeof DesktopRemoteDesktopWebRtcVideoConstraintsSchema.Type;
+
+export const DesktopRemoteDesktopStreamSourceSchema = Schema.Struct({
+  display: DesktopRemoteDesktopDisplayInfoSchema,
+  videoConstraints: DesktopRemoteDesktopWebRtcVideoConstraintsSchema,
+});
+export type DesktopRemoteDesktopStreamSource = typeof DesktopRemoteDesktopStreamSourceSchema.Type;
+
+export const DesktopRemoteDesktopStreamSourceOptionsSchema = Schema.Struct({
+  displayId: Schema.optionalKey(Schema.String),
+  maxFrameRate: Schema.optionalKey(Schema.Number),
+  maxWidth: Schema.optionalKey(Schema.Number),
+  maxHeight: Schema.optionalKey(Schema.Number),
+});
+export type DesktopRemoteDesktopStreamSourceOptions =
+  typeof DesktopRemoteDesktopStreamSourceOptionsSchema.Type;
+
+export const DesktopRemoteDesktopCapturedJpegFrameSchema = Schema.Struct({
+  mimeType: Schema.Literal("image/jpeg"),
+  dataBase64: Schema.String,
+  width: Schema.Number,
+  height: Schema.Number,
+  displayId: Schema.String,
+  sourceId: Schema.String,
+  capturedAt: Schema.String,
+});
+export type DesktopRemoteDesktopCapturedJpegFrame =
+  typeof DesktopRemoteDesktopCapturedJpegFrameSchema.Type;
+
+export const DesktopRemoteDesktopCaptureJpegInputSchema = Schema.Struct({
+  displayId: Schema.optionalKey(Schema.String),
+  maxWidth: Schema.optionalKey(Schema.Number),
+  quality: Schema.optionalKey(Schema.Number),
+});
+export type DesktopRemoteDesktopCaptureJpegInput =
+  typeof DesktopRemoteDesktopCaptureJpegInputSchema.Type;
+
 export interface DesktopOidcTokenResponse {
   readonly access_token: string;
   readonly refresh_token?: string;
@@ -1412,6 +1481,18 @@ export interface DesktopBridge {
     supportedLocales: () => Promise<readonly string[]>;
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
+  };
+  readonly remoteDesktopCapturer?: {
+    listDisplays: () => Promise<DesktopRemoteDesktopDisplayInventory>;
+    getDisplayStatus: () => Promise<DesktopRemoteDesktopCapturerStatus>;
+    getStreamSource: (
+      options?: DesktopRemoteDesktopStreamSourceOptions,
+    ) => Promise<DesktopRemoteDesktopStreamSource | null>;
+    captureDisplayJpeg: (
+      displayId?: string,
+      maxWidth?: number,
+      quality?: number,
+    ) => Promise<DesktopRemoteDesktopCapturedJpegFrame | null>;
   };
 }
 

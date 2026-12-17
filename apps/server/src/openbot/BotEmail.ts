@@ -3,7 +3,10 @@ import {
   OpenBotChannelError,
   type OpenBotEmailAction,
   type OpenBotEmailAttachmentUpload,
+  type OpenBotEmailMessageRef,
+  type OpenBotEmailPendingConfirmation,
   type OpenBotEmailResult,
+  type OpenBotEmailSendConfirmationDecision,
   type OpenBotEmailSendMode,
   type OpenBotEmailSnapshot,
 } from "@t3tools/contracts";
@@ -26,11 +29,15 @@ import {
   type EmailSendCard,
   type EmailToolContext,
 } from "@t3tools/openbot-vendor/agent-extras";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
 export {
   AgentEmailTools,
@@ -79,8 +86,93 @@ interface StagedDraftFile {
   readonly size: number;
 }
 
+const DEFAULT_SEND_CONFIRMATION_TIMEOUT_MS = 300_000;
+
+export type BotEmailArrival = Parameters<EmailService["readArrival"]>[0];
+export type BotEmailArrivalMail = NonNullable<
+  Effect.Success<ReturnType<EmailService["readArrival"]>>
+>;
+export type BotEmailArrivalHandler = (
+  arrival: BotEmailArrival,
+  mail: BotEmailArrivalMail | null,
+) =>
+  | Effect.Effect<void, OpenBotChannelError | EmailError | Error | { readonly cause: unknown }>
+  | Promise<void>
+  | void;
+
+export interface BotEmailArrivalBinding {
+  readonly wants?: (accountId: string) => boolean;
+  readonly matches?: (arrival: BotEmailArrival) => boolean;
+  readonly onArrival: BotEmailArrivalHandler;
+}
+
+export type BotEmailArrivalCallback = BotEmailArrivalHandler | BotEmailArrivalBinding;
+
+export interface RequestEmailSendConfirmationInput {
+  readonly agentId: string;
+  readonly accountId: string;
+  readonly to: readonly string[];
+  readonly cc?: readonly string[];
+  readonly bcc?: readonly string[];
+  readonly subject: string;
+  readonly body: string;
+  readonly html?: string | null;
+  readonly replyTo?: OpenBotEmailMessageRef | null;
+  readonly threadId?: string | null;
+  readonly timeoutMs?: number;
+}
+
+export interface EmailSendConfirmationDecisionResult {
+  readonly confirmationId: string;
+  readonly decision: OpenBotEmailSendConfirmationDecision;
+  readonly subject: string;
+  readonly body: string;
+}
+
+export interface RespondEmailSendConfirmationInput {
+  readonly confirmationId: string;
+  readonly decision: OpenBotEmailSendConfirmationDecision;
+  readonly editedSubject?: string;
+  readonly editedBody?: string;
+}
+
+interface PendingEmailConfirmationEntry {
+  readonly confirmation: OpenBotEmailPendingConfirmation;
+  readonly deferred: Deferred.Deferred<EmailSendConfirmationDecisionResult, OpenBotChannelError>;
+}
+
+const normalizeArrivalBinding = (
+  callback: BotEmailArrivalCallback | null | undefined,
+): BotEmailArrivalBinding | null => {
+  if (!callback) return null;
+  if (typeof callback === "function") {
+    return { onArrival: callback };
+  }
+  return callback;
+};
+
+const runArrivalCallback = (
+  handler: BotEmailArrivalHandler,
+  arrival: BotEmailArrival,
+  mail: BotEmailArrivalMail | null,
+): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const result = handler(arrival, mail);
+    if (Effect.isEffect(result)) {
+      return result.pipe(Effect.asVoid, Effect.ignore);
+    }
+    if (result && typeof (result as PromiseLike<void>).then === "function") {
+      return Effect.tryPromise({
+        try: () => Promise.resolve(result),
+        catch: emailFailure,
+      }).pipe(Effect.asVoid, Effect.ignore);
+    }
+    return Effect.void;
+  });
+
 export interface BotEmailOptions {
   readonly agentIds?: () => readonly string[];
+  readonly onEmailArrival?: BotEmailArrivalCallback;
 }
 
 export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
@@ -90,6 +182,8 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const secrets = yield* ServerSecretStore;
   const textGenerationOpt = yield* Effect.serviceOption(TextGeneration);
   const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
@@ -177,6 +271,12 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       onSome: (textGeneration) => runTextGeneration(textGeneration, request.prompt),
     });
 
+  const pendingConfirmations = new Map<string, PendingEmailConfirmationEntry>();
+  let arrivalBinding: BotEmailArrivalBinding | null = normalizeArrivalBinding(
+    options?.onEmailArrival,
+  );
+  let active = true;
+
   const service: EmailService = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const instance = createEmailService({
@@ -196,11 +296,143 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
       return instance;
     }),
     (instance) =>
-      Effect.promise(() => instance.dispose()).pipe(
-        Effect.andThen(discardDraftFiles([...draftFiles.keys()])),
-        Effect.ignore,
-      ),
+      Effect.gen(function* () {
+        active = false;
+        instance.setArrivalListener(null);
+        for (const entry of pendingConfirmations.values()) {
+          yield* Deferred.fail(
+            entry.deferred,
+            new OpenBotChannelError({
+              reason: "refused",
+              message: "Email service is shutting down.",
+            }),
+          ).pipe(Effect.ignore);
+        }
+        pendingConfirmations.clear();
+        yield* Effect.promise(() => instance.dispose()).pipe(
+          Effect.andThen(discardDraftFiles([...draftFiles.keys()])),
+          Effect.ignore,
+        );
+      }),
   );
+
+  const dispatchSingleArrival = Effect.fn("OpenBot.emailDispatchArrival")(function* (
+    arrival: BotEmailArrival,
+  ) {
+    const binding = arrivalBinding;
+    if (!active || !binding) return;
+    if (binding.matches && !binding.matches(arrival)) return;
+    const mail = yield* service
+      .readArrival(arrival)
+      .pipe(Effect.orElseSucceed(() => null as BotEmailArrivalMail | null));
+    if (!active || !arrivalBinding) return;
+    yield* runArrivalCallback(binding.onArrival, arrival, mail);
+  });
+
+  const dispatchArrivals = Effect.fn("OpenBot.emailDispatchArrivals")(function* (
+    arrivals: readonly BotEmailArrival[],
+  ) {
+    yield* Effect.forEach(arrivals, dispatchSingleArrival, { discard: true });
+  });
+
+  const syncArrivalListener = () => {
+    const binding = arrivalBinding;
+    if (!binding) {
+      service.setArrivalListener(null);
+      return;
+    }
+    service.setArrivalListener({
+      wants: (accountId) => active && (binding.wants ? binding.wants(accountId) : true),
+      arrived: (arrivals) => {
+        runFork(dispatchArrivals(arrivals));
+      },
+    });
+  };
+
+  syncArrivalListener();
+
+  const bindOnEmailArrival = (callback: BotEmailArrivalCallback | null): void => {
+    arrivalBinding = normalizeArrivalBinding(callback);
+    syncArrivalListener();
+  };
+
+  const requestSendConfirmation = Effect.fn("OpenBot.emailRequestSendConfirmation")(function* (
+    input: RequestEmailSendConfirmationInput,
+  ): Effect.fn.Return<EmailSendConfirmationDecisionResult, OpenBotChannelError> {
+    const id = yield* random.uuidV4();
+    const now = yield* DateTime.now;
+    const confirmation: OpenBotEmailPendingConfirmation = {
+      id,
+      agentId: input.agentId,
+      accountId: input.accountId,
+      to: [...input.to],
+      cc: [...(input.cc ?? [])],
+      bcc: [...(input.bcc ?? [])],
+      subject: input.subject,
+      body: input.body,
+      ...(input.html !== undefined ? { html: input.html } : {}),
+      ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      createdAt: DateTime.formatIso(now),
+    };
+    const deferred = yield* Deferred.make<
+      EmailSendConfirmationDecisionResult,
+      OpenBotChannelError
+    >();
+    pendingConfirmations.set(id, { confirmation, deferred });
+    changed();
+
+    const timeoutMs = input.timeoutMs ?? DEFAULT_SEND_CONFIRMATION_TIMEOUT_MS;
+    return yield* Deferred.await(deferred).pipe(
+      Effect.timeoutOption(Duration.millis(timeoutMs)),
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(
+              new OpenBotChannelError({
+                reason: "refused",
+                message: "Email send confirmation timed out.",
+              }),
+            ),
+          onSome: Effect.succeed,
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (pendingConfirmations.delete(id)) {
+            changed();
+          }
+        }),
+      ),
+    );
+  });
+
+  const respondSendConfirmation = Effect.fn("OpenBot.emailRespondSendConfirmation")(function* (
+    input: RespondEmailSendConfirmationInput,
+  ): Effect.fn.Return<EmailSendConfirmationDecisionResult, OpenBotChannelError> {
+    const entry = pendingConfirmations.get(input.confirmationId);
+    if (!entry) {
+      return yield* new OpenBotChannelError({
+        reason: "not-found",
+        message: "Email send confirmation not found or already resolved.",
+      });
+    }
+    if (input.decision === "always_send" && entry.confirmation.agentId) {
+      yield* service
+        .setSendsWithoutAsking(entry.confirmation.agentId, true)
+        .pipe(Effect.mapError(emailFailure));
+    }
+    pendingConfirmations.delete(input.confirmationId);
+    const outcome: EmailSendConfirmationDecisionResult = {
+      confirmationId: input.confirmationId,
+      decision: input.decision,
+      subject: input.editedSubject ?? entry.confirmation.subject,
+      body: input.editedBody ?? entry.confirmation.body,
+    };
+    yield* Deferred.succeed(entry.deferred, outcome).pipe(Effect.ignore);
+    changed();
+    return outcome;
+  });
 
   const emailTools = createEmailTools(() => service);
 
@@ -239,6 +471,10 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     OpenBotEmailSnapshot,
     EmailError
   > {
+    const currentConfirmations = Array.from(
+      pendingConfirmations.values(),
+      (entry) => entry.confirmation,
+    );
     const settings = yield* service.settings();
     if (!settings.enabled) {
       return {
@@ -255,13 +491,21 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
         templates: { templates: [], signatures: [], defaults: [] },
         signatureCards: [],
         agentSendModes: {},
+        pendingConfirmations: currentConfirmations,
       };
     }
     const overview = yield* service.overview();
     const templates = yield* service.templates();
     const cards = yield* service.signatureCards();
     const agentSendModes = yield* readAgentSendModes();
-    return { enabled: true, overview, templates, signatureCards: cards.cards, agentSendModes };
+    return {
+      enabled: true,
+      overview,
+      templates,
+      signatureCards: cards.cards,
+      agentSendModes,
+      pendingConfirmations: currentConfirmations,
+    };
   }, Effect.mapError(emailFailure));
 
   const action = Effect.fn("OpenBot.emailAction")(function* (
@@ -550,6 +794,15 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           dataBase64: Buffer.from(file.bytes).toString("base64"),
         };
       }
+      case "respondSendConfirmation": {
+        yield* respondSendConfirmation({
+          confirmationId: input.confirmationId,
+          decision: input.decision,
+          ...(input.editedSubject !== undefined ? { editedSubject: input.editedSubject } : {}),
+          ...(input.editedBody !== undefined ? { editedBody: input.editedBody } : {}),
+        });
+        return { _tag: "snapshot" as const, snapshot: yield* snapshot() };
+      }
     }
   });
 
@@ -560,5 +813,9 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
     action,
     agentSendMode,
     setAgentSendMode,
+    bindOnEmailArrival,
+    dispatchArrivals,
+    requestSendConfirmation,
+    respondSendConfirmation,
   };
 });

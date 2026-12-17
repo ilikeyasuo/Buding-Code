@@ -48,6 +48,7 @@ import { Route as ChatSettingsGeneralRouteImport } from './routes/_chat.settings
 import { Route as ChatSettingsDiffsRouteImport } from './routes/_chat.settings.diffs'
 import { Route as ChatSettingsDiagnosticsRouteImport } from './routes/_chat.settings.diagnostics'
 import { Route as ChatSettingsDevicesRouteImport } from './routes/_chat.settings.devices'
+import { Route as ChatSettingsDeviceManagementRouteImport } from './routes/_chat.settings.device-management'
 import { Route as ChatSettingsConnectionsRouteImport } from './routes/_chat.settings.connections'
 import { Route as ChatSettingsChatRouteImport } from './routes/_chat.settings.chat'
 import { Route as ChatSettingsChannelsRouteImport } from './routes/_chat.settings.channels'
@@ -263,6 +264,12 @@ const ChatSettingsDevicesRoute = ChatSettingsDevicesRouteImport.update({
   path: '/devices',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsDeviceManagementRoute =
+  ChatSettingsDeviceManagementRouteImport.update({
+    id: '/device-management',
+    path: '/device-management',
+    getParentRoute: () => ChatSettingsRoute,
+  } as any)
 const ChatSettingsConnectionsRoute = ChatSettingsConnectionsRouteImport.update({
   id: '/connections',
   path: '/connections',
@@ -366,6 +373,7 @@ export interface FileRoutesByFullPath {
   '/settings/channels': typeof ChatSettingsChannelsRoute
   '/settings/chat': typeof ChatSettingsChatRoute
   '/settings/connections': typeof ChatSettingsConnectionsRoute
+  '/settings/device-management': typeof ChatSettingsDeviceManagementRoute
   '/settings/devices': typeof ChatSettingsDevicesRoute
   '/settings/diagnostics': typeof ChatSettingsDiagnosticsRoute
   '/settings/diffs': typeof ChatSettingsDiffsRoute
@@ -420,6 +428,7 @@ export interface FileRoutesByTo {
   '/settings/channels': typeof ChatSettingsChannelsRoute
   '/settings/chat': typeof ChatSettingsChatRoute
   '/settings/connections': typeof ChatSettingsConnectionsRoute
+  '/settings/device-management': typeof ChatSettingsDeviceManagementRoute
   '/settings/devices': typeof ChatSettingsDevicesRoute
   '/settings/diagnostics': typeof ChatSettingsDiagnosticsRoute
   '/settings/diffs': typeof ChatSettingsDiffsRoute
@@ -476,6 +485,7 @@ export interface FileRoutesById {
   '/_chat/settings/channels': typeof ChatSettingsChannelsRoute
   '/_chat/settings/chat': typeof ChatSettingsChatRoute
   '/_chat/settings/connections': typeof ChatSettingsConnectionsRoute
+  '/_chat/settings/device-management': typeof ChatSettingsDeviceManagementRoute
   '/_chat/settings/devices': typeof ChatSettingsDevicesRoute
   '/_chat/settings/diagnostics': typeof ChatSettingsDiagnosticsRoute
   '/_chat/settings/diffs': typeof ChatSettingsDiffsRoute
@@ -532,6 +542,7 @@ export interface FileRouteTypes {
     | '/settings/channels'
     | '/settings/chat'
     | '/settings/connections'
+    | '/settings/device-management'
     | '/settings/devices'
     | '/settings/diagnostics'
     | '/settings/diffs'
@@ -586,6 +597,7 @@ export interface FileRouteTypes {
     | '/settings/channels'
     | '/settings/chat'
     | '/settings/connections'
+    | '/settings/device-management'
     | '/settings/devices'
     | '/settings/diagnostics'
     | '/settings/diffs'
@@ -641,6 +653,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/channels'
     | '/_chat/settings/chat'
     | '/_chat/settings/connections'
+    | '/_chat/settings/device-management'
     | '/_chat/settings/devices'
     | '/_chat/settings/diagnostics'
     | '/_chat/settings/diffs'
@@ -956,6 +969,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsDevicesRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
+    '/_chat/settings/device-management': {
+      id: '/_chat/settings/device-management'
+      path: '/device-management'
+      fullPath: '/settings/device-management'
+      preLoaderRoute: typeof ChatSettingsDeviceManagementRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/connections': {
       id: '/_chat/settings/connections'
       path: '/connections'
@@ -1068,6 +1088,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsChannelsRoute: typeof ChatSettingsChannelsRoute
   ChatSettingsChatRoute: typeof ChatSettingsChatRoute
   ChatSettingsConnectionsRoute: typeof ChatSettingsConnectionsRoute
+  ChatSettingsDeviceManagementRoute: typeof ChatSettingsDeviceManagementRoute
   ChatSettingsDevicesRoute: typeof ChatSettingsDevicesRoute
   ChatSettingsDiagnosticsRoute: typeof ChatSettingsDiagnosticsRoute
   ChatSettingsDiffsRoute: typeof ChatSettingsDiffsRoute
@@ -1104,6 +1125,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsChannelsRoute: ChatSettingsChannelsRoute,
   ChatSettingsChatRoute: ChatSettingsChatRoute,
   ChatSettingsConnectionsRoute: ChatSettingsConnectionsRoute,
+  ChatSettingsDeviceManagementRoute: ChatSettingsDeviceManagementRoute,
   ChatSettingsDevicesRoute: ChatSettingsDevicesRoute,
   ChatSettingsDiagnosticsRoute: ChatSettingsDiagnosticsRoute,
   ChatSettingsDiffsRoute: ChatSettingsDiffsRoute,

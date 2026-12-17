@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import {
@@ -19,6 +20,7 @@ import {
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@t3tools/shared/preview";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
+import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import {
   ArrowRightIcon,
@@ -71,7 +73,7 @@ import { selectActiveRightPanelSurface, useRightPanelStore } from "../../../righ
 import { useServerConfigs } from "../../../state/entities";
 import { previewEnvironment } from "../../../state/preview";
 import { useEnvironmentScope } from "../../../state/session";
-import { threadEnvironment } from "../../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../../state/use-orchestration-command";
 import { preparePopoutDocument, revealThreadPopout } from "../../../threadPopoutStore";
@@ -92,6 +94,9 @@ const PreviewViewLazy = lazy(async () => ({
   default: (await import("../../preview/PreviewView")).PreviewView,
 }));
 const isTeachResult = Schema.is(PreviewTeachResult);
+const EMPTY_THREAD_SHELL_ATOM = Atom.make<BotActivity["thread"] | null>(null).pipe(
+  Atom.withLabel("browser-dock-empty-thread-shell"),
+);
 
 function safeResolveUrl(rawInput: string): string | null {
   try {
@@ -148,7 +153,7 @@ function teachTaskText(steps: readonly PreviewTeachStep[], gt: ReturnType<typeof
 }
 
 export interface BrowserDockTeachSession {
-  readonly bot: OpenBotBot;
+  readonly bot: OpenBotBot | null;
   readonly thread: BotActivity["thread"];
   readonly tabId: string;
 }
@@ -539,6 +544,7 @@ export function BrowserDockTeachDialog({
 }) {
   const gt = useGT();
   const { bot, thread, tabId } = session;
+  const targetName = bot?.name ?? gt`Code`;
   const threadRef: ScopedThreadRef = { environmentId: thread.environmentId, threadId: thread.id };
   const canSend = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const sendTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
@@ -645,8 +651,8 @@ export function BrowserDockTeachDialog({
             </DialogTitle>
             <p role="status" className="text-sm text-muted-foreground">
               {recording
-                ? gt`${{ name: bot.name }} records your steps`
-                : gt`Show ${{ name: bot.name }} a task on this page. ${{ name: bot.name }} learns the steps and can do the task again.`}
+                ? gt`${{ name: targetName }} records your steps`
+                : gt`Show ${{ name: targetName }} a task on this page. ${{ name: targetName }} learns the steps and can do the task again.`}
             </p>
           </div>
           {recording ? (
@@ -779,9 +785,13 @@ export function BrowserDock({
   const takeoverActive = context.takeover != null;
   const workingRunId = context.workingActivity?.thread.source.activeRunId ?? null;
   const canStopBot = Boolean(canOperateOrchestration && context.workingActivity && workingRunId);
-  const canTeach = Boolean(
-    browserTeachSupported && canOperatePreview && context.bot && context.botThread,
+  const resolvedThread = useAtomValue(
+    context.threadRef
+      ? environmentThreadShells.quietThreadShellAtom(context.threadRef)
+      : EMPTY_THREAD_SHELL_ATOM,
   );
+  const teachThread = context.botThread ?? resolvedThread;
+  const canTeach = Boolean(browserTeachSupported && canOperatePreview && teachThread);
 
   const revealTargetThread = (tabIdToOpen?: string | null) => {
     const ref = context.threadRef;
@@ -834,10 +844,10 @@ export function BrowserDock({
       onStopTeach();
       return;
     }
-    if (!canTeach || !context.bot || !context.botThread || busyAction) return;
+    if (!canTeach || !teachThread || busyAction) return;
     const ref: ScopedThreadRef = {
-      environmentId: context.botThread.environmentId,
-      threadId: context.botThread.id,
+      environmentId: teachThread.environmentId,
+      threadId: teachThread.id,
     };
     let tab = readThreadPreviewState(ref).snapshot;
     if (tab?.runtime != "server" && tab?.profileId != INCOGNITO_BROWSER_PROFILE_ID) {
@@ -867,7 +877,7 @@ export function BrowserDock({
       panels.close(ref);
     }
     void window.desktopBridge?.revealWindow();
-    onStartTeach({ bot: context.bot, thread: context.botThread, tabId: tab.tabId });
+    onStartTeach({ bot: context.bot, thread: teachThread, tabId: tab.tabId });
   };
 
   const handleTakeoverOrHandback = async () => {

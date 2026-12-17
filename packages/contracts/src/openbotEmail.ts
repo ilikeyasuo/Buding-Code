@@ -201,6 +201,29 @@ export type OpenBotEmailTemplateStyle = typeof OpenBotEmailTemplateStyle.Type;
 export const OpenBotEmailSendMode = Schema.Literals(["ask", "auto"]);
 export type OpenBotEmailSendMode = typeof OpenBotEmailSendMode.Type;
 
+export const OpenBotEmailSendConfirmationDecision = Schema.Literals([
+  "send",
+  "always_send",
+  "cancel",
+]);
+export type OpenBotEmailSendConfirmationDecision = typeof OpenBotEmailSendConfirmationDecision.Type;
+
+export const OpenBotEmailPendingConfirmation = Schema.Struct({
+  id: Id,
+  agentId: Schema.String,
+  accountId: Schema.String,
+  to: Schema.Array(Schema.String),
+  cc: Schema.Array(Schema.String),
+  bcc: Schema.Array(Schema.String),
+  subject: Schema.String,
+  body: Schema.String,
+  html: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  replyTo: Schema.optionalKey(Schema.NullOr(OpenBotEmailMessageRef)),
+  threadId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  createdAt: Schema.String,
+});
+export type OpenBotEmailPendingConfirmation = typeof OpenBotEmailPendingConfirmation.Type;
+
 export const OpenBotEmailMessage = Schema.Struct({
   ref: OpenBotEmailMessageRef,
   from: OpenBotEmailPerson,
@@ -283,6 +306,7 @@ export const OpenBotEmailSnapshot = Schema.Struct({
   templates: OpenBotEmailTemplateLibrary,
   signatureCards: Schema.optionalKey(Schema.Array(OpenBotEmailSignatureCardEntry)),
   agentSendModes: Schema.optionalKey(Schema.Record(Schema.String, OpenBotEmailSendMode)),
+  pendingConfirmations: Schema.optionalKey(Schema.Array(OpenBotEmailPendingConfirmation)),
 });
 export type OpenBotEmailSnapshot = typeof OpenBotEmailSnapshot.Type;
 
@@ -438,6 +462,12 @@ export const OpenBotEmailAction = Schema.Union([
     accountId: Id,
     ref: OpenBotEmailMessageRef,
     part: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+  }),
+  Schema.TaggedStruct("respondSendConfirmation", {
+    confirmationId: Id,
+    decision: OpenBotEmailSendConfirmationDecision,
+    editedSubject: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
+    editedBody: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200_000))),
   }),
 ]);
 export type OpenBotEmailAction = typeof OpenBotEmailAction.Type;

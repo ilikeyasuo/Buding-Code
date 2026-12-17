@@ -1,5 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Test computes HMAC-SHA256 webhook signatures with node:crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- Test computes HMAC-SHA256 webhook signatures with node:crypto and mocks WhatsApp Agent HTTP API with node:http.
 import * as NodeCrypto from "node:crypto";
+import * as NodeHttp from "node:http";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { describe, expect, it } from "@effect/vitest";
@@ -21,13 +22,18 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { makeBotGitHub } from "./BotGitHub.ts";
-import { type InboundExternalMessage, makeBotMessaging } from "./BotMessaging.ts";
+import {
+  type InboundExternalMessage,
+  makeBotMessaging,
+  type PlatformOrchestratorPreset,
+} from "./BotMessaging.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -1408,6 +1414,850 @@ describe("OpenBot GitHub and External Messaging", () => {
           );
 
           expect(createdSockets.length).toBeGreaterThanOrEqual(2);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "routes two-way replies with chunking & transient retry, sends status updates, and exposes workspace history, places, notes, and postMessage helpers",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-twoway-" });
+          const sampleFile = path.join(baseDir, "report.txt");
+          yield* fs.writeFileString(sampleFile, "quarterly metrics ok");
+
+          const calls: Array<{ url: string; method: string; body: string | null }> = [];
+          let slackPostAttempts = 0;
+
+          const mockFetch: typeof fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const body = typeof init?.body === "string" ? init.body : null;
+            calls.push({ url, method: init?.method ?? "GET", body });
+
+            if (url === "https://slack.com/api/auth.test") {
+              return makeJsonResponse({ ok: true, team: "Acme", user: "t3bot" });
+            }
+            if (url.startsWith("https://slack.com/api/conversations.list")) {
+              return makeJsonResponse({
+                ok: true,
+                channels: [
+                  { id: "C-OPS", name: "ops", is_private: false },
+                  { id: "C-SEC", name: "security", is_private: true },
+                ],
+              });
+            }
+            if (url === "https://slack.com/api/chat.postMessage") {
+              slackPostAttempts += 1;
+              if (slackPostAttempts === 1) {
+                return makeJsonResponse({ ok: false, error: "transient_503" }, 503);
+              }
+              return makeJsonResponse({ ok: true });
+            }
+            if (url.includes("api.telegram.org") && url.endsWith("/getMe")) {
+              return makeJsonResponse({ ok: true, result: { username: "reply_tg_bot" } });
+            }
+            if (url.includes("discord.com/api/v10/users/@me")) {
+              return makeJsonResponse({ username: "reply-dc-bot" });
+            }
+            return makeJsonResponse({ ok: true });
+          };
+
+          let slackId = "";
+          let tgId = "";
+          let dcId = "";
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              retryBaseDelayMs: 5,
+            });
+
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "slack",
+              name: "Reply Slack",
+              token: "xoxb-reply",
+              channelId: "chan-slack",
+              botId: "bot-slack",
+              defaultChatId: "C-OPS",
+            });
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "telegram",
+              name: "Reply TG",
+              token: "tg-reply",
+              channelId: "chan-tg",
+              botId: "bot-tg",
+              defaultChatId: "-10077",
+            });
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "discord",
+              name: "Reply DC",
+              token: "dc-reply",
+              gatewayEnabled: false,
+              channelId: "chan-dc",
+              botId: "bot-dc",
+              defaultChatId: "dc-chan-9",
+            });
+
+            const list = messaging.snapshot().connections;
+            const sl = list.find((c) => c.platform === "slack")!;
+            const tg = list.find((c) => c.platform === "telegram")!;
+            const dc = list.find((c) => c.platform === "discord")!;
+            slackId = sl.id;
+            tgId = tg.id;
+            dcId = dc.id;
+
+            expect(sl.twoWayAutoReply).toBe(true);
+
+            // Receive Slack inbound webhook -> auto-records route under channelId & bot:<botId>
+            const slackEvent = new TextEncoder().encode(
+              encodeJson({
+                event: {
+                  type: "app_mention",
+                  channel: "C-OPS",
+                  user: "U42",
+                  text: "<@BOT> check deploy",
+                  ts: "1700000100.000100",
+                  thread_ts: "1700000099.000050",
+                },
+              }),
+            );
+            expect((yield* messaging.receiveSlackWebhook(sl.id, slackEvent, {})).status).toBe(200);
+
+            expect(messaging.getInboundRoute("chan-slack")).toMatchObject({
+              connectionId: sl.id,
+              platform: "slack",
+              chatId: "C-OPS",
+              threadTs: "1700000099.000050",
+              replyToMessageId: "1700000100.000100",
+            });
+
+            // Forward reply via channelId -> retries transient 503 and preserves thread_ts
+            const slackForward = yield* messaging.forwardReplyToExternal(
+              "chan-slack",
+              "Deploy succeeded on prod.",
+            );
+            expect(slackForward).toEqual({
+              posted: true,
+              connectionId: sl.id,
+              platform: "slack",
+              chatId: "C-OPS",
+            });
+            expect(slackPostAttempts).toBe(2);
+
+            // Record thread-scoped route for Discord and forward a >2000-char chunked reply
+            yield* messaging.recordInboundRoute("thread:thr-dc-1", {
+              connectionId: dc.id,
+              platform: "discord",
+              chatId: "dc-chan-9",
+              threadTs: null,
+              replyToMessageId: "msg-dc-55",
+              senderId: "user-1",
+            });
+            const longDiscordReply = "Discord chunk line with details.\n".repeat(120);
+            const dcForward = yield* messaging.forwardReplyToExternal(
+              "thread:thr-dc-1",
+              longDiscordReply,
+            );
+            expect(dcForward.posted).toBe(true);
+            const dcPosts = calls.filter((c) =>
+              c.url.includes("discord.com/api/v10/channels/dc-chan-9/messages"),
+            );
+            expect(dcPosts.length).toBeGreaterThanOrEqual(2);
+            expect(dcPosts[0]?.body).toContain('"message_reference":{"message_id":"msg-dc-55"}');
+            expect(dcPosts[1]?.body).not.toContain("message_reference");
+
+            // Typing indicators on Discord & Telegram
+            expect(
+              yield* messaging.sendStatusUpdate("thread:thr-dc-1", { type: "typing" }),
+            ).toEqual({ ok: true });
+            const tgWebhook = new TextEncoder().encode(
+              encodeJson({
+                message: {
+                  message_id: 301,
+                  chat: { id: -10077 },
+                  from: { id: 9, username: "erin" },
+                  text: "status?",
+                },
+              }),
+            );
+            expect(
+              (yield* messaging.receiveTelegramWebhook(tg.id, tgWebhook, undefined)).status,
+            ).toBe(200);
+            expect(yield* messaging.sendStatusUpdate("bot:bot-tg", { type: "typing" })).toEqual({
+              ok: true,
+            });
+            expect(
+              yield* messaging.forwardReplyToExternal("bot:bot-tg", "All green!"),
+            ).toMatchObject({ posted: true, platform: "telegram", chatId: "-10077" });
+
+            // Workspace helper 1: listPlaces
+            const allPlaces = yield* messaging.listPlaces();
+            expect(allPlaces.connections).toHaveLength(3);
+            const slackPlaces = yield* messaging.listPlaces({ connectionId: sl.id });
+            expect(slackPlaces.places.map((p) => p.id)).toEqual(
+              expect.arrayContaining(["C-OPS", "C-SEC"]),
+            );
+
+            // Workspace helper 2: remember / list / forget platform notes
+            yield* messaging.rememberPlatformNote({
+              connectionId: sl.id,
+              key: "oncall",
+              value: "Alice owns prod deploys",
+            });
+            expect(messaging.listPlatformNotes({ connectionId: sl.id }).notes).toHaveLength(1);
+            expect(messaging.listPlatformNotes({ connectionId: sl.id }).notes[0]?.value).toBe(
+              "Alice owns prod deploys",
+            );
+
+            // Workspace helper 3: postMessage with replyTo + local file path
+            const postPayload = {
+              connectionId: dc.id,
+              chatId: "dc-chan-9",
+              text: "Attached report",
+              replyTo: "msg-dc-55",
+              files: [sampleFile],
+            };
+            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BotMessaging.postMessage, not Window.postMessage.
+            expect(yield* messaging.postMessage(postPayload)).toEqual({ posted: true });
+
+            // Workspace helper 4: listHistory (incoming + outgoing, filtered by query)
+            const slackHistory = yield* messaging.listHistory({
+              connectionId: sl.id,
+              chatId: "C-OPS",
+              limit: 20,
+            });
+            expect(slackHistory.messages.map((m) => m.direction)).toEqual(["incoming", "outgoing"]);
+            const filtered = yield* messaging.listHistory({
+              connectionId: sl.id,
+              query: "prod",
+            });
+            expect(filtered.messages).toHaveLength(1);
+            expect(filtered.messages[0]?.text).toContain("Deploy succeeded");
+
+            expect(
+              yield* messaging.forgetPlatformNote({ connectionId: sl.id, key: "oncall" }),
+            ).toEqual({ deleted: true });
+            expect(messaging.listPlatformNotes({ connectionId: sl.id }).notes).toHaveLength(0);
+            yield* messaging.rememberPlatformNote({
+              connectionId: sl.id,
+              key: "release-day",
+              value: "Thursdays",
+            });
+          }).pipe(
+            Effect.scoped,
+            Effect.andThen(
+              // Verify routes, history, and platform notes persist across restart
+              Effect.scoped(
+                Effect.gen(function* () {
+                  const reloaded = yield* makeBotMessaging(baseDir, {
+                    changed: () => {},
+                    httpFetch: mockFetch,
+                  });
+                  expect(reloaded.getInboundRoute("chan-slack")?.threadTs).toBe(
+                    "1700000099.000050",
+                  );
+                  expect(reloaded.getInboundRoute("thread:thr-dc-1")?.connectionId).toBe(dcId);
+                  expect(
+                    (yield* reloaded.listHistory({ connectionId: slackId })).messages.length,
+                  ).toBeGreaterThanOrEqual(2);
+                  expect(
+                    reloaded.listPlatformNotes({ connectionId: slackId }).notes[0]?.value,
+                  ).toBe("Thursdays");
+                  expect(
+                    (yield* reloaded.listHistory({ connectionId: tgId })).messages.length,
+                  ).toBeGreaterThanOrEqual(2);
+                }),
+              ),
+            ),
+            Effect.provide(testLayer("t3-openbot-twoway-cfg-")),
+          );
+
+          expect(
+            calls.some((c) => c.url.includes("discord.com/api/v10/channels/dc-chan-9/typing")),
+          ).toBe(true);
+          expect(
+            calls.some((c) => c.url.includes("api.telegram.org/bottg-reply/sendChatAction")),
+          ).toBe(true);
+          const tgReplyCall = calls.find((c) =>
+            c.url.includes("api.telegram.org/bottg-reply/sendMessage"),
+          );
+          expect(tgReplyCall?.body).toContain('"reply_to_message_id":301');
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "implements WhatsApp Personal pairing requests, per-sender allowlist & read-only, group list & everyMessage, and history archive",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-wa-acl-" });
+
+          interface FakeSock {
+            socket: WhatsAppSocket;
+            sent: Array<{ jid: string; content: unknown }>;
+            emitEv: (event: string, arg: unknown) => void;
+          }
+          const sockQueue = yield* Queue.unbounded<FakeSock>();
+          const sentQueue = yield* Queue.unbounded<{ jid: string; content: unknown }>();
+          let seq = 0;
+
+          const createFakeSock: WhatsAppSocketFactory = () => {
+            const listeners = new Map<string, Array<(arg: unknown) => void>>();
+            const acks: Array<(ack: WhatsAppAck) => void> = [];
+            const sent: Array<{ jid: string; content: unknown }> = [];
+            const ctrl: FakeSock = {
+              socket: null as unknown as WhatsAppSocket,
+              sent,
+              emitEv: (ev, arg) => {
+                for (const fn of listeners.get(ev) ?? []) fn(arg);
+              },
+            };
+            ctrl.socket = {
+              ev: {
+                on(ev, fn) {
+                  const key = String(ev);
+                  const arr = listeners.get(key) ?? [];
+                  arr.push(fn as (arg: unknown) => void);
+                  listeners.set(key, arr);
+                },
+              },
+              ws: {
+                on(ev, fn) {
+                  if (ev === MESSAGE_ACK) acks.push(fn as (ack: WhatsAppAck) => void);
+                },
+              },
+              user: { id: "15551112222:1@s.whatsapp.net" },
+              async sendMessage(jid, content, opts) {
+                seq += 1;
+                const id = opts?.messageId ?? `wa-sent-${seq}`;
+                sent.push({ jid, content });
+                Queue.offerUnsafe(sentQueue, { jid, content });
+                queueMicrotask(() => {
+                  for (const ack of acks) ack({ attrs: { id } });
+                });
+                return { key: { remoteJid: jid, id, fromMe: true }, message: {} } as WAMessage;
+              },
+              async requestPairingCode() {
+                return "12345678";
+              },
+              async logout() {},
+              end() {},
+              async groupFetchAllParticipating() {
+                return {
+                  "120363099988877766@g.us": {
+                    id: "120363099988877766@g.us",
+                    subject: "Ops Team",
+                  } as Awaited<ReturnType<WhatsAppSocket["groupMetadata"]>>,
+                };
+              },
+              async groupMetadata(jid) {
+                return { id: jid, subject: "Ops Team" } as Awaited<
+                  ReturnType<WhatsAppSocket["groupMetadata"]>
+                >;
+              },
+              async onWhatsApp(...nums) {
+                return nums.map((n) => ({ jid: `${n}@s.whatsapp.net`, exists: true }));
+              },
+              async updateMediaMessage(m) {
+                return m;
+              },
+              signalRepository: {
+                lidMapping: {
+                  async getPNForLID() {
+                    return null;
+                  },
+                  async getLIDForPN() {
+                    return null;
+                  },
+                },
+              },
+            };
+            Queue.offerUnsafe(sockQueue, ctrl);
+            return ctrl.socket;
+          };
+
+          let fakeNow = 1_760_000_000_000;
+          const nextNow = () => {
+            fakeNow += 2_000;
+            return fakeNow;
+          };
+          const inboundQueue = yield* Queue.unbounded<InboundExternalMessage>();
+          const changeQueue = yield* Queue.unbounded<void>();
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {
+                Queue.offerUnsafe(changeQueue, undefined);
+              },
+              onInboundMessage: (msg) => Queue.offer(inboundQueue, msg).pipe(Effect.asVoid),
+              whatsappCreateSocket: createFakeSock,
+              whatsappFetchVersion: async () => [2, 3000, 1],
+              whatsappNow: nextNow,
+            });
+
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "whatsapp",
+              name: "ACL WhatsApp",
+              whatsappMode: "personal",
+              whatsappOwnNumber: false,
+              statusReactions: false,
+              workingMessage: false,
+              channelId: "chan-wa-acl",
+            });
+            const connId = messaging.snapshot().connections[0]!.id;
+            expect(messaging.snapshot().connections[0]?.whatsappOwnNumber).toBe(false);
+
+            yield* messaging.action({ _tag: "whatsappStartPairing", connectionId: connId });
+            const sock = yield* Queue.take(sockQueue);
+            sock.emitEv("creds.update", {
+              me: { id: "15551112222:1@s.whatsapp.net", name: "Host" },
+            });
+            sock.emitEv("connection.update", { connection: "open" });
+            while (!messaging.snapshot().connections[0]?.accountLabel) {
+              yield* Queue.take(changeQueue);
+            }
+
+            const tsSec = Math.floor(fakeNow / 1_000) + 10;
+
+            // 1. Unknown DM when ownNumber=false creates a 6-char pairing request & replies with code
+            sock.emitEv("messages.upsert", {
+              type: "notify",
+              messages: [
+                {
+                  key: {
+                    remoteJid: "15559990001@s.whatsapp.net",
+                    id: "dm-stranger-1",
+                    fromMe: false,
+                  },
+                  pushName: "Stranger One",
+                  messageTimestamp: tsSec,
+                  message: { conversation: "hello, let me in" },
+                } as WAMessage,
+              ],
+            });
+            const pairingReply = yield* Queue.take(sentQueue);
+            const pairingText = (pairingReply.content as { text?: string }).text ?? "";
+            expect(pairingText).toContain("Pairing code:");
+            const pending = messaging.snapshot().connections[0]?.whatsappPendingRequests ?? [];
+            expect(pending).toHaveLength(1);
+            expect(pending[0]?.code).toMatch(/^[A-Z0-9]{6}$/u);
+            expect(pending[0]?.senderId).toBe("15559990001");
+
+            // 2. Approve pairing request -> adds to allowlist, sends approval confirmation, next DM succeeds
+            yield* messaging.answerWhatsAppRequest(connId, pending[0]!.code, true);
+            const approvedReply = yield* Queue.take(sentQueue);
+            expect((approvedReply.content as { text?: string }).text).toContain("approved");
+            const afterApprove = messaging.snapshot().connections[0]!;
+            expect(afterApprove.whatsappPendingRequests).toHaveLength(0);
+            expect(afterApprove.whatsappAllowedSenders?.some((s) => s.id === "15559990001")).toBe(
+              true,
+            );
+
+            sock.emitEv("messages.upsert", {
+              type: "notify",
+              messages: [
+                {
+                  key: {
+                    remoteJid: "15559990001@s.whatsapp.net",
+                    id: "dm-approved-2",
+                    fromMe: false,
+                  },
+                  pushName: "Stranger One",
+                  messageTimestamp: tsSec + 1,
+                  message: { conversation: "now I am approved" },
+                } as WAMessage,
+              ],
+            });
+            const approvedInbound = yield* Queue.take(inboundQueue);
+            expect(approvedInbound.text).toBe("now I am approved");
+
+            // 3. Per-sender read-only blocks outbound sends and archives inbound to history
+            yield* messaging.setWhatsAppSenderReadOnly(connId, "15559990001", true);
+            expect(yield* messaging.post(connId, "15559990001", "should be refused")).toEqual({
+              failure: "refused",
+            });
+
+            sock.emitEv("messages.upsert", {
+              type: "notify",
+              messages: [
+                {
+                  key: {
+                    remoteJid: "15559990001@s.whatsapp.net",
+                    id: "dm-readonly-3",
+                    fromMe: false,
+                  },
+                  pushName: "Stranger One",
+                  messageTimestamp: tsSec + 2,
+                  message: { conversation: "archived read-only note" },
+                } as WAMessage,
+              ],
+            });
+
+            // 4. List live groups & enable per-group everyMessage
+            const groupsRes = yield* messaging.listWhatsAppGroups(connId);
+            expect(groupsRes.groups).toEqual([{ id: "120363099988877766@g.us", name: "Ops Team" }]);
+            yield* messaging.setWhatsAppGroupEveryMessage(connId, "120363099988877766@g.us", true);
+            sock.emitEv("messages.upsert", {
+              type: "notify",
+              messages: [
+                {
+                  key: {
+                    remoteJid: "120363099988877766@g.us",
+                    id: "grp-ops-1",
+                    fromMe: false,
+                    participant: "15557778888@s.whatsapp.net",
+                  },
+                  pushName: "Teammate",
+                  messageTimestamp: tsSec + 3,
+                  message: { conversation: "ops group update" },
+                } as WAMessage,
+              ],
+            });
+            const groupInbound = yield* Queue.take(inboundQueue);
+            expect(groupInbound.chatId).toBe("120363099988877766@g.us");
+            expect(groupInbound.text).toBe("ops group update");
+
+            // Read-only message was NOT delivered to inboundQueue (only groupInbound came next)
+            // and IS present in listWhatsAppHistory!
+            const history = yield* messaging.listWhatsAppHistory({
+              connectionId: connId,
+              chatId: "15559990001@s.whatsapp.net",
+            });
+            expect(history.messages.some((m) => m.text.includes("archived read-only note"))).toBe(
+              true,
+            );
+
+            // 5. Remove sender & setOwnNumber(true)
+            yield* messaging.removeWhatsAppSender(connId, "15559990001");
+            expect(
+              messaging
+                .snapshot()
+                .connections[0]?.whatsappAllowedSenders?.some((s) => s.id === "15559990001"),
+            ).toBe(false);
+            yield* messaging.setWhatsAppOwnNumber(connId, true);
+            expect(messaging.snapshot().connections[0]?.whatsappOwnNumber).toBe(true);
+          }).pipe(Effect.provide(testLayer("t3-openbot-wa-acl-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "enforces Discord role allowlists on Gateway events, lists guild roles, and creates one-click orchestrator bots",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-dc-roles-" });
+
+          const wss = yield* Effect.acquireRelease(
+            Effect.sync(() => new NodeWS.WebSocketServer({ port: 0 })),
+            (server) =>
+              Effect.promise(
+                () =>
+                  new Promise<void>((resolve) => {
+                    for (const client of server.clients) client.terminate();
+                    server.close(() => resolve());
+                  }),
+              ),
+          );
+          if (!wss.address()) {
+            yield* Effect.promise(
+              () => new Promise<void>((resolve) => wss.once("listening", resolve)),
+            );
+          }
+          const address = wss.address();
+          if (typeof address !== "object" || !address) throw new Error("Missing WSS port");
+
+          const readyQueue = yield* Queue.unbounded<NodeWS.WebSocket>();
+          const inboundQueue = yield* Queue.unbounded<InboundExternalMessage>();
+          const createdPresets: PlatformOrchestratorPreset[] = [];
+
+          wss.on("connection", (ws) => {
+            ws.send(encodeJson({ op: 10, d: { heartbeat_interval: 60_000 } }));
+            ws.on("message", (raw) => {
+              const frame = decodeJson(String(raw)) as Record<string, unknown>;
+              if (frame.op === 2) {
+                ws.send(
+                  encodeJson({
+                    op: 0,
+                    s: 1,
+                    t: "READY",
+                    d: {
+                      session_id: "sess-roles",
+                      user: { id: "bot-500", username: "role-bot" },
+                      guilds: [{ id: "guild-42" }],
+                    },
+                  }),
+                );
+                Queue.offerUnsafe(readyQueue, ws);
+              }
+            });
+          });
+
+          const mockFetch: typeof fetch = async (input) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes("discord.com/api/v10/users/@me")) {
+              return makeJsonResponse({ username: "role-bot" });
+            }
+            if (url.includes("discord.com/api/v10/guilds/guild-42/roles")) {
+              return makeJsonResponse([
+                { id: "guild-42", name: "@everyone" },
+                { id: "role-admin", name: "Admins" },
+                { id: "role-eng", name: "Engineers" },
+              ]);
+            }
+            return makeJsonResponse({ ok: true });
+          };
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              httpFetch: mockFetch,
+              discordGatewayUrl: `ws://127.0.0.1:${address.port}/?v=10&encoding=json`,
+              onInboundMessage: (msg) => Queue.offer(inboundQueue, msg).pipe(Effect.asVoid),
+              createOrchestratorBot: (preset) =>
+                Effect.sync(() => {
+                  createdPresets.push(preset);
+                  return { botId: `orch-${preset.platform}` };
+                }),
+            });
+
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "discord",
+              name: "Role-Gated Discord",
+              token: "dc-role-token",
+              gatewayEnabled: true,
+              discordGuildId: "guild-42",
+              channelId: "chan-dc-roles",
+            });
+            const connId = messaging.snapshot().connections[0]!.id;
+            const serverSocket = yield* Queue.take(readyQueue);
+
+            // List guild roles (filters @everyone) and set allowlist to Admins only
+            const roles = yield* messaging.listDiscordRoles(connId);
+            expect(roles.roles).toEqual([
+              { id: "role-admin", name: "Admins" },
+              { id: "role-eng", name: "Engineers" },
+            ]);
+            yield* messaging.setDiscordAccess(connId, [{ id: "role-admin", name: "Admins" }]);
+            expect(yield* messaging.getDiscordAccess(connId)).toEqual({
+              allowedRoles: [{ id: "role-admin", name: "Admins" }],
+            });
+
+            // One-click orchestrator creation
+            const orch = yield* messaging.addPlatformOrchestrator(connId);
+            expect(orch.botId).toBe("orch-discord");
+            expect(createdPresets[0]?.platform).toBe("discord");
+            expect(messaging.snapshot().connections[0]?.botId).toBe("orch-discord");
+
+            // Send blocked message (wrong role) followed by allowed message (Admins role)
+            serverSocket.send(
+              encodeJson({
+                op: 0,
+                s: 2,
+                t: "MESSAGE_CREATE",
+                d: {
+                  id: "m-blocked",
+                  channel_id: "ch-9",
+                  guild_id: "guild-42",
+                  content: "<@bot-500> unauthorized request",
+                  author: { id: "u-guest", username: "guest" },
+                  member: { roles: ["role-eng"] },
+                },
+              }),
+            );
+            serverSocket.send(
+              encodeJson({
+                op: 0,
+                s: 3,
+                t: "MESSAGE_CREATE",
+                d: {
+                  id: "m-allowed",
+                  channel_id: "ch-9",
+                  guild_id: "guild-42",
+                  content: "<@bot-500> authorized request",
+                  author: { id: "u-admin", username: "admin" },
+                  member: { roles: ["role-admin"] },
+                },
+              }),
+            );
+
+            const received = yield* Queue.take(inboundQueue);
+            expect(received.senderName).toBe("admin");
+            expect(received.text).toBe("<@bot-500> authorized request");
+          }).pipe(Effect.provide(testLayer("t3-openbot-dc-roles-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "connects whatsapp-agent via vendored WhatsAppAgentRuntime/driver, receives long-polled messages, and forwards two-way replies",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-wa-agent-" });
+
+          const sentMessages: Array<Record<string, unknown>> = [];
+          const sentStatuses: Array<Record<string, unknown>> = [];
+          const nowEpochSec = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+          let updateCalls = 0;
+
+          const server = yield* Effect.acquireRelease(
+            Effect.promise(
+              () =>
+                new Promise<NodeHttp.Server>((resolve) => {
+                  const srv = NodeHttp.createServer((req, res) => {
+                    const chunks: Buffer[] = [];
+                    req.on("data", (c: Buffer) => chunks.push(c));
+                    req.on("end", () => {
+                      const raw = Buffer.concat(chunks).toString("utf8");
+                      const url = req.url ?? "/";
+                      if (url.startsWith("/agent/v1/updates")) {
+                        updateCalls += 1;
+                        if (updateCalls === 1) {
+                          // Initial credential verification probe
+                          res.writeHead(200, { "Content-Type": "application/json" });
+                          res.end(
+                            encodeJson({
+                              entry: [{ id: "wa-agent-1", changes: [] }],
+                              next_offset: 10,
+                            }),
+                          );
+                          return;
+                        }
+                        if (updateCalls === 2) {
+                          // First poll delivers an inbound user message
+                          res.writeHead(200, { "Content-Type": "application/json" });
+                          res.end(
+                            encodeJson({
+                              entry: [
+                                {
+                                  id: "wa-agent-1",
+                                  changes: [
+                                    {
+                                      value: {
+                                        contacts: [
+                                          { wa_id: "15550009999", profile: { name: "Owner User" } },
+                                        ],
+                                        messages: [
+                                          {
+                                            from: "15550009999",
+                                            id: "wamid.agent.1",
+                                            timestamp: String(nowEpochSec),
+                                            type: "text",
+                                            text: { body: "hello whatsapp agent" },
+                                          },
+                                        ],
+                                      },
+                                    },
+                                  ],
+                                },
+                              ],
+                              next_offset: 11,
+                            }),
+                          );
+                          return;
+                        }
+                        res.writeHead(204);
+                        res.end();
+                        return;
+                      }
+                      if (url === "/agent/v1/messages") {
+                        sentMessages.push(decodeJson(raw) as Record<string, unknown>);
+                        res.writeHead(200, { "Content-Type": "application/json" });
+                        res.end(encodeJson({ messages: [{ id: "wamid.out.1" }] }));
+                        return;
+                      }
+                      if (url === "/agent/v1/statuses") {
+                        sentStatuses.push(decodeJson(raw) as Record<string, unknown>);
+                        res.writeHead(200, { "Content-Type": "application/json" });
+                        res.end(encodeJson({ success: true }));
+                        return;
+                      }
+                      res.writeHead(404);
+                      res.end();
+                    });
+                  });
+                  srv.listen(0, "127.0.0.1", () => resolve(srv));
+                }),
+            ),
+            (srv) =>
+              Effect.promise(
+                () =>
+                  new Promise<void>((resolve) => {
+                    srv.close(() => resolve());
+                  }),
+              ),
+          );
+
+          const addr = server.address();
+          if (typeof addr !== "object" || !addr) throw new Error("Missing HTTP port");
+          const inboundQueue = yield* Queue.unbounded<InboundExternalMessage>();
+
+          yield* Effect.gen(function* () {
+            const messaging = yield* makeBotMessaging(baseDir, {
+              changed: () => {},
+              whatsappAgentOrigin: `http://127.0.0.1:${addr.port}`,
+              onInboundMessage: (msg) => Queue.offer(inboundQueue, msg).pipe(Effect.asVoid),
+            });
+
+            yield* messaging.action({
+              _tag: "connect",
+              platform: "whatsapp-agent",
+              name: "Concierge WA Agent",
+              token: "wa_agent_secret_token_1234567890",
+              channelId: "chan-wa-agent",
+              botId: "bot-wa-agent",
+            });
+
+            const conn = messaging.snapshot().connections[0]!;
+            expect(conn.platform).toBe("whatsapp-agent");
+            expect(conn.accountLabel).toBe("WhatsApp Agent (wa-agent-1)");
+            expect(conn.webhookPath).toBeNull();
+
+            const inbound = yield* Queue.take(inboundQueue);
+            expect(inbound.platform).toBe("whatsapp-agent");
+            expect(inbound.chatId).toBe("15550009999");
+            expect(inbound.senderName).toBe("Owner User");
+            expect(inbound.text).toBe("hello whatsapp agent");
+
+            // Send typing indicator + two-way reply back to WhatsApp Agent
+            expect(yield* messaging.sendStatusUpdate("chan-wa-agent", { type: "typing" })).toEqual({
+              ok: true,
+            });
+            const reply = yield* messaging.forwardReplyToExternal(
+              "chan-wa-agent",
+              "Hello back from T3 Code!",
+            );
+            expect(reply).toEqual({
+              posted: true,
+              connectionId: conn.id,
+              platform: "whatsapp-agent",
+              chatId: "15550009999",
+            });
+
+            yield* messaging.action({ _tag: "disconnect", id: conn.id });
+          }).pipe(Effect.provide(testLayer("t3-openbot-wa-agent-cfg-")));
+
+          expect(sentStatuses).toHaveLength(1);
+          expect(sentStatuses[0]?.message_id).toBe("wamid.agent.1");
+          expect(sentMessages).toHaveLength(1);
+          expect(sentMessages[0]?.to).toBe("15550009999");
+          expect(sentMessages[0]?.context).toEqual({ message_id: "wamid.agent.1" });
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

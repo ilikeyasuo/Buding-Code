@@ -20,8 +20,13 @@ export const OpenBotVoiceAudioState = Schema.Struct({
 });
 export type OpenBotVoiceAudioState = typeof OpenBotVoiceAudioState.Type;
 
+export const OpenBotGeminiLiveKeySource = Schema.Literals(["stored", "env", "custom", "none"]);
+export type OpenBotGeminiLiveKeySource = typeof OpenBotGeminiLiveKeySource.Type;
+
 export const OpenBotGeminiLiveStatus = Schema.Struct({
   configured: Schema.Boolean,
+  keyPreview: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  keySource: Schema.optionalKey(OpenBotGeminiLiveKeySource),
   activeSessionId: Schema.NullOr(Id),
   activeAgentId: Schema.NullOr(Id),
 });
@@ -70,6 +75,10 @@ export const OpenBotAgentExtrasAction = Schema.Union([
   Schema.TaggedStruct("setApiReference", {
     enabled: Schema.Boolean,
   }),
+  Schema.TaggedStruct("setGeminiLiveKey", {
+    apiKey: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
+  }),
+  Schema.TaggedStruct("clearGeminiLiveKey", {}),
   Schema.TaggedStruct("geminiLiveSessionStart", {
     agentId: Id,
   }),

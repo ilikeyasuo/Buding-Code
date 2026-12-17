@@ -1798,15 +1798,31 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
-      const memories =
+      const shouldInjectOpenBotContext =
         !slashCommand &&
         !goalCommand &&
         !isProviderCommand(providerMessage) &&
         !isOpenBotWorkThreadId(projection.thread.id) &&
-        openbot._tag === "Some"
-          ? openbot.value.memoriesForProject(projection.thread.projectId)
-          : null;
-      const userText = memories && baseUserText ? `${memories}\n\n${baseUserText}` : baseUserText;
+        openbot._tag === "Some" &&
+        baseUserText.length > 0;
+      const openbotPrefixParts: string[] = [];
+      if (shouldInjectOpenBotContext) {
+        const hostPolicies = openbot.value.adminPolicies.turnPromptBlock();
+        if (hostPolicies) openbotPrefixParts.push(hostPolicies);
+        const bot = openbot.value.bots.forProject(projection.thread.projectId);
+        const memories = openbot.value.botMemories.essentialBlock(bot ? bot.id : "code");
+        if (memories) openbotPrefixParts.push(memories);
+        const spokenPrefix = openbot.value.agentExtras.getSpokenReplyPromptPrefix();
+        if (spokenPrefix) openbotPrefixParts.push(spokenPrefix);
+        const apiReference = yield* openbot.value.agentExtras
+          .lookupAutomaticApiReference(promptText)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (apiReference) openbotPrefixParts.push(apiReference);
+      }
+      const userText =
+        openbotPrefixParts.length > 0
+          ? `${openbotPrefixParts.join("\n\n")}\n\n${baseUserText}`
+          : baseUserText;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       const followUp = resumeSource ?? run;
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.

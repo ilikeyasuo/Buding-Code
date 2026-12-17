@@ -38,6 +38,7 @@ export type SettingsPath =
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
+  | "/settings/device-management"
   | "/settings/access"
   | "/settings/remote-control"
   | "/settings/channels"
@@ -125,6 +126,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
+  "/settings/device-management": msg("Device management"),
   "/settings/access": msg("Sharing & access"),
   "/settings/remote-control": msg("Remote control"),
   "/settings/channels": msg("External channels"),
@@ -187,6 +189,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Connections"),
     paths: [
       "/settings/connections",
+      "/settings/device-management",
       "/settings/access",
       "/settings/remote-control",
       "/settings/channels",
@@ -1742,11 +1745,23 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "device-management",
+    title: msg("Device management"),
+    to: "/settings/device-management",
+    searchTerms: [
+      msg(
+        "device management fleet personal enterprise edition quotas relay node team computers login sessions revoke",
+      ),
+    ],
+  },
+  {
     id: "remote-control",
     title: msg("Remote control"),
     to: "/settings/remote-control",
     searchTerms: [
-      msg("remote desktop sunshine moonlight screen gateway computer use automation streaming pin"),
+      msg(
+        "remote desktop quick remote code webrtc p2p relay guest sandbox remote cli multi-device computer use automation streaming",
+      ),
     ],
   },
   {
@@ -1843,6 +1858,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/source-control": "environment-defaults",
   "/settings/worktrees": "project-defaults",
   "/settings/connections": "connections",
+  "/settings/device-management": null,
   "/settings/access": "connections",
   "/settings/remote-control": null,
   "/settings/channels": null,

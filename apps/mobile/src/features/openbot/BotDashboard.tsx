@@ -1,9 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
-  OpenBotDashboardCard,
-  OpenBotDashboardAction,
   OpenBotBot,
+  OpenBotCustomWidget,
+  OpenBotCustomWidgetAction,
+  OpenBotCustomWidgetRefreshMinutes,
+  OpenBotDashboardAction,
+  OpenBotDashboardCard,
+  OpenBotDashboardPage,
+  OpenBotDashboardPageAction,
+  OpenBotDashboardPageSummary,
 } from "@t3tools/contracts";
 import {
   dashboardRows,
@@ -13,14 +19,16 @@ import {
 } from "@t3tools/shared/openbotDashboard";
 import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
 import { AsyncResult } from "effect/reactivity";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { msg, useMessages, useLocale } from "gt-react-native";
-import { View } from "react-native";
+import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import { Pressable, TextInput, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -30,6 +38,9 @@ import {
 } from "../../state/use-composer-drafts";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { reportOpenBotFailure } from "./openbotHelpers";
+
+type DashboardTab = "cards" | "pages" | "widgets";
 
 type Props = {
   environmentId: EnvironmentId;
@@ -40,9 +51,32 @@ type Props = {
   ) => ReactNode;
 };
 
+function resolveOwnerLabel(
+  agentId: string,
+  bots: readonly OpenBotBot[],
+  codeLabel: string,
+): string {
+  const matched = bots.find((bot) => bot.id === agentId);
+  if (matched) return matched.name;
+  return agentId === "code" ? codeLabel : agentId;
+}
+
+function formatRefreshCadence(
+  minutes: OpenBotCustomWidgetRefreshMinutes,
+  gt: ReturnType<typeof useGT>,
+): string {
+  if (minutes < 60) {
+    return gt`Every ${{ minutes }}m`;
+  }
+  const hours = Math.round(minutes / 60);
+  return gt`Every ${{ hours }}h`;
+}
+
 export function BotDashboard(props: Props) {
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<DashboardTab>("cards");
   const m = useMessages();
+  const gt = useGT();
   return (
     <SettingsSection title={m(msg("Dashboard"))}>
       <View className="gap-3 px-4 py-3">
@@ -52,7 +86,29 @@ export function BotDashboard(props: Props) {
           label={open ? m(msg("Collapse")) : m(msg("Open"))}
           onPress={() => setOpen(!open)}
         />
-        {open ? <Cards {...props} /> : null}
+        {open ? (
+          <View className="gap-3">
+            <SegmentedControl
+              size="compact"
+              variant="card"
+              role="tab"
+              selected={tab}
+              onSelect={setTab}
+              options={[
+                { value: "cards", label: gt`Cards` },
+                { value: "pages", label: gt`Pages` },
+                { value: "widgets", label: gt`Widgets` },
+              ]}
+            />
+            {tab === "cards" ? (
+              <Cards {...props} />
+            ) : tab === "pages" ? (
+              <Pages environmentId={props.environmentId} bots={props.bots} />
+            ) : (
+              <Widgets environmentId={props.environmentId} bots={props.bots} />
+            )}
+          </View>
+        ) : null}
       </View>
     </SettingsSection>
   );
@@ -180,4 +236,518 @@ function Cards({ environmentId, bots, menu }: Props) {
       })}
     </View>
   ));
+}
+
+function Pages({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: readonly OpenBotBot[];
+}) {
+  const gt = useGT();
+  const snapshot = useAtomValue(
+    serverEnvironment.openbotDashboardPages({ environmentId, input: {} }),
+  );
+  const canEdit = useAtomValue(
+    serverEnvironment.openbotDashboardPagesAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotDashboardPagesAction, {
+    reportFailure: false,
+  });
+
+  const [creating, setCreating] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newBody, setNewBody] = useState("");
+  const [selectedAgentId, setSelectedAgentId] = useState<string>("code");
+  const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
+  const [loadedPage, setLoadedPage] = useState<OpenBotDashboardPage | null>(null);
+  const [readingPageId, setReadingPageId] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const readSeq = useRef(0);
+
+  if (AsyncResult.isFailure(snapshot)) {
+    return (
+      <Text className="text-xs text-danger">
+        <T>Could not load dashboard pages.</T>
+      </Text>
+    );
+  }
+  if (!AsyncResult.isSuccess(snapshot)) {
+    return (
+      <Text className="text-xs text-foreground-muted">
+        <T>Loading pages…</T>
+      </Text>
+    );
+  }
+
+  const list = snapshot.value;
+  const codeLabel = gt`Code`;
+  const ownerOptions: ReadonlyArray<{ readonly id: string; readonly name: string }> = [
+    ...(bots.some((bot) => bot.id === "code") ? [] : [{ id: "code", name: codeLabel }]),
+    ...bots.map((bot) => ({ id: bot.id, name: bot.name })),
+  ];
+  const effectiveAgentId = ownerOptions.some((owner) => owner.id === selectedAgentId)
+    ? selectedAgentId
+    : (ownerOptions[0]?.id ?? "code");
+
+  const dispatch = async (key: string, input: OpenBotDashboardPageAction) => {
+    setBusyKey(key);
+    const result = await runAction({ environmentId, input });
+    setBusyKey(null);
+    if (result._tag !== "Success") {
+      reportOpenBotFailure(gt`Dashboard pages`, result);
+    }
+    return result;
+  };
+
+  const readPage = async (pageId: string) => {
+    setSelectedPageId(pageId);
+    setReadingPageId(pageId);
+    const seq = ++readSeq.current;
+    const result = await runAction({ environmentId, input: { _tag: "read", pageId } });
+    if (readSeq.current !== seq) return;
+    setReadingPageId(null);
+    if (result._tag === "Success" && result.value._tag === "page") {
+      setLoadedPage(result.value.page);
+    } else if (result._tag !== "Success") {
+      reportOpenBotFailure(gt`Dashboard pages`, result);
+    }
+  };
+
+  const handleTogglePage = (pageId: string) => {
+    if (selectedPageId === pageId) {
+      setSelectedPageId(null);
+      return;
+    }
+    void readPage(pageId);
+  };
+
+  const handleCreate = async () => {
+    const title = newTitle.trim();
+    if (!title || busyKey !== null) return;
+    const result = await dispatch("create", {
+      _tag: "create",
+      agentId: effectiveAgentId,
+      title,
+      markdown: newBody,
+    });
+    if (result._tag === "Success" && result.value._tag === "saved") {
+      setNewTitle("");
+      setNewBody("");
+      setCreating(false);
+      await readPage(result.value.pageId);
+    }
+  };
+
+  const handlePublishToggle = async (page: OpenBotDashboardPageSummary, isPublished: boolean) => {
+    if (busyKey !== null) return;
+    const result = await dispatch(
+      `${isPublished ? "unpublish" : "publish"}:${page.id}`,
+      isPublished
+        ? { _tag: "unpublish", pageId: page.id }
+        : {
+            _tag: "publish",
+            pageId: page.id,
+            expectedUpdatedAt: page.updatedAt,
+            expectedPublishedAt: page.publishedAt ?? null,
+          },
+    );
+    if (result._tag === "Success" && selectedPageId === page.id) {
+      await readPage(page.id);
+    }
+  };
+
+  const handleDelete = (page: OpenBotDashboardPageSummary) => {
+    Dialog.confirm({
+      title: gt`Delete page?`,
+      message: page.title,
+      confirmText: gt`Delete`,
+      destructive: true,
+      onConfirm: () => {
+        void (async () => {
+          const result = await dispatch(`delete:${page.id}`, {
+            _tag: "delete",
+            pageId: page.id,
+          });
+          if (result._tag === "Success" && selectedPageId === page.id) {
+            setSelectedPageId(null);
+            setLoadedPage(null);
+          }
+        })();
+      },
+    });
+  };
+
+  return (
+    <View className="gap-3">
+      <Button
+        size="compact"
+        tone="secondary"
+        disabled={!canEdit}
+        label={creating ? gt`Cancel` : gt`New page`}
+        onPress={() => setCreating((prev) => !prev)}
+      />
+
+      {creating ? (
+        <View className="gap-2 rounded-xl border border-border p-3">
+          <Text className="font-t3-medium text-xs text-foreground-muted">
+            <T>Owner</T>
+          </Text>
+          <View className="flex-row flex-wrap gap-1.5">
+            {ownerOptions.map((owner) => (
+              <Button
+                key={owner.id}
+                size="compact"
+                tone={effectiveAgentId === owner.id ? "primary" : "secondary"}
+                label={owner.name}
+                onPress={() => setSelectedAgentId(owner.id)}
+              />
+            ))}
+          </View>
+          <TextInput
+            className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={gt`Page title`}
+            value={newTitle}
+            onChangeText={setNewTitle}
+            maxLength={80}
+          />
+          <TextInput
+            className="min-h-24 rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+            placeholder={gt`Markdown content`}
+            value={newBody}
+            onChangeText={setNewBody}
+            multiline
+            textAlignVertical="top"
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            disabled={busyKey !== null || !canEdit || !newTitle.trim()}
+            label={gt`Create page`}
+            onPress={() => void handleCreate()}
+          />
+        </View>
+      ) : null}
+
+      {list.pages.length === 0 ? (
+        <Text className="text-xs text-foreground-muted">
+          <T>No dashboard pages saved yet.</T>
+        </Text>
+      ) : (
+        list.pages.map((page) => {
+          const isMain = list.mainPageId === page.id;
+          const isPublished = Boolean(page.publicUrl || page.publishedAt);
+          const isSelected = selectedPageId === page.id;
+          const activePage = isSelected && loadedPage?.id === page.id ? loadedPage : null;
+          const publicUrl = activePage?.publicUrl ?? page.publicUrl;
+          const ownerName = resolveOwnerLabel(page.agentId, bots, codeLabel);
+
+          return (
+            <View key={page.id} className="gap-2 rounded-xl border border-border p-3">
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => handleTogglePage(page.id)}
+                className="gap-1.5 active:opacity-70"
+              >
+                <View className="flex-row items-center justify-between gap-2">
+                  <Text className="flex-1 font-t3-medium text-sm text-foreground">
+                    {page.title}
+                  </Text>
+                  <Text className="text-xs text-primary-text">
+                    {isSelected ? <T>Hide</T> : <T>Read</T>}
+                  </Text>
+                </View>
+                <View className="flex-row flex-wrap items-center gap-1.5">
+                  <Text className="text-xs text-foreground-muted">{ownerName}</Text>
+                  {isMain ? (
+                    <View className="rounded-full bg-primary/20 px-2 py-0.5">
+                      <Text className="font-t3-medium text-xs text-primary-text">
+                        <T>Main</T>
+                      </Text>
+                    </View>
+                  ) : null}
+                  {isPublished ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text className="font-t3-medium text-xs text-foreground">
+                        <T>Published</T>
+                      </Text>
+                    </View>
+                  ) : null}
+                  {page.protected ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text className="font-t3-medium text-xs text-foreground-muted">
+                        <T>Protected</T>
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </Pressable>
+
+              {isSelected ? (
+                <View className="gap-2.5 border-t border-border/60 pt-2.5">
+                  {readingPageId === page.id ? (
+                    <Text className="text-xs text-foreground-muted">
+                      <T>Loading page…</T>
+                    </Text>
+                  ) : activePage ? (
+                    <View className="gap-1.5 rounded-lg bg-subtle p-2.5">
+                      {activePage.markdown && activePage.markdown.trim().length > 0 ? (
+                        <Text selectable className="text-sm text-foreground">
+                          {activePage.markdown}
+                        </Text>
+                      ) : activePage.html ? (
+                        <Text className="text-xs text-foreground-muted">
+                          <T>Custom HTML page (view on web or open published link).</T>
+                        </Text>
+                      ) : (
+                        <Text className="text-xs text-foreground-muted">
+                          <T>This page has no content yet.</T>
+                        </Text>
+                      )}
+                    </View>
+                  ) : (
+                    <Text className="text-xs text-foreground-muted">
+                      <T>Could not read page content.</T>
+                    </Text>
+                  )}
+
+                  {publicUrl ? (
+                    <View className="flex-row items-center justify-between gap-2">
+                      <Text
+                        selectable
+                        numberOfLines={1}
+                        className="flex-1 text-xs text-primary-text"
+                      >
+                        {publicUrl}
+                      </Text>
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        label={gt`Open link`}
+                        onPress={() => void tryOpenWebLink(publicUrl)}
+                      />
+                    </View>
+                  ) : null}
+
+                  <View className="flex-row flex-wrap gap-2">
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      disabled={busyKey !== null || !canEdit || isMain}
+                      label={gt`Set as main`}
+                      onPress={() =>
+                        void dispatch(`setMain:${page.id}`, { _tag: "setMain", pageId: page.id })
+                      }
+                    />
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      disabled={busyKey !== null || !canEdit || (!isPublished && !list.canPublish)}
+                      label={isPublished ? gt`Unpublish` : gt`Publish`}
+                      onPress={() => void handlePublishToggle(page, isPublished)}
+                    />
+                    <Button
+                      size="compact"
+                      tone="danger"
+                      disabled={busyKey !== null || !canEdit}
+                      label={gt`Delete`}
+                      onPress={() => handleDelete(page)}
+                    />
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          );
+        })
+      )}
+    </View>
+  );
+}
+
+function Widgets({
+  environmentId,
+  bots,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: readonly OpenBotBot[];
+}) {
+  const gt = useGT();
+  const snapshot = useAtomValue(serverEnvironment.openbotWidgets({ environmentId, input: {} }));
+  const canEdit = useAtomValue(
+    serverEnvironment.openbotWidgetsAction.permissionAtom(environmentId),
+  );
+  const runAction = useAtomCommand(serverEnvironment.openbotWidgetsAction, {
+    reportFailure: false,
+  });
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  if (AsyncResult.isFailure(snapshot)) {
+    return (
+      <Text className="text-xs text-danger">
+        <T>Could not load widgets.</T>
+      </Text>
+    );
+  }
+  if (!AsyncResult.isSuccess(snapshot)) {
+    return (
+      <Text className="text-xs text-foreground-muted">
+        <T>Loading widgets…</T>
+      </Text>
+    );
+  }
+
+  const widgets = snapshot.value.widgets;
+  const codeLabel = gt`Code`;
+
+  const dispatch = async (widgetId: string, input: OpenBotCustomWidgetAction) => {
+    setBusyId(widgetId);
+    const result = await runAction({ environmentId, input });
+    setBusyId(null);
+    if (result._tag !== "Success") {
+      reportOpenBotFailure(gt`Widgets`, result);
+    }
+    return result;
+  };
+
+  const handleRefresh = async (widget: OpenBotCustomWidget) => {
+    const result = await dispatch(widget.id, { _tag: "refresh", widgetId: widget.id });
+    if (result._tag === "Success" && result.value._tag === "refreshed") {
+      const outcome = result.value.result;
+      if (outcome._tag === "failed") {
+        Dialog.alert(gt`Widget refresh failed`, outcome.detail);
+      }
+    }
+  };
+
+  const handleDelete = (widget: OpenBotCustomWidget) => {
+    Dialog.confirm({
+      title: gt`Delete widget?`,
+      message: widget.name,
+      confirmText: gt`Delete`,
+      destructive: true,
+      onConfirm: () => {
+        void dispatch(widget.id, { _tag: "remove", widgetId: widget.id });
+      },
+    });
+  };
+
+  if (widgets.length === 0) {
+    return (
+      <Text className="text-xs text-foreground-muted">
+        <T>No Home Screen widgets created yet.</T>
+      </Text>
+    );
+  }
+
+  return (
+    <View className="gap-2.5">
+      {widgets.map((widget) => {
+        const ownerName = resolveOwnerLabel(widget.agentId, bots, codeLabel);
+        const isPaused = widget.refresh !== undefined && !widget.refresh.on;
+        const refreshStatusText =
+          widget.refresh === undefined
+            ? gt`Manual refresh`
+            : widget.refresh.source === "command"
+              ? formatRefreshCadence(widget.refresh.everyMinutes, gt)
+              : gt`Health · ${{ type: widget.refresh.health.type }}`;
+        const refreshFailure =
+          widget.refresh?.source === "command" ? widget.refresh.failure : undefined;
+        const isBusy = busyId !== null;
+
+        return (
+          <View key={widget.id} className="gap-2 rounded-xl border border-border p-3">
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <Text className="flex-1 font-t3-medium text-sm text-foreground">{widget.name}</Text>
+              {isPaused ? (
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text className="font-t3-medium text-xs text-foreground-muted">
+                    <T>Paused</T>
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <Text
+              className={refreshFailure ? "text-xs text-danger" : "text-xs text-foreground-muted"}
+            >
+              {refreshFailure ? (
+                <T>
+                  <Var>{ownerName}</Var> · <Var>{refreshStatusText}</Var> · Refresh failed (
+                  <Var>{refreshFailure}</Var>)
+                </T>
+              ) : (
+                <T>
+                  <Var>{ownerName}</Var> · <Var>{refreshStatusText}</Var>
+                </T>
+              )}
+            </Text>
+
+            {widget.body.layout === "number" ? (
+              <View className="gap-0.5">
+                <Text selectable className="font-t3-semibold text-xl text-foreground">
+                  {widget.body.value}
+                </Text>
+                {widget.body.caption ? (
+                  <Text className="text-xs text-foreground-muted">{widget.body.caption}</Text>
+                ) : null}
+              </View>
+            ) : widget.body.layout === "progress" ? (
+              <Text className="text-sm text-foreground">
+                {`${widget.body.value} / ${widget.body.max}${widget.body.caption ? ` · ${widget.body.caption}` : ""}`}
+              </Text>
+            ) : widget.body.layout === "text" ? (
+              <Text selectable numberOfLines={3} className="text-sm text-foreground">
+                {widget.body.text}
+              </Text>
+            ) : widget.body.layout === "list" ? (
+              <View className="gap-1">
+                {widget.body.items.slice(0, 3).map((item) => (
+                  <Text key={`${item.label}:${item.value}`} className="text-xs text-foreground">
+                    {`${item.label}: ${item.value}`}
+                  </Text>
+                ))}
+              </View>
+            ) : (
+              <Text className="text-xs text-foreground-muted">
+                <T>Custom design widget</T>
+              </Text>
+            )}
+
+            <View className="flex-row flex-wrap gap-2">
+              <Button
+                size="compact"
+                tone="secondary"
+                disabled={isBusy || !canEdit}
+                label={gt`Refresh`}
+                onPress={() => void handleRefresh(widget)}
+              />
+              {widget.refresh ? (
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={isBusy || !canEdit}
+                  label={widget.refresh.on ? gt`Pause` : gt`Resume`}
+                  onPress={() =>
+                    void dispatch(widget.id, {
+                      _tag: "autoRefresh",
+                      widgetId: widget.id,
+                      on: !widget.refresh!.on,
+                    })
+                  }
+                />
+              ) : null}
+              <Button
+                size="compact"
+                tone="danger"
+                disabled={isBusy || !canEdit}
+                label={gt`Delete`}
+                onPress={() => handleDelete(widget)}
+              />
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
 }

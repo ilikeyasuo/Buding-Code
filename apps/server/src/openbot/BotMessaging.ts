@@ -2,14 +2,18 @@
 import * as NodeCrypto from "node:crypto";
 import {
   OpenBotChannelError,
+  type OpenBotDiscordRole,
   type OpenBotMessagingAction,
   type OpenBotMessagingAttachment,
   type OpenBotMessagingConnection,
+  type OpenBotMessagingHistoryEntry,
   type OpenBotMessagingLiveStatus,
   type OpenBotMessagingPlatform,
   type OpenBotMessagingResult,
   type OpenBotMessagingSnapshot,
+  type OpenBotWhatsAppGroup,
   type OpenBotWhatsAppMode,
+  type OpenBotWhatsAppSender,
 } from "@t3tools/contracts";
 import type {
   MessagingDiscordMention,
@@ -31,19 +35,31 @@ import {
   makeOpenBotSignalRepository,
   makeWASocket,
   maskedNumber,
+  type MessagingAdapter,
+  type MessagingConnectionState,
+  type MessagingHistoryStore,
+  type MessagingTransport,
   newStoreKey,
   userJid,
   type WAMessage,
   type WAVersion,
+  WHATSAPP_AGENT_CREDENTIAL,
+  WhatsAppAgentRuntime,
+  type WhatsAppAgentStatePatch,
   type WhatsAppConnectionHandle,
+  WhatsAppPairingRequests,
   WhatsAppRuntime,
   type WhatsAppSenderRules,
   type WhatsAppSessionState,
   type WhatsAppSocketFactory,
+  whatsAppAgentDriver,
+  whatsAppAgentWorkspaceId,
   whatsAppChunks,
   whatsAppDedupKey,
   whatsAppIdentity,
   whatsAppInbound,
+  whatsAppOrchestratorMemories,
+  whatsAppOrchestratorProfile,
 } from "@t3tools/openbot-vendor/whatsapp";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -86,11 +102,18 @@ interface StoredConnection {
   readonly token: string;
   readonly appToken?: string | null;
   readonly gatewayEnabled?: boolean;
+  readonly discordGuildId?: string | null;
+  readonly discordAllowedRoles?: ReadonlyArray<OpenBotDiscordRole>;
   readonly signingSecret: string | null;
   readonly phoneNumberId: string | null;
   readonly verifyToken: string | null;
   readonly whatsappMode?: OpenBotWhatsAppMode;
   readonly whatsappPhoneNumber?: string | null;
+  readonly whatsappOwnNumber?: boolean;
+  readonly whatsappAllowedSenders?: ReadonlyArray<OpenBotWhatsAppSender>;
+  readonly whatsappAgentWorkspaceId?: string | null;
+  readonly whatsappAgentOwnerId?: string | null;
+  readonly whatsappAgentOffset?: number | null;
   readonly everyMessage?: boolean;
   readonly readOnly?: boolean;
   readonly statusReactions?: boolean;
@@ -112,7 +135,58 @@ export interface InboundExternalMessage {
   readonly text: string;
   readonly botId: string | null;
   readonly channelId: string | null;
+  readonly threadTs?: string | null;
+  readonly replyToMessageId?: string | null;
+  readonly senderId?: string | null;
   readonly attachments?: ReadonlyArray<OpenBotMessagingAttachment>;
+}
+
+export interface ExternalConversationRoute {
+  readonly connectionId: string;
+  readonly platform: OpenBotMessagingPlatform;
+  readonly chatId: string;
+  readonly threadTs: string | null;
+  readonly replyToMessageId: string | null;
+  readonly senderId: string | null;
+  readonly updatedAt: string;
+}
+
+export interface ForwardReplyOptions {
+  readonly attachments?: ReadonlyArray<OpenBotMessagingAttachment>;
+  readonly connectionId?: string;
+  readonly chatId?: string;
+  readonly threadTs?: string | null;
+  readonly replyToMessageId?: string | null;
+  readonly maxRetries?: number;
+}
+
+export type ExternalStatusUpdate =
+  | { readonly type: "typing" }
+  | { readonly type: "reaction"; readonly emoji: string }
+  | { readonly type: "status"; readonly text: string };
+
+export interface MessagingPlaceSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "channel" | "private" | "thread" | "chat" | "group";
+  readonly connectionId: string;
+  readonly platform: OpenBotMessagingPlatform;
+  readonly readOnly?: boolean;
+}
+
+export interface PlatformNote {
+  readonly key: string;
+  readonly value: string;
+  readonly updatedAt: string;
+}
+
+export interface PlatformOrchestratorPreset {
+  readonly connectionId: string;
+  readonly platform: OpenBotMessagingPlatform;
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly memories: ReadonlyArray<string>;
 }
 
 export interface BotMessagingHooks {
@@ -121,6 +195,9 @@ export interface BotMessagingHooks {
   readonly onTelegramMention?: (mention: MessagingTelegramMention) => Effect.Effect<void>;
   readonly onDiscordMention?: (mention: MessagingDiscordMention) => Effect.Effect<void>;
   readonly onInboundMessage?: (message: InboundExternalMessage) => Effect.Effect<void>;
+  readonly createOrchestratorBot?: (
+    preset: PlatformOrchestratorPreset,
+  ) => Effect.Effect<{ readonly botId: string }, OpenBotChannelError>;
   readonly httpFetch?: typeof fetch;
   readonly discordGatewayUrl?: string;
   readonly slackApiBaseUrl?: string;
@@ -128,11 +205,152 @@ export interface BotMessagingHooks {
   readonly whatsappCreateSocket?: WhatsAppSocketFactory;
   readonly whatsappFetchVersion?: () => Promise<WAVersion | null>;
   readonly whatsappNow?: () => number;
+  readonly whatsappAgentOrigin?: string;
+  readonly historyStore?: MessagingHistoryStore;
+  readonly retryBaseDelayMs?: number;
 }
 
 const WHATSAPP_VERSION_TIMEOUT_MS = 5_000;
 const WHATSAPP_MEDIA_MAX_BYTES = 16 * 1024 * 1024;
 const WHATSAPP_SEEN_LIMIT = 2_000;
+const ROUTE_MAP_LIMIT = 2_000;
+const HISTORY_PER_CONNECTION_LIMIT = 500;
+const HISTORY_RETENTION_MS = 90 * 24 * 60 * 60_000;
+const NOTES_PER_CONNECTION_LIMIT = 100;
+const DISCORD_TEXT_LIMIT = 2_000;
+const SLACK_TEXT_LIMIT = 3_900;
+const TELEGRAM_TEXT_LIMIT = 4_096;
+const DEFAULT_RETRY_BASE_DELAY_MS = 150;
+const DEFAULT_MAX_RETRIES = 2;
+const FENCE = "```";
+
+const hardSplit = (line: string, size: number): string[] => {
+  const parts: string[] = [];
+  for (let index = 0; index < line.length;) {
+    let end = Math.min(index + size, line.length);
+    const before = line.charCodeAt(end - 1);
+    const after = line.charCodeAt(end);
+    if (
+      end - index > 1 &&
+      before >= 0xd800 &&
+      before <= 0xdbff &&
+      after >= 0xdc00 &&
+      after <= 0xdfff
+    ) {
+      end -= 1;
+    }
+    parts.push(line.slice(index, end));
+    index = end;
+  }
+  return parts;
+};
+
+const chunkMarkdown = (text: string, limit: number): string[] => {
+  const reserve = FENCE.length + 1;
+  const chunks: string[] = [];
+  let current = "";
+  let inFence = false;
+  const flush = () => {
+    if (!current.trim()) return;
+    chunks.push(inFence ? `${current}\n${FENCE}` : current);
+    current = inFence ? FENCE : "";
+  };
+  for (const line of text.split("\n")) {
+    const maxLine = Math.max(16, limit - reserve * 2);
+    const pieces = line.length > maxLine ? hardSplit(line, maxLine) : [line];
+    for (const piece of pieces) {
+      const next = current ? `${current}\n${piece}` : piece;
+      if (next.length + (inFence ? reserve : 0) > limit) {
+        flush();
+        current = current ? `${current}\n${piece}` : piece;
+      } else {
+        current = next;
+      }
+    }
+    if (line.trimStart().startsWith(FENCE)) inFence = !inFence;
+  }
+  if (current.trim() && current !== FENCE) chunks.push(current);
+  return chunks.length ? chunks : [text];
+};
+
+const inferMimeTypeFromPath = (filePath: string): string => {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".md")) {
+    return "text/plain";
+  }
+  if (lower.endsWith(".json")) return "application/json";
+  if (lower.endsWith(".csv")) return "text/csv";
+  if (lower.endsWith(".mp4")) return "video/mp4";
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
+  return "application/octet-stream";
+};
+
+const platformOrchestratorPreset = (
+  connectionId: string,
+  platform: OpenBotMessagingPlatform,
+): PlatformOrchestratorPreset => {
+  switch (platform) {
+    case "whatsapp":
+    case "whatsapp-agent": {
+      const profile = whatsAppOrchestratorProfile();
+      return {
+        connectionId,
+        platform,
+        name: profile.name,
+        title: profile.title,
+        description: profile.description,
+        memories: whatsAppOrchestratorMemories(),
+      };
+    }
+    case "discord":
+      return {
+        connectionId,
+        platform,
+        name: "Discord",
+        title: "Discord Orchestrator",
+        description:
+          "You are the Discord Orchestrator of this OpenBot team. Every message that mentions the bot in a Discord server comes to you first. Answer straightforward requests directly, delegate deep work to one teammate at a time, keep answers concise for Discord (2,000-char limit), and never leak secrets or local paths.",
+        memories: [
+          "The OpenBot user connected Discord servers. Their members send me requests, and each request names its server.",
+          "In Discord, a conversation is a chain of replies. A person continues it with a reply to an OpenBot message.",
+          "Lead with the result, then key details. Keep answers concise for Discord.",
+        ],
+      };
+    case "slack":
+      return {
+        connectionId,
+        platform,
+        name: "Slack",
+        title: "Slack Orchestrator",
+        description:
+          "You are the Slack Orchestrator of this OpenBot team. Every message that people send to the bot in Slack comes to you first. Answer straightforward requests directly, delegate deep work to one teammate at a time, keep answers clear and thread-friendly, and never leak secrets or local paths.",
+        memories: [
+          "The OpenBot user connected Slack workspaces. Their members send me requests in channels and threads.",
+          "Replies go back into the originating Slack thread.",
+          "Lead with the result, then key details.",
+        ],
+      };
+    case "telegram":
+      return {
+        connectionId,
+        platform,
+        name: "Telegram",
+        title: "Telegram Orchestrator",
+        description:
+          "You are the Telegram Orchestrator of this OpenBot team. Every message sent to the bot in Telegram comes to you first. Answer straightforward requests directly, delegate deep work to one teammate at a time, keep each answer short for mobile chat, and never leak secrets or local paths.",
+        memories: [
+          "The OpenBot user connected Telegram chats. Group reply chains and direct chats map to conversations.",
+          "Keep answers concise for Telegram.",
+        ],
+      };
+  }
+};
 
 interface PersonalWhatsAppState {
   status: OpenBotMessagingLiveStatus;
@@ -142,6 +360,13 @@ interface PersonalWhatsAppState {
   handle: WhatsAppConnectionHandle | null;
   unsubscribe: Array<() => void>;
   seen: Set<string>;
+}
+
+interface LiveWhatsAppAgentState {
+  status: OpenBotMessagingLiveStatus;
+  workspaceId: string;
+  adapter: MessagingAdapter;
+  transport: MessagingTransport;
 }
 
 type WhatsAppQueueEvent =
@@ -181,6 +406,23 @@ const mapWhatsAppSessionState = (state: WhatsAppSessionState): OpenBotMessagingL
   }
 };
 
+const mapVendorConnectionState = (state: MessagingConnectionState): OpenBotMessagingLiveStatus => {
+  switch (state) {
+    case "connecting":
+      return "connecting";
+    case "connected":
+      return "connected";
+    case "reconnecting":
+    case "rate_limited":
+      return "reconnecting";
+    case "paused":
+    case "not_linked":
+      return "disconnected";
+    default:
+      return "error";
+  }
+};
+
 const normalizeWhatsAppJid = (target: string): string => {
   const trimmed = target.trim();
   if (trimmed.includes("@")) return jidNormalizedUser(trimmed);
@@ -188,36 +430,98 @@ const normalizeWhatsAppJid = (target: string): string => {
   return digits ? userJid(digits) : trimmed;
 };
 
-const buildWhatsAppRules = (
-  conn: StoredConnection,
-  rawChatJid: string,
-  contactNumber?: string | null,
-): WhatsAppSenderRules => {
-  const normalized = normalizeWhatsAppJid(rawChatJid);
-  const isGroup = Boolean(isJidGroup(normalized));
-  const number =
-    contactNumber ?? (isGroup ? null : (normalized.split("@")[0]?.split(":")[0] ?? null));
+const normalizeWhatsAppSenderId = (kind: "contact" | "group", rawId: string): string => {
+  const trimmed = rawId.trim();
+  if (kind === "group") {
+    return trimmed.includes("@") ? jidNormalizedUser(trimmed) : `${trimmed}@g.us`;
+  }
+  const jidUser = trimmed.includes("@")
+    ? (jidNormalizedUser(trimmed).split("@")[0]?.split(":")[0] ?? "")
+    : trimmed;
+  return jidUser.replace(/[^0-9]/gu, "");
+};
+
+const buildWhatsAppPolicyRules = (conn: StoredConnection): WhatsAppSenderRules => {
+  const senders = conn.whatsappAllowedSenders ?? [];
   const contacts = new Map<string, string>();
   const groups = new Set<string>();
   const readOnly = new Set<string>();
   const everyMessage = new Set<string>();
 
-  if (isGroup) {
-    groups.add(normalized);
-    if (conn.readOnly) {
-      readOnly.add(normalized);
-    } else if (conn.everyMessage) {
-      everyMessage.add(normalized);
+  for (const sender of senders) {
+    if (sender.kind === "contact") {
+      contacts.set(sender.id, sender.name);
+      if (sender.readOnly || conn.readOnly) {
+        readOnly.add(sender.id);
+      }
+    } else {
+      groups.add(sender.id);
+      if (sender.readOnly || conn.readOnly) {
+        readOnly.add(sender.id);
+      } else if (sender.everyMessage ?? conn.everyMessage) {
+        everyMessage.add(sender.id);
+      }
     }
-  } else if (number) {
-    contacts.set(number, "");
-    if (conn.readOnly) {
-      readOnly.add(number);
+  }
+
+  if (conn.readOnly && conn.defaultChatId) {
+    const normalizedDefault = normalizeWhatsAppJid(conn.defaultChatId);
+    if (isJidGroup(normalizedDefault)) {
+      readOnly.add(normalizedDefault);
+    } else {
+      const digits = normalizedDefault.split("@")[0]?.split(":")[0] ?? "";
+      if (digits) readOnly.add(digits);
     }
   }
 
   return {
-    ownNumber: true,
+    ownNumber: conn.whatsappOwnNumber !== false,
+    contacts,
+    groups,
+    readOnly,
+    everyMessage,
+  };
+};
+
+const buildWhatsAppRules = (
+  conn: StoredConnection,
+  rawChatJid: string,
+  contactNumber?: string | null,
+): WhatsAppSenderRules => {
+  const base = buildWhatsAppPolicyRules(conn);
+  const normalized = normalizeWhatsAppJid(rawChatJid);
+  const isGroup = Boolean(isJidGroup(normalized));
+  const number =
+    contactNumber ?? (isGroup ? null : (normalized.split("@")[0]?.split(":")[0] ?? null));
+
+  const contacts = new Map(base.contacts);
+  const groups = new Set(base.groups);
+  const readOnly = new Set(base.readOnly);
+  const everyMessage = new Set(base.everyMessage);
+
+  // Preserve default open-access behavior when no explicit allowlist has been configured yet,
+  // unless ownNumber is explicitly disabled (which enables unknown-DM pairing requests).
+  if (conn.whatsappAllowedSenders === undefined) {
+    if (isGroup) {
+      groups.add(normalized);
+      if (conn.readOnly) {
+        readOnly.add(normalized);
+      } else if (conn.everyMessage) {
+        everyMessage.add(normalized);
+      }
+    } else if (number && conn.whatsappOwnNumber !== false) {
+      contacts.set(number, "");
+      if (conn.readOnly) {
+        readOnly.add(number);
+      }
+    }
+  } else if (conn.readOnly) {
+    if (isGroup) readOnly.add(normalized);
+    else if (number) readOnly.add(number);
+  }
+
+  return {
+    ownNumber: base.ownNumber,
     contacts,
     groups,
     readOnly,
@@ -241,6 +545,7 @@ type SocketEvent =
 type MentionInboundFile = MessagingDiscordMention["files"][number];
 
 const refused = (message: string) => new OpenBotChannelError({ reason: "refused", message });
+const notFound = (message: string) => new OpenBotChannelError({ reason: "not-found", message });
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -254,6 +559,7 @@ const webhookPathFor = (platform: OpenBotMessagingPlatform, id: string): string 
     case "whatsapp":
       return `/api/openbot/messaging/whatsapp/${id}`;
     case "discord":
+    case "whatsapp-agent":
       return null;
   }
 };
@@ -395,6 +701,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   const key = yield* secrets.getOrCreateRandom("openbot-messaging-key", 32);
   const cipher = routineCipher(key);
   const filePath = path.join(stateDir, "openbot-messaging.json");
+  const routesFilePath = path.join(stateDir, "openbot-messaging-routes.json");
+  const historyFilePath = path.join(stateDir, "openbot-messaging-history.json");
+  const notesFilePath = path.join(stateDir, "openbot-messaging-notes.json");
   const httpFetch = hooks.httpFetch ?? fetch;
   const slackApiBaseUrl = (hooks.slackApiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL).replace(
     /\/+$/u,
@@ -402,14 +711,21 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   );
   const discordGatewayUrl = hooks.discordGatewayUrl ?? DEFAULT_DISCORD_GATEWAY_URL;
   const createWebSocket = hooks.createWebSocket ?? ((url: string) => new WebSocket(url));
+  const retryBaseDelayMs = hooks.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const lock = Semaphore.makeUnsafe(1);
 
   let connections: StoredConnection[] = [];
   const discordGatewayStatuses = new Map<string, OpenBotMessagingLiveStatus>();
+  const discordGuildIds = new Map<string, string>();
   const slackSocketStatuses = new Map<string, OpenBotMessagingLiveStatus>();
   const personalWhatsApp = new Map<string, PersonalWhatsAppState>();
+  const whatsappAgentStates = new Map<string, LiveWhatsAppAgentState>();
   const liveFibers = new Map<string, Fiber.Fiber<void>>();
   const activeSignatures = new Map<string, string>();
+  const pairingRequests = new WhatsAppPairingRequests(hooks.whatsappNow);
+  const routes = new Map<string, ExternalConversationRoute>();
+  const historyArchive = new Map<string, OpenBotMessagingHistoryEntry[]>();
+  const platformNotes = new Map<string, PlatformNote[]>();
 
   let closing = false;
   const inFlightVersionFetches = new Set<Promise<WAVersion | null>>();
@@ -440,16 +756,20 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     ...(hooks.whatsappNow ? { now: hooks.whatsappNow } : {}),
   });
 
+  const findPersonalWhatsAppByWorkspace = (workspaceId: string): StoredConnection | undefined =>
+    connections.find(
+      (c) =>
+        c.platform === "whatsapp" &&
+        (c.whatsappMode ?? "cloud") === "personal" &&
+        (c.id === workspaceId ||
+          c.whatsappPhoneNumber === workspaceId ||
+          personalWhatsApp.get(c.id)?.phoneNumber === workspaceId),
+    );
+
   whatsappRuntime.setPolicy({
     rules: (workspaceId) => {
-      const conn = connections.find(
-        (c) =>
-          c.platform === "whatsapp" &&
-          (c.whatsappMode ?? "cloud") === "personal" &&
-          (c.whatsappPhoneNumber === workspaceId ||
-            personalWhatsApp.get(c.id)?.phoneNumber === workspaceId),
-      );
-      if (!conn?.readOnly) {
+      const conn = findPersonalWhatsAppByWorkspace(workspaceId);
+      if (!conn) {
         return {
           ownNumber: true,
           contacts: new Map(),
@@ -458,17 +778,26 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           everyMessage: new Set(),
         };
       }
-      return {
-        ownNumber: true,
-        contacts: new Map(),
-        groups: new Set(),
-        readOnly: new Set(conn.defaultChatId ? [normalizeWhatsAppJid(conn.defaultChatId)] : []),
-        everyMessage: new Set(),
-      };
+      return buildWhatsAppPolicyRules(conn);
     },
-    pairing: () => null,
-    history: () => null,
+    pairing: (workspaceId, senderId, name) => {
+      const conn = findPersonalWhatsAppByWorkspace(workspaceId);
+      if (!conn || !conn.enabled || conn.whatsappOwnNumber !== false) return null;
+      const result = pairingRequests.request(conn.id, senderId, name);
+      if (result) hooks.changed();
+      return result;
+    },
+    history: (workspaceId) => {
+      if (!hooks.historyStore) return null;
+      const conn = findPersonalWhatsAppByWorkspace(workspaceId);
+      return conn ? { connectionId: conn.id, store: hooks.historyStore } : null;
+    },
   });
+
+  const whatsappAgentRuntime = new WhatsAppAgentRuntime(
+    hooks.whatsappAgentOrigin ? { origin: hooks.whatsappAgentOrigin } : {},
+  );
+  const waAgentDriver = whatsAppAgentDriver({ runtime: whatsappAgentRuntime });
 
   const whatsappEvents = yield* Queue.unbounded<WhatsAppQueueEvent>();
 
@@ -488,8 +817,230 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     }
   }
 
+  for (const conn of connections) {
+    if (conn.platform === "discord" && conn.discordGuildId) {
+      discordGuildIds.set(conn.id, conn.discordGuildId);
+    }
+  }
+
+  if (yield* fs.exists(routesFilePath)) {
+    const raw = yield* fs.readFileString(routesFilePath).pipe(Effect.orElseSucceed(() => ""));
+    if (raw) {
+      const parsed = yield* Effect.try({
+        try: () => parseJsonUnknown(raw),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (isRecord(parsed)) {
+        for (const [targetKey, value] of Object.entries(parsed)) {
+          if (
+            isRecord(value) &&
+            typeof value.connectionId === "string" &&
+            typeof value.platform === "string" &&
+            typeof value.chatId === "string"
+          ) {
+            routes.set(targetKey, {
+              connectionId: value.connectionId,
+              platform: value.platform as OpenBotMessagingPlatform,
+              chatId: value.chatId,
+              threadTs: typeof value.threadTs === "string" ? value.threadTs : null,
+              replyToMessageId:
+                typeof value.replyToMessageId === "string" ? value.replyToMessageId : null,
+              senderId: typeof value.senderId === "string" ? value.senderId : null,
+              updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (yield* fs.exists(historyFilePath)) {
+    const raw = yield* fs.readFileString(historyFilePath).pipe(Effect.orElseSucceed(() => ""));
+    if (raw) {
+      const parsed = yield* Effect.try({
+        try: () => parseJsonUnknown(raw),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (isRecord(parsed)) {
+        for (const [connId, entries] of Object.entries(parsed)) {
+          if (!Array.isArray(entries)) continue;
+          const valid: OpenBotMessagingHistoryEntry[] = [];
+          for (const item of entries) {
+            if (
+              isRecord(item) &&
+              typeof item.id === "string" &&
+              typeof item.chatId === "string" &&
+              typeof item.authorName === "string" &&
+              typeof item.text === "string" &&
+              typeof item.sentAt === "string"
+            ) {
+              valid.push({
+                id: item.id,
+                chatId: item.chatId,
+                authorId: typeof item.authorId === "string" ? item.authorId : item.authorName,
+                authorName: item.authorName,
+                text: item.text,
+                sentAt: item.sentAt,
+                direction: item.direction === "outgoing" ? "outgoing" : "incoming",
+              });
+            }
+          }
+          if (valid.length > 0) {
+            historyArchive.set(connId, valid.slice(-HISTORY_PER_CONNECTION_LIMIT));
+          }
+        }
+      }
+    }
+  }
+
+  if (yield* fs.exists(notesFilePath)) {
+    const raw = yield* fs.readFileString(notesFilePath).pipe(Effect.orElseSucceed(() => ""));
+    if (raw) {
+      const parsed = yield* Effect.try({
+        try: () => parseJsonUnknown(raw),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (isRecord(parsed)) {
+        for (const [connId, items] of Object.entries(parsed)) {
+          if (!Array.isArray(items)) continue;
+          const valid: PlatformNote[] = [];
+          for (const item of items) {
+            if (
+              isRecord(item) &&
+              typeof item.key === "string" &&
+              typeof item.value === "string" &&
+              typeof item.updatedAt === "string"
+            ) {
+              valid.push({ key: item.key, value: item.value, updatedAt: item.updatedAt });
+            }
+          }
+          if (valid.length > 0) {
+            platformNotes.set(connId, valid.slice(-NOTES_PER_CONNECTION_LIMIT));
+          }
+        }
+      }
+    }
+  }
+
+  const persistRoutes = Effect.fn("OpenBot.messagingPersistRoutes")(function* () {
+    const out: Record<string, ExternalConversationRoute> = {};
+    for (const [k, v] of routes.entries()) out[k] = v;
+    yield* fs.makeDirectory(path.dirname(routesFilePath), { recursive: true }).pipe(Effect.ignore);
+    yield* fs.writeFileString(routesFilePath, encodeJsonUnknown(out)).pipe(Effect.ignore);
+  });
+
+  const persistHistory = Effect.fn("OpenBot.messagingPersistHistory")(function* () {
+    const out: Record<string, OpenBotMessagingHistoryEntry[]> = {};
+    for (const [k, v] of historyArchive.entries()) out[k] = v;
+    yield* fs.makeDirectory(path.dirname(historyFilePath), { recursive: true }).pipe(Effect.ignore);
+    yield* fs.writeFileString(historyFilePath, encodeJsonUnknown(out)).pipe(Effect.ignore);
+  });
+
+  const persistNotes = Effect.fn("OpenBot.messagingPersistNotes")(function* () {
+    const out: Record<string, PlatformNote[]> = {};
+    for (const [k, v] of platformNotes.entries()) out[k] = v;
+    yield* fs.makeDirectory(path.dirname(notesFilePath), { recursive: true });
+    yield* fs.writeFileString(notesFilePath, encodeJsonUnknown(out));
+  });
+
+  const recordHistoryEntry = Effect.fn("OpenBot.messagingRecordHistory")(function* (
+    connectionId: string,
+    entry: Omit<OpenBotMessagingHistoryEntry, "sentAt"> & { readonly sentAt?: string },
+  ) {
+    const nowIso = entry.sentAt ?? DateTime.formatIso(yield* DateTime.now);
+    const nowMs = hooks.whatsappNow ? hooks.whatsappNow() : yield* Clock.currentTimeMillis;
+    const cutoff = nowMs - HISTORY_RETENTION_MS;
+    const list = (historyArchive.get(connectionId) ?? []).filter(
+      (item) => Date.parse(item.sentAt) >= cutoff || !Number.isFinite(Date.parse(item.sentAt)),
+    );
+    if (
+      !list.some(
+        (item) =>
+          item.id === entry.id &&
+          item.chatId === entry.chatId &&
+          item.direction === entry.direction,
+      )
+    ) {
+      list.push({
+        id: entry.id,
+        chatId: entry.chatId,
+        authorId: entry.authorId,
+        authorName: entry.authorName,
+        text: entry.text,
+        sentAt: nowIso,
+        direction: entry.direction,
+      });
+      if (list.length > HISTORY_PER_CONNECTION_LIMIT) {
+        list.splice(0, list.length - HISTORY_PER_CONNECTION_LIMIT);
+      }
+      historyArchive.set(connectionId, list);
+      yield* persistHistory();
+    }
+  });
+
+  const recordInboundRoute = Effect.fn("OpenBot.messagingRecordRoute")(function* (
+    targetKey: string,
+    route: Omit<ExternalConversationRoute, "updatedAt"> & { readonly updatedAt?: string },
+  ) {
+    const entry: ExternalConversationRoute = {
+      connectionId: route.connectionId,
+      platform: route.platform,
+      chatId: route.chatId,
+      threadTs: route.threadTs,
+      replyToMessageId: route.replyToMessageId,
+      senderId: route.senderId,
+      updatedAt: route.updatedAt ?? DateTime.formatIso(yield* DateTime.now),
+    };
+    routes.delete(targetKey);
+    routes.set(targetKey, entry);
+    if (routes.size > ROUTE_MAP_LIMIT) {
+      const oldest = routes.keys().next().value;
+      if (oldest !== undefined) routes.delete(oldest);
+    }
+    yield* persistRoutes();
+    return entry;
+  });
+
+  const recordRoutesForConnection = Effect.fn("OpenBot.messagingRecordConnectionRoutes")(function* (
+    conn: StoredConnection,
+    route: Omit<ExternalConversationRoute, "connectionId" | "platform" | "updatedAt">,
+  ) {
+    const base = {
+      connectionId: conn.id,
+      platform: conn.platform,
+      chatId: route.chatId,
+      threadTs: route.threadTs,
+      replyToMessageId: route.replyToMessageId,
+      senderId: route.senderId,
+    };
+    if (conn.channelId) {
+      yield* recordInboundRoute(conn.channelId, base);
+    }
+    if (conn.botId) {
+      yield* recordInboundRoute(`bot:${conn.botId}`, base);
+    }
+  });
+
+  const withTransientRetry = Effect.fn("OpenBot.messagingRetry")(function* <
+    A extends { posted: true } | { failure: MessagingPostFailure },
+  >(effect: Effect.Effect<A>, maxRetries = DEFAULT_MAX_RETRIES): Effect.fn.Return<A> {
+    let attempt = 0;
+    while (true) {
+      const result = yield* effect;
+      if ("posted" in result || result.failure !== "unknown" || attempt >= maxRetries) {
+        return result;
+      }
+      attempt += 1;
+      yield* Effect.sleep(Duration.millis(retryBaseDelayMs * attempt));
+    }
+  });
+
   const toPublic = (connection: StoredConnection): OpenBotMessagingConnection => {
     const whatsappMode: OpenBotWhatsAppMode = connection.whatsappMode ?? "cloud";
+    const twoWayAutoReply =
+      connection.enabled &&
+      !connection.readOnly &&
+      Boolean(connection.channelId || connection.botId);
     const base = {
       id: connection.id,
       platform: connection.platform,
@@ -508,6 +1059,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         connection.platform === "whatsapp" && whatsappMode === "personal"
           ? null
           : webhookPathFor(connection.platform, connection.id),
+      twoWayAutoReply,
       error: connection.error,
       updatedAt: connection.updatedAt,
     };
@@ -516,7 +1068,13 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       const gatewayStatus: OpenBotMessagingLiveStatus =
         discordGatewayStatuses.get(connection.id) ??
         (connection.enabled && gatewayEnabled ? "connecting" : "disconnected");
-      return { ...base, gatewayEnabled, gatewayStatus };
+      return {
+        ...base,
+        gatewayEnabled,
+        gatewayStatus,
+        discordGuildId: connection.discordGuildId ?? discordGuildIds.get(connection.id) ?? null,
+        discordAllowedRoles: [...(connection.discordAllowedRoles ?? [])],
+      };
     }
     if (connection.platform === "slack") {
       const socketModeEnabled = Boolean(connection.appToken);
@@ -543,9 +1101,20 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           whatsappPairingCode: live?.pairingCode ?? null,
           whatsappStatus: live?.status ?? "idle",
           whatsappPhoneNumber: live?.phoneNumber ?? connection.whatsappPhoneNumber ?? null,
+          whatsappOwnNumber: connection.whatsappOwnNumber !== false,
+          whatsappAllowedSenders: [...(connection.whatsappAllowedSenders ?? [])],
+          whatsappPendingRequests: pairingRequests.list(connection.id),
         };
       }
       return { ...base, ...commonWhatsApp };
+    }
+    if (connection.platform === "whatsapp-agent") {
+      const live = whatsappAgentStates.get(connection.id);
+      return {
+        ...base,
+        whatsappAgentStatus: live?.status ?? (connection.enabled ? "connecting" : "disconnected"),
+        whatsappAgentOwnerId: connection.whatsappAgentOwnerId ?? null,
+      };
     }
     return base;
   };
@@ -568,6 +1137,44 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     yield* fs.writeFileString(filePath, encodeJsonUnknown({ version: 1, record: encrypted }));
     connections = next;
   });
+
+  whatsappAgentRuntime.setSave((workspaceId: string, patch: WhatsAppAgentStatePatch) =>
+    lock
+      .withPermit(
+        Effect.gen(function* () {
+          const existing = connections.find(
+            (c) =>
+              c.platform === "whatsapp-agent" &&
+              (c.whatsappAgentWorkspaceId === workspaceId ||
+                whatsAppAgentWorkspaceId(c.token) === workspaceId),
+          );
+          if (!existing) return;
+          const nextOwner = patch.ownerId ?? existing.whatsappAgentOwnerId ?? null;
+          const nextOffset = patch.offset ?? existing.whatsappAgentOffset ?? null;
+          if (
+            nextOwner === (existing.whatsappAgentOwnerId ?? null) &&
+            nextOffset === (existing.whatsappAgentOffset ?? null)
+          ) {
+            return;
+          }
+          const nowIso = DateTime.formatIso(yield* DateTime.now);
+          const next = connections.map((c) =>
+            c.id === existing.id
+              ? {
+                  ...c,
+                  whatsappAgentOwnerId: nextOwner,
+                  whatsappAgentOffset: nextOffset,
+                  defaultChatId: c.defaultChatId ?? nextOwner,
+                  updatedAt: nowIso,
+                }
+              : c,
+          );
+          yield* persist(next).pipe(Effect.ignore);
+          hooks.changed();
+        }),
+      )
+      .pipe(Effect.ignore),
+  );
 
   const snapshot = (): OpenBotMessagingSnapshot => ({
     connections: connections.map(toPublic),
@@ -627,6 +1234,21 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       })) as { ok?: boolean; team?: string; user?: string; error?: string };
       if (!body.ok) return yield* refused(`Slack auth failed: ${body.error ?? "unknown error"}`);
       return [body.team, body.user].filter(Boolean).join(" · ") || "Slack Bot";
+    }
+    if (input.platform === "whatsapp-agent") {
+      const probe = yield* whatsappAgentRuntime
+        .api(input.token)
+        .updates(null, 0)
+        .pipe(
+          Effect.mapError((err) =>
+            refused(
+              err.cause instanceof Error
+                ? `WhatsApp Agent verification failed: ${err.cause.message}`
+                : "WhatsApp Agent rejected the token.",
+            ),
+          ),
+        );
+      return probe?.agentId ? `WhatsApp Agent (${probe.agentId})` : "WhatsApp Agent";
     }
     if (!input.phoneNumberId) {
       return yield* refused("WhatsApp requires a Phone Number ID.");
@@ -1135,6 +1757,259 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     return { posted: true };
   });
 
+  const sendWhatsAppAgent = Effect.fn("OpenBot.messagingWhatsAppAgentSend")(function* (
+    conn: StoredConnection,
+    target: string,
+    markdown: string,
+    attachments: ReadonlyArray<OpenBotMessagingAttachment>,
+    replyToMessageId: string | null = null,
+  ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
+    const recipient = target || conn.whatsappAgentOwnerId || conn.defaultChatId || "";
+    if (!recipient) return { failure: "refused" };
+    const api = whatsappAgentRuntime.api(conn.token);
+    const chunks = markdown.trim() ? whatsAppChunks(markdown) : [];
+
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      if (!chunk) continue;
+      const sent = yield* api
+        .send(recipient, { type: "text", text: { body: chunk } }, i === 0 ? replyToMessageId : null)
+        .pipe(
+          Effect.as({ posted: true as const }),
+          Effect.orElseSucceed(() => ({ failure: "unknown" as const })),
+        );
+      if ("failure" in sent) return sent;
+    }
+
+    if (attachments.length > 0) {
+      const tmpDir = path.join(stateDir, "openbot-whatsapp-agent-uploads");
+      yield* fs.makeDirectory(tmpDir, { recursive: true }).pipe(Effect.ignore);
+      for (const att of attachments) {
+        if (att.dataBase64) {
+          const tmpName = `${(yield* random.uuidV4()).slice(0, 8)}-${att.name.replace(/[^a-zA-Z0-9._-]/gu, "_")}`;
+          const tmpPath = path.join(tmpDir, tmpName);
+          yield* fs.writeFile(tmpPath, decodeBase64Bytes(att.dataBase64)).pipe(Effect.ignore);
+          const uploaded = yield* api.upload(tmpPath, att.name, att.mimeType).pipe(
+            Effect.flatMap((mediaId) => {
+              const isImage = att.mimeType.startsWith("image/");
+              return api.send(
+                recipient,
+                isImage
+                  ? { type: "image", image: { id: mediaId } }
+                  : { type: "document", document: { id: mediaId, filename: att.name } },
+                null,
+              );
+            }),
+            Effect.as({ posted: true as const }),
+            Effect.orElseSucceed(() => ({ failure: "unknown" as const })),
+            Effect.ensuring(fs.remove(tmpPath, { force: true }).pipe(Effect.ignore)),
+          );
+          if ("failure" in uploaded) return uploaded;
+        } else if (att.url) {
+          const sent = yield* api
+            .send(recipient, { type: "text", text: { body: `${att.name}: ${att.url}` } }, null)
+            .pipe(
+              Effect.as({ posted: true as const }),
+              Effect.orElseSucceed(() => ({ failure: "unknown" as const })),
+            );
+          if ("failure" in sent) return sent;
+        }
+      }
+    }
+
+    return { posted: true };
+  });
+
+  const deliverToConnection = Effect.fn("OpenBot.messagingDeliver")(function* (
+    conn: StoredConnection,
+    options: {
+      readonly target: string;
+      readonly markdown: string;
+      readonly attachments?: ReadonlyArray<OpenBotMessagingAttachment>;
+      readonly threadTs?: string | null;
+      readonly replyToMessageId?: string | null;
+      readonly maxRetries?: number;
+    },
+  ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
+    const attachments = options.attachments ?? [];
+    const target = options.target || conn.defaultChatId || conn.whatsappAgentOwnerId || "";
+    if (!target) return { failure: "refused" };
+    const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+
+    const deliverOnce = (): Effect.Effect<{ posted: true } | { failure: MessagingPostFailure }> => {
+      switch (conn.platform) {
+        case "telegram": {
+          if (attachments.length > 0) {
+            return sendTelegramWithAttachments(conn, target, options.markdown, attachments);
+          }
+          const chunks = options.markdown.trim()
+            ? chunkMarkdown(options.markdown, TELEGRAM_TEXT_LIMIT)
+            : [options.markdown];
+          const replyIdNum =
+            options.replyToMessageId && /^[0-9]+$/u.test(options.replyToMessageId)
+              ? Number(options.replyToMessageId)
+              : null;
+          const forumTopicId =
+            options.threadTs && options.threadTs.startsWith("t")
+              ? Number(options.threadTs.slice(1))
+              : options.threadTs &&
+                  options.threadTs !== target &&
+                  /^[0-9]+$/u.test(options.threadTs)
+                ? Number(options.threadTs)
+                : null;
+          return Effect.gen(function* () {
+            for (let i = 0; i < chunks.length; i += 1) {
+              const chunk = chunks[i] ?? "";
+              const response = yield* Effect.tryPromise({
+                try: () =>
+                  httpFetch(`https://api.telegram.org/bot${conn.token}/sendMessage`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: encodeJsonUnknown({
+                      chat_id: target,
+                      text: chunk,
+                      ...(i === 0 && replyIdNum !== null
+                        ? { reply_to_message_id: replyIdNum }
+                        : {}),
+                      ...(forumTopicId !== null && Number.isFinite(forumTopicId)
+                        ? { message_thread_id: forumTopicId }
+                        : {}),
+                    }),
+                  }),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null));
+              const res = postResult(Boolean(response?.ok), response?.status);
+              if ("failure" in res) return res;
+            }
+            return { posted: true as const };
+          });
+        }
+        case "discord": {
+          if (attachments.length > 0) {
+            return sendDiscordWithAttachments(conn, target, options.markdown, attachments);
+          }
+          const chunks = options.markdown.trim()
+            ? chunkMarkdown(options.markdown, DISCORD_TEXT_LIMIT)
+            : [options.markdown];
+          return Effect.gen(function* () {
+            for (let i = 0; i < chunks.length; i += 1) {
+              const chunk = chunks[i] ?? "";
+              const res =
+                i === 0 && options.replyToMessageId
+                  ? yield* sendDiscord(conn.id, {
+                      action: "reply",
+                      channelId: target,
+                      messageId: options.replyToMessageId,
+                      text: chunk,
+                    })
+                  : yield* sendDiscord(conn.id, {
+                      action: "post",
+                      channelId: target,
+                      text: chunk,
+                    });
+              if ("failure" in res) return res;
+            }
+            return { posted: true as const };
+          });
+        }
+        case "slack": {
+          if (attachments.length > 0) {
+            return sendSlackWithAttachments(conn, target, options.markdown, attachments);
+          }
+          const chunks = options.markdown.trim()
+            ? chunkMarkdown(options.markdown, SLACK_TEXT_LIMIT)
+            : [options.markdown];
+          const threadId = options.threadTs ?? options.replyToMessageId ?? null;
+          return Effect.gen(function* () {
+            for (const chunk of chunks) {
+              const res = threadId
+                ? yield* sendSlack(conn.id, {
+                    action: "reply",
+                    channelId: target,
+                    threadId,
+                    text: chunk,
+                  })
+                : yield* sendSlack(conn.id, {
+                    action: "post",
+                    channelId: target,
+                    text: chunk,
+                  });
+              if ("failure" in res) return res;
+            }
+            return { posted: true as const };
+          });
+        }
+        case "whatsapp": {
+          if (conn.readOnly) return Effect.succeed({ failure: "refused" as const });
+          if ((conn.whatsappMode ?? "cloud") === "personal") {
+            return sendPersonalWhatsApp(conn, target, options.markdown, attachments);
+          }
+          if (!conn.phoneNumberId) return Effect.succeed({ failure: "refused" as const });
+          if (attachments.length > 0) {
+            return sendWhatsAppWithAttachments(conn, target, options.markdown, attachments);
+          }
+          const chunks = options.markdown.trim()
+            ? whatsAppChunks(options.markdown)
+            : [options.markdown.slice(0, 4096)];
+          return Effect.gen(function* () {
+            for (let i = 0; i < chunks.length; i += 1) {
+              const chunk = chunks[i] ?? "";
+              const response = yield* Effect.tryPromise({
+                try: () =>
+                  httpFetch(
+                    `https://graph.facebook.com/v21.0/${encodeURIComponent(conn.phoneNumberId!)}/messages`,
+                    {
+                      method: "POST",
+                      headers: {
+                        Authorization: `Bearer ${conn.token}`,
+                        "Content-Type": "application/json",
+                      },
+                      body: encodeJsonUnknown({
+                        messaging_product: "whatsapp",
+                        to: target,
+                        type: "text",
+                        text: { body: chunk.slice(0, 4096) },
+                        ...(i === 0 && options.replyToMessageId
+                          ? { context: { message_id: options.replyToMessageId } }
+                          : {}),
+                      }),
+                    },
+                  ),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null));
+              const res = postResult(Boolean(response?.ok), response?.status);
+              if ("failure" in res) return res;
+            }
+            return { posted: true as const };
+          });
+        }
+        case "whatsapp-agent": {
+          return sendWhatsAppAgent(
+            conn,
+            target,
+            options.markdown,
+            attachments,
+            options.replyToMessageId ?? null,
+          );
+        }
+      }
+    };
+
+    const result = yield* withTransientRetry(deliverOnce(), maxRetries);
+    if ("posted" in result) {
+      const outId = `out-${(yield* random.uuidV4()).slice(0, 12)}`;
+      yield* recordHistoryEntry(conn.id, {
+        id: outId,
+        chatId: target,
+        authorId: "bot",
+        authorName: conn.accountLabel ?? conn.name,
+        text: formatInboundTextWithAttachments(options.markdown, attachments),
+        direction: "outgoing",
+      });
+    }
+    return result;
+  });
+
   const post = Effect.fn("OpenBot.messagingPost")(function* (
     connectionId: string,
     placeId: string,
@@ -1144,75 +2019,575 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     const conn = connections.find((c) => c.id === connectionId);
     if (!conn) return { failure: "gone" };
     if (!conn.enabled) return { failure: "not-running" };
-    const target = placeId || conn.defaultChatId || "";
-    if (!target) return { failure: "refused" };
+    return yield* deliverToConnection(conn, {
+      target: placeId,
+      markdown,
+      attachments,
+      maxRetries: 0,
+    });
+  });
 
-    switch (conn.platform) {
-      case "telegram": {
-        if (attachments.length > 0) {
-          return yield* sendTelegramWithAttachments(conn, target, markdown, attachments);
+  const forwardReplyToExternal = Effect.fn("OpenBot.messagingForwardReply")(function* (
+    targetKey: string,
+    text: string,
+    options: ForwardReplyOptions = {},
+  ): Effect.fn.Return<
+    | {
+        readonly posted: true;
+        readonly connectionId: string;
+        readonly platform: OpenBotMessagingPlatform;
+        readonly chatId: string;
+      }
+    | { readonly posted: false; readonly failure: MessagingPostFailure | "no-route" }
+  > {
+    const existingRoute = routes.get(targetKey) ?? null;
+    const connectionId = options.connectionId ?? existingRoute?.connectionId;
+    if (!connectionId) return { posted: false, failure: "no-route" };
+    const conn = connections.find((c) => c.id === connectionId);
+    if (!conn) return { posted: false, failure: "gone" };
+    if (!conn.enabled) return { posted: false, failure: "not-running" };
+    const chatId =
+      options.chatId ??
+      existingRoute?.chatId ??
+      conn.defaultChatId ??
+      conn.whatsappAgentOwnerId ??
+      "";
+    if (!chatId) return { posted: false, failure: "no-route" };
+    const result = yield* deliverToConnection(conn, {
+      target: chatId,
+      markdown: text,
+      ...(options.attachments ? { attachments: options.attachments } : {}),
+      threadTs:
+        options.threadTs !== undefined ? options.threadTs : (existingRoute?.threadTs ?? null),
+      replyToMessageId:
+        options.replyToMessageId !== undefined
+          ? options.replyToMessageId
+          : (existingRoute?.replyToMessageId ?? null),
+      ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+    });
+    if ("failure" in result) {
+      return { posted: false, failure: result.failure };
+    }
+    return {
+      posted: true,
+      connectionId: conn.id,
+      platform: conn.platform,
+      chatId,
+    };
+  });
+
+  const sendStatusUpdate = Effect.fn("OpenBot.messagingSendStatus")(function* (
+    target:
+      | string
+      | {
+          readonly connectionId: string;
+          readonly chatId: string;
+          readonly threadTs?: string | null;
+          readonly replyToMessageId?: string | null;
+        },
+    status: ExternalStatusUpdate,
+  ): Effect.fn.Return<{ readonly ok: boolean }> {
+    const resolved =
+      typeof target === "string"
+        ? (() => {
+            const route = routes.get(target);
+            return route
+              ? {
+                  connectionId: route.connectionId,
+                  chatId: route.chatId,
+                  threadTs: route.threadTs,
+                  replyToMessageId: route.replyToMessageId,
+                }
+              : null;
+          })()
+        : target;
+    if (!resolved) return { ok: false };
+    const conn = connections.find((c) => c.id === resolved.connectionId);
+    if (!conn || !conn.enabled || conn.readOnly) return { ok: false };
+
+    if (status.type === "status") {
+      const res = yield* deliverToConnection(conn, {
+        target: resolved.chatId,
+        markdown: status.text,
+        threadTs: resolved.threadTs ?? null,
+        replyToMessageId: resolved.replyToMessageId ?? null,
+        maxRetries: 0,
+      });
+      return { ok: "posted" in res };
+    }
+
+    if (status.type === "typing") {
+      switch (conn.platform) {
+        case "discord": {
+          const response = yield* Effect.tryPromise({
+            try: () =>
+              httpFetch(
+                `https://discord.com/api/v10/channels/${encodeURIComponent(resolved.chatId)}/typing`,
+                {
+                  method: "POST",
+                  headers: { Authorization: `Bot ${conn.token}` },
+                },
+              ),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          return { ok: Boolean(response?.ok) };
         }
+        case "telegram": {
+          const response = yield* Effect.tryPromise({
+            try: () =>
+              httpFetch(`https://api.telegram.org/bot${conn.token}/sendChatAction`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: encodeJsonUnknown({ chat_id: resolved.chatId, action: "typing" }),
+              }),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          return { ok: Boolean(response?.ok) };
+        }
+        case "whatsapp-agent": {
+          if (!resolved.replyToMessageId) return { ok: false };
+          return yield* whatsappAgentRuntime
+            .api(conn.token)
+            .markRead(resolved.replyToMessageId, true)
+            .pipe(
+              Effect.as({ ok: true }),
+              Effect.orElseSucceed(() => ({ ok: false })),
+            );
+        }
+        default:
+          return { ok: false };
+      }
+    }
+
+    // status.type === "reaction"
+    const messageId = resolved.replyToMessageId;
+    if (!messageId) return { ok: false };
+    switch (conn.platform) {
+      case "discord": {
+        const res = yield* sendDiscord(conn.id, {
+          action: "react",
+          channelId: resolved.chatId,
+          messageId,
+          emoji: status.emoji,
+        });
+        return { ok: "posted" in res };
+      }
+      case "slack": {
+        const res = yield* sendSlack(conn.id, {
+          action: "react",
+          channelId: resolved.chatId,
+          messageId,
+          emoji: status.emoji,
+        });
+        return { ok: "posted" in res };
+      }
+      case "telegram": {
         const response = yield* Effect.tryPromise({
           try: () =>
-            httpFetch(`https://api.telegram.org/bot${conn.token}/sendMessage`, {
+            httpFetch(`https://api.telegram.org/bot${conn.token}/setMessageReaction`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: encodeJsonUnknown({ chat_id: target, text: markdown }),
+              body: encodeJsonUnknown({
+                chat_id: resolved.chatId,
+                message_id: Number(messageId),
+                reaction: [{ type: "emoji", emoji: status.emoji }],
+              }),
             }),
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null));
-        return postResult(Boolean(response?.ok), response?.status);
+        return { ok: Boolean(response?.ok) };
       }
-      case "discord":
-        if (attachments.length > 0) {
-          return yield* sendDiscordWithAttachments(conn, target, markdown, attachments);
-        }
-        return yield* sendDiscord(connectionId, {
-          action: "post",
-          channelId: target,
-          text: markdown,
-        });
-      case "slack":
-        if (attachments.length > 0) {
-          return yield* sendSlackWithAttachments(conn, target, markdown, attachments);
-        }
-        return yield* sendSlack(connectionId, {
-          action: "post",
-          channelId: target,
-          text: markdown,
-        });
       case "whatsapp": {
-        if (conn.readOnly) return { failure: "refused" };
-        if ((conn.whatsappMode ?? "cloud") === "personal") {
-          return yield* sendPersonalWhatsApp(conn, target, markdown, attachments);
+        if ((conn.whatsappMode ?? "cloud") !== "personal") return { ok: false };
+        const handle = personalWhatsApp.get(conn.id)?.handle ?? whatsappRuntime.get(conn.id);
+        if (!handle || !handle.session.socket()) return { ok: false };
+        const chatJid = normalizeWhatsAppJid(resolved.chatId);
+        return yield* handle.session
+          .send(chatJid, {
+            react: {
+              text: status.emoji,
+              key: { remoteJid: chatJid, id: messageId, fromMe: false },
+            },
+          })
+          .pipe(
+            Effect.as({ ok: true }),
+            Effect.orElseSucceed(() => ({ ok: false })),
+          );
+      }
+      default:
+        return { ok: false };
+    }
+  });
+
+  const listHistory = Effect.fn("OpenBot.messagingListHistory")(
+    (input: {
+      readonly connectionId: string;
+      readonly chatId?: string;
+      readonly limit?: number;
+      readonly query?: string;
+      readonly before?: string;
+    }): Effect.Effect<{ readonly messages: ReadonlyArray<OpenBotMessagingHistoryEntry> }> =>
+      Effect.sync(() => {
+        const conn = connections.find((c) => c.id === input.connectionId);
+        if (!conn) return { messages: [] };
+        const limit = Math.min(Math.max(Math.floor(input.limit ?? 30), 1), 100);
+        const merged: OpenBotMessagingHistoryEntry[] = [...(historyArchive.get(conn.id) ?? [])];
+
+        if (
+          conn.platform === "whatsapp" &&
+          (conn.whatsappMode ?? "cloud") === "personal" &&
+          input.chatId
+        ) {
+          const handle = personalWhatsApp.get(conn.id)?.handle;
+          if (handle) {
+            const chatJid = normalizeWhatsAppJid(input.chatId);
+            for (const item of handle.chats.recent(chatJid, null, limit)) {
+              if (
+                !merged.some((existing) => existing.id === item.id && existing.chatId === chatJid)
+              ) {
+                merged.push({
+                  id: item.id,
+                  chatId: chatJid,
+                  authorId: item.authorId,
+                  authorName: item.authorName,
+                  text: item.text,
+                  sentAt: item.sentAt,
+                  direction: item.direction === "outgoing" ? "outgoing" : "incoming",
+                });
+              }
+            }
+          }
         }
-        if (!conn.phoneNumberId) return { failure: "refused" };
-        if (attachments.length > 0) {
-          return yield* sendWhatsAppWithAttachments(conn, target, markdown, attachments);
+
+        const words = (input.query ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
+        const targetChat =
+          input.chatId &&
+          conn.platform === "whatsapp" &&
+          (conn.whatsappMode ?? "cloud") === "personal"
+            ? normalizeWhatsAppJid(input.chatId)
+            : input.chatId;
+        const filtered = merged
+          .filter(
+            (entry) => !targetChat || entry.chatId === targetChat || entry.chatId === input.chatId,
+          )
+          .filter((entry) => !input.before || entry.sentAt < input.before)
+          .filter((entry) => {
+            if (words.length === 0) return true;
+            const haystack = `${entry.authorName} ${entry.text}`.toLowerCase();
+            return words.every((w) => haystack.includes(w));
+          })
+          .toSorted((a, b) => a.sentAt.localeCompare(b.sentAt));
+
+        return { messages: filtered.slice(-limit) };
+      }),
+  );
+
+  const listPlaces = Effect.fn("OpenBot.messagingListPlaces")(function* (
+    input: { readonly connectionId?: string } = {},
+  ): Effect.fn.Return<{
+    readonly connections: ReadonlyArray<{
+      readonly connectionId: string;
+      readonly platform: OpenBotMessagingPlatform;
+      readonly name: string;
+      readonly accountLabel: string | null;
+      readonly defaultChatId: string | null;
+      readonly readOnly: boolean;
+    }>;
+    readonly places: ReadonlyArray<MessagingPlaceSummary>;
+    readonly note?: string;
+  }> {
+    const active = connections.filter((c) => c.enabled);
+    if (!input.connectionId) {
+      return {
+        connections: active.map((c) => ({
+          connectionId: c.id,
+          platform: c.platform,
+          name: c.name,
+          accountLabel: c.accountLabel,
+          defaultChatId: c.defaultChatId ?? c.whatsappAgentOwnerId ?? null,
+          readOnly: Boolean(c.readOnly),
+        })),
+        places: active.flatMap((c) => {
+          const defaultId = c.defaultChatId ?? c.whatsappAgentOwnerId;
+          return defaultId
+            ? [
+                {
+                  id: defaultId,
+                  name: c.name,
+                  kind:
+                    c.platform === "slack" || c.platform === "discord"
+                      ? ("channel" as const)
+                      : ("chat" as const),
+                  connectionId: c.id,
+                  platform: c.platform,
+                  ...(c.readOnly ? { readOnly: true } : {}),
+                },
+              ]
+            : [];
+        }),
+      };
+    }
+
+    const conn = connections.find((c) => c.id === input.connectionId);
+    if (!conn) {
+      return { connections: [], places: [], note: "Messaging connection not found." };
+    }
+
+    const placesMap = new Map<string, MessagingPlaceSummary>();
+    const addPlace = (place: MessagingPlaceSummary) => {
+      if (!place.id || placesMap.has(place.id)) return;
+      placesMap.set(place.id, place);
+    };
+
+    if (conn.defaultChatId) {
+      addPlace({
+        id: conn.defaultChatId,
+        name: conn.defaultChatId,
+        kind: conn.platform === "slack" || conn.platform === "discord" ? "channel" : "chat",
+        connectionId: conn.id,
+        platform: conn.platform,
+        ...(conn.readOnly ? { readOnly: true } : {}),
+      });
+    }
+
+    if (conn.platform === "whatsapp" && (conn.whatsappMode ?? "cloud") === "personal") {
+      for (const sender of conn.whatsappAllowedSenders ?? []) {
+        const id = sender.kind === "group" ? sender.id : userJid(sender.id);
+        addPlace({
+          id,
+          name: sender.name || sender.id,
+          kind: sender.kind === "group" ? "group" : "chat",
+          connectionId: conn.id,
+          platform: "whatsapp",
+          ...(sender.readOnly || conn.readOnly ? { readOnly: true } : {}),
+        });
+      }
+      const handle = personalWhatsApp.get(conn.id)?.handle;
+      const socket = handle?.session.socket();
+      if (socket) {
+        const liveGroups = yield* Effect.tryPromise({
+          try: () => socket.groupFetchAllParticipating(),
+          catch: () => ({}),
+        }).pipe(Effect.orElseSucceed(() => ({})));
+        for (const [jid, meta] of Object.entries(liveGroups)) {
+          const subject =
+            isRecord(meta) && typeof meta.subject === "string" && meta.subject.trim()
+              ? meta.subject.trim()
+              : jid;
+          addPlace({
+            id: jid,
+            name: subject,
+            kind: "group",
+            connectionId: conn.id,
+            platform: "whatsapp",
+            ...(conn.readOnly ? { readOnly: true } : {}),
+          });
         }
-        const response = yield* Effect.tryPromise({
+      }
+    } else if (conn.platform === "whatsapp-agent") {
+      if (conn.whatsappAgentOwnerId) {
+        addPlace({
+          id: conn.whatsappAgentOwnerId,
+          name: conn.name,
+          kind: "chat",
+          connectionId: conn.id,
+          platform: "whatsapp-agent",
+        });
+      }
+    } else if (conn.platform === "slack") {
+      const resp = yield* Effect.tryPromise({
+        try: () =>
+          httpFetch(
+            `${slackApiBaseUrl}/conversations.list?types=public_channel,private_channel&limit=100`,
+            {
+              headers: { Authorization: `Bearer ${conn.token}` },
+            },
+          ),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (resp?.ok) {
+        const body = (yield* Effect.tryPromise({
+          try: () => resp.json(),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null))) as {
+          ok?: boolean;
+          channels?: Array<{ id?: string; name?: string; is_private?: boolean }>;
+        } | null;
+        if (body?.ok && Array.isArray(body.channels)) {
+          for (const ch of body.channels) {
+            if (!ch.id) continue;
+            addPlace({
+              id: ch.id,
+              name: ch.name ? `#${ch.name}` : ch.id,
+              kind: ch.is_private ? "private" : "channel",
+              connectionId: conn.id,
+              platform: "slack",
+            });
+          }
+        }
+      }
+    } else if (conn.platform === "discord") {
+      const guildId = conn.discordGuildId ?? discordGuildIds.get(conn.id) ?? null;
+      if (guildId) {
+        const resp = yield* Effect.tryPromise({
           try: () =>
             httpFetch(
-              `https://graph.facebook.com/v21.0/${encodeURIComponent(conn.phoneNumberId!)}/messages`,
+              `https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/channels`,
               {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${conn.token}`,
-                  "Content-Type": "application/json",
-                },
-                body: encodeJsonUnknown({
-                  messaging_product: "whatsapp",
-                  to: target,
-                  type: "text",
-                  text: { body: markdown.slice(0, 4096) },
-                }),
+                headers: { Authorization: `Bot ${conn.token}` },
               },
             ),
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null));
-        return postResult(Boolean(response?.ok), response?.status);
+        if (resp?.ok) {
+          const channels = (yield* Effect.tryPromise({
+            try: () => resp.json(),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null))) as Array<{
+            id?: string;
+            name?: string;
+            type?: number;
+          }> | null;
+          if (Array.isArray(channels)) {
+            for (const ch of channels) {
+              if (!ch.id || (ch.type !== undefined && ch.type !== 0 && ch.type !== 5)) continue;
+              addPlace({
+                id: ch.id,
+                name: ch.name ? `#${ch.name}` : ch.id,
+                kind: "channel",
+                connectionId: conn.id,
+                platform: "discord",
+              });
+            }
+          }
+        }
       }
     }
+
+    for (const entry of historyArchive.get(conn.id) ?? []) {
+      addPlace({
+        id: entry.chatId,
+        name: entry.chatId,
+        kind:
+          conn.platform === "slack" || conn.platform === "discord"
+            ? "channel"
+            : isJidGroup(entry.chatId)
+              ? "group"
+              : "chat",
+        connectionId: conn.id,
+        platform: conn.platform,
+        ...(conn.readOnly ? { readOnly: true } : {}),
+      });
+    }
+
+    const places = [...placesMap.values()];
+    return {
+      connections: [
+        {
+          connectionId: conn.id,
+          platform: conn.platform,
+          name: conn.name,
+          accountLabel: conn.accountLabel,
+          defaultChatId: conn.defaultChatId ?? conn.whatsappAgentOwnerId ?? null,
+          readOnly: Boolean(conn.readOnly),
+        },
+      ],
+      places,
+      ...(conn.platform === "whatsapp-agent" && places.length === 0
+        ? {
+            note: "The WhatsApp agent chat appears after the user sends a first message to the agent in WhatsApp.",
+          }
+        : {}),
+    };
+  });
+
+  const rememberPlatformNote = Effect.fn("OpenBot.messagingRememberNote")(function* (input: {
+    readonly connectionId: string;
+    readonly key: string;
+    readonly value: string;
+  }): Effect.fn.Return<{ readonly note: PlatformNote }, OpenBotChannelError> {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const conn = connections.find((c) => c.id === input.connectionId);
+        if (!conn) return yield* notFound("Messaging connection not found.");
+        const noteKey = input.key.trim();
+        const noteValue = input.value.trim();
+        if (!noteKey || !noteValue) {
+          return yield* refused("Note key and value must be non-empty.");
+        }
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const current = (platformNotes.get(conn.id) ?? []).filter((n) => n.key !== noteKey);
+        const note: PlatformNote = { key: noteKey, value: noteValue, updatedAt: nowIso };
+        const next = [...current, note].slice(-NOTES_PER_CONNECTION_LIMIT);
+        platformNotes.set(conn.id, next);
+        yield* persistNotes().pipe(Effect.mapError(() => refused("Could not save platform note.")));
+        return { note };
+      }),
+    );
+  });
+
+  const forgetPlatformNote = Effect.fn("OpenBot.messagingForgetNote")(function* (input: {
+    readonly connectionId: string;
+    readonly key: string;
+  }): Effect.fn.Return<{ readonly deleted: boolean }, OpenBotChannelError> {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        const conn = connections.find((c) => c.id === input.connectionId);
+        if (!conn) return yield* notFound("Messaging connection not found.");
+        const noteKey = input.key.trim();
+        const current = platformNotes.get(conn.id) ?? [];
+        const next = current.filter((n) => n.key !== noteKey);
+        if (next.length === current.length) return { deleted: false };
+        platformNotes.set(conn.id, next);
+        yield* persistNotes().pipe(
+          Effect.mapError(() => refused("Could not delete platform note.")),
+        );
+        return { deleted: true };
+      }),
+    );
+  });
+
+  const listPlatformNotes = (input: {
+    readonly connectionId: string;
+  }): { readonly notes: ReadonlyArray<PlatformNote> } => ({
+    notes: [...(platformNotes.get(input.connectionId) ?? [])],
+  });
+
+  const postMessage = Effect.fn("OpenBot.messagingPostMessage")(function* (input: {
+    readonly connectionId: string;
+    readonly chatId: string;
+    readonly text: string;
+    readonly replyTo?: string | null;
+    readonly files?: ReadonlyArray<string | OpenBotMessagingAttachment>;
+  }): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
+    const conn = connections.find((c) => c.id === input.connectionId);
+    if (!conn) return { failure: "gone" };
+    if (!conn.enabled) return { failure: "not-running" };
+
+    const attachments: OpenBotMessagingAttachment[] = [];
+    for (const file of input.files ?? []) {
+      if (typeof file === "string") {
+        const bytes = yield* fs.readFile(file).pipe(Effect.orElseSucceed(() => null));
+        if (!bytes) continue;
+        attachments.push({
+          name: path.basename(file) || "file",
+          mimeType: inferMimeTypeFromPath(file),
+          dataBase64: Buffer.from(bytes).toString("base64"),
+          sizeBytes: bytes.byteLength,
+        });
+      } else {
+        attachments.push(file);
+      }
+    }
+
+    const replyTo = input.replyTo?.trim() || null;
+    return yield* deliverToConnection(conn, {
+      target: input.chatId,
+      markdown: input.text,
+      attachments,
+      threadTs: conn.platform === "slack" || replyTo?.startsWith("t") ? replyTo : null,
+      replyToMessageId: replyTo && !replyTo.startsWith("t") ? replyTo : null,
+    });
   });
 
   const handleSlackEvent = Effect.fn("OpenBot.messagingSlackEvent")(function* (
@@ -1262,6 +2637,22 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     const authorId = String(event.user ?? "slack-user");
     const ts = String(event.ts ?? "");
     const threadTs = String(event.thread_ts ?? ts);
+    const formattedText = formatInboundTextWithAttachments(text, attachments);
+
+    yield* recordHistoryEntry(conn.id, {
+      id: ts || `sl-${(yield* random.uuidV4()).slice(0, 12)}`,
+      chatId: channelId,
+      authorId,
+      authorName: authorId,
+      text: formattedText,
+      direction: "incoming",
+    });
+    yield* recordRoutesForConnection(conn, {
+      chatId: channelId,
+      threadTs: threadTs || null,
+      replyToMessageId: ts || null,
+      senderId: authorId,
+    });
 
     if (hooks.onSlackMention) {
       yield* hooks
@@ -1287,9 +2678,12 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           platform: "slack",
           chatId: channelId,
           senderName: authorId,
-          text: formatInboundTextWithAttachments(text, attachments),
+          text: formattedText,
           botId: conn.botId,
           channelId: conn.channelId,
+          threadTs: threadTs || null,
+          replyToMessageId: ts || null,
+          senderId: authorId,
           ...(attachments.length > 0 ? { attachments } : {}),
         })
         .pipe(Effect.ignore);
@@ -1366,7 +2760,26 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     const from = isRecord(message.from) ? message.from : undefined;
     const chatId = String(chat?.id ?? "");
     const senderName = String(from?.username ?? from?.first_name ?? "telegram-user");
+    const authorId = String(from?.id ?? senderName);
+    const messageId = String(message.message_id ?? "");
+    const threadKey =
+      message.message_thread_id !== undefined ? String(message.message_thread_id) : null;
     const formattedText = formatInboundTextWithAttachments(text, attachments);
+
+    yield* recordHistoryEntry(conn.id, {
+      id: messageId || `tg-${(yield* random.uuidV4()).slice(0, 12)}`,
+      chatId,
+      authorId,
+      authorName: senderName,
+      text: formattedText,
+      direction: "incoming",
+    });
+    yield* recordRoutesForConnection(conn, {
+      chatId,
+      threadTs: threadKey,
+      replyToMessageId: messageId || null,
+      senderId: authorId,
+    });
 
     if (hooks.onTelegramMention) {
       yield* hooks
@@ -1374,9 +2787,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           connectionId: conn.id,
           chatName: String(chat?.title ?? chat?.username ?? chatId),
           chatId,
-          threadKey: String(message.message_thread_id ?? chatId),
-          messageId: String(message.message_id ?? ""),
-          authorId: String(from?.id ?? ""),
+          threadKey: threadKey ?? chatId,
+          messageId,
+          authorId,
           authorName: senderName,
           text: formattedText,
           receivedAt: DateTime.formatIso(yield* DateTime.now),
@@ -1393,6 +2806,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           text: formattedText,
           botId: conn.botId,
           channelId: conn.channelId,
+          threadTs: threadKey,
+          replyToMessageId: messageId || null,
+          senderId: authorId,
           ...(attachments.length > 0 ? { attachments } : {}),
         })
         .pipe(Effect.ignore);
@@ -1534,8 +2950,18 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                     if (isRecord(data.user) && typeof data.user.id === "string") {
                       botUserId = data.user.id;
                     }
+                    if (Array.isArray(data.guilds)) {
+                      const firstGuild = data.guilds.find(
+                        (g) => isRecord(g) && typeof g.id === "string",
+                      ) as { id: string } | undefined;
+                      if (firstGuild && !discordGuildIds.has(connectionId)) {
+                        discordGuildIds.set(connectionId, firstGuild.id);
+                      }
+                    }
                     attempt = 0;
                     setDiscordStatus(connectionId, "connected");
+                  } else if (eventName === "GUILD_CREATE" && data && typeof data.id === "string") {
+                    discordGuildIds.set(connectionId, data.id);
                   } else if (eventName === "RESUMED") {
                     attempt = 0;
                     setDiscordStatus(connectionId, "connected");
@@ -1577,6 +3003,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                     const latest = connections.find((c) => c.id === connectionId);
                     if (!latest || !latest.enabled) break;
 
+                    if (typeof data.guild_id === "string" && data.guild_id) {
+                      discordGuildIds.set(connectionId, data.guild_id);
+                    }
+
                     const isDm = !data.guild_id;
                     const mentions = Array.isArray(data.mentions) ? data.mentions : [];
                     const mentioned =
@@ -1591,7 +3021,33 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                     const roleIds = Array.isArray(member?.roles)
                       ? member.roles.filter((r): r is string => typeof r === "string")
                       : [];
+
+                    const allowedRoles = latest.discordAllowedRoles ?? [];
+                    if (allowedRoles.length > 0) {
+                      const senderRoleSet = new Set(roleIds);
+                      if (!allowedRoles.some((role) => senderRoleSet.has(role.id))) {
+                        break;
+                      }
+                    }
+
                     const discordChannelId = String(data.channel_id ?? "");
+                    const discordMessageId = String(data.id ?? "");
+                    const formattedText = formatInboundTextWithAttachments(content, attachments);
+
+                    yield* recordHistoryEntry(latest.id, {
+                      id: discordMessageId || `dc-${(yield* random.uuidV4()).slice(0, 12)}`,
+                      chatId: discordChannelId,
+                      authorId,
+                      authorName: senderName,
+                      text: formattedText,
+                      direction: "incoming",
+                    });
+                    yield* recordRoutesForConnection(latest, {
+                      chatId: discordChannelId,
+                      threadTs: null,
+                      replyToMessageId: discordMessageId || null,
+                      senderId: authorId || null,
+                    });
 
                     if ((mentioned || isDm) && hooks.onDiscordMention) {
                       yield* hooks
@@ -1600,7 +3056,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                           serverName: String(data.guild_id ?? latest.accountLabel ?? latest.name),
                           channelId: discordChannelId,
                           channelName: discordChannelId,
-                          messageId: String(data.id ?? ""),
+                          messageId: discordMessageId,
                           authorId,
                           authorName: senderName,
                           authorRoleIds: roleIds,
@@ -1617,9 +3073,11 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                           platform: "discord",
                           chatId: discordChannelId,
                           senderName,
-                          text: formatInboundTextWithAttachments(content, attachments),
+                          text: formattedText,
                           botId: latest.botId,
                           channelId: latest.channelId,
+                          replyToMessageId: discordMessageId || null,
+                          senderId: authorId || null,
                           ...(attachments.length > 0 ? { attachments } : {}),
                         })
                         .pipe(Effect.ignore);
@@ -1959,7 +3417,40 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         catch: () => null,
       }).pipe(Effect.orElseSucceed(() => null));
 
-      if (!event || event.type !== "message") return;
+      if (!event) {
+        const msgId = msg.key.id;
+        if (msgId) {
+          const archived = handle.chats
+            .recent(rawChatJid, null, 5)
+            .find((entry) => entry.id === msgId);
+          if (archived) {
+            yield* recordHistoryEntry(conn.id, {
+              id: archived.id,
+              chatId: rawChatJid,
+              authorId: archived.authorId,
+              authorName: archived.authorName,
+              text: archived.text,
+              sentAt: archived.sentAt,
+              direction: msg.key.fromMe ? "outgoing" : "incoming",
+            });
+          }
+        }
+        return;
+      }
+
+      if (event.type === "pairing") {
+        const req = whatsappRuntime.policy.pairing(conn.id, event.senderId, event.name);
+        if (req?.created && !conn.readOnly) {
+          yield* handle.session
+            .send(event.chatJid, {
+              text: `Pairing code: ${req.code}. Ask the owner to approve this request in T3 Code.`,
+            })
+            .pipe(Effect.ignore);
+        }
+        return;
+      }
+
+      if (event.type !== "message") return;
       if (
         event.isGroup &&
         event.message.requiresLink &&
@@ -2014,20 +3505,38 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         });
       }
 
+      const senderName =
+        handle.chats.name(event.message.authorId) ?? msg.pushName?.trim() ?? event.message.authorId;
+      const formattedText = formatInboundTextWithAttachments(event.message.text, attachments);
+
+      yield* recordHistoryEntry(conn.id, {
+        id: event.message.platformMessageId,
+        chatId: event.chatJid,
+        authorId: event.message.authorId,
+        authorName: senderName,
+        text: formattedText,
+        direction: "incoming",
+      });
+      yield* recordRoutesForConnection(conn, {
+        chatId: event.chatJid,
+        threadTs: event.message.threadKey || null,
+        replyToMessageId: event.message.platformMessageId || null,
+        senderId: event.message.authorId || null,
+      });
+
       if (hooks.onInboundMessage) {
-        const senderName =
-          handle.chats.name(event.message.authorId) ??
-          msg.pushName?.trim() ??
-          event.message.authorId;
         yield* hooks
           .onInboundMessage({
             connectionId: conn.id,
             platform: "whatsapp",
             chatId: event.chatJid,
             senderName,
-            text: formatInboundTextWithAttachments(event.message.text, attachments),
+            text: formattedText,
             botId: conn.botId,
             channelId: conn.channelId,
+            threadTs: event.message.threadKey || null,
+            replyToMessageId: event.message.platformMessageId || null,
+            senderId: event.message.authorId || null,
             ...(attachments.length > 0 ? { attachments } : {}),
           })
           .pipe(Effect.ignore);
@@ -2107,11 +3616,162 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     }),
   ).pipe(Effect.forkIn(scope));
 
+  const whatsappAgentInboundQueue = yield* Queue.unbounded<{
+    readonly connectionId: string;
+    readonly message: {
+      readonly platformChannelId: string;
+      readonly platformMessageId: string;
+      readonly authorId: string;
+      readonly authorName: string;
+      readonly text: string;
+      readonly attachments: ReadonlyArray<OpenBotMessagingAttachment>;
+    };
+  }>();
+
+  yield* Effect.forever(
+    Effect.gen(function* () {
+      const item = yield* Queue.take(whatsappAgentInboundQueue);
+      const conn = connections.find(
+        (c) => c.id === item.connectionId && c.platform === "whatsapp-agent",
+      );
+      if (!conn || !conn.enabled) return;
+      const formattedText = formatInboundTextWithAttachments(
+        item.message.text,
+        item.message.attachments,
+      );
+      yield* recordHistoryEntry(conn.id, {
+        id: item.message.platformMessageId,
+        chatId: item.message.platformChannelId,
+        authorId: item.message.authorId,
+        authorName: item.message.authorName,
+        text: formattedText,
+        direction: "incoming",
+      });
+      yield* recordRoutesForConnection(conn, {
+        chatId: item.message.platformChannelId,
+        threadTs: null,
+        replyToMessageId: item.message.platformMessageId || null,
+        senderId: item.message.authorId || null,
+      });
+      if (hooks.onInboundMessage) {
+        yield* hooks
+          .onInboundMessage({
+            connectionId: conn.id,
+            platform: "whatsapp-agent",
+            chatId: item.message.platformChannelId,
+            senderName: item.message.authorName,
+            text: formattedText,
+            botId: conn.botId,
+            channelId: conn.channelId,
+            replyToMessageId: item.message.platformMessageId || null,
+            senderId: item.message.authorId || null,
+            ...(item.message.attachments.length > 0
+              ? { attachments: item.message.attachments }
+              : {}),
+          })
+          .pipe(Effect.ignore);
+      }
+    }),
+  ).pipe(Effect.forkIn(scope));
+
+  const stopWhatsAppAgent = Effect.fn("OpenBot.messagingWhatsAppAgentStop")(function* (
+    connectionId: string,
+    forgetState: boolean,
+  ) {
+    const live = whatsappAgentStates.get(connectionId);
+    if (!live) return;
+    whatsappAgentStates.delete(connectionId);
+    yield* live.transport.stop().pipe(Effect.ignore);
+    if (forgetState) {
+      whatsappAgentRuntime.forget(live.workspaceId);
+    }
+  });
+
+  const startWhatsAppAgent = Effect.fn("OpenBot.messagingWhatsAppAgentStart")(function* (
+    conn: StoredConnection,
+  ) {
+    yield* stopWhatsAppAgent(conn.id, false);
+    const workspaceId = conn.whatsappAgentWorkspaceId || whatsAppAgentWorkspaceId(conn.token);
+    const credentials: Record<string, string> = {
+      [WHATSAPP_AGENT_CREDENTIAL]: conn.token,
+      whatsappAgentWorkspaceId: workspaceId,
+      chatTitle: conn.name,
+      ...(conn.whatsappAgentOwnerId ? { whatsappAgentOwnerId: conn.whatsappAgentOwnerId } : {}),
+      ...(conn.whatsappAgentOffset !== undefined && conn.whatsappAgentOffset !== null
+        ? { whatsappAgentOffset: String(conn.whatsappAgentOffset) }
+        : {}),
+    };
+    const adapter = waAgentDriver.createAdapter(credentials, {
+      connectionId: conn.id,
+      rateLimited: () => {
+        const current = whatsappAgentStates.get(conn.id);
+        if (current) {
+          current.status = "reconnecting";
+          hooks.changed();
+        }
+      },
+    });
+    const identity = yield* adapter.identify().pipe(
+      Effect.orElseSucceed(() => ({
+        workspaceId,
+        workspaceName: conn.name,
+        botUserId: "agent",
+        appId: "whatsapp-agent",
+        missingScopes: [],
+      })),
+    );
+    const transport = waAgentDriver.createTransport(credentials, identity);
+    const live: LiveWhatsAppAgentState = {
+      status: "connecting",
+      workspaceId,
+      adapter,
+      transport,
+    };
+    whatsappAgentStates.set(conn.id, live);
+    transport.start({
+      state: (state) => {
+        if (whatsappAgentStates.get(conn.id) !== live) return;
+        const nextStatus = mapVendorConnectionState(state);
+        if (live.status !== nextStatus) {
+          live.status = nextStatus;
+          hooks.changed();
+        }
+      },
+      message: (inbound) => {
+        if (whatsappAgentStates.get(conn.id) !== live) return;
+        const waState = whatsappAgentRuntime.state(workspaceId, credentials);
+        const authorName = waState.names.get(inbound.authorId) ?? inbound.authorId;
+        const attachments: OpenBotMessagingAttachment[] = inbound.files.map((file) => ({
+          name: file.name,
+          mimeType: file.mimeType,
+          ...(file.url ? { url: file.url } : {}),
+          ...(file.size > 0 ? { sizeBytes: file.size } : {}),
+        }));
+        Queue.offerUnsafe(whatsappAgentInboundQueue, {
+          connectionId: conn.id,
+          message: {
+            platformChannelId: inbound.platformChannelId,
+            platformMessageId: inbound.platformMessageId,
+            authorId: inbound.authorId,
+            authorName,
+            text: inbound.text,
+            attachments,
+          },
+        });
+      },
+      action: () => {},
+    });
+    hooks.changed();
+  });
+
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       closing = true;
       for (const id of personalWhatsApp.keys()) {
         yield* stopPersonalWhatsApp(id, false);
+      }
+      for (const id of whatsappAgentStates.keys()) {
+        yield* stopWhatsAppAgent(id, false);
       }
       whatsappRuntime.closeAll();
     }),
@@ -2125,8 +3785,11 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       yield* Fiber.interrupt(fiber);
     }
     discordGatewayStatuses.delete(connectionId);
+    discordGuildIds.delete(connectionId);
     slackSocketStatuses.delete(connectionId);
+    pairingRequests.clear(connectionId);
     yield* stopPersonalWhatsApp(connectionId, true);
+    yield* stopWhatsAppAgent(connectionId, true);
   });
 
   const desiredSignature = (conn: StoredConnection): string | null => {
@@ -2136,6 +3799,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     }
     if (conn.platform === "slack" && conn.appToken) {
       return `slack:${conn.appToken}`;
+    }
+    if (conn.platform === "whatsapp-agent" && conn.token) {
+      return `whatsapp-agent:${conn.token}`;
     }
     return null;
   };
@@ -2151,6 +3817,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           setDiscordStatus(conn.id, "disconnected");
         } else if (conn.platform === "slack") {
           setSlackStatus(conn.id, conn.appToken ? "disconnected" : "idle");
+        } else if (conn.platform === "whatsapp-agent") {
+          yield* stopWhatsAppAgent(conn.id, false);
         }
       }
       return;
@@ -2161,6 +3829,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       liveFibers.delete(conn.id);
       activeSignatures.delete(conn.id);
       yield* Fiber.interrupt(prevFiber);
+    }
+    if (whatsappAgentStates.has(conn.id)) {
+      activeSignatures.delete(conn.id);
+      yield* stopWhatsAppAgent(conn.id, false);
     }
 
     if (!nextSig) {
@@ -2181,6 +3853,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       setSlackStatus(conn.id, "connecting");
       const fiber = yield* runSlackSocketMode(conn.id, conn.appToken).pipe(Effect.forkIn(scope));
       liveFibers.set(conn.id, fiber);
+    } else if (conn.platform === "whatsapp-agent") {
+      yield* startWhatsAppAgent(conn);
     }
   });
 
@@ -2294,6 +3968,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             changes?: Array<{
               value?: {
                 messages?: Array<{
+                  id?: string;
                   from?: string;
                   text?: { body?: string };
                   image?: { id?: string; mime_type?: string; caption?: string; url?: string };
@@ -2314,7 +3989,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     for (const entry of payload?.entry ?? []) {
       for (const change of entry.changes ?? []) {
         for (const msg of change.value?.messages ?? []) {
-          if (!msg.from || !hooks.onInboundMessage) continue;
+          if (!msg.from) continue;
           const attachments: OpenBotMessagingAttachment[] = [];
           if (msg.image) {
             const url =
@@ -2340,23 +4015,387 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           }
           const text = msg.text?.body ?? msg.image?.caption ?? msg.document?.caption ?? "";
           if (!text.trim() && attachments.length === 0) continue;
-          yield* hooks
-            .onInboundMessage({
-              connectionId: conn.id,
-              platform: "whatsapp",
-              chatId: msg.from,
-              senderName: msg.from,
-              text: formatInboundTextWithAttachments(text, attachments),
-              botId: conn.botId,
-              channelId: conn.channelId,
-              ...(attachments.length > 0 ? { attachments } : {}),
-            })
-            .pipe(Effect.ignore);
+          const formattedText = formatInboundTextWithAttachments(text, attachments);
+          const msgId = msg.id ?? `wa-${(yield* random.uuidV4()).slice(0, 12)}`;
+          yield* recordHistoryEntry(conn.id, {
+            id: msgId,
+            chatId: msg.from,
+            authorId: msg.from,
+            authorName: msg.from,
+            text: formattedText,
+            direction: "incoming",
+          });
+          yield* recordRoutesForConnection(conn, {
+            chatId: msg.from,
+            threadTs: null,
+            replyToMessageId: msg.id ?? null,
+            senderId: msg.from,
+          });
+          if (hooks.onInboundMessage) {
+            yield* hooks
+              .onInboundMessage({
+                connectionId: conn.id,
+                platform: "whatsapp",
+                chatId: msg.from,
+                senderName: msg.from,
+                text: formattedText,
+                botId: conn.botId,
+                channelId: conn.channelId,
+                replyToMessageId: msg.id ?? null,
+                senderId: msg.from,
+                ...(attachments.length > 0 ? { attachments } : {}),
+              })
+              .pipe(Effect.ignore);
+          }
         }
       }
     }
     return { status: 200 as const };
   });
+
+  const requirePersonalWhatsApp = (
+    connectionId: string,
+  ): Effect.Effect<StoredConnection, OpenBotChannelError> => {
+    const conn = connections.find((c) => c.id === connectionId && c.platform === "whatsapp");
+    if (!conn) return Effect.fail(notFound("WhatsApp connection not found."));
+    if ((conn.whatsappMode ?? "cloud") !== "personal") {
+      return Effect.fail(
+        refused("This action is only available for Personal WhatsApp connections."),
+      );
+    }
+    return Effect.succeed(conn);
+  };
+
+  const requireDiscordConnection = (
+    connectionId: string,
+  ): Effect.Effect<StoredConnection, OpenBotChannelError> => {
+    const conn = connections.find((c) => c.id === connectionId && c.platform === "discord");
+    if (!conn) return Effect.fail(notFound("Discord connection not found."));
+    return Effect.succeed(conn);
+  };
+
+  const updateConnectionLocked = Effect.fn("OpenBot.messagingUpdateConnectionLocked")(function* (
+    connectionId: string,
+    mutate: (conn: StoredConnection, nowIso: string) => StoredConnection,
+  ): Effect.fn.Return<StoredConnection, OpenBotChannelError> {
+    const existing = connections.find((c) => c.id === connectionId);
+    if (!existing) return yield* notFound("Messaging connection not found.");
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const updated = mutate(existing, nowIso);
+    const next = connections.map((c) => (c.id === connectionId ? updated : c));
+    yield* persist(next).pipe(
+      Effect.mapError(() => refused("Could not update messaging connection.")),
+    );
+    hooks.changed();
+    return updated;
+  });
+
+  const listWhatsAppGroupsLocked = Effect.fn("OpenBot.messagingWhatsAppListGroups")(function* (
+    connectionId: string,
+  ): Effect.fn.Return<
+    { readonly groups: ReadonlyArray<OpenBotWhatsAppGroup> },
+    OpenBotChannelError
+  > {
+    const conn = yield* requirePersonalWhatsApp(connectionId);
+    const groupsMap = new Map<string, OpenBotWhatsAppGroup>();
+    for (const sender of conn.whatsappAllowedSenders ?? []) {
+      if (sender.kind === "group") {
+        groupsMap.set(sender.id, { id: sender.id, name: sender.name || sender.id });
+      }
+    }
+    const handle = personalWhatsApp.get(conn.id)?.handle ?? whatsappRuntime.get(conn.id);
+    const socket = handle?.session.socket();
+    if (socket) {
+      const liveGroups = yield* Effect.tryPromise({
+        try: () => socket.groupFetchAllParticipating(),
+        catch: () => ({}),
+      }).pipe(Effect.orElseSucceed(() => ({})));
+      for (const [jid, meta] of Object.entries(liveGroups)) {
+        const normalized = normalizeWhatsAppJid(jid);
+        const subject =
+          isRecord(meta) && typeof meta.subject === "string" && meta.subject.trim()
+            ? meta.subject.trim()
+            : normalized;
+        groupsMap.set(normalized, { id: normalized, name: subject });
+      }
+    }
+    return { groups: [...groupsMap.values()] };
+  });
+
+  const addWhatsAppSenderLocked = Effect.fn("OpenBot.messagingWhatsAppAddSender")(function* (
+    connectionId: string,
+    sender: OpenBotWhatsAppSender,
+  ): Effect.fn.Return<OpenBotMessagingSnapshot, OpenBotChannelError> {
+    yield* requirePersonalWhatsApp(connectionId);
+    const normalizedId = normalizeWhatsAppSenderId(sender.kind, sender.id);
+    if (!normalizedId) {
+      return yield* refused("A valid WhatsApp phone number or group JID is required.");
+    }
+    const entry: OpenBotWhatsAppSender = {
+      id: normalizedId,
+      kind: sender.kind,
+      name: sender.name.trim() || normalizedId,
+      readOnly: sender.readOnly ?? false,
+      ...(sender.kind === "group" ? { everyMessage: sender.everyMessage ?? false } : {}),
+    };
+    yield* updateConnectionLocked(connectionId, (conn, nowIso) => {
+      const existing = (conn.whatsappAllowedSenders ?? []).filter((s) => s.id !== normalizedId);
+      return {
+        ...conn,
+        whatsappAllowedSenders: [...existing, entry],
+        updatedAt: nowIso,
+      };
+    });
+    return snapshot();
+  });
+
+  const removeWhatsAppSenderLocked = Effect.fn("OpenBot.messagingWhatsAppRemoveSender")(function* (
+    connectionId: string,
+    senderId: string,
+  ): Effect.fn.Return<OpenBotMessagingSnapshot, OpenBotChannelError> {
+    yield* requirePersonalWhatsApp(connectionId);
+    const trimmed = senderId.trim();
+    const digitsOnly = trimmed.replace(/[^0-9]/gu, "");
+    yield* updateConnectionLocked(connectionId, (conn, nowIso) => ({
+      ...conn,
+      whatsappAllowedSenders: (conn.whatsappAllowedSenders ?? []).filter(
+        (s) => s.id !== trimmed && (s.kind !== "contact" || s.id !== digitsOnly),
+      ),
+      updatedAt: nowIso,
+    }));
+    return snapshot();
+  });
+
+  const setWhatsAppSenderReadOnlyLocked = Effect.fn("OpenBot.messagingWhatsAppSetSenderReadOnly")(
+    function* (
+      connectionId: string,
+      senderId: string,
+      readOnly: boolean,
+    ): Effect.fn.Return<OpenBotMessagingSnapshot, OpenBotChannelError> {
+      const conn = yield* requirePersonalWhatsApp(connectionId);
+      const trimmed = senderId.trim();
+      const digitsOnly = trimmed.replace(/[^0-9]/gu, "");
+      const current = conn.whatsappAllowedSenders ?? [];
+      const found = current.some(
+        (s) => s.id === trimmed || (s.kind === "contact" && s.id === digitsOnly),
+      );
+      if (!found) return yield* notFound("WhatsApp sender not found in allowlist.");
+      yield* updateConnectionLocked(connectionId, (c, nowIso) => ({
+        ...c,
+        whatsappAllowedSenders: (c.whatsappAllowedSenders ?? []).map((s) =>
+          s.id === trimmed || (s.kind === "contact" && s.id === digitsOnly)
+            ? { ...s, readOnly }
+            : s,
+        ),
+        updatedAt: nowIso,
+      }));
+      return snapshot();
+    },
+  );
+
+  const setWhatsAppGroupEveryMessageLocked = Effect.fn(
+    "OpenBot.messagingWhatsAppSetGroupEveryMessage",
+  )(function* (
+    connectionId: string,
+    groupId: string,
+    everyMessage: boolean,
+  ): Effect.fn.Return<OpenBotMessagingSnapshot, OpenBotChannelError> {
+    const conn = yield* requirePersonalWhatsApp(connectionId);
+    const normalizedGroupId = normalizeWhatsAppSenderId("group", groupId);
+    if (!normalizedGroupId) return yield* refused("Valid WhatsApp group JID is required.");
+    const current = conn.whatsappAllowedSenders ?? [];
+    const exists = current.some((s) => s.kind === "group" && s.id === normalizedGroupId);
+    if (exists) {
+      yield* updateConnectionLocked(connectionId, (c, nowIso) => ({
+        ...c,
+        whatsappAllowedSenders: (c.whatsappAllowedSenders ?? []).map((s) =>
+          s.kind === "group" && s.id === normalizedGroupId ? { ...s, everyMessage } : s,
+        ),
+        updatedAt: nowIso,
+      }));
+    } else {
+      const { groups } = yield* listWhatsAppGroupsLocked(connectionId);
+      const discovered = groups.find((g) => g.id === normalizedGroupId);
+      yield* updateConnectionLocked(connectionId, (c, nowIso) => ({
+        ...c,
+        whatsappAllowedSenders: [
+          ...(c.whatsappAllowedSenders ?? []),
+          {
+            id: normalizedGroupId,
+            kind: "group" as const,
+            name: discovered?.name ?? normalizedGroupId,
+            readOnly: false,
+            everyMessage,
+          },
+        ],
+        updatedAt: nowIso,
+      }));
+    }
+    return snapshot();
+  });
+
+  const answerWhatsAppRequestLocked = Effect.fn("OpenBot.messagingWhatsAppAnswerRequest")(
+    function* (
+      connectionId: string,
+      code: string,
+      approve: boolean,
+    ): Effect.fn.Return<OpenBotMessagingSnapshot, OpenBotChannelError> {
+      const conn = yield* requirePersonalWhatsApp(connectionId);
+      const normalizedCode = code.trim().toUpperCase();
+      const request = pairingRequests.take(conn.id, normalizedCode);
+      if (!request) {
+        return yield* refused("WhatsApp pairing request not found or expired.");
+      }
+      if (approve) {
+        yield* addWhatsAppSenderLocked(conn.id, {
+          id: request.senderId,
+          kind: "contact",
+          name: request.name,
+          readOnly: false,
+        });
+        const handle = personalWhatsApp.get(conn.id)?.handle ?? whatsappRuntime.get(conn.id);
+        if (handle && handle.session.socket() && !conn.readOnly) {
+          yield* handle.session
+            .send(userJid(request.senderId), {
+              text: "Pairing approved. You can now chat here.",
+            })
+            .pipe(Effect.ignore);
+        }
+      } else {
+        hooks.changed();
+      }
+      return snapshot();
+    },
+  );
+
+  const setWhatsAppOwnNumberLocked = Effect.fn("OpenBot.messagingWhatsAppSetOwnNumber")(function* (
+    connectionId: string,
+    ownNumber: boolean,
+  ): Effect.fn.Return<OpenBotMessagingSnapshot, OpenBotChannelError> {
+    yield* requirePersonalWhatsApp(connectionId);
+    if (ownNumber) {
+      pairingRequests.clear(connectionId);
+    }
+    yield* updateConnectionLocked(connectionId, (c, nowIso) => ({
+      ...c,
+      whatsappOwnNumber: ownNumber,
+      updatedAt: nowIso,
+    }));
+    return snapshot();
+  });
+
+  const getDiscordAccessLocked = Effect.fn("OpenBot.messagingDiscordGetAccess")(function* (
+    connectionId: string,
+  ): Effect.fn.Return<
+    { readonly allowedRoles: ReadonlyArray<OpenBotDiscordRole> },
+    OpenBotChannelError
+  > {
+    const conn = yield* requireDiscordConnection(connectionId);
+    return { allowedRoles: [...(conn.discordAllowedRoles ?? [])] };
+  });
+
+  const listDiscordRolesLocked = Effect.fn("OpenBot.messagingDiscordListRoles")(function* (
+    connectionId: string,
+  ): Effect.fn.Return<{ readonly roles: ReadonlyArray<OpenBotDiscordRole> }, OpenBotChannelError> {
+    const conn = yield* requireDiscordConnection(connectionId);
+    let guildId = conn.discordGuildId ?? discordGuildIds.get(conn.id) ?? null;
+    if (!guildId) {
+      const guildsResp = yield* Effect.tryPromise({
+        try: () =>
+          httpFetch("https://discord.com/api/v10/users/@me/guilds", {
+            headers: { Authorization: `Bot ${conn.token}` },
+          }),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (guildsResp?.ok) {
+        const guilds = (yield* Effect.tryPromise({
+          try: () => guildsResp.json(),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null))) as Array<{ id?: string }> | null;
+        if (Array.isArray(guilds) && typeof guilds[0]?.id === "string") {
+          guildId = guilds[0].id;
+          discordGuildIds.set(conn.id, guildId);
+        }
+      }
+    }
+    if (!guildId) {
+      return yield* refused(
+        "No Discord server (guild) discovered for this bot yet. Set a guild ID or wait for Gateway READY.",
+      );
+    }
+    const resp = yield* Effect.tryPromise({
+      try: () =>
+        httpFetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId!)}/roles`, {
+          headers: { Authorization: `Bot ${conn.token}` },
+        }),
+      catch: () => refused("Could not reach Discord API to list roles."),
+    });
+    if (!resp.ok) {
+      return yield* refused(`Discord rejected role list request (HTTP ${resp.status}).`);
+    }
+    const rawRoles = (yield* Effect.tryPromise({
+      try: () => resp.json(),
+      catch: () => refused("Invalid Discord roles response."),
+    })) as Array<{ id?: string; name?: string }>;
+    const roles: OpenBotDiscordRole[] = Array.isArray(rawRoles)
+      ? rawRoles
+          .filter(
+            (r): r is { id: string; name: string } =>
+              typeof r?.id === "string" &&
+              typeof r?.name === "string" &&
+              r.id !== guildId &&
+              r.name !== "@everyone",
+          )
+          .map((r) => ({ id: r.id, name: r.name }))
+      : [];
+    return { roles };
+  });
+
+  const setDiscordAccessLocked = Effect.fn("OpenBot.messagingDiscordSetAccess")(function* (
+    connectionId: string,
+    allowedRoles: ReadonlyArray<OpenBotDiscordRole>,
+  ): Effect.fn.Return<
+    { readonly allowedRoles: ReadonlyArray<OpenBotDiscordRole> },
+    OpenBotChannelError
+  > {
+    yield* requireDiscordConnection(connectionId);
+    const dedup = new Map<string, OpenBotDiscordRole>();
+    for (const role of allowedRoles) {
+      const id = role.id.trim();
+      if (!id) continue;
+      dedup.set(id, { id, name: role.name.trim() || id });
+    }
+    const normalized = [...dedup.values()];
+    yield* updateConnectionLocked(connectionId, (c, nowIso) => ({
+      ...c,
+      discordAllowedRoles: normalized,
+      updatedAt: nowIso,
+    }));
+    return { allowedRoles: normalized };
+  });
+
+  const addPlatformOrchestratorLocked = Effect.fn("OpenBot.messagingAddPlatformOrchestrator")(
+    function* (
+      connectionId: string,
+    ): Effect.fn.Return<
+      { readonly botId: string; readonly snapshot: OpenBotMessagingSnapshot },
+      OpenBotChannelError
+    > {
+      const conn = connections.find((c) => c.id === connectionId);
+      if (!conn) return yield* notFound("Messaging connection not found.");
+      if (!hooks.createOrchestratorBot) {
+        return yield* refused("Orchestrator bot creation is not configured on this server.");
+      }
+      const preset = platformOrchestratorPreset(conn.id, conn.platform);
+      const created = yield* hooks.createOrchestratorBot(preset);
+      yield* updateConnectionLocked(conn.id, (c, nowIso) => ({
+        ...c,
+        botId: created.botId,
+        updatedAt: nowIso,
+      }));
+      return { botId: created.botId, snapshot: snapshot() };
+    },
+  );
 
   const action = Effect.fn("OpenBot.messagingAction")(function* (
     input: OpenBotMessagingAction,
@@ -2381,6 +4420,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                   phoneNumberId,
                 });
             const id = `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
+            const discordGuildId = input.discordGuildId?.trim() || null;
+            if (input.platform === "discord" && discordGuildId) {
+              discordGuildIds.set(id, discordGuildId);
+            }
             const entry: StoredConnection = {
               id,
               platform: input.platform,
@@ -2388,16 +4431,28 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
               token,
               ...(input.platform === "slack" ? { appToken } : {}),
               ...(input.platform === "discord"
-                ? { gatewayEnabled: input.gatewayEnabled ?? true }
+                ? {
+                    gatewayEnabled: input.gatewayEnabled ?? true,
+                    discordGuildId,
+                    discordAllowedRoles: [...(input.discordAllowedRoles ?? [])],
+                  }
                 : {}),
               ...(input.platform === "whatsapp"
                 ? {
                     whatsappMode,
                     whatsappPhoneNumber: null,
+                    whatsappOwnNumber: input.whatsappOwnNumber ?? true,
                     everyMessage: input.everyMessage ?? false,
                     readOnly: input.readOnly ?? false,
                     statusReactions: input.statusReactions ?? true,
                     workingMessage: input.workingMessage ?? true,
+                  }
+                : {}),
+              ...(input.platform === "whatsapp-agent"
+                ? {
+                    whatsappAgentWorkspaceId: whatsAppAgentWorkspaceId(token),
+                    whatsappAgentOwnerId: null,
+                    whatsappAgentOffset: null,
                   }
                 : {}),
               signingSecret: input.signingSecret?.trim() || null,
@@ -2421,10 +4476,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           case "update": {
             const existing = connections.find((c) => c.id === input.id);
             if (!existing) {
-              return yield* new OpenBotChannelError({
-                reason: "not-found",
-                message: "Messaging connection not found.",
-              });
+              return yield* notFound("Messaging connection not found.");
             }
             const nextToken = input.token !== undefined ? input.token.trim() : existing.token;
             const nextPhoneNumberId =
@@ -2457,6 +4509,15 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
               });
             }
             const nowIso = DateTime.formatIso(yield* DateTime.now);
+            const nextDiscordGuildId =
+              existing.platform === "discord"
+                ? input.discordGuildId !== undefined
+                  ? input.discordGuildId?.trim() || null
+                  : (existing.discordGuildId ?? null)
+                : undefined;
+            if (existing.platform === "discord" && nextDiscordGuildId) {
+              discordGuildIds.set(existing.id, nextDiscordGuildId);
+            }
             const updated: StoredConnection = {
               ...existing,
               name: input.name !== undefined ? input.name.trim() : existing.name,
@@ -2477,11 +4538,20 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       input.gatewayEnabled !== undefined
                         ? input.gatewayEnabled
                         : (existing.gatewayEnabled ?? true),
+                    discordGuildId: nextDiscordGuildId ?? null,
+                    discordAllowedRoles:
+                      input.discordAllowedRoles !== undefined
+                        ? [...input.discordAllowedRoles]
+                        : [...(existing.discordAllowedRoles ?? [])],
                   }
                 : {}),
               ...(existing.platform === "whatsapp"
                 ? {
                     whatsappMode: nextWhatsAppMode,
+                    whatsappOwnNumber:
+                      input.whatsappOwnNumber !== undefined
+                        ? input.whatsappOwnNumber
+                        : (existing.whatsappOwnNumber ?? true),
                     everyMessage:
                       input.everyMessage !== undefined
                         ? input.everyMessage
@@ -2496,6 +4566,15 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       input.workingMessage !== undefined
                         ? input.workingMessage
                         : (existing.workingMessage ?? true),
+                  }
+                : {}),
+              ...(existing.platform === "whatsapp-agent"
+                ? {
+                    whatsappAgentWorkspaceId:
+                      input.token !== undefined
+                        ? whatsAppAgentWorkspaceId(nextToken)
+                        : (existing.whatsappAgentWorkspaceId ??
+                          whatsAppAgentWorkspaceId(nextToken)),
                   }
                 : {}),
               signingSecret:
@@ -2550,20 +4629,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }
           case "whatsappStartPairing": {
-            const conn = connections.find(
-              (c) => c.id === input.connectionId && c.platform === "whatsapp",
-            );
-            if (!conn) {
-              return yield* new OpenBotChannelError({
-                reason: "not-found",
-                message: "WhatsApp connection not found.",
-              });
-            }
-            if ((conn.whatsappMode ?? "cloud") !== "personal") {
-              return yield* refused(
-                "WhatsApp pairing is only available for Personal mode connections.",
-              );
-            }
+            const conn = yield* requirePersonalWhatsApp(input.connectionId);
             yield* startPersonalWhatsApp(conn, {
               ...(input.phoneNumber?.trim() ? { phoneNumber: input.phoneNumber.trim() } : {}),
               pairing: true,
@@ -2574,15 +4640,77 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             const conn = connections.find(
               (c) => c.id === input.connectionId && c.platform === "whatsapp",
             );
-            if (!conn) {
-              return yield* new OpenBotChannelError({
-                reason: "not-found",
-                message: "WhatsApp connection not found.",
-              });
-            }
+            if (!conn) return yield* notFound("WhatsApp connection not found.");
             yield* stopPersonalWhatsApp(conn.id, false);
             hooks.changed();
             return { _tag: "snapshot" as const, snapshot: snapshot() };
+          }
+          case "whatsappAnswerRequest": {
+            const nextSnap = yield* answerWhatsAppRequestLocked(
+              input.connectionId,
+              input.code,
+              input.approve,
+            );
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "whatsappAddSender": {
+            const nextSnap = yield* addWhatsAppSenderLocked(input.connectionId, input.sender);
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "whatsappRemoveSender": {
+            const nextSnap = yield* removeWhatsAppSenderLocked(input.connectionId, input.senderId);
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "whatsappSetSenderReadOnly": {
+            const nextSnap = yield* setWhatsAppSenderReadOnlyLocked(
+              input.connectionId,
+              input.senderId,
+              input.readOnly,
+            );
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "whatsappListGroups": {
+            const { groups } = yield* listWhatsAppGroupsLocked(input.connectionId);
+            return { _tag: "whatsappGroups" as const, groups };
+          }
+          case "whatsappSetGroupEveryMessage": {
+            const nextSnap = yield* setWhatsAppGroupEveryMessageLocked(
+              input.connectionId,
+              input.groupId,
+              input.everyMessage,
+            );
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "whatsappSetOwnNumber": {
+            const nextSnap = yield* setWhatsAppOwnNumberLocked(input.connectionId, input.ownNumber);
+            return { _tag: "snapshot" as const, snapshot: nextSnap };
+          }
+          case "whatsappListHistory": {
+            const { messages } = yield* listHistory({
+              connectionId: input.connectionId,
+              ...(input.chatId ? { chatId: input.chatId } : {}),
+              ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            });
+            return { _tag: "whatsappHistory" as const, messages };
+          }
+          case "discordGetAccess": {
+            const { allowedRoles } = yield* getDiscordAccessLocked(input.connectionId);
+            return { _tag: "discordAccess" as const, allowedRoles };
+          }
+          case "discordListRoles": {
+            const { roles } = yield* listDiscordRolesLocked(input.connectionId);
+            return { _tag: "discordRoles" as const, roles };
+          }
+          case "discordSetAccess": {
+            const { allowedRoles } = yield* setDiscordAccessLocked(
+              input.connectionId,
+              input.allowedRoles,
+            );
+            return { _tag: "discordAccess" as const, allowedRoles };
+          }
+          case "addPlatformOrchestrator": {
+            const result = yield* addPlatformOrchestratorLocked(input.connectionId);
+            return { _tag: "orchestratorAdded" as const, ...result };
           }
           case "send": {
             const attachments = input.attachments ?? [];
@@ -2655,6 +4783,39 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     connectionOn: (connectionId: string) =>
       connections.some((c) => c.id === connectionId && c.enabled && !c.error),
     post,
+    postMessage,
+    recordInboundRoute,
+    getInboundRoute: (targetKey: string) => routes.get(targetKey) ?? null,
+    forwardReplyToExternal,
+    sendStatusUpdate,
+    listHistory,
+    listWhatsAppHistory: listHistory,
+    listPlaces,
+    rememberPlatformNote,
+    forgetPlatformNote,
+    listPlatformNotes,
+    answerWhatsAppRequest: (connectionId: string, code: string, approve: boolean) =>
+      lock.withPermit(answerWhatsAppRequestLocked(connectionId, code, approve)),
+    addWhatsAppSender: (connectionId: string, sender: OpenBotWhatsAppSender) =>
+      lock.withPermit(addWhatsAppSenderLocked(connectionId, sender)),
+    removeWhatsAppSender: (connectionId: string, senderId: string) =>
+      lock.withPermit(removeWhatsAppSenderLocked(connectionId, senderId)),
+    setWhatsAppSenderReadOnly: (connectionId: string, senderId: string, readOnly: boolean) =>
+      lock.withPermit(setWhatsAppSenderReadOnlyLocked(connectionId, senderId, readOnly)),
+    listWhatsAppGroups: (connectionId: string) =>
+      lock.withPermit(listWhatsAppGroupsLocked(connectionId)),
+    setWhatsAppGroupEveryMessage: (connectionId: string, groupId: string, everyMessage: boolean) =>
+      lock.withPermit(setWhatsAppGroupEveryMessageLocked(connectionId, groupId, everyMessage)),
+    setWhatsAppOwnNumber: (connectionId: string, ownNumber: boolean) =>
+      lock.withPermit(setWhatsAppOwnNumberLocked(connectionId, ownNumber)),
+    getDiscordAccess: (connectionId: string) =>
+      lock.withPermit(getDiscordAccessLocked(connectionId)),
+    listDiscordRoles: (connectionId: string) =>
+      lock.withPermit(listDiscordRolesLocked(connectionId)),
+    setDiscordAccess: (connectionId: string, allowedRoles: ReadonlyArray<OpenBotDiscordRole>) =>
+      lock.withPermit(setDiscordAccessLocked(connectionId, allowedRoles)),
+    addPlatformOrchestrator: (connectionId: string) =>
+      lock.withPermit(addPlatformOrchestratorLocked(connectionId)),
     telegramSend: sendTelegram,
     discordSend: sendDiscord,
     slackSend: sendSlack,

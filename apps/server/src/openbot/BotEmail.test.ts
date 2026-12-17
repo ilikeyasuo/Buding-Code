@@ -5,6 +5,7 @@ import * as TextGenerationOperations from "@t3tools/provider-core/server/textGen
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -626,6 +627,148 @@ describe("OpenBot Email Center", () => {
             }),
           ).pipe(Effect.provide(cfgLayer));
           expect(secondRun).toBe(true);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "forwards email arrivals via onEmailArrival/bindOnEmailArrival and coordinates blocking send confirmations",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-email-hook-" });
+          const cfgLayer = testLayer("t3-openbot-email-hook-cfg-");
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const arrivedSubjects: string[] = [];
+              let changes = 0;
+              const email = yield* makeBotEmail(
+                baseDir,
+                () => {
+                  changes += 1;
+                },
+                {
+                  onEmailArrival: (arrival) => {
+                    arrivedSubjects.push(`init:${arrival.subject}`);
+                  },
+                },
+              );
+
+              const sampleArrival = {
+                accountId: "acc-1",
+                folderPath: "INBOX",
+                uid: 99,
+                messageId: "<msg-99@example.com>",
+                from: { name: "Bob", address: "bob@example.com" },
+                subject: "Invoice #99",
+                at: "2026-12-17T10:00:00.000Z",
+                files: false,
+                automatic: null,
+              };
+              yield* email.dispatchArrivals([sampleArrival]);
+              expect(arrivedSubjects).toEqual(["init:Invoice #99"]);
+
+              // Rebind arrival listener with a filter
+              email.bindOnEmailArrival({
+                wants: (accountId) => accountId === "acc-1",
+                matches: (arrival) => arrival.subject.includes("Urgent"),
+                onArrival: (arrival) =>
+                  Effect.sync(() => {
+                    arrivedSubjects.push(`bound:${arrival.subject}`);
+                  }),
+              });
+              yield* email.dispatchArrivals([
+                sampleArrival,
+                { ...sampleArrival, uid: 100, subject: "Urgent alert" },
+              ]);
+              expect(arrivedSubjects).toEqual(["init:Invoice #99", "bound:Urgent alert"]);
+
+              // 1. Blocking confirmation: send with edited subject & body
+              const waiter1 = yield* Effect.forkChild(
+                email.requestSendConfirmation({
+                  agentId: "bot-alpha",
+                  accountId: "acc-1",
+                  to: ["bob@example.com"],
+                  cc: ["carol@example.com"],
+                  bcc: ["audit@example.com"],
+                  subject: "Draft subject",
+                  body: "Draft body",
+                  threadId: "thread-1",
+                }),
+              );
+              yield* Effect.yieldNow;
+
+              const snap1 = yield* email.snapshot();
+              expect(snap1.pendingConfirmations).toHaveLength(1);
+              const conf1 = snap1.pendingConfirmations?.[0];
+              expect(conf1?.subject).toBe("Draft subject");
+              expect(conf1?.to).toEqual(["bob@example.com"]);
+              expect(conf1?.bcc).toEqual(["audit@example.com"]);
+
+              const res1 = yield* email.action({
+                _tag: "respondSendConfirmation",
+                confirmationId: conf1!.id,
+                decision: "send",
+                editedSubject: "Final subject",
+                editedBody: "Final body",
+              });
+              expect(res1._tag).toBe("snapshot");
+              const outcome1 = yield* Fiber.join(waiter1);
+              expect(outcome1).toEqual({
+                confirmationId: conf1!.id,
+                decision: "send",
+                subject: "Final subject",
+                body: "Final body",
+              });
+              expect((yield* email.snapshot()).pendingConfirmations).toEqual([]);
+
+              // 2. always_send also persists auto send mode for the agent
+              const waiter2 = yield* Effect.forkChild(
+                email.requestSendConfirmation({
+                  agentId: "bot-alpha",
+                  accountId: "acc-1",
+                  to: ["bob@example.com"],
+                  subject: "Follow-up",
+                  body: "Checking in",
+                }),
+              );
+              yield* Effect.yieldNow;
+              const conf2 = (yield* email.snapshot()).pendingConfirmations?.[0];
+              expect(conf2).toBeDefined();
+              yield* email.action({
+                _tag: "respondSendConfirmation",
+                confirmationId: conf2!.id,
+                decision: "always_send",
+              });
+              const outcome2 = yield* Fiber.join(waiter2);
+              expect(outcome2.decision).toBe("always_send");
+              expect(yield* email.agentSendMode("bot-alpha")).toBe("auto");
+
+              // 3. cancel resolves cleanly with decision: "cancel"
+              const waiter3 = yield* Effect.forkChild(
+                email.requestSendConfirmation({
+                  agentId: "bot-beta",
+                  accountId: "acc-1",
+                  to: ["bob@example.com"],
+                  subject: "Do not send",
+                  body: "Abort",
+                }),
+              );
+              yield* Effect.yieldNow;
+              const conf3 = (yield* email.snapshot()).pendingConfirmations?.[0];
+              expect(conf3).toBeDefined();
+              yield* email.action({
+                _tag: "respondSendConfirmation",
+                confirmationId: conf3!.id,
+                decision: "cancel",
+              });
+              const outcome3 = yield* Fiber.join(waiter3);
+              expect(outcome3.decision).toBe("cancel");
+              expect(changes).toBeGreaterThan(0);
+            }),
+          ).pipe(Effect.provide(cfgLayer));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -1,22 +1,31 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import {
   openBotDirectThreads,
   openBotReadState,
   resolveThreadListRowStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  isListedThreadLineage,
+  isOpenBotWorkThreadId,
   openBotChannelIsUnread,
+  TrimmedNonEmptyString,
   type EnvironmentId,
   type OpenBotBot,
   type OpenBotChannelSummary,
   type OpenBotUnreadMarker,
   type PreviewTakeover,
+  type ProjectId,
 } from "@t3tools/contracts";
 import { openBotFolderRows } from "@t3tools/shared/openbotChannelPresentation";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { openBotEnvironmentsAtom } from "../../../state/botProjects";
+import { environmentPresentations } from "../../../state/presentation";
 import { previewEnvironment } from "../../../state/preview";
+import { environmentProjects } from "../../../state/projects";
 import { environmentThreadShells } from "../../../state/threads";
 import {
   botItemKey,
@@ -103,24 +112,64 @@ function activity(
   };
 }
 
+function codeProjectBot(
+  project: EnvironmentProject | undefined,
+  projectId: ProjectId,
+  sample: EnvironmentThreadShell,
+): OpenBotBot {
+  const seed = `code-${projectId.toLowerCase().replace(/[^a-z0-9:-]/g, "-")}`.slice(0, 128);
+  return {
+    id: TrimmedNonEmptyString.make(`code:${projectId}`),
+    name: project?.title ?? TrimmedNonEmptyString.make("Code"),
+    title: project?.workspaceRoot ?? "",
+    projectId,
+    workspacePath: project?.workspaceRoot ?? sample.worktreePath ?? "",
+    modelSelection: project?.defaultModelSelection ?? sample.modelSelection,
+    runtimeMode: sample.runtimeMode,
+    backupModels: null,
+    avatarUrl: null,
+    avatarHue: null,
+    avatarSeed: seed,
+    hiddenAt: null,
+  };
+}
+
 const panelData = Atom.make((get) => {
   const threads = get(environmentThreadShells.quietThreadShellsAtom);
   const direct = openBotDirectThreads(threads);
   const byId = new Map(
     threads.map((thread) => [JSON.stringify([thread.environmentId, thread.id]), thread]),
   );
-  return get(openBotEnvironmentsAtom).map((environment) => {
-    const { environmentId, label, layout } = environment;
-    const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
-    const channels =
-      AsyncResult.getOrElse(environment.channels, () => null)?.channels.filter(
-        (channel) => !channel.archived,
-      ) ?? [];
+  const projectsByKey = new Map(
+    get(environmentProjects.projectsAtom).map((project) => [
+      `${project.environmentId}:${project.id}`,
+      project,
+    ]),
+  );
+  const openBotByEnv = new Map(
+    get(openBotEnvironmentsAtom).map((environment) => [environment.environmentId, environment]),
+  );
+  const connected = [...get(environmentPresentations.presentationsAtom)].filter(
+    ([, presentation]) => presentation.connection.phase === "connected",
+  );
+  return connected.map(([environmentId, presentation]) => {
+    const openBot = openBotByEnv.get(environmentId);
+    const label = openBot?.label ?? presentation.entry.target.label;
+    const layout = openBot?.layout ?? null;
+    const unreadMarkers = openBot?.unreadMarkers ?? [];
+    const bots = openBot ? (AsyncResult.getOrElse(openBot.bots, () => null)?.bots ?? []) : [];
+    const channels = openBot
+      ? (AsyncResult.getOrElse(openBot.channels, () => null)?.channels.filter(
+          (channel) => !channel.archived,
+        ) ?? [])
+      : [];
     const takeovers = get(previewEnvironment.pendingTakeovers(environmentId));
     const seats = new Map<string, DockSeat>();
+    const botProjectIds = new Set<ProjectId>();
     for (const bot of bots) {
+      botProjectIds.add(bot.projectId);
       const dms = direct(environmentId, bot);
-      const read = openBotReadState(dms, bot.id, environment.unreadMarkers);
+      const read = openBotReadState(dms, bot.id, unreadMarkers);
       const unread = new Set([
         ...read.marked.map((marker) => marker.threadId),
         ...read.unseen.map((dm) => dm.id),
@@ -176,7 +225,72 @@ const panelData = Atom.make((get) => {
         unread,
       });
     }
-    return { environmentId, label, bots, channels, seats, layout };
+    const codeThreadsByProject = new Map<ProjectId, EnvironmentThreadShell[]>();
+    for (const thread of threads) {
+      if (
+        thread.environmentId !== environmentId ||
+        thread.archivedAt != null ||
+        !isListedThreadLineage(thread.lineage) ||
+        isOpenBotWorkThreadId(thread.id) ||
+        botProjectIds.has(thread.projectId)
+      ) {
+        continue;
+      }
+      const group = codeThreadsByProject.get(thread.projectId);
+      if (group) group.push(thread);
+      else codeThreadsByProject.set(thread.projectId, [thread]);
+    }
+    const codeSeats: Array<{ readonly key: string; readonly updatedAt: string }> = [];
+    for (const [projectId, projectThreads] of codeThreadsByProject) {
+      projectThreads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const sample = projectThreads[0];
+      if (!sample) continue;
+      const read = openBotReadState(projectThreads, "code", unreadMarkers);
+      const unread = new Set([
+        ...read.marked.map((marker) => marker.threadId),
+        ...read.unseen.map((thread) => thread.id),
+      ]);
+      const codeBot = codeProjectBot(
+        projectsByKey.get(`${environmentId}:${projectId}`),
+        projectId,
+        sample,
+      );
+      const activities = projectThreads.flatMap((thread) => {
+        const item = activity(
+          thread,
+          codeBot,
+          null,
+          takeovers.find((card) => card.threadId == thread.id) ?? null,
+          unread.has(thread.id),
+        );
+        return item ? [item] : [];
+      });
+      if (activities.length === 0 && unread.size === 0) continue;
+      const key = botItemKey(environmentId, codeBot.id);
+      seats.set(key, {
+        key,
+        environmentId,
+        kind: "bot",
+        name: codeBot.name,
+        bot: codeBot,
+        threads: projectThreads,
+        markers: read.marked,
+        unreadThreads: projectThreads.filter((thread) => unread.has(thread.id)),
+        activities,
+        unread: unread.size,
+      });
+      codeSeats.push({ key, updatedAt: sample.updatedAt });
+    }
+    codeSeats.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return {
+      environmentId,
+      label,
+      bots,
+      channels,
+      seats,
+      codeSeatKeys: codeSeats.map((entry) => entry.key),
+      layout,
+    };
   });
 }).pipe(Atom.withLabel("openbot-panel-activity"));
 
@@ -187,7 +301,7 @@ export function usePanelEnvironments(): readonly PanelEnvironment[] {
   const hidden = useBotsSidebarStore((state) => state.hiddenBotKeys);
   const muted = useBotsSidebarStore((state) => state.mutedBotKeys);
   const unread = useBotsSidebarStore((state) => state.unreadKeys);
-  return data.map(({ environmentId, label, bots, channels, seats, layout }) => {
+  return data.map(({ environmentId, label, bots, channels, seats, codeSeatKeys, layout }) => {
     const hiddenBot = (bot: OpenBotBot) =>
       bot.hiddenAt === undefined
         ? hidden.includes(botItemKey(environmentId, bot.id))
@@ -212,6 +326,7 @@ export function usePanelEnvironments(): readonly PanelEnvironment[] {
             : channelItemKey(environmentId, row.id),
         ),
       ),
+      ...codeSeatKeys,
     ];
     const shown = keys.flatMap((key) => {
       const seat = seats.get(key);

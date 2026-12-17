@@ -2,6 +2,7 @@ import {
   BrowserNavigationTarget,
   OrchestratorMcpFailure,
   ToolActivityIcon,
+  TrimmedNonEmptyString,
   PreviewAutomationActInput,
   PreviewAutomationDialogInput,
   PreviewAutomationError,
@@ -234,6 +235,119 @@ const PreviewRecordingStopTool = safeBrowserTool(
   }).annotate(Tool.Title, "Stop browser recording"),
 );
 
+const PREVIEW_FILL_FIELDS_MAX_FIELDS = 16;
+export const PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES = 16 * 1024;
+const PREVIEW_RUN_SCRIPT_MAX_STEPS = 20;
+
+const PreviewFillFieldItem = Schema.Struct({
+  locator: Schema.optional(TrimmedNonEmptyString),
+  selector: Schema.optional(TrimmedNonEmptyString),
+  value: Schema.String.check(Schema.isMaxLength(PREVIEW_FILL_FIELDS_MAX_TEXT_BYTES)),
+  clear: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Clear the field before typing. Default true.",
+    }),
+  ),
+});
+
+export const PreviewFillFieldsInput = Schema.Struct({
+  ...PreviewAutomationTabTargetInput.fields,
+  fields: Schema.Array(PreviewFillFieldItem).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(PREVIEW_FILL_FIELDS_MAX_FIELDS),
+  ),
+  timeoutMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30_000 }))),
+});
+
+const PreviewFillFieldResult = Schema.Struct({
+  index: Schema.Int,
+  ok: Schema.Boolean,
+  error: Schema.optional(Schema.String),
+});
+
+export const PreviewFillFieldsResult = Schema.Struct({
+  ...presentationFields,
+  filledCount: Schema.Int,
+  results: Schema.Array(PreviewFillFieldResult),
+});
+
+const PreviewFillFieldsTool = browserTool(
+  Tool.make("preview_fill_fields", {
+    description:
+      "Fill 1 to 16 ordinary form fields sequentially in a single roundtrip (at most 16 KiB combined UTF-8 text). Provide either `locator` (e.g. `aria-ref=<ref>`) or `selector` per field. Clears each field by default (`clear=true`). Refuses password, OTP/2FA, and credit-card fields: use `submit_secret` for passwords/codes and `fill_card` for payment cards. Returns per-field `{ index, ok, error? }` results.",
+    parameters: PreviewFillFieldsInput,
+    success: PreviewFillFieldsResult,
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Fill multiple browser fields"),
+);
+
+const PreviewRunScriptAction = Schema.Literals([
+  "click",
+  "type",
+  "hover",
+  "select",
+  "press",
+  "scroll",
+  "waitFor",
+]);
+
+const PreviewRunScriptStep = Schema.Struct({
+  action: PreviewRunScriptAction,
+  locator: Schema.optional(TrimmedNonEmptyString),
+  selector: Schema.optional(TrimmedNonEmptyString),
+  text: Schema.optional(Schema.String),
+  clear: Schema.optional(Schema.Boolean),
+  key: Schema.optional(Schema.String),
+  modifiers: Schema.optional(Schema.Array(Schema.Literals(["Alt", "Control", "Meta", "Shift"]))),
+  values: Schema.optional(Schema.Array(Schema.String)),
+  deltaX: Schema.optional(Schema.Finite),
+  deltaY: Schema.optional(Schema.Finite),
+  waitText: Schema.optional(TrimmedNonEmptyString),
+  urlIncludes: Schema.optional(TrimmedNonEmptyString),
+  timeoutMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60_000 }))),
+});
+
+export const PreviewRunScriptInput = Schema.Struct({
+  ...PreviewAutomationTabTargetInput.fields,
+  steps: Schema.Array(PreviewRunScriptStep).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(PREVIEW_RUN_SCRIPT_MAX_STEPS),
+  ),
+  stopOnError: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Stop executing remaining steps after the first failure. Default true.",
+    }),
+  ),
+});
+
+const PreviewRunScriptStepResult = Schema.Struct({
+  index: Schema.Int,
+  action: PreviewRunScriptAction,
+  ok: Schema.Boolean,
+  selected: Schema.optional(Schema.Array(Schema.String)),
+  error: Schema.optional(Schema.String),
+});
+
+export const PreviewRunScriptResult = Schema.Struct({
+  ...presentationFields,
+  ok: Schema.Boolean,
+  completedSteps: Schema.Int,
+  totalSteps: Schema.Int,
+  results: Schema.Array(PreviewRunScriptStepResult),
+});
+
+const PreviewRunScriptTool = browserTool(
+  Tool.make("preview_run_script", {
+    description:
+      "Run 1 to 20 structured browser steps sequentially in one tool call without arbitrary JavaScript eval. Supported actions: `click`, `type`, `hover`, `select`, `press`, `scroll`, `waitFor`. For `waitFor`, pass `waitText` (or `text`), `urlIncludes`, `locator`, or `selector`. Stops on the first failed step by default (`stopOnError=true`).",
+    parameters: PreviewRunScriptInput,
+    success: PreviewRunScriptResult,
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Run structured browser steps"),
+);
+
 export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewStatusTool,
@@ -243,6 +357,8 @@ export const PreviewToolkit = Toolkit.make(
   PreviewSetAppearanceTool,
   PreviewSnapshotTool,
   PreviewActTool,
+  PreviewFillFieldsTool,
+  PreviewRunScriptTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
   PreviewRecordingStartTool,
@@ -257,6 +373,8 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewResizeTool,
   PreviewSetAppearanceTool,
   PreviewActTool,
+  PreviewFillFieldsTool,
+  PreviewRunScriptTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
   PreviewRecordingStartTool,

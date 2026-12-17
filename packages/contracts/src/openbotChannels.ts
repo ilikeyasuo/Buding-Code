@@ -40,6 +40,8 @@ export const OpenBotChannelDraft = Schema.Struct({
   isolated: Schema.optional(Schema.Boolean),
   browser: Schema.optional(OpenBotChannelBrowser),
   icon: Schema.optional(Schema.NullOr(OpenBotChannelIcon)),
+  /** Auto-route messages without explicit @mentions through the configured decision model. */
+  decisionRoutingEnabled: Schema.optional(Schema.Boolean),
 });
 export type OpenBotChannelDraft = typeof OpenBotChannelDraft.Type;
 
@@ -310,6 +312,16 @@ export const OpenBotConversationMessage = Schema.Struct({
 });
 export type OpenBotConversationMessage = typeof OpenBotConversationMessage.Type;
 
+export const OpenBotChannelDecisionRoute = Schema.Struct({
+  mode: Schema.optional(Schema.Literals(["decision", "fallback"])),
+  targetBotIds: Schema.Array(Schema.String),
+  targetBotNames: Schema.Array(Schema.String),
+  confidence: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  reason: Schema.optional(Schema.String),
+  modelLabel: Schema.optional(Schema.String),
+});
+export type OpenBotChannelDecisionRoute = typeof OpenBotChannelDecisionRoute.Type;
+
 export const OpenBotChannelMessage = Schema.Struct({
   /** Whether this member message belongs to the authenticated viewer. */
   own: Schema.optional(Schema.Boolean),
@@ -320,6 +332,8 @@ export const OpenBotChannelMessage = Schema.Struct({
   taskId: Schema.NullOr(Schema.String),
   superseded: Schema.Boolean,
   message: OpenBotConversationMessage,
+  /** Decision model dispatch metadata when routed automatically without an @mention. */
+  decisionRoute: Schema.optional(OpenBotChannelDecisionRoute),
 });
 export type OpenBotChannelMessage = typeof OpenBotChannelMessage.Type;
 
@@ -384,6 +398,8 @@ export const OpenBotChannelPage = Schema.Struct({
   oldestAt: Schema.optional(Schema.String),
   waits: Schema.optional(Schema.Array(OpenBotChannelTaskWait)),
   startingTaskIds: Schema.optional(Schema.Array(Schema.String)),
+  /** Optional message-id keyed map of decision routes for snapshot consumers. */
+  decisionRoutes: Schema.optional(Schema.Record(Schema.String, OpenBotChannelDecisionRoute)),
 });
 export type OpenBotChannelPage = typeof OpenBotChannelPage.Type;
 

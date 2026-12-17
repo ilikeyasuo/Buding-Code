@@ -6227,6 +6227,7 @@
   "e3da1d6d6694b748": "Nach Repository gruppieren",
   "36831bc0db6942ef": "Nach Repository-Pfad gruppieren",
   "8d8e2265dc1a2795": "Getrennt halten",
+  "f1d8de4334b71e4c": "Gemini Decision",
   "9540ac14fc2ed0ee": "Benutzerdefiniert (OpenAI-kompatibel)",
   "ad2f325760285323": [
     "Die Farbe für „",
@@ -9521,6 +9522,7 @@
   "2188eee8f81b0f51": "Subagent öffnen",
   "b90e87f4b7125237": "Details",
   "16dc67f5429d8bae": "Hintergrundarbeit",
+  "09478c15497dc8f6": "Could not respond to the email confirmation",
   "cd4d7b3556bc9fdf": "Das eingefügte Bild ist noch nicht vollständig kopiert. Füge es gleich noch einmal ein.",
   "3a630343c380cc91": "Terminal-Ausgabe kann nicht zu einer Antwort auf eine Frage hinzugefügt werden.",
   "f18898795b277134": "Beantworte oder verwirf zuerst die Frage und füge sie dann zum Chat hinzu.",
@@ -15647,9 +15649,13 @@
   "8e36744e6d4d7f62": "Loslassen zum Öffnen",
   "505d9581ab75b96e": "Resume remote desktop",
   "feefa28dd83c6c5c": "Open remote desktop",
+  "7a97f3aae9ca3676": ["Remote code ", ["code"]],
   "c93318ee255a7750": "Current machine",
-  "3ace3b2c50a33851": "Remote desktop connection failed.",
-  "e6dfa63ba9371c48": "Remote desktop runtime installed",
+  "c8a8f5746dca9713": "Could not capture remote screen frame.",
+  "5b21801f5b8bb7f2": "Remote desktop request failed.",
+  "78de988d1961fe3d": "Could not start remote desktop session.",
+  "76befc6fd2ea296f": "Clipboard pasted to remote desktop",
+  "a32b87ec4398c9ec": "Clipboard text sent",
   "8ea93270a64cab1d": "Projektinhalte durchsuchen…",
   "3a69e037cacc240b": ["Dateiinhalte in ", ["project"], " durchsuchen"],
   "add8167a1410648f": "Groß-/Kleinschreibung beachten",
@@ -16529,16 +16535,7 @@
   "ee07cdc25d1562d0": "Codex aktualisieren",
   "c4e68ca143d1cb28": "Konto wechseln",
   "d356add77d113720": "Trennen",
-  "c22b72f62191b1bf": "Remote desktop runtime required",
-  "8abcf4b648e34153": [
-    "Download Sunshine + Moonlight WebRTC (~65 MB) on demand to stream and control",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " at 60 FPS directly inside the app."
-  ],
+  "a31c8a0b66306120": "Send paste",
   "a3de0bf51c2bc268": [
     "Account: ",
     {
@@ -16884,6 +16881,27 @@
   "2a2a42b92a143046": "Dieser Geräte-Host existiert nicht mehr.",
   "ab997b43212e2afa": "Dieser Geräte-Host existiert nicht mehr.",
   "22ae7f418a124cfb": "Host speichern",
+  "d8ce4e449b5ca83a": "Device name",
+  "63b021bb4b5f1026": "Role tag",
+  "a30bfdd2aa8ed3ad": "Device role tag",
+  "357119a2e7577807": "Remote access policy",
+  "6d5f3501b5193f32": "Remove device",
+  "42e5ab13a143e965": "Switch relay node",
+  "51b7a4502718bb66": "Unlimited",
+  "7df1cf0b836b362c": "Device management action failed.",
+  "eef7b29458a599ea": "Device management update failed",
+  "9b9364ae4384d4c2": "Active · Personal",
+  "053119674b5c71c9": "Enterprise · Managed",
+  "ea827ea3b7bd7b79": "Local Host",
+  "8d9e4296b3ddb24b": "Local Owner",
+  "9d05421baf6e6d4b": "Local",
+  "b6148e17248a68bd": "Full control",
+  "a7176246592abe76": "View only",
+  "ae76ce695fcc792f": "CLI only",
+  "9c3dbc6f7042f4bc": "Denied",
+  "1a25880f191c52d7": "Unlimited",
+  "360779bcc3602457": "Current device",
+  "0f0d7e2b0abc4796": "Desktop ready",
   "95ba87d3f22e9cdd": "Geräteliste ist möglicherweise unvollständig",
   "265a9156386708bf": "iOS-Liste ist möglicherweise unvollständig",
   "7d3639715128f7c7": "Android-Liste ist möglicherweise unvollständig",
@@ -18005,7 +18023,20 @@
   "ef17f1556922239b": "Benachrichtigungen sind in diesem Browser nicht verfügbar. Nur Ton ist weiterhin verfügbar.",
   "9ee6f063bf6f5ed6": "Erlaube Benachrichtigungen in deinen Browser- oder Systemeinstellungen und wähle diese Option dann erneut. Nur Ton ist weiterhin verfügbar.",
   "492e983fffbd2d95": "Thread-Benachrichtigungen",
+  "38669ce949ca7827": "e.g. Concise, pragmatic teammate who leads with answers before details…",
+  "2660f9d6fe63b548": "e.g. Never share credentials in public channels. Confirm before modifying production data…",
+  "4b3eab2382139c33": "System default (e.g. America/New_York)",
+  "44a8040466a56d10": "Filter by actor, action, target, or outcome…",
+  "41e2d9acb17a1268": "Saved host admin policies",
+  "a7e1cf35e2f46872": "Could not save host admin policies",
+  "9044f99cf9186832": "Could not refresh server audit log",
+  "437d6e9c55d0b7f9": "Could not load host admin policies.",
+  "4d8b6c21ef2d02c6": "Error",
+  "09211ec5391ee8d5": "Info",
+  "6460c87917b5ea81": "Host Admin Policies",
+  "868d41b0064810bc": "Configure shared bot personality, global instructions, runtime guardrails, and browsing memory defaults for this host.",
   "f78c31980efd74b2": "Gemini Live session stopped",
+  "d575fdb5ce987ded": "Could not stop Gemini Live session",
   "1bfe8520da9b1262": ["Refreshed ", ["widget"]],
   "a003bee68eabceac": ["Refresh failed for ", ["widget"]],
   "ecb9095e918732d4": ["Widget ", ["widget"], " cannot refresh right now"],
@@ -18021,6 +18052,8 @@
   "98a87d40ced28da8": "Read Replies Aloud",
   "bc120bb4adfdc58c": "Voice Audio Providers",
   "ff82fab2c9278133": ["Enable voice audio for ", ["provider"]],
+  "f8a16d946a9d332f": "Gemini Live API Key",
+  "124e6b9d5b6ab6ec": "Enter Gemini API key",
   "5d45b1766f634e84": "Gemini Live Voice",
   "4b8eb3f0ff427353": "Home Screen Widgets",
   "226888126dc34606": "Could not load Home Screen Widgets.",
@@ -18041,6 +18074,17 @@
   "25eff8402486fd30": "Format assistant responses for natural speech. Enabling this turns on Read replies aloud automatically.",
   "4d362a44b9e11f66": "Play spoken audio automatically when new assistant replies arrive.",
   "27f76eed2fe7edee": "Choose which voice-capable providers can synthesize spoken audio.",
+  "471e0281995c4a7f": "Using the server environment GEMINI_API_KEY. Save a key below to override it.",
+  "87537a1a7f380a15": [
+    "Saved key (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") is stored encrypted on this server."
+  ],
+  "d38dcfe967c99256": "A Gemini API key is configured for Gemini Live Voice calls.",
+  "c83e414558d3744f": "Add a Google Gemini API key to enable Gemini Live Voice calls.",
   "6449eb83cc377962": [
     "Live session active for agent ",
     {
@@ -18051,10 +18095,12 @@
   ],
   "3618dea917611def": "Live session active.",
   "5e85186dd06c1725": "Gemini Live Voice is configured and ready for live calls.",
-  "d12b203a070750e6": "Connect a Gemini API key in Providers to enable Gemini Live Voice calls.",
+  "c7af4ce666627b2c": "Add a Gemini API key above to enable Gemini Live Voice calls.",
   "e6b80137f4da7906": "Active session",
   "2bc3819674e31891": "Configured",
   "0c95910f6f35fd9a": "Not configured",
+  "cfebf10d05a066bb": "Save key",
+  "347354bc2a2a3927": "Clear key",
   "f98ec0bd3fa574ef": "Stop session",
   "fe1b1bbc8f5edd3c": "Manage custom home screen widgets saved by your agents, trigger manual refreshes, or pause automatic updates.",
   "611dd596b974ef9a": "Loading Home Screen Widgets...",
@@ -18169,6 +18215,7 @@
   "dfabc4c20ab78d41": "Keine Lizenzen entsprechen dieser Suche.",
   "a6f0345697704afa": "Open-Source-Hinweise werden geladen…",
   "b52370a0dcac31a2": "Vorschau der Panel-Animation erneut abspielen",
+  "98a4109e3ca212ac": "Server Policies & Audit",
   "1ecf552066a9867c": [["signal"], " senden"],
   "7048eb1a797cac72": [
     {
@@ -18410,40 +18457,23 @@
   "8b078e21f1d41307": "Downloading & installing…",
   "157c7891fb816b53": "Download & install runtime",
   "7a6fe15d3be94ab2": "Screen Recording permission required",
-  "d31e8cef3cc46bb6": "Could not open remote desktop",
-  "6ac58a0b970960ef": [
-    "macOS blocked screen capture on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Grant permission to continue streaming:"
-  ],
-  "807188ac2f626681": "Open System Settings, go to Privacy & Security, then Screen & System Audio Recording.",
-  "1e042418c6d4e8dd": "Enable T3 Code (restart the app if macOS asks you to).",
-  "b83a4b9f29191db1": "Click Retry below to restart the desktop stream.",
-  "53beed0f549fc9e1": "Retrying…",
+  "39d30d295131c896": "Could not stream remote desktop",
   "e512d9c57a5f0e75": "Remote machine",
-  "a892f0eb99917056": "This streams this local computer's screen. Use it to preview locally, or open T3 Code from your phone or another device (or link another machine in Settings) to control a desktop remotely.",
-  "cd59d3219a022465": [
-    "Connect to view and control ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " at 60 FPS inside this window."
-  ],
-  "241ed34cfa3822f0": "Target machine",
-  "43b327f743d80b6b": "Start local preview",
+  "7af31fccea105f9e": "Connect directly over native WebRTC P2P with automatic relay and adaptive frame streaming fallback.",
+  "c404674ac931b4cd": "Connecting…",
   "a02db7af79bec149": "Connect to desktop",
-  "90505e142288c159": [
-    "Connecting to ",
+  "bce28427e033a4fe": [
+    "Negotiating remote desktop stream with ",
     {
       "i": 1,
       "v": "v"
     },
     "…"
   ],
+  "3d34dcfb4f72ad8d": "Trying P2P direct WebRTC first, with automatic frame stream fallback.",
+  "60ff4b4b48993ca6": "Connecting via relay transport…",
+  "3a4bf0c4eac11d59": "Shell connected",
+  "9e1bf7b33a0a50f4": "Connecting shell…",
   "c84999d4e9eec1f5": "Sunshine/Moonlight runtime ready",
   "6827f2c674fc5eda": "Runtime not installed (fallback mode)",
   "3af39c97a584c755": [
@@ -19712,9 +19742,6 @@
   "d270fb0473096c24": "Beenden per Tastenkürzel auf Standard zurücksetzen",
   "3d5b9f9cfd475dd8": "Beenden per Tastenkürzel",
   "5800d26cbadde60a": "Anzeige",
-  "b37f0eb4ca5b0cde": "Select display",
-  "40e628118f0a9ac8": "Remote desktop stream",
-  "90d618c017b9b958": "Could not load the remote desktop stream.",
   "a0340a56f677bfff": "Disconnecting…",
   "62510e88066336b3": "Sprache auf Standard zurücksetzen",
   "3f671ca6449aa067": "Uhrzeitformat auf Standard zurücksetzen",
@@ -20123,6 +20150,72 @@
   "d09966287c279086": "Thread-Zeilen der Seitenleiste",
   "7d30d1a52baa9b9e": "Wähle, was jede Thread-Zeile zeigt und wo.",
   "6d49999f19231b80": "Zurücksetzen",
+  "95ba674c9195d6d6": "Save policies",
+  "c66a244ffbad79fc": "Shared Personality",
+  "83abc155dd04992e": "Tone, communication style, and persona baseline inherited by every bot on this host.",
+  "8f6a9bbd81a820db": "Shared Instructions",
+  "226262f481b2a7c7": "Host-wide operating instructions and compliance rules appended to every bot run.",
+  "5693118d82a3062b": "Timezone Override",
+  "316922e82196175f": "IANA timezone used for schedules and timestamps. Leave blank to use the host system timezone.",
+  "21c086dca51d3274": "Max Turns / Run",
+  "68e3d16cd92e40f8": [
+    "Upper limit on autonomous tool-use turns per single bot run (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "–",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "edde4446cca5bff0": "Browsing Memory",
+  "c7e136fe8962f267": "Allow bots to retain visited page summaries and research context across turns.",
+  "fa6acf99c39dab2a": "Notification Defaults",
+  "1d39fdb8f7ef6562": "Default alert level and audio feedback applied to new channels and bot threads.",
+  "3cbd9463d89aa0d2": "Default Alert Level",
+  "b3b2b7d2c6b737bf": "Choose which bot messages trigger desktop and mobile notifications.",
+  "a65ad03dda72be9a": "All",
+  "14f2161ca57365d1": "Mentions only",
+  "3c63626c1a5b8564": "Muted",
+  "156e89753d5a35c0": "Notification Sound",
+  "25d73cd2952cdfad": "Play a notification sound when an eligible bot alert arrives.",
+  "fd3f024909db5ec7": "Server Audit Log",
+  "67f8f3e34bd92fd3": "Inspect administrative actions, permission changes, and policy decisions on this host.",
+  "3f384defd2b1a761": "Timestamp",
+  "36950c27b14ef41d": "Actor",
+  "ef72aa560b77e35a": "Action",
+  "9a3418943fa54189": "Target",
+  "b779aded6a5b0bb7": "Outcome",
+  "c8ae750c359a568b": "Loading audit log…",
+  "b59c4113a67061b9": "No audit entries match the current filter.",
+  "7635fe32c6b1ed4b": "No server audit events recorded yet.",
+  "8613d7ba0be46376": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "events"
+  ],
+  "1776f7799348ce88": "Could not update background compaction",
+  "e97244c86883dacb": "Could not update prompt suggestions",
+  "54ec1190557e174f": "Could not update API reference setting",
+  "ce26a43b29736de6": "Could not update spoken replies setting",
+  "41946d06cf39113a": "Could not update read replies aloud setting",
+  "c5ee67209d38f405": "Could not update voice audio provider",
+  "05be3abf30629eae": "Gemini Live API key saved",
+  "fecc4993a1cd4989": "Could not save Gemini Live API key",
+  "c87a30f3e64d0f29": "Gemini Live API key cleared",
+  "0d0b8e6afe2918ed": "Could not clear Gemini Live API key",
   "5a0b65cefe9ba43f": "Anordnung · Elemente zum Verschieben ziehen",
   "7a867ef413c4517b": "Abstand",
   "0f7bd4a3bc5eb8e5": "Der Status eines Threads, etwa „Arbeitet“ oder „Fertig“, erscheint anstelle der Zeit. Ist die Zeit ausgeblendet, bleibt der Status am Ende der oberen Zeile.",
@@ -20983,10 +21076,17 @@
   "55691ca2a2110600": "Thread-Titel und andere generierte Texte",
   "2445d23d94ec5409": "Commit-Nachrichten, Pull Requests und Branch-Namen",
   "59380ed34b3c571f": "Bereinigung von Sprachtranskripten",
+  "9cf3a23549cf8c6f": "Channel decision routing",
   "6cb5f2443c1202cc": "Noch keine Textgeneratoren",
   "797a847b60405422": "Füge eine Modell-API hinzu, um Thread-Titel, Commit-Nachrichten und andere kurze Texte zu schreiben, ohne einen Coding-Agenten zu starten.",
   "6cd8b646b9e46f4f": "Aus · ",
   "9f06f839d33cb550": ["Weitere Aktionen für ", ["name"]],
+  "eb359eb6fb7885fd": [
+    "Automatically dispatches multi-bot channel messages without @mentions using ",
+    ["model"],
+    "."
+  ],
+  "e3abc28f10628152": "Not configured. Pick a fast model (such as Gemini Flash) to auto-dispatch multi-bot channel messages.",
   "0faf99576edf98ea": "Textgenerator hinzufügen",
   "cb48e98d00817f82": "Schreibt Thread-Titel, Commit-Nachrichten und andere kurze Texte, ohne einen Coding-Agenten zu starten. Dein API-Schlüssel wird in dieser Umgebung gespeichert.",
   "cb36fd455e309749": "Dienst",
@@ -21035,7 +21135,10 @@
     ]
   ],
   "6ea933f0a2f54eea": "Generator hinzufügen",
+  "8f49a8c87b614117": "Decision model",
   "c38a2b82dbc18e94": "Modelle anzeigen",
+  "1a7e4ec4ad9010e4": "Clear as channel decision model",
+  "97588eb5cf67b20e": "Use as channel decision model",
   "c9ce3a4f828ff265": [
     {
       "i": 1,
@@ -21052,7 +21155,9 @@
     },
     " gespeicherte API-Schlüssel gelöscht. Alles, was diesen Generator verwendet, greift auf das Modell für Textgenerierung zurück."
   ],
+  "47b4912fedfda41f": "Channel decision model",
   "2e487089c231536b": "Dienst",
+  "add5782a303fae38": "Decision only",
   "c732b08a5fa8c3d7": "Basis-URL",
   "3953d1cccd71ab7e": "Name (optional)",
   "ab87d14b862648c5": "Dieser Textgenerator existiert nicht mehr.",
@@ -21063,6 +21168,7 @@
     },
     " hat geantwortet. Es funktioniert."
   ],
+  "1138265a52b3b8ad": "Off. Routes to channel lead.",
   "74718b8533319acb": "Folgt dem Modell für Textgenerierung",
   "b2ae5ae37b088f1b": "Keine passenden Modelle.",
   "726e44c1a56e4a44": "Hintergrund",
@@ -21821,6 +21927,7 @@
   "c1d65ff684515b18": "Geplante Aufgaben",
   "6d094f19f872ffda": "Tools",
   "d539069ef50b4453": "Versionskontrolle & Issues",
+  "fa954aafa69c450c": "Device management",
   "e3c934558953f8ae": "Freigabe & Zugriff",
   "74f1d3921fdf22c1": "Remote control",
   "75c14eed8cd5bfcf": "External channels",
@@ -22037,7 +22144,8 @@
   "71d313d6073a3f20": "automatisch rechner umgebung ressourcen cpu speicher kapazität präferenz gewichtung gemeinsame projekte",
   "27c0cd860622936f": "Pull-Request-Freigabe",
   "e70df88ca16605c1": "organizations team enterprise rbac hosted sites background processes near wallet crm",
-  "0b9b48623e9cac2d": "remote desktop sunshine moonlight screen gateway computer use automation streaming pin",
+  "0c8b1d9b18fe26a1": "device management fleet personal enterprise edition quotas relay node team computers login sessions revoke",
+  "84877f5d5efbb4b0": "remote desktop quick remote code webrtc p2p relay guest sandbox remote cli multi-device computer use automation streaming",
   "3a5d514c08247446": "telegram discord slack whatsapp github connectors email imap smtp",
   "1eb039a78489522a": "skill marketplace openbot github import create edit enable disable agent skills learning",
   "f820aa6f07a35735": "Geheimnisanbieter",
@@ -22116,6 +22224,9 @@
   "a294d1740aa48375": "Tastenkürzel drücken…",
   "9648647691fbd9e4": "Tastenkürzel ändern",
   "5d79960ab601b701": "Tastenkürzel wählen",
+  "1c48de089bd5b889": "Customer updated",
+  "5ba526889a6a77e5": "Customer was modified elsewhere. Refreshed latest record.",
+  "e8b8f9a4d642e132": "Could not save customer changes.",
   "2fbd421139ce3c29": "Zurück",
   "c4828c33d09ed09c": "Vorwärts",
   "18600b36873c0a35": "T3-Code-Startseite",
@@ -23983,7 +24094,22 @@
   "6793112a0a873441": "Schlüssel verwalten",
   "172bd168010e1783": "Kein Sprachmodell passt.",
   "15cf1e5f6faf65ee": "Keine Stimme passt.",
-  "4a8e1b30d68881c8": "Stream this host screen with Sunshine/Moonlight or Screen Gateway, manage remote sessions, and pair devices.",
+  "19d01b0a6db1c5e9": "Remote code copied",
+  "6c5296012e188c8e": "Could not copy remote code",
+  "c73efc25a073561c": "Temporary code copied",
+  "83fc6df21f8f2c1b": "Could not copy temporary code",
+  "410d82169fd3adc9": ["Remote code: ", ["code"], " | Temporary password: ", ["password"]],
+  "5902f5bccc683e57": "Remote code and temporary password copied",
+  "089a6c35f0babc04": "Could not copy credentials",
+  "e9494a4948f63731": "Password too short",
+  "2739c7bf52b2d202": "Permanent password must be at least 4 characters long.",
+  "936f4c9ce8cff9a5": "Enable remote desktop access on this computer",
+  "14914ad0955061d3": "Password verification mode",
+  "db815518f7e13cf1": "Temporary code rotation",
+  "f9a572485c9166cf": "Hide temporary code",
+  "b8187ca77fc44381": "Show temporary code",
+  "7aee2e4e3adedd74": "Enter permanent password (min 4 chars)",
+  "269955f5a5d0ff0e": "New permanent password",
   "a17ee9aa437966df": "Optionally allow agents and bots to inspect host windows, capture screenshots, or automate desktop applications.",
   "1c86422e48f5777b": "Connect an environment to configure remote desktop and host computer control.",
   "466fedece1f482ae": "Modell",
@@ -24774,6 +24900,7 @@
   "420495e182c8f41c": ["Message ", ["name"]],
   "dd01bbc535f0b6b5": "Message the channel",
   "ca7e30012550b7d2": "Some files did not upload. Remove them or try again.",
+  "4a20e3b98c16ea3a": "Quick mention members",
   "7cbb077c92b90863": "Members",
   "b763f81fa822549e": ["Message ", ["name"], ", or @ a member"],
   "19eebdbf2d04de85": "Mention a member",
@@ -24792,6 +24919,131 @@
     }
   ],
   "da81805383cfdb2e": "Lead",
+  "f095de41dd9a8b96": [
+    "Auto-dispatched by decision model ·",
+    " ",
+    {
+      "t": "Plural",
+      "i": 1,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C2",
+            "i": 2,
+            "c": [
+              {
+                "i": 3,
+                "v": "v"
+              },
+              " bot"
+            ]
+          },
+          "other": [
+            {
+              "i": 2,
+              "v": "v"
+            },
+            " bots"
+          ]
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "a2e03a4a7f449bd4": [
+    "Routed to ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C3",
+            "i": 3,
+            "c": [
+              {
+                "i": 4,
+                "v": "v"
+              },
+              " bot"
+            ]
+          },
+          "other": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " bots"
+          ]
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "633b8b23a7c192de": [
+    "Use @ to mention a bot ·",
+    " ",
+    {
+      "t": "Plural",
+      "i": 1,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C2",
+            "i": 2,
+            "c": [
+              {
+                "i": 3,
+                "v": "v"
+              },
+              " bot"
+            ]
+          },
+          "other": [
+            {
+              "i": 2,
+              "v": "v"
+            },
+            " bots"
+          ]
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "286f0c6f00368177": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " bot working"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " bots working"
+        ]
+      },
+      "t": "p"
+    }
+  },
   "96a6164f9998f8bc": "Start new conversation",
   "3b47a162f2f302d1": "Could not start a new conversation.",
   "d2e68db7d7c47cde": ["Start a new conversation in ", ["name"], "?"],
@@ -25132,6 +25384,31 @@
   "4c5b185110955a4e": "Channel settings",
   "3ac8ed47fe50bd34": "Title",
   "d4b3fe97dd0501a8": "Instructions",
+  "cc958aceb613ce3b": "Decision model auto-routing",
+  "ce31346111e98837": "Automatically choose which bot handles messages sent without an @mention when this channel has multiple bots.",
+  "3b3c0b9ed822ead3": [
+    "Using ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "t": "Link",
+      "i": 2,
+      "c": "Change in Text Generators"
+    }
+  ],
+  "46545b7038d34588": [
+    "No decision model configured yet.",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Configure in Text Generators"
+    }
+  ],
   "96d8520d795d14e8": "Keep memories in this channel",
   "f6d24a2fefdab6dd": "What bots learn here is saved as channel memories, which their other chats cannot see.",
   "7f293b2001d3c37d": "Browser",
@@ -25146,6 +25423,26 @@
   "9719d634380ae7b9": "Continuing with",
   "0ae6282b8624e9c1": "New conversation",
   "c38aa24f9076a41a": "New messages",
+  "f5ce5e8a7effa7ad": [
+    "Fallback route · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1df8eba65522822c": [
+    "Dispatched by decision model · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "% confidence)"
+  ],
   "0eb5358cf6e3e45c": "Failed",
   "f7db1a834687e48f": "Stopped",
   "946f4834e1e458a1": "MCP access and server links",
@@ -25160,6 +25457,26 @@
   "80631c67d52527e2": "Cards and saved pages",
   "0763552418368d2a": "Open dashboard pages",
   "23782014ea560641": "Saved pages, publishing, and protection",
+  "9b3f4701abc775e3": "Open schedule & routines",
+  "9d4cf2f41aae88f5": "Scheduled bot routines and workflow runs",
+  "d3d73f5eb811a56a": "Open visual workflows",
+  "07d0befb127db55e": "Visual workflow editor and run history",
+  "0b2326f32870baf9": "Open email center",
+  "ed492041f6e9bacb": "Accounts, inbox, rules, templates, and send confirmations",
+  "407173cff50f54f6": "Open CRM",
+  "4a7df860a0c27710": "Customers, payments, Stripe sync, and proposals",
+  "874a724f22c5de3d": "Open Vault",
+  "c51a18214f848bcd": "Encrypted logins, cards, contacts, and API keys",
+  "6aec3eeaf26fbe13": "Open connectors & channels",
+  "2d3a845fa77eb153": "GitHub, Telegram, Discord, Slack, and WhatsApp",
+  "59e39a46bfabae07": "Open shared tables",
+  "95b542339eb0a99c": "Shared SQLite tables accessible across bots",
+  "c840b78dec1c1696": "Open routine calendar feed (iCal)",
+  "bd97adc075b2db27": "Subscribe to bot routines from external calendar apps",
+  "9164bd3ac8f452de": "Open file library",
+  "47b95313a848c1fc": "Browse workspace and bot files, folders, and storage",
+  "ef8fd60f22ca4377": "Open marketplace",
+  "964f902d2adc967b": "Browse public bots and skills or import by link",
   "255420b216e5d56e": "New channel…",
   "63942690eadf6c90": "New bot…",
   "8dc600b820d672ed": "New channel",
@@ -25177,6 +25494,8 @@
   "2876b1551401fd18": "Could not respond to the vault request",
   "c6f6ab5e62c56cd9": "Das Gespräch mit dem Bot konnte nicht geöffnet werden.",
   "d986fe2be98cd35e": ["GPT Live · ", ["account"]],
+  "cec8032b4b0afce0": "Could not start Gemini Live voice.",
+  "abacecdde36a6584": "Gemini Live voice disconnected.",
   "1f743ee23a0ec5ed": "Spricht",
   "4fd2650e76e97386": "Wird transkribiert",
   "320c9ed845b0540f": "Anruf beendet",
@@ -25191,6 +25510,8 @@
   "7292c67cb46a7bcf": "Spracheingabe und Vorlesen einrichten",
   "d4a4eb556cb05549": "Sprachgespräch",
   "9a577bea56c3d52c": "GPT Live sendet Audio direkt an OpenAI. Wähle zum Starten ein Codex-Konto aus.",
+  "df2dede439610dc9": "Gemini Live streams audio directly to Google Gemini.",
+  "90c9b17c28635e85": "Gemini Live",
   "02a02b8327c1858d": "Drücken zum Sprechen",
   "4fcc7241ab90d2cd": "Unterbrechen",
   "44b91e59a7f92b09": "Add to conversation",
@@ -25263,6 +25584,36 @@
   "b595402997e5c87a": "NEAR Wallet",
   "f13d81f6a7444f13": "Remote Desktop",
   "5cf52d04c7719d6e": "Target machine",
+  "b84045eedbf6dacb": "Refresh frame",
+  "73203f1838454e8f": "Paste or type text to send to remote clipboard…",
+  "88f6fd90c6c17741": "Remote clipboard text",
+  "f784bc0824ccf3d5": "Close paste bar",
+  "4dc14776d8641190": "Interactive remote desktop viewport",
+  "6443d5162837a910": "Remote desktop screen",
+  "fa5a58bf48e9107b": "Terminal output copied",
+  "9765267267af37a9": "Could not copy terminal output",
+  "a3226188a51cb80e": "Enter shell command (e.g. ls -la, git status)…",
+  "9ac7ed4aa83fbfd8": "Remote CLI command",
+  "01df97d343a074e5": "Remote CLI URI copied",
+  "735641397e91724d": "Could not copy Remote CLI URI",
+  "b3c7680bfbe49adf": "Remote CLI",
+  "9651b92f45772588": "Close Remote CLI",
+  "065a8d9711f13e21": "Local direct",
+  "9d1a86cddbedc1d1": "Tailscale direct",
+  "f48aedbb04444dfa": "P2P direct",
+  "6b268e06ed44479c": "Relay",
+  "a6f3ea3bc6ea439a": "Relay",
+  "c245bfa6eaaabd24": "Frame stream",
+  "04c593afe81f5e93": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " FPS"
+  ],
+  "b03cd1a7a66fec0f": "Input direct",
+  "17e20054668bcd6b": "Guest sandbox",
+  "d4a5e5e409606d25": "Paste clipboard",
   "13de75e54231d1f7": "Live",
   "70c17df9b32d39ec": "Background Processes",
   "e4fdf7d52857dcd2": "Organizations",
@@ -25475,6 +25826,28 @@
   "e64751428242090e": "Connect an environment to manage organizations, hosted sites, background processes, and CRM.",
   "8bb40683535da077": "Email Center",
   "df8b9b9aa9af723e": "Host Computer Use",
+  "5ae61bcb8ab85927": "Temporary code only",
+  "f2d9904617ccd59f": "Permanent password only",
+  "977fff4877d0b93f": "Temporary or permanent",
+  "a9a8aa42240c253f": "After each connection",
+  "1d221d261c31c884": "Rotates automatically after each guest connection.",
+  "295ec0e57b2361cb": "Rotates automatically every hour.",
+  "eca63600df802d9f": "Rotates automatically once per day.",
+  "40a2d0b6835f4172": "Stays the same until you refresh it manually.",
+  "60c95b1c7e607112": "Remote Desktop: Ready",
+  "8cf234988b87c726": "Remote Desktop: No display",
+  "394e1ca5a258d0c8": "Remote Desktop: Disabled",
+  "f2bd6e1a868870f4": [
+    "Too many wrong password attempts. Remote code sign-in is locked for",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "s."
+  ],
+  "c57bb09ec3a0b5ae": "This computer's remote code",
+  "78ac76c1165fb94c": "Share this code for guest or unattended remote desktop access. Prefers P2P direct connections and falls back to the default relay automatically.",
   "6d0a71d103db9a55": "Kontopool",
   "efa56c6fe49b267f": "Zuerst füllen",
   "79c055022622a680": "Verteilen",
@@ -25518,10 +25891,14 @@
   "95c0b9886c3746d0": "Stripe connected",
   "d26fba3c2405982d": "Search customers by name, contact, email, or domain…",
   "94c44a91db43298c": "Delete customer",
+  "0d671cb05f21aac8": "Customer details",
+  "9764763e4a692c7d": "Close customer details",
+  "c002af0af06fd0a8": "Company or customer name",
   "01c714474bc36d7b": "Stripe",
   "6718b8e636332ff3": "Customer or company name",
   "caa7e38ad6c38b4c": "Contact name",
   "e94cd8ac5f867615": "Contact email",
+  "d0e8c1e20888b402": "Add notes about this customer…",
   "fb8f92452fa6a60b": "Notes (optional)",
   "757804ad9fa87fa7": "CRM",
   "d1e6fd0050e622c9": "Manage customers, recurring plans, payments, Stripe sync, and bot-proposed updates.",
@@ -25534,7 +25911,35 @@
   "67145941e30d8fec": "Add customer",
   "0273d3d8d315abfb": "Load customers",
   "2d6f7fbb05d56d26": "No customers yet.",
+  "7f3b39ca68b36a26": [
+    "Open",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7dcb5af0321103e6": [
+    "Paid",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2f0ba9ab8886714f": [
+    "Late",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8686297d8ead4c4a": "Company",
+  "6ec33e22c7e594f3": "Contact name",
   "eee1481ddbd48078": "Paid",
+  "81421f86a3449ad5": "Loading payments…",
+  "4c781491d584e999": "No payments for this customer.",
   "5a71f276cef0a8ac": "No payments in this view.",
   "14428dedc7113386": [
     "Due ",
@@ -25543,6 +25948,9 @@
       "v": "v"
     }
   ],
+  "89cc2f3e127dd62a": "Activity timeline",
+  "6e978f9ce3bc7ce7": "Loading activity…",
+  "a7403abe6217ec70": "No activity recorded yet.",
   "8ed235127333e40e": "Mark paid",
   "381a87a88a839ce6": "No pending bot proposals.",
   "24ff6e2760fd26d8": "Sync",
@@ -25551,12 +25959,25 @@
   "dd3ba7b7483d2ff3": "Paste a restricted read-only Stripe API key (rk_live_… or rk_test_…) to sync customers, subscriptions, and invoices.",
   "6d3ca30bf66f1a44": "Dashboard view",
   "fd1e43b66668a87a": "Karte entfernen?",
+  "9ba9aa8798b0e088": "Trend",
   "a4174bcbc3325d47": "Could not update dashboard page",
+  "a994151152d2472b": "No bot available to update this page",
+  "7d165e771662a853": [
+    "Update the dashboard page \"",
+    ["title"],
+    "\" (",
+    ["id"],
+    "): ",
+    ["request"]
+  ],
   "315c1cd5a5312b2d": ["Delete page \"", ["title"], "\"?"],
   "4c037b4efa3b0bf3": "Weekly operations summary",
   "c84a379f348a8708": "# Overview\n\nWrite markdown or dashboard blocks…",
+  "53a617d7a8542a23": "Change page icon",
+  "9fb81fefbf2dd814": "Default icon",
   "6d3425aedb2de274": "Page access protection",
   "5d5ea275368ed654": "Enter a password",
+  "91622d491d8d4e06": ["Ask ", ["agent"], " to update this page…"],
   "f2b4af56025672c8": "Dashboard",
   "9afe670e16c30a6b": "Cards",
   "afcd3ff0d57176e6": "Pages",
@@ -25591,6 +26012,8 @@
   "fdcb81064d7c6add": "Loading page content…",
   "618551176c3a1592": "Could not load this page's content.",
   "ce06b7428ff19084": "This page has no content yet.",
+  "b151242ede1fbe8a": "Ask agent to update this page",
+  "f47b3a43fabab92a": "Ask agent",
   "7b48f792ed414881": "TLS",
   "280fd3743904abac": "STARTTLS",
   "0143ae9657c845aa": "Banner",
@@ -25692,6 +26115,9 @@
   "b4f234009d78cf31": "Cc (comma-separated)",
   "dfd8290f2963d1a6": "Bcc (comma-separated)",
   "ec4b4abd029af2c2": "Subject",
+  "7ce98431f4d793cf": "Email body",
+  "cd9931a5e415cfec": "Email send confirmation",
+  "5746e401f5ed02a8": "Review or edit before sending.",
   "2a1452701deecc97": "Write your message…",
   "e6803f5e38930d4f": "Add Cc",
   "f2c1353fca23ff2e": "Remove attachment",
@@ -25701,6 +26127,56 @@
   "fdfc0d61a16dba76": "Connect IMAP/SMTP mailboxes, organize folders, tags, and rules, and manage templates and signatures.",
   "a957a90abafae3f1": "Loading Email Center…",
   "1c1ddbbd4567f2ab": "Disabled",
+  "3f3a4340b4b764c5": [
+    "P2P direct endpoints: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "60a06793f0d2e843": [
+    "Active guests: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "21111a358e96aec4": "9-digit remote code",
+  "2d8b468ddd0ef80e": "Rotate code",
+  "6349525fc21b0731": "Password verification mode",
+  "3288bc01b69e5289": "Temporary code only",
+  "4a2e5657a02fb2b6": "Permanent password only",
+  "2c2c85d9d3290142": "Temporary or permanent",
+  "140633679fc96425": "Temporary code rotation",
+  "0604ad8f09405bf4": "After each connection",
+  "1a003df41668ecb0": "Hourly",
+  "ecb11363a4182898": "Daily",
+  "3c9c73e763ac1599": "Temporary code",
+  "f2588b65b419aa7c": "Permanent password configured for unattended access.",
+  "dbeebef7d051e54d": "Set",
+  "99086b7cad7a787b": "Need unattended access? Set a permanent password.",
+  "aa0d018778e29b91": "Change password",
+  "4096dd39a87b2762": "Set permanent password",
+  "178e090a7d5ffc77": "Copy code & password",
+  "0b2bd2d207318488": "Refresh status",
+  "e22fa1f03de01b5c": "5 wrong attempts in 1 minute locks for 60 seconds. Guests can only view/control the desktop and cannot access code, bots, or system settings.",
+  "5242da0c8aba742a": "Control another computer",
+  "2fc02060071a2e41": "Connect as a guest without signing in. Enter the host's 9-digit remote code and password to open an interactive remote desktop session.",
+  "5e87e23c56672327": "Temporary code or permanent password",
+  "2ce8ac22b30bc409": "Connect now",
+  "45792239919405e9": "Requires the exact 9-digit code and valid temporary or permanent password. Protected by anti-bruteforce lockout (5 wrong attempts locks for 60 seconds).",
+  "3c177d6e2b62630b": "My device",
+  "6181065260acb19f": "Remote CLI: Ready",
+  "4a6233ec0b9f3d30": "Remote CLI: Unavailable",
+  "bf4fd6c9696b9321": "Prefer P2P",
+  "7f9b0efbfcdbaa1f": "Force relay",
+  "935a66a0da83aa86": "Open Remote CLI",
+  "1a214ba2c5e966ff": "Self-hosted Quick Remote Code access with P2P WebRTC direct streaming, automatic relay fallback, and guest sandboxing.",
+  "29832af7222d2ad7": "Loading remote desktop status…",
+  "f6e7ffc83b3d22d5": "Multi-Device Status",
+  "9ad8aea730c9f4c2": "Inspect online computers, toggle P2P vs. relay routing per device, and launch Remote Desktop or Remote CLI in one click.",
+  "b89dcdf0933f232c": "Loading multi-device status…",
+  "9f43f76887229c38": "No devices detected yet.",
   "e931efc0213ecd4c": "Add mailbox",
   "ac021f687128dabb": "Turn on Email Center to connect IMAP/SMTP mailboxes, sync folders, organize with tags and sender rules, and let bots read or draft email.",
   "3159c4f6f80940f4": "Inbox",
@@ -25731,6 +26207,13 @@
       "v": "v"
     }
   ],
+  "2e19497e85f027a5": [
+    "Bcc: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6a84157cb39c75c1": [
     "Bcc:",
     " ",
@@ -25743,6 +26226,8 @@
   "ea8400d2aabeb21b": "Edit draft",
   "8162e7d684a2083e": "HTML",
   "0894d32c42fe7e31": "Plain text",
+  "ace3cd04437b4266": "Star",
+  "c6e1d4f94545dc5a": "Archive",
   "fc05d4fb26dd6f1a": "Tags",
   "9303dd0054c3f50e": "Sender & Domain Rules",
   "51829d20001814fb": "Save rule",
@@ -25815,6 +26300,7 @@
   "05ac9d116479b6d9": "Discord",
   "e05682fd36bc217f": "Slack",
   "3b6ebe5a82709b9b": "WhatsApp",
+  "93ea0f6b22b16e60": "WhatsApp Agent",
   "42b0d5acfda4164b": "idle",
   "c0255114addcfb15": "connecting",
   "cc0bcf33e8a37cf5": "connected",
@@ -25825,6 +26311,10 @@
   "e0c923ae93cca5ea": "GitHub connected",
   "5fee85632b147be1": "Channel connected",
   "9e65839c7aece410": "Channel updated",
+  "38de5e1d2ae343e0": "Pairing request approved",
+  "5d39472aa7f0fd07": "Pairing request denied",
+  "f953c493e7a6215b": "Allowed sender added",
+  "10d70f571d93460a": "Orchestrator bot created",
   "6e7b06c34989f02a": ["Disconnect \"", ["name"], "\"?"],
   "1bbecf7ef7f3ce31": "Message sent",
   "35e0bc89df88567e": "Update GitHub webhook secret",
@@ -25839,7 +26329,9 @@
   "20a8ad1dd591b23f": "WhatsApp pairing QR code",
   "d73f3c75d47514b1": "Connection name",
   "db7a56f5b9cacf5b": "WhatsApp Cloud API access token",
+  "6a45110d4a0a6a70": "WhatsApp Agent API token",
   "d81cf5193abf0a3a": "Bot token",
+  "8278086b134a37ad": "Discord server (guild) ID (optional)",
   "2709c38d67341857": "Socket Mode App-Level Token (xapp-…, optional)",
   "5d5e99391b891eb9": "WhatsApp Phone Number ID",
   "6330adf86fcf93df": "Webhook verify token",
@@ -25887,6 +26379,15 @@
     }
   ],
   "53aa9d1471a982c5": "Personal",
+  "94a3d104ef537bbd": "Enterprise",
+  "e68324912c65361b": "Enterprise Edition",
+  "7e391e9baf9c9e71": "Personal Edition",
+  "a6e59072c4ae1fec": "Relay synced",
+  "8f1665f42d269717": "Local fallback",
+  "bc05b041f644bcfc": "Close quota editor",
+  "2cbbd6dc45118c55": "Configure org quotas",
+  "bec5248765691978": "Computers",
+  "890f9a8cdd627aaf": "Login devices",
   "6828aebcd4883822": "Cloud API",
   "382f51b60adacc93": [
     "WhatsApp:",
@@ -25897,14 +26398,37 @@
     }
   ],
   "852cc20edac094f2": "Every message",
+  "da945d35feacba77": [
+    "Agent:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "dc3d2cda81f567dc": "Two-way auto-reply",
+  "194751b205dad7d5": "Create orchestrator bot",
   "355a6fe114d7ab99": "Gateway",
   "0ed4be02d824a0ff": "Disconnect session",
   "40c73084d1833389": "Start Pairing",
   "299f35b54ec1f0dc": "Enter this code in WhatsApp → Linked Devices",
   "947b0e45fba1d073": "Open WhatsApp on your phone → Linked Devices → Link a Device, then scan this QR code.",
+  "b189f4c9a0bfeb08": "Own personal number",
+  "209edfe80e7b4732": "When disabled, unknown direct messages request a 6-character pairing code for approval.",
+  "9326a52bb3fdeb86": "Pending pairing requests",
+  "26b0687591b5252b": "Allowed senders & groups",
+  "bdd351d99b3b80ac": "Load groups",
+  "43e6d5b948742ed5": "Group",
+  "956ca5d3267e7b5e": "Contact",
+  "6206051949ceccc9": "Discovered WhatsApp groups",
+  "74c9230c4d919d2f": "Discord role allowlist",
+  "8492f47161c09329": "Load server roles",
+  "de3fcde0ad42a28e": "All server members can trigger this bot (no role restrictions).",
+  "dcbc3335a0af62ca": "Add role",
   "2cecea75d1f64f17": "Connect external messaging",
   "acd3de25c1d5f0a3": "Personal (QR Pairing)",
   "cf9b90a800858b17": "No API token required. After connecting, start pairing to scan a QR code or enter a pairing code from WhatsApp.",
+  "c053e8ff57fb30da": "Connects to WhatsApp Agent via long-polling. The owner chat appears after sending a first message to the agent in WhatsApp.",
   "bfac4962df2d7d39": "Discord Gateway (WebSocket)",
   "2dccca1abbd822c7": "Listen for inbound messages and mentions in real time.",
   "601eddee8698c745": "Every Message",
@@ -25923,6 +26447,16 @@
       "v": "v"
     }
   ],
+  "dc7e7202d7cd8e5d": "Could not create folder",
+  "da254ded538b251b": "Could not rename folder",
+  "bc64bd3741382456": "Could not delete folder",
+  "59d000953095d6dc": "Could not update starred status",
+  "78eb600eb4d153a7": "Could not preview file",
+  "42f0a9e4d9778497": "Could not load library files.",
+  "8c4b656f4b276ee9": "truncated",
+  "7f00cd00e5979ee5": ["Delete folder \"", ["name"], "\"? Files inside remain in the library."],
+  "843967fbfa9b87cf": "Save folder name",
+  "6e981fbe3388f56a": "Cancel rename",
   "a0c580de55281718": "Saved to Vault",
   "230b1a58ea1aef96": ["Delete \"", ["name"], "\" from the Vault?"],
   "f93da03652b8fe10": "Copied to clipboard",
@@ -25969,6 +26503,14 @@
   "42d94a5e5d2c0764": "Custom pass-cli path (optional)",
   "2fe54edb8957a090": "Login",
   "82329894d89c5e8a": "Contact",
+  "5e4ba6ce03a0548c": "Group",
+  "67ec1573b315a7d7": "Group JID (…@g.us)",
+  "8187e764fab92385": "Phone number (with country code)",
+  "4514acf730547a8e": "Label (optional)",
+  "23442c4a4373dcba": "Remove sender",
+  "42d510867932cbdd": "Remove allowed role",
+  "61ba4194f329e1dc": "Role ID",
+  "8cd044eb4dc5bad2": "Role name (optional)",
   "90e06ef955b39220": "OPENAI_API_KEY",
   "a9858ffe9d15995e": "Leave blank to keep existing key",
   "2639f2c1f90c2757": "API key or SSH private key",
@@ -25977,6 +26519,22 @@
   "0add2129da5668a3": "Username or email",
   "d21abdbe9c28e2dd": "Leave blank to keep existing password",
   "cd685f3be46018ae": "Show password",
+  "c40670cf4554ebc9": "Enter a valid 9-digit remote code.",
+  "660c4726668dbefa": "Enter the temporary code or permanent password.",
+  "aea1b531aad93b12": "e.g. 123 456 789",
+  "1946aba77b9ba503": "Enter 6-digit temporary code or permanent password",
+  "5394978a879d162f": "Remote desktop update failed",
+  "3898c8614a70d605": "Could not complete remote desktop action.",
+  "474b9f6edb6038e6": "Remote code rotated",
+  "84760239d397e5ca": "Temporary code refreshed",
+  "f18b56eb2a9aeee3": "Permanent password saved",
+  "fe3edc0053931221": "Permanent password cleared",
+  "366a0db2e7994f67": "Could not connect with the provided remote code.",
+  "776ac87935407942": "Unexpected response when starting remote session.",
+  "3306d45b4fef9c2e": "Could not open Remote Desktop",
+  "f1c847b24cc3142e": ["Failed to start remote desktop session on ", ["device"], "."],
+  "892e167e9a7913a5": "Could not open Remote CLI",
+  "d79111541ba29cf1": ["Remote CLI is unavailable on ", ["device"], "."],
   "ca75533c8721ae03": "Hide password",
   "8f8c5fda854bfb6d": "2FA authenticator key or otpauth:// URL (optional)",
   "59ddfc613cff9245": "Card label (e.g. Work Visa)",
@@ -26022,7 +26580,13 @@
   "2a26534610b7d58f": "Add item",
   "b9fc11d2d51b0bc3": "No Vault items match your search.",
   "703f6389e5fd49d1": "No items saved in the Vault yet.",
-  "d5b1363fe2637879": "All bots",
+  "b1e2f8986b2eb28e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " agents"
+  ],
   "8d1913010b570f2c": "Bitwarden",
   "4b1caa1d9dbdb3c7": "Connect Bitwarden",
   "c73cc4fd1a0f43f4": "1Password",
@@ -26033,6 +26597,25 @@
   "5ef6a0a3f2f7a150": "Signing in…",
   "a7cbd06085091ed5": "Install Proton Pass CLI",
   "99129767dd93494f": "CLI ready",
+  "7721ffb60b5a9e1f": [
+    "Owner: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b020288868280f39": [
+    "Last seen: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f6301afbd01b69a9": "Assigned:",
+  "1c1db9fbcaafe12f": "All org members",
+  "ef3bba3799aed0ca": "Full control",
+  "53092121ca7de57b": "View only",
+  "020b2af7dc1e15ae": "CLI only",
   "7999c0506ae2607c": "CLI missing",
   "6ab05d286639293e": "Installing…",
   "4d92776a4728b495": "Install 1Password CLI",
@@ -26044,7 +26627,10 @@
   "6000065dab7815ee": "Check status",
   "6ecbd07fc8d8596d": "Edit Vault item",
   "e23754e9d5e3ac1c": "Add Vault item",
-  "1bfe948a82225c1f": "Bot access",
+  "42fbfc1edbb0c168": "Agent access scope",
+  "6e574bf09ffee093": "Selected agents",
+  "28fc6699e376211f": "Select at least one agent or switch to All agents.",
+  "b921f7707fe6cf78": "Available to Code and all bots.",
   "d51739e2b915b26e": "Discard unsaved workflow changes?",
   "5d1d588012e70b8d": "Workflow",
   "4b5e4908023c9c21": "Back to workflows",
@@ -26065,11 +26651,56 @@
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
   "3fc68f501cc416c3": "steps",
   "9b20df3e21a3d401": "Rename",
+  "4ef565c398e9c6a3": "Assign team members with access to this computer",
+  "5a57e975b59e8500": "All members",
+  "de3491429fe23d65": "No organization members loaded yet.",
+  "bd1da42eb022e6d4": "Current session",
+  "77f8bb46c70c3f22": [
+    "Active: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ade3fa791770251d": "Current Relay Node",
+  "7bc5a28ec60df6c0": "Assigned relay edge routing remote control, tunnel traffic, and device fleet state.",
+  "0ec16e33afdd0511": "Server settings",
+  "18ffdd9f328f8251": "Assigned relay",
+  "1032241751c37825": "Healthy",
+  "4080d9d089cbe331": "Degraded",
+  "03180c75c662470e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ms"
+  ],
+  "ee15bfab6b70a655": "No relay node assigned",
+  "114270ff3af87c90": "Configure a relay node in Server settings to synchronize devices across networks.",
+  "d2184179926087ae": "Edition & Quotas",
+  "9166e82a365b00f1": "Switch between Personal and Enterprise device management modes and inspect live resource usage.",
   "731106995021d820": "Duplicate",
   "78253300f9f94d2b": "Move to",
   "b8671f4a71614009": "Remove from folder",
   "052cfecdebf6081d": "New folder",
+  "14f2ff22b611fb8b": "No files match your search.",
+  "03efa8ac320d7ac1": "No starred files yet.",
+  "2257dfe26873e24f": "No files in this folder yet.",
+  "88717643c113e401": "Storage usage by owner",
+  "123b9a210fa706f6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " total"
+  ],
+  "3193808810f8b986": "No stored files yet.",
   "c50d455210682a28": "New workflow",
+  "3f6a1f9946cdd3ae": "Shared tables",
+  "0a3d479e381400cc": "Inspect and manage shared SQLite tables accessible across bots.",
+  "219965578bafc372": "Routine calendar feed (iCal)",
+  "556140fc3fc60033": "Subscribe to scheduled bot routines from any external calendar app.",
+  "f1eefe2fa1402662": "Browse public bots and skills or paste a marketplace link to import.",
   "58a6074a492b7179": "Sidebar section",
   "632f3ff7195e73d9": ["Could not duplicate ", ["bot"]],
   "686b8eac679a61b6": ["Delete ", ["folder"], "?"],
@@ -26077,6 +26708,13 @@
   "50feb45961cf155f": "Rename folder",
   "c0ac5ef8d30a335d": "Duplicate folder",
   "84fcf963ae9e83d0": "Delete folder",
+  "0674144adf13a38d": "New folder name",
+  "799475e838d0bb42": "Search files by name, path, owner, or folder…",
+  "15f5f03f58a86ce7": "List view",
+  "be7aa6291684e216": "Grid view",
+  "22fc2b67b12c6618": "Unstar file",
+  "01d648548b124a86": "Star file",
+  "3a8def2399fbc3bb": "Binary preview is not supported for this file type.",
   "224dd9c6e37cf825": "Remove from folder",
   "b7e516bfb83821e4": "Move to",
   "eaef8a7f01b66d15": "Search bots and channels",
@@ -26105,10 +26743,29 @@
   "859ff35fb0e11546": "Code",
   "df409c667a5d76ec": "Bots",
   "effdcd633af15789": "Email",
+  "204167c06dc9fb6e": "Status",
+  "2f4ef70d15027bb0": "Notes",
   "d078c1ffc2f0e313": "Connectors",
   "6056316fed180230": "New bot",
   "31edf9c889f50068": "All chats",
   "b6363a52eb8619d8": "Bots",
+  "fb56d229e5639026": "Remote control",
+  "1ca3a7df6b032bf6": "IM bridges",
+  "ea47cdc85944633c": "Organization Quota Limits",
+  "2af30ec325717a1f": "Leave any field blank for unlimited capacity.",
+  "ea0c4d581ced3d99": "Set all unlimited",
+  "91360a1902b43520": "Save quotas",
+  "9e9d993ab9fa33d0": "Team Computers",
+  "113d7f067318dad1": "My Computers",
+  "eedbd187869b7f80": "Manage organization hosts, assign team members, and enforce per-device remote access policies.",
+  "5a040513fcff30e7": "Manage computers connected to your account, edit display names and role tags, or remove old hosts.",
+  "c7198a5b320e2f54": "No computers registered yet.",
+  "54ce4b03974f0513": "Active Login Sessions",
+  "572396aa98be4550": "Desktop, web, mobile, and CLI sessions currently signed in to this device fleet.",
+  "06c7006a90bc6708": "No active login sessions recorded.",
+  "39333f5d0351ace1": "Device Management",
+  "aa511e2b706208fc": "Loading device fleet status…",
+  "863f7bd28ce37463": "Connect an environment to manage your device fleet, quotas, and login sessions.",
   "d27f13e1e62caffb": "Unassigned",
   "3fe9728594a7340c": "Clear filters",
   "8fb5017717209ee2": "All",
@@ -26145,10 +26802,21 @@
   "7ef62e45a6f3a917": "Workflow library",
   "1d804b33a12b4f39": "File unavailable",
   "4f113bb0bc732b3d": "Clear",
+  "56e849a2b4769800": "End shell",
+  "52f3b9f53d49003f": [
+    "Remote CLI session ready on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Type a command below to execute."
+  ],
   "01e0499110394de2": "Mark all read",
   "cbb2828e292dcf3b": "Delete folder",
   "0fb7d77d920191f9": "Upload",
   "1d829f40405b2c18": "Library",
+  "c212ab9af552297c": "Browse workspace and bot files, organize them into folders, star favorites, and track storage usage per owner.",
+  "75fe26f0ae06559e": "All files",
   "37e8aca9f358a91f": "Recent",
   "46d8080d0925daca": "Images",
   "58a56cb3f0905132": "Show more",
@@ -26168,6 +26836,11 @@
   "c3a9b8a88131be6c": "Add step",
   "6848686ec40ee487": "Pause",
   "4e87e902dffe3485": "Run",
+  "a45035b791c5c0ea": "Interactive Remote CLI session",
+  "f55a471ba147d590": "Remote CLI endpoint",
+  "0efad304c823eeaa": "Copy URI",
+  "25018de748e87c10": "Remote CLI ready via endpoint URI",
+  "b307f433fc64881f": "Connect this peer environment in Settings to stream an interactive shell inside this drawer, or copy the Remote CLI URI above to attach from your local terminal.",
   "7876dcb395743d84": "Another device saved this workflow. Your edits are still here.",
   "5c8d416d82487b3b": "Discard and reload",
   "e2124751d3f1f96d": "Save a copy",
@@ -26211,6 +26884,8 @@
   "b73cc8d42dfb2fb2": "No mailbox configured yet.",
   "7a67e61edaf6c666": "From",
   "12d60d080c45d3af": "Subject",
+  "71f87201b59c61a8": "Body",
+  "159418e116593529": "Always send for this agent",
   "d8e077c57ab60a11": "Copy this secret now. It is only shown once.",
   "d95c0ec500affcbd": "Hide",
   "b3e96afa793ade4e": "Next run",

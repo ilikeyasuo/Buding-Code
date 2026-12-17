@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   isSecretReference,
+  type ModelSelection,
   type ProviderInstanceId,
   type SecretReference,
   type ServerProvider,
@@ -8,12 +9,13 @@ import {
   type TextGeneratorModel,
   type TextGeneratorUpdate,
 } from "@t3tools/contracts";
-import { pickModelSelection } from "@t3tools/shared/model";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { AsyncResult } from "effect/reactivity";
 import { formatEnvironmentQueryError } from "~/state/query";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { CheckIcon, MoreVertical, PlusIcon, ServerIcon } from "lucide-react";
+import { CheckIcon, MoreVertical, PlusIcon, RouteIcon, ServerIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 
@@ -25,6 +27,7 @@ import {
   checkTextGeneratorConfig,
   rereadTextGeneratorModels,
   nextTextGeneratorId,
+  pickPreferredDecisionModel,
   refreshTextGeneratorModels,
   testTextGeneratorModel,
   useTextGenerationTargets,
@@ -46,6 +49,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { toastManager } from "../ui/toast";
@@ -99,6 +103,22 @@ export function TextGeneratorsSettings({
     [ProviderInstanceId, TextGeneratorConfig]
   >;
   const removingConfig = removing === null ? undefined : settings.textGenerators[removing];
+  const decisionSelection = settings.channelDecisionModel;
+
+  const setAsDecisionModel = async (id: ProviderInstanceId, config: TextGeneratorConfig) => {
+    const presetDefault = TEXT_GENERATOR_PRESETS.find(
+      (item) => item.id === config.preset,
+    )?.defaultModel;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.listTextGeneratorModels,
+      { environmentId, input: { id } },
+      { reportFailure: false },
+    );
+    const models = result._tag === "Success" ? result.value.models : [];
+    const model = pickPreferredDecisionModel(models, presetDefault);
+    updateSettings({ channelDecisionModel: createModelSelection(id, model) });
+  };
 
   return (
     <>
@@ -121,17 +141,29 @@ export function TextGeneratorsSettings({
         ) : null}
         {generators.map(([id, config]) => {
           const name = textGeneratorDisplayName(config, messages);
+          const isDecisionModel = decisionSelection?.instanceId === id;
           return (
             <SettingsRow
               key={id}
               title={
                 <span className="inline-flex items-center gap-2.5">
-                  <ProviderInstanceIcon
-                    driverKind={textGeneratorBrand(config)}
-                    displayName={name}
-                    badgeContent="none"
-                  />
-                  {name}
+                  {config.preset === "gemini-decision" || config.preset === "google-gemini" ? (
+                    <span className="flex size-5 items-center justify-center text-primary">
+                      <RouteIcon className="size-4" aria-hidden />
+                    </span>
+                  ) : (
+                    <ProviderInstanceIcon
+                      driverKind={textGeneratorBrand(config)}
+                      displayName={name}
+                      badgeContent="none"
+                    />
+                  )}
+                  <span>{name}</span>
+                  {isDecisionModel ? (
+                    <Badge size="sm" variant="info">
+                      <T>Decision model</T>
+                    </Badge>
+                  ) : null}
                 </span>
               }
               description={
@@ -139,6 +171,9 @@ export function TextGeneratorsSettings({
                 <span className="block truncate ps-7.5">
                   {config.enabled ? "" : gt`Off · `}
                   {config.baseUrl.replace(/^https?:\/\//, "")}
+                  {isDecisionModel && decisionSelection?.model
+                    ? ` · ${decisionSelection.model}`
+                    : ""}
                 </span>
               }
               control={
@@ -166,6 +201,18 @@ export function TextGeneratorsSettings({
                         >
                           <T>Show models</T>
                         </MenuItem>
+                        {isDecisionModel ? (
+                          <MenuItem onClick={() => updateSettings({ channelDecisionModel: null })}>
+                            <T>Clear as channel decision model</T>
+                          </MenuItem>
+                        ) : (
+                          <MenuItem
+                            disabled={!config.enabled}
+                            onClick={() => void setAsDecisionModel(id, config)}
+                          >
+                            <T>Use as channel decision model</T>
+                          </MenuItem>
+                        )}
                         <MenuItem variant="destructive" onClick={() => setRemoving(id)}>
                           <T>Remove</T>
                         </MenuItem>
@@ -187,6 +234,13 @@ export function TextGeneratorsSettings({
             />
           );
         })}
+        {generators.length > 0 || decisionSelection !== null ? (
+          <ChannelDecisionModelRow
+            environmentId={environmentId}
+            providers={providers}
+            readOnly={readOnly}
+          />
+        ) : null}
       </SettingsSection>
       {editing !== null ? (
         <TextGeneratorWizard
@@ -195,13 +249,14 @@ export function TextGeneratorsSettings({
           generators={settings.textGenerators}
           providers={providers}
           onClose={() => setEditing(null)}
-          onSave={(id, entry) =>
+          onSave={(id, entry, decisionModel) =>
             updateSettings(
               // Older servers reject `{ update }`; they keep the plain upsert they always took.
               {
                 textGenerators: {
                   [id]: "update" in entry && !acceptsUpdates ? entry.update : entry,
                 },
+                ...(decisionModel !== undefined ? { channelDecisionModel: decisionModel } : {}),
               },
               { onSaved: () => rereadTextGeneratorModels(environmentId, id) },
             )
@@ -247,7 +302,14 @@ export function TextGeneratorsSettings({
             <Button
               variant="destructive"
               onClick={() => {
-                if (removing !== null) updateSettings({ textGenerators: { [removing]: null } });
+                if (removing !== null) {
+                  updateSettings({
+                    textGenerators: { [removing]: null },
+                    ...(decisionSelection?.instanceId === removing
+                      ? { channelDecisionModel: null }
+                      : {}),
+                  });
+                }
                 setRemoving(null);
               }}
             >
@@ -270,7 +332,82 @@ const TASKS = [
     label: msg("Commit messages, pull requests, and branch names"),
   },
   { key: "speechPostProcessingModelSelection", label: msg("Voice transcript cleanup") },
+  { key: "channelDecisionModel", label: msg("Channel decision routing") },
 ] as const;
+
+/** Picks which configured text generator model auto-dispatches multi-bot channel messages. */
+function ChannelDecisionModelRow({
+  environmentId,
+  providers,
+  readOnly,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly readOnly: boolean;
+}) {
+  const gt = useGT();
+  const settings = useEnvironmentSettings(environmentId);
+  const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const own = settings.channelDecisionModel;
+  const fallback = settings.textGenerationModelSelection;
+  const selection = own ?? fallback;
+  const targets = useTextGenerationTargets({
+    environmentId,
+    settings,
+    providers: providers.filter((provider) => provider.supportsTextGeneration !== false),
+    projectId: null,
+    selections: own ? [own] : [],
+  });
+  return (
+    <SettingsRow
+      title={
+        <span className="inline-flex items-center gap-2">
+          <RouteIcon className="size-4 text-primary" aria-hidden />
+          <T>Channel decision model</T>
+        </span>
+      }
+      description={
+        own
+          ? gt`Automatically dispatches multi-bot channel messages without @mentions using ${{ model: own.model }}.`
+          : gt`Not configured. Pick a fast model (such as Gemini Flash) to auto-dispatch multi-bot channel messages.`
+      }
+      control={
+        readOnly ? null : (
+          <div className="flex items-center gap-2">
+            <ProviderModelPicker
+              environmentId={environmentId}
+              activeInstanceId={selection.instanceId}
+              model={selection.model}
+              lockedProvider={null}
+              instanceEntries={targets.entries}
+              modelOptionsByInstance={getTextGenerationModelOptionsByInstance(
+                settings,
+                targets.providers,
+                selection.instanceId,
+                selection.model,
+              )}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              onInstanceModelChange={(instanceId, model) =>
+                updateSettings({
+                  channelDecisionModel: pickModelSelection(selection, instanceId, model),
+                })
+              }
+            />
+            {own !== null ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => updateSettings({ channelDecisionModel: null })}
+              >
+                <T>Clear</T>
+              </Button>
+            ) : null}
+          </div>
+        )
+      }
+    />
+  );
+}
 
 /**
  * Connect checks the settings by listing the service's models and saves the generator; Use it then
@@ -294,6 +431,7 @@ function TextGeneratorWizard({
   readonly onSave: (
     id: ProviderInstanceId,
     entry: TextGeneratorConfig | TextGeneratorUpdate,
+    decisionModel?: ModelSelection,
   ) => void;
   readonly newId: (preset: TextGeneratorPreset) => ProviderInstanceId;
 }) {
@@ -322,18 +460,20 @@ function TextGeneratorWizard({
   const storedKey = typeof existing?.apiKey === "string" ? existing.apiKey : "";
   const apiKey = typeof keyDraft === "string" ? keyDraft.trim() || storedKey : keyDraft;
   const kind = existing?.kind ?? preset.kind;
+  const presetId = existing === null ? preset.id : existing.preset;
   const config = decodeTextGenerator({
     kind,
+    ...(presetId ? { preset: presetId } : {}),
     ...(label.trim() ? { label: label.trim() } : {}),
     baseUrl: baseUrl.trim(),
     apiKey,
     enabled: existing?.enabled ?? true,
   });
   const keyRequired = existing === null && preset.id !== "custom";
-  // Presets know their URL; only a custom endpoint, or one already saved as such, asks for it.
+  // Presets know their URL; custom endpoints and Gemini Decision show the pre-filled URL so proxies can override it.
   const showBaseUrl =
     existing === null
-      ? preset.id === "custom"
+      ? preset.id === "custom" || preset.id === "gemini-decision"
       : !["openai", "anthropic", "openrouter"].includes(textGeneratorBrand(existing));
   const canConnect = keyValid && Option.isSome(config) && (!keyRequired || apiKey !== "");
   const name = Option.isSome(config)
@@ -360,7 +500,11 @@ function TextGeneratorWizard({
     if (savedId !== null && latest !== null && !Object.hasOwn(latest.textGenerators, savedId)) {
       return;
     }
-    onSave(id, savedId === null ? config.value : { update: config.value });
+    const decisionModel =
+      existing === null && preset.decisionDedicated
+        ? createModelSelection(id, pickPreferredDecisionModel(result.models, preset.defaultModel))
+        : undefined;
+    onSave(id, savedId === null ? config.value : { update: config.value }, decisionModel);
     setSavedId(id);
     setModelCount(result.models.length);
     setStep(1);
@@ -408,7 +552,7 @@ function TextGeneratorWizard({
                     <div
                       role="radiogroup"
                       aria-label={gt`Service`}
-                      className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                      className="grid grid-cols-2 gap-2 sm:grid-cols-3"
                     >
                       {TEXT_GENERATOR_PRESETS.map((candidate) => {
                         const selected = candidate.id === preset.id;
@@ -420,8 +564,8 @@ function TextGeneratorWizard({
                             aria-checked={selected}
                             className={
                               selected
-                                ? "flex flex-col items-center gap-2 rounded-lg border border-primary bg-primary/5 px-2 py-3 text-sm font-medium text-foreground ring-1 ring-primary ring-inset outline-none focus-visible:ring-2 focus-visible:ring-inset forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2 forced-colors:focus-visible:outline-4 forced-colors:focus-visible:outline-double forced-colors:focus-visible:-outline-offset-4"
-                                : "flex flex-col items-center gap-2 rounded-lg border bg-background px-2 py-3 text-sm text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-dashed forced-colors:focus-visible:-outline-offset-2"
+                                ? "flex flex-col items-center gap-1.5 rounded-lg border border-primary bg-primary/5 px-2 py-3 text-sm font-medium text-foreground ring-1 ring-primary ring-inset outline-none focus-visible:ring-2 focus-visible:ring-inset forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2 forced-colors:focus-visible:outline-4 forced-colors:focus-visible:outline-double forced-colors:focus-visible:-outline-offset-4"
+                                : "flex flex-col items-center gap-1.5 rounded-lg border bg-background px-2 py-3 text-sm text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-dashed forced-colors:focus-visible:-outline-offset-2"
                             }
                             onClick={() => {
                               setPreset(candidate);
@@ -431,6 +575,14 @@ function TextGeneratorWizard({
                           >
                             {candidate.id === "custom" ? (
                               <ServerIcon className="size-5" aria-hidden />
+                            ) : candidate.id === "google-gemini" ||
+                              candidate.id === "gemini-decision" ? (
+                              <RouteIcon
+                                className={
+                                  candidate.decisionDedicated ? "size-5 text-primary" : "size-5"
+                                }
+                                aria-hidden
+                              />
                             ) : (
                               <ProviderInstanceIcon
                                 driverKind={textGeneratorBrand(candidate)}
@@ -438,7 +590,14 @@ function TextGeneratorWizard({
                                 badgeContent="none"
                               />
                             )}
-                            {candidate.id === "custom" ? gt`Custom` : candidate.label}
+                            <span className="text-center leading-tight">
+                              {candidate.id === "custom" ? gt`Custom` : messages(candidate.label)}
+                            </span>
+                            {candidate.decisionDedicated ? (
+                              <span className="text-2xs text-primary">
+                                <T>Decision only</T>
+                              </span>
+                            ) : null}
                           </button>
                         );
                       })}
@@ -627,7 +786,11 @@ function TextGenerationTaskPicker({
           </span>
         ) : own === null ? (
           <span className="text-xs text-muted-foreground">
-            <T>Follows the text generation model</T>
+            {settingKey === "channelDecisionModel" ? (
+              <T>Off. Routes to channel lead.</T>
+            ) : (
+              <T>Follows the text generation model</T>
+            )}
           </span>
         ) : null}
       </div>

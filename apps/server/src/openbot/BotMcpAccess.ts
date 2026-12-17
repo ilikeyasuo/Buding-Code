@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Type-only Node HTTP signature for handleIncomingLinkRequest.
+import type * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import {
@@ -8,6 +10,7 @@ import {
   OpenBotMcpServer,
   OpenBotMcpTools,
   redeemOpenBotMcpInvite,
+  type McpActionHost,
   type McpLinkResponse,
   type McpManagementInput,
   type McpManagementState,
@@ -33,6 +36,8 @@ import {
   OpenBotMcpServerLink,
 } from "@t3tools/contracts";
 
+export const OPENBOT_MCP_LINK_ROUTE = "/v1/openbot-mcp/link";
+
 const GRANT_NAME_PATTERN = /^[A-Za-z0-9-]{1,48}$/;
 const HOST_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 const BEARER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -40,6 +45,10 @@ const DEFAULT_HOST_ID = "local-host";
 const DEFAULT_RUNS_PER_HOUR = 30;
 const MAX_RUNS_PER_HOUR = 1000;
 const MAX_CONCURRENT = 1000;
+const MCP_LINK_REQUEST_LIMIT = 512 * 1024;
+const MCP_LINK_RESPONSE_LIMIT = 1536 * 1024;
+const DEFAULT_LINK_REQUEST_TIMEOUT_MS = 60_000;
+const LINK_HOST_HEADER = "x-openbot-host-id";
 
 const StoredPeerServerSchema = Schema.Struct({
   id: Schema.String,
@@ -80,6 +89,30 @@ const StoredGrantFileSchema = Schema.fromJsonString(
 const decodeStoredGrantFile = Schema.decodeUnknownSync(StoredGrantFileSchema);
 const encodeStoredGrantFile = Schema.encodeSync(StoredGrantFileSchema);
 
+const IncomingLinkRequestSchema = Schema.fromJsonString(
+  Schema.Struct({
+    body: Schema.String,
+    peerHostId: Schema.optionalKey(Schema.String),
+  }),
+);
+const decodeIncomingLinkRequest = Schema.decodeUnknownSync(IncomingLinkRequestSchema);
+
+const OutboundLinkRequestSchema = Schema.fromJsonString(
+  Schema.Struct({
+    body: Schema.String,
+  }),
+);
+const encodeOutboundLinkRequest = Schema.encodeSync(OutboundLinkRequestSchema);
+
+const OutboundLinkResultSchema = Schema.fromJsonString(
+  Schema.Struct({
+    status: Schema.Int,
+    body: Schema.String,
+  }),
+);
+const decodeOutboundLinkResult = Schema.decodeUnknownSync(OutboundLinkResultSchema);
+const encodeOutboundLinkResult = Schema.encodeSync(OutboundLinkResultSchema);
+
 const isPermissionAction = Schema.is(OpenBotMcpAccessPermissionAction);
 const isOpenBotChannelError = Schema.is(OpenBotChannelError);
 
@@ -102,23 +135,279 @@ export interface BotMcpAccessAgentDescriptor {
   readonly description?: string;
 }
 
-export interface BotMcpAccessOptions {
-  readonly agents?: OpenBotMcpOptions["agents"];
+export type OpenBotMcpChannelStoreAdapter = Partial<
+  Pick<
+    McpActionHost["agents"]["channels"]["store"],
+    "get" | "ids" | "summaries" | "pageWithoutExtent" | "message" | "task"
+  >
+>;
+
+export interface OpenBotMcpActionsHostOptions {
+  readonly routines?: Partial<
+    Pick<
+      McpActionHost["agents"],
+      | "listRoutines"
+      | "createRoutine"
+      | "listRoutineRuns"
+      | "testRoutine"
+      | "stopRoutineRun"
+      | "updateRoutine"
+    >
+  > & {
+    readonly routineAnswer?: McpActionHost["routineAnswer"];
+  };
+  readonly workflows?: Partial<McpActionHost["workflows"]> &
+    Partial<McpActionHost["workflowStore"]>;
+  readonly chats?: Partial<
+    Pick<McpActionHost["agents"], "searchConversationMessages" | "sendMessage">
+  >;
+  readonly memory?: Partial<
+    Pick<McpActionHost["agents"], "listMemories" | "createMemory" | "updateMemory" | "deleteMemory">
+  >;
+  readonly channels?: {
+    readonly store?: OpenBotMcpChannelStoreAdapter | McpActionHost["agents"]["channels"]["store"];
+    readonly command?: McpActionHost["agents"]["channels"]["command"];
+  };
+  readonly agents?: Partial<
+    Pick<
+      McpActionHost["agents"],
+      "listAgents" | "agentModels" | "createAgentProfile" | "updateAgent"
+    >
+  > & {
+    readonly readInstructions?: McpActionHost["instructions"]["read"];
+    readonly saveInstructions?: McpActionHost["instructions"]["save"];
+  };
+  readonly library?: Partial<McpActionHost["library"]>;
+  readonly tables?: Partial<McpActionHost["tables"]> & {
+    readonly listTables?: McpActionHost["agents"]["listTables"];
+  };
+  readonly dashboard?: Partial<McpActionHost["dashboard"]>;
+  readonly crm?: Partial<McpActionHost["crm"]>;
+  readonly admin?: {
+    readonly listMembers?: McpActionHost["team"]["listMembers"];
+    readonly updateMember?: McpActionHost["team"]["updateMember"];
+    readonly update?: McpActionHost["update"];
+    readonly releaseSnapshot?: McpActionHost["release"]["snapshot"];
+    readonly releaseCheck?: McpActionHost["release"]["check"];
+  };
+}
+
+const DEFAULT_HOST_UPDATE_STATUS: ReturnType<ReturnType<McpActionHost["update"]>["snapshot"]> = {
+  phase: "unsupported",
+  currentVersion: "0.0.0",
+  availableVersion: null,
+  progress: null,
+  errorCode: null,
+  remoteUpdates: "disabled",
+  autoDownload: false,
+  autoInstall: false,
+  restart: null,
+};
+
+const DEFAULT_HOST_RELEASE_STATUS: ReturnType<McpActionHost["release"]["snapshot"]> = {
+  currentVersion: "0.0.0",
+  latestVersion: null,
+  phase: "unavailable",
+  method: "unavailable",
+};
+
+export const createOpenBotMcpActionsHost = (
+  options?: OpenBotMcpActionsHostOptions,
+): McpActionHost => {
+  const defaultChannelStore: OpenBotMcpChannelStoreAdapter = {
+    get: () => {
+      throw new Error("Channel lookup is not configured on this host.");
+    },
+    ids: () => [],
+    summaries: () => [],
+    pageWithoutExtent: () => {
+      throw new Error("Channel reading is not configured on this host.");
+    },
+    message: () => null,
+    task: () => null,
+  };
+  const providedStore = options?.channels?.store;
+  const channelStore = (providedStore && "database" in providedStore
+    ? providedStore
+    : {
+        ...defaultChannelStore,
+        ...providedStore,
+      }) as unknown as McpActionHost["agents"]["channels"]["store"];
+
+  return {
+    agents: {
+      listAgents: options?.agents?.listAgents ?? (() => []),
+      agentModels: options?.agents?.agentModels ?? (() => []),
+      createAgentProfile:
+        options?.agents?.createAgentProfile ??
+        (() => Effect.die(new Error("Agent creation is not configured on this host."))),
+      updateAgent:
+        options?.agents?.updateAgent ??
+        (() => Effect.die(new Error("Agent updates are not configured on this host."))),
+      listMemories: options?.memory?.listMemories ?? (() => []),
+      createMemory:
+        options?.memory?.createMemory ??
+        (() => {
+          throw new Error("Agent memory writes are not configured on this host.");
+        }),
+      updateMemory:
+        options?.memory?.updateMemory ??
+        (() => {
+          throw new Error("Agent memory writes are not configured on this host.");
+        }),
+      deleteMemory:
+        options?.memory?.deleteMemory ??
+        (() => {
+          throw new Error("Agent memory writes are not configured on this host.");
+        }),
+      listRoutines: options?.routines?.listRoutines ?? (() => []),
+      createRoutine:
+        options?.routines?.createRoutine ??
+        (() => {
+          throw new Error("Routine creation is not configured on this host.");
+        }),
+      listRoutineRuns: options?.routines?.listRoutineRuns ?? (() => []),
+      testRoutine:
+        options?.routines?.testRoutine ??
+        (() => Effect.die(new Error("Routine execution is not configured on this host."))),
+      stopRoutineRun:
+        options?.routines?.stopRoutineRun ??
+        (() => Effect.die(new Error("Routine stop is not configured on this host."))),
+      updateRoutine:
+        options?.routines?.updateRoutine ??
+        (() => {
+          throw new Error("Routine updates are not configured on this host.");
+        }),
+      searchConversationMessages:
+        options?.chats?.searchConversationMessages ??
+        (() => Effect.succeed({ results: [], nextCursor: null, total: 0 })),
+      sendMessage:
+        options?.chats?.sendMessage ??
+        (() => Effect.die(new Error("Chat message delivery is not configured on this host."))),
+      channels: {
+        store: channelStore,
+        command:
+          options?.channels?.command ??
+          (() => Effect.die(new Error("Channel commands are not configured on this host."))),
+      },
+      listTables: options?.tables?.listTables ?? (() => Effect.succeed([])),
+    },
+    workflows: {
+      startRun:
+        options?.workflows?.startRun ??
+        (() => Effect.die(new Error("Workflow execution is not configured on this host."))),
+      run:
+        options?.workflows?.run ??
+        (() => Effect.die(new Error("Workflow run lookup is not configured on this host."))),
+      runs:
+        options?.workflows?.runs ??
+        (() => Effect.succeed({ runs: [], soloSteps: [], nextBefore: null })),
+      workflowOf: options?.workflows?.workflowOf ?? (() => Effect.succeed(null)),
+      stopRun:
+        options?.workflows?.stopRun ??
+        (() => Effect.die(new Error("Workflow stop is not configured on this host."))),
+      setPaused:
+        options?.workflows?.setPaused ??
+        (() => Effect.die(new Error("Workflow pause is not configured on this host."))),
+    },
+    workflowStore: {
+      list: options?.workflows?.list ?? (() => []),
+      detail: options?.workflows?.detail ?? (() => null),
+    },
+    team: {
+      listMembers: options?.admin?.listMembers ?? (() => Effect.succeed([])),
+      updateMember:
+        options?.admin?.updateMember ??
+        (() => Effect.die(new Error("Team member updates are not configured on this host."))),
+    },
+    update:
+      options?.admin?.update ??
+      (() => ({
+        snapshot: () => DEFAULT_HOST_UPDATE_STATUS,
+        requestWhenIdle: () =>
+          Effect.die(new Error("Server update scheduling is not configured on this host.")),
+        cancel: () => DEFAULT_HOST_UPDATE_STATUS,
+      })),
+    routineAnswer: options?.routines?.routineAnswer ?? (() => null),
+    release: {
+      snapshot: options?.admin?.releaseSnapshot ?? (() => DEFAULT_HOST_RELEASE_STATUS),
+      check: options?.admin?.releaseCheck ?? (() => Effect.succeed(DEFAULT_HOST_RELEASE_STATUS)),
+    },
+    library: {
+      snapshot: options?.library?.snapshot ?? (() => ({ revision: 0, folders: [], placement: {} })),
+      change:
+        options?.library?.change ??
+        (() => Effect.die(new Error("Library folder updates are not configured on this host."))),
+    },
+    dashboard: {
+      snapshot: options?.dashboard?.snapshot ?? (() => ({ revision: 0, cards: [] })),
+      change:
+        options?.dashboard?.change ??
+        (() => Effect.die(new Error("Dashboard updates are not configured on this host."))),
+      forAgents:
+        options?.dashboard?.forAgents ??
+        (() => ({
+          getSnapshot: () => ({ revision: 0, cards: [] }),
+          mutate: () =>
+            Effect.die(new Error("Dashboard mutations are not configured on this host.")),
+          removeAgent: () =>
+            Effect.die(new Error("Dashboard mutations are not configured on this host.")),
+          runRefresh: () =>
+            Effect.die(new Error("Dashboard refresh is not configured on this host.")),
+        })),
+    },
+    instructions: {
+      read:
+        options?.agents?.readInstructions ??
+        (() => Promise.reject(new Error("Agent instructions are not configured on this host."))),
+      save:
+        options?.agents?.saveInstructions ??
+        (() => Promise.reject(new Error("Agent instructions are not configured on this host."))),
+    },
+    tables: {
+      query:
+        options?.tables?.query ??
+        (() => Effect.succeed({ ok: false as const, message: "Tables are not configured." })),
+      execute:
+        options?.tables?.execute ??
+        (() => Effect.succeed({ ok: false as const, message: "Tables are not configured." })),
+    },
+    crm: {
+      customers: options?.crm?.customers ?? (() => Effect.succeed({ customers: [], next: null })),
+      customersByIds: options?.crm?.customersByIds ?? (() => Effect.succeed([])),
+      settings: options?.crm?.settings ?? (() => Effect.succeed({ enabled: false })),
+      apply:
+        options?.crm?.apply ??
+        (() => Effect.die(new Error("CRM writes are not configured on this host."))),
+    },
+  };
+};
+
+export interface BotMcpAccessRuntimeHooks {
+  readonly agents?: Partial<OpenBotMcpOptions["agents"]>;
   readonly listAgents?: () => readonly BotMcpAccessAgentDescriptor[];
-  readonly mailbox?: OpenBotMcpOptions["mailbox"];
+  readonly mailbox?: Partial<OpenBotMcpOptions["mailbox"]>;
   readonly turnAnswer?: OpenBotMcpOptions["turnAnswer"];
   readonly files?: OpenBotMcpOptions["files"];
   readonly cost?: OpenBotMcpOptions["cost"];
-  readonly actions?: OpenBotMcpOptions["actions"];
+  readonly actions?: OpenBotMcpOptions["actions"] | McpActionHost;
+  readonly actionsHost?: OpenBotMcpActionsHostOptions;
   readonly resources?: OpenBotMcpOptions["resources"];
   readonly cli?: string;
-  readonly publicOrigin?: string | null;
-  readonly preferredPort?: number;
   readonly hostId?: () => string | null;
   readonly savePeer?: OpenBotMcpOptions["savePeer"];
   readonly removeServer?: OpenBotMcpOptions["removeServer"];
   readonly listServers?: OpenBotMcpOptions["listServers"];
   readonly linkRequest?: OpenBotMcpOptions["linkRequest"];
+  readonly resolvePeerOrigin?: (hostId: string) => string | null;
+  readonly peerOrigins?: Readonly<Record<string, string>>;
+  readonly peerLinkHeaders?: (hostId: string) => Readonly<Record<string, string>>;
+  readonly linkRequestTimeoutMs?: number;
+  readonly linkFetch?: typeof fetch;
+  readonly verifyLinkRequest?: (
+    peerHostId: string,
+    headers: Readonly<Record<string, string | string[] | undefined>>,
+  ) => Effect.Effect<boolean>;
   readonly redeemInvite?: (
     link: string,
     name: string,
@@ -126,6 +415,11 @@ export interface BotMcpAccessOptions {
     Parameters<NonNullable<OpenBotMcpOptions["savePeer"]>>[0],
     OpenBotChannelError
   >;
+}
+
+export interface BotMcpAccessOptions extends BotMcpAccessRuntimeHooks {
+  readonly publicOrigin?: string | null;
+  readonly preferredPort?: number;
 }
 
 interface PersistedConfig {
@@ -163,6 +457,92 @@ const toVendorAgentSummary = (
   avatarHue: null,
   avatarUrl: null,
 });
+
+const headerString = (
+  headers: Readonly<Record<string, string | string[] | undefined>>,
+  name: string,
+): string | null => {
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== target || value === undefined) continue;
+    const raw = Array.isArray(value) ? value[0] : value;
+    if (typeof raw === "string" && raw.trim().length > 0) return raw.trim();
+  }
+  return null;
+};
+
+const readResponseBodyWithin = async (
+  response: Response,
+  limitBytes: number,
+): Promise<string | null> => {
+  const contentLength = Number(response.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > limitBytes) {
+    return null;
+  }
+  if (!response.body) {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return buffer.byteLength <= limitBytes ? buffer.toString("utf8") : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > limitBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+};
+
+const readIncomingBodyWithin = (
+  req: NodeHttp.IncomingMessage,
+  limitBytes: number,
+): Effect.Effect<Buffer | null> =>
+  Effect.callback<Buffer | null>((resume) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (value: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      req.removeListener("data", onData);
+      req.removeListener("end", onEnd);
+      req.removeListener("error", onError);
+      req.removeListener("aborted", onError);
+      resume(Effect.succeed(value));
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      total += buf.byteLength;
+      if (total > limitBytes) {
+        finish(null);
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => finish(Buffer.concat(chunks));
+    const onError = () => finish(null);
+    req.on("data", onData);
+    req.once("end", onEnd);
+    req.once("error", onError);
+    req.once("aborted", onError);
+    return Effect.sync(() => {
+      settled = true;
+      req.removeListener("data", onData);
+      req.removeListener("end", onEnd);
+      req.removeListener("error", onError);
+      req.removeListener("aborted", onError);
+    });
+  });
 
 const probeLoopbackPort = (port: number): Effect.Effect<boolean> =>
   Effect.callback<boolean>((resume) => {
@@ -251,6 +631,17 @@ const normalizeActions = (
   return Effect.succeed(unique);
 };
 
+export const handleIncomingLinkRequest = (
+  mcpAccess: {
+    readonly handleIncomingLinkRequest: (
+      req: NodeHttp.IncomingMessage,
+      res: NodeHttp.ServerResponse,
+    ) => Effect.Effect<void>;
+  },
+  req: NodeHttp.IncomingMessage,
+  res: NodeHttp.ServerResponse,
+): Effect.Effect<void> => mcpAccess.handleIncomingLinkRequest(req, res);
+
 export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
   stateDir: string,
   changed: () => void,
@@ -269,6 +660,33 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     publicOrigin: options?.publicOrigin ?? null,
     serverLinks: [],
     peerServers: [],
+  };
+
+  let runtime: BotMcpAccessRuntimeHooks = {
+    ...(options?.agents ? { agents: options.agents } : {}),
+    ...(options?.listAgents ? { listAgents: options.listAgents } : {}),
+    ...(options?.mailbox ? { mailbox: options.mailbox } : {}),
+    ...(options?.turnAnswer ? { turnAnswer: options.turnAnswer } : {}),
+    ...(options?.files ? { files: options.files } : {}),
+    ...(options?.cost ? { cost: options.cost } : {}),
+    ...(options?.actions ? { actions: options.actions } : {}),
+    ...(options?.actionsHost ? { actionsHost: options.actionsHost } : {}),
+    ...(options?.resources ? { resources: options.resources } : {}),
+    ...(options?.cli ? { cli: options.cli } : {}),
+    ...(options?.hostId ? { hostId: options.hostId } : {}),
+    ...(options?.savePeer ? { savePeer: options.savePeer } : {}),
+    ...(options?.removeServer ? { removeServer: options.removeServer } : {}),
+    ...(options?.listServers ? { listServers: options.listServers } : {}),
+    ...(options?.linkRequest ? { linkRequest: options.linkRequest } : {}),
+    ...(options?.resolvePeerOrigin ? { resolvePeerOrigin: options.resolvePeerOrigin } : {}),
+    ...(options?.peerOrigins ? { peerOrigins: { ...options.peerOrigins } } : {}),
+    ...(options?.peerLinkHeaders ? { peerLinkHeaders: options.peerLinkHeaders } : {}),
+    ...(options?.linkRequestTimeoutMs !== undefined
+      ? { linkRequestTimeoutMs: options.linkRequestTimeoutMs }
+      : {}),
+    ...(options?.linkFetch ? { linkFetch: options.linkFetch } : {}),
+    ...(options?.verifyLinkRequest ? { verifyLinkRequest: options.verifyLinkRequest } : {}),
+    ...(options?.redeemInvite ? { redeemInvite: options.redeemInvite } : {}),
   };
 
   let running = false;
@@ -301,30 +719,52 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     }
   }
 
-  const defaultAgents: OpenBotMcpOptions["agents"] = {
-    listAgents: () => (options?.listAgents?.() ?? []).map(toVendorAgentSummary),
-    listQueue: () => ({ deliveries: [] }),
-    startTask: () => Effect.die(new Error("MCP task dispatch is not configured on this host.")),
-    sendMessage: () =>
-      Effect.die(new Error("MCP message dispatch is not configured on this host.")),
-    stopTask: () => Effect.void,
-    closeTask: () => Effect.void,
-    reopenTask: () => {},
-    taskWaitsForPerson: () => false,
-    on: () => defaultAgents as ReturnType<OpenBotMcpOptions["agents"]["on"]>,
-    off: () => defaultAgents as ReturnType<OpenBotMcpOptions["agents"]["off"]>,
+  const buildAgentsAdapter = (): OpenBotMcpOptions["agents"] => {
+    const adapter: OpenBotMcpOptions["agents"] = {
+      listAgents: () =>
+        runtime.agents?.listAgents
+          ? runtime.agents.listAgents()
+          : (runtime.listAgents?.() ?? []).map(toVendorAgentSummary),
+      listQueue: (agentId) => runtime.agents?.listQueue?.(agentId) ?? { deliveries: [] },
+      startTask: (input, sender, timezone, privileged) =>
+        runtime.agents?.startTask
+          ? runtime.agents.startTask(input, sender, timezone, privileged)
+          : Effect.die(new Error("MCP task dispatch is not configured on this host.")),
+      sendMessage: (input, sender, timezone, fromChrome, privileged) =>
+        runtime.agents?.sendMessage
+          ? runtime.agents.sendMessage(input, sender, timezone, fromChrome, privileged)
+          : Effect.die(new Error("MCP message dispatch is not configured on this host.")),
+      stopTask: (input) => runtime.agents?.stopTask?.(input) ?? Effect.void,
+      closeTask: (input) => runtime.agents?.closeTask?.(input) ?? Effect.void,
+      reopenTask: (input) => {
+        runtime.agents?.reopenTask?.(input);
+      },
+      taskWaitsForPerson: (agentId, taskId, turnId) =>
+        runtime.agents?.taskWaitsForPerson?.(agentId, taskId, turnId) ?? false,
+      on: (event, listener) => {
+        runtime.agents?.on?.(event, listener);
+        return adapter as ReturnType<OpenBotMcpOptions["agents"]["on"]>;
+      },
+      off: (event, listener) => {
+        runtime.agents?.off?.(event, listener);
+        return adapter as ReturnType<OpenBotMcpOptions["agents"]["off"]>;
+      },
+    };
+    return adapter;
   };
 
-  const defaultMailbox: OpenBotMcpOptions["mailbox"] = {
-    getDelivery: () => null,
-    deliveryForKey: () => null,
-    taskIdForDelivery: () => null,
-    senderMember: () => undefined,
-    deliveriesForMember: () => [],
-    prepareImportedAttachments: () => Effect.succeed([]),
-    discardDraft: () => Effect.void,
-    resolveAttachment: () => Effect.succeed(null),
-  };
+  const buildMailboxAdapter = (): OpenBotMcpOptions["mailbox"] => ({
+    getDelivery: (id) => runtime.mailbox?.getDelivery?.(id) ?? null,
+    deliveryForKey: (key) => runtime.mailbox?.deliveryForKey?.(key) ?? null,
+    taskIdForDelivery: (id) => runtime.mailbox?.taskIdForDelivery?.(id) ?? null,
+    senderMember: (messageId) => runtime.mailbox?.senderMember?.(messageId),
+    deliveriesForMember: (memberId) => runtime.mailbox?.deliveriesForMember?.(memberId) ?? [],
+    prepareImportedAttachments: (existing, attachments) =>
+      runtime.mailbox?.prepareImportedAttachments?.(existing, attachments) ?? Effect.succeed([]),
+    discardDraft: (draftId) => runtime.mailbox?.discardDraft?.(draftId) ?? Effect.void,
+    resolveAttachment: (attachmentId) =>
+      runtime.mailbox?.resolveAttachment?.(attachmentId) ?? Effect.succeed(null),
+  });
 
   const defaultListServers: NonNullable<OpenBotMcpOptions["listServers"]> = () =>
     config.peerServers.map((entry) => ({
@@ -365,25 +805,139 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     }
   });
 
-  const defaultLinkRequest: NonNullable<OpenBotMcpOptions["linkRequest"]> = () =>
-    Effect.succeed({ status: 503, body: "" });
+  const resolvePeerOrigin = (hostId: string): string | null => {
+    const fromCallback = runtime.resolvePeerOrigin?.(hostId);
+    if (fromCallback && fromCallback.trim().length > 0) return fromCallback.trim();
+    const fromMap = runtime.peerOrigins?.[hostId];
+    if (fromMap && fromMap.trim().length > 0) return fromMap.trim();
+    const linkedName = config.serverLinks.find((entry) => entry.hostId === hostId)?.name;
+    const savedPeer = config.peerServers.find(
+      (entry) =>
+        (entry.id === hostId ||
+          entry.name === hostId ||
+          (linkedName !== undefined && entry.name === linkedName)) &&
+        entry.url.startsWith("https://"),
+    );
+    if (savedPeer) {
+      const parsed = URL.parse(savedPeer.url);
+      if (parsed?.protocol === "https:") return parsed.origin;
+    }
+    return null;
+  };
 
-  const buildVendorOptions = (): OpenBotMcpOptions => ({
-    agents: options?.agents ?? defaultAgents,
-    mailbox: options?.mailbox ?? defaultMailbox,
-    turnAnswer: options?.turnAnswer ?? (() => null),
-    ...(options?.files ? { files: options.files } : {}),
-    ...(options?.cost ? { cost: options.cost } : {}),
-    ...(options?.actions ? { actions: options.actions } : {}),
-    ...(options?.resources ? { resources: options.resources } : {}),
-    ...(options?.cli ? { cli: options.cli } : {}),
-    ...(config.publicOrigin ? { publicOrigin: config.publicOrigin } : {}),
-    hostId: options?.hostId ?? (() => DEFAULT_HOST_ID),
-    savePeer: options?.savePeer ?? defaultSavePeer,
-    removeServer: options?.removeServer ?? defaultRemoveServer,
-    listServers: options?.listServers ?? defaultListServers,
-    linkRequest: options?.linkRequest ?? defaultLinkRequest,
+  const defaultLinkRequest = Effect.fn("OpenBot.mcpAccessDefaultLinkRequest")(function* (
+    hostId: string,
+    body: string,
+  ): Effect.fn.Return<McpLinkResponse> {
+    if (!HOST_ID_PATTERN.test(hostId) || Buffer.byteLength(body, "utf8") > MCP_LINK_REQUEST_LIMIT) {
+      return { status: 400, body: "" };
+    }
+    const rawOrigin = resolvePeerOrigin(hostId);
+    if (rawOrigin === null) {
+      return { status: 503, body: "" };
+    }
+    const parsedUrl = URL.parse(rawOrigin);
+    if (parsedUrl?.protocol !== "https:" || parsedUrl.username || parsedUrl.password) {
+      return { status: 400, body: "" };
+    }
+    const targetUrl =
+      parsedUrl.pathname === OPENBOT_MCP_LINK_ROUTE
+        ? parsedUrl.href
+        : `${parsedUrl.origin}${OPENBOT_MCP_LINK_ROUTE}`;
+    const ownHostId = runtime.hostId?.() ?? DEFAULT_HOST_ID;
+    const timeoutMs = runtime.linkRequestTimeoutMs ?? DEFAULT_LINK_REQUEST_TIMEOUT_MS;
+    const fetchImpl = runtime.linkFetch ?? globalThis.fetch;
+    const extraHeaders = runtime.peerLinkHeaders?.(hostId) ?? {};
+    const headers: Record<string, string> = {
+      ...extraHeaders,
+      "content-type": "application/json",
+      accept: "application/json",
+      ...(ownHostId ? { [LINK_HOST_HEADER]: ownHostId } : {}),
+    };
+
+    return yield* Effect.tryPromise({
+      try: async (signal): Promise<McpLinkResponse> => {
+        const response = await fetchImpl(targetUrl, {
+          method: "POST",
+          redirect: "error",
+          headers,
+          body: encodeOutboundLinkRequest({ body }),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        });
+        const responseText = await readResponseBodyWithin(response, MCP_LINK_RESPONSE_LIMIT);
+        if (responseText === null) {
+          return { status: 502, body: "" };
+        }
+        if (response.ok) {
+          try {
+            const decoded = decodeOutboundLinkResult(responseText);
+            if (
+              decoded.status >= 100 &&
+              decoded.status <= 599 &&
+              decoded.body.length <= MCP_LINK_RESPONSE_LIMIT
+            ) {
+              return { status: decoded.status, body: decoded.body };
+            }
+          } catch {
+            // Fall through and return raw response status and body.
+          }
+        }
+        return { status: response.status, body: responseText };
+      },
+      catch: (error): McpLinkResponse => {
+        if (
+          error instanceof Error &&
+          (error.name === "TimeoutError" || error.name === "AbortError")
+        ) {
+          return { status: 504, body: "" };
+        }
+        return { status: 502, body: "" };
+      },
+    }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
   });
+
+  const resolveActionsFactory = (
+    agentsAdapter: OpenBotMcpOptions["agents"],
+  ): OpenBotMcpOptions["actions"] | undefined => {
+    if (runtime.actions !== undefined) {
+      return typeof runtime.actions === "function"
+        ? runtime.actions
+        : () => runtime.actions as McpActionHost;
+    }
+    if (runtime.actionsHost !== undefined) {
+      const hostOptions = runtime.actionsHost;
+      return () =>
+        createOpenBotMcpActionsHost({
+          ...hostOptions,
+          agents: {
+            listAgents: () => agentsAdapter.listAgents(),
+            ...hostOptions.agents,
+          },
+        });
+    }
+    return undefined;
+  };
+
+  const buildVendorOptions = (): OpenBotMcpOptions => {
+    const agentsAdapter = buildAgentsAdapter();
+    const actionsFactory = resolveActionsFactory(agentsAdapter);
+    return {
+      agents: agentsAdapter,
+      mailbox: buildMailboxAdapter(),
+      turnAnswer: runtime.turnAnswer ?? (() => null),
+      ...(runtime.files ? { files: runtime.files } : {}),
+      ...(runtime.cost ? { cost: runtime.cost } : {}),
+      ...(actionsFactory ? { actions: actionsFactory } : {}),
+      ...(runtime.resources ? { resources: runtime.resources } : {}),
+      ...(runtime.cli ? { cli: runtime.cli } : {}),
+      ...(config.publicOrigin ? { publicOrigin: config.publicOrigin } : {}),
+      hostId: runtime.hostId ?? (() => DEFAULT_HOST_ID),
+      savePeer: runtime.savePeer ?? defaultSavePeer,
+      removeServer: runtime.removeServer ?? defaultRemoveServer,
+      listServers: runtime.listServers ?? defaultListServers,
+      linkRequest: runtime.linkRequest ?? defaultLinkRequest,
+    };
+  };
 
   let access = new McpAccess(mcpRoot, buildVendorOptions());
   let tools = new OpenBotMcpTools(access);
@@ -519,7 +1073,7 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     endpointUrl: null,
     port: null,
     publicOrigin: config.publicOrigin,
-    hostId: options?.hostId?.() ?? DEFAULT_HOST_ID,
+    hostId: runtime.hostId?.() ?? DEFAULT_HOST_ID,
     grants: [],
     agents: [],
     resources: [],
@@ -606,7 +1160,7 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
       endpointUrl,
       port: running ? port : port,
       publicOrigin: config.publicOrigin,
-      hostId: managed.hostId ?? options?.hostId?.() ?? DEFAULT_HOST_ID,
+      hostId: managed.hostId ?? runtime.hostId?.() ?? DEFAULT_HOST_ID,
       grants,
       agents: managed.agents.map((agent) => ({ id: agent.id, name: agent.name })),
       resources: (managed.resources ?? []).map((resource) => ({
@@ -663,6 +1217,64 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
   });
 
   const refresh = () => lock.withPermit(refreshInternal());
+
+  const bindRuntime = Effect.fn("OpenBot.mcpAccessBindRuntime")(function* (
+    hooks: BotMcpAccessRuntimeHooks,
+  ): Effect.fn.Return<OpenBotMcpAccessState, OpenBotChannelError> {
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        runtime = {
+          ...runtime,
+          ...(hooks.agents !== undefined ? { agents: { ...runtime.agents, ...hooks.agents } } : {}),
+          ...(hooks.listAgents !== undefined ? { listAgents: hooks.listAgents } : {}),
+          ...(hooks.mailbox !== undefined
+            ? { mailbox: { ...runtime.mailbox, ...hooks.mailbox } }
+            : {}),
+          ...(hooks.turnAnswer !== undefined ? { turnAnswer: hooks.turnAnswer } : {}),
+          ...(hooks.files !== undefined ? { files: hooks.files } : {}),
+          ...(hooks.cost !== undefined ? { cost: hooks.cost } : {}),
+          ...(hooks.actions !== undefined ? { actions: hooks.actions } : {}),
+          ...(hooks.actionsHost !== undefined ? { actionsHost: hooks.actionsHost } : {}),
+          ...(hooks.resources !== undefined ? { resources: hooks.resources } : {}),
+          ...(hooks.cli !== undefined ? { cli: hooks.cli } : {}),
+          ...(hooks.hostId !== undefined ? { hostId: hooks.hostId } : {}),
+          ...(hooks.savePeer !== undefined ? { savePeer: hooks.savePeer } : {}),
+          ...(hooks.removeServer !== undefined ? { removeServer: hooks.removeServer } : {}),
+          ...(hooks.listServers !== undefined ? { listServers: hooks.listServers } : {}),
+          ...(hooks.linkRequest !== undefined ? { linkRequest: hooks.linkRequest } : {}),
+          ...(hooks.resolvePeerOrigin !== undefined
+            ? { resolvePeerOrigin: hooks.resolvePeerOrigin }
+            : {}),
+          ...(hooks.peerOrigins !== undefined
+            ? { peerOrigins: { ...runtime.peerOrigins, ...hooks.peerOrigins } }
+            : {}),
+          ...(hooks.peerLinkHeaders !== undefined
+            ? { peerLinkHeaders: hooks.peerLinkHeaders }
+            : {}),
+          ...(hooks.linkRequestTimeoutMs !== undefined
+            ? { linkRequestTimeoutMs: hooks.linkRequestTimeoutMs }
+            : {}),
+          ...(hooks.linkFetch !== undefined ? { linkFetch: hooks.linkFetch } : {}),
+          ...(hooks.verifyLinkRequest !== undefined
+            ? { verifyLinkRequest: hooks.verifyLinkRequest }
+            : {}),
+          ...(hooks.redeemInvite !== undefined ? { redeemInvite: hooks.redeemInvite } : {}),
+        };
+
+        const wasRunning = server !== null && running;
+        if (wasRunning) {
+          yield* stopServerInternal();
+        }
+        rebuildAccess();
+        if (config.enabled) {
+          yield* startServerInternal();
+        }
+        const state = yield* refreshInternal();
+        changed();
+        return state;
+      }),
+    );
+  });
 
   const updateKeyInternal = Effect.fn("OpenBot.mcpAccessUpdateKey")(function* (
     input: Extract<OpenBotMcpAccessAction, { readonly _tag: "updateKey" }>,
@@ -877,11 +1489,11 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
           }
           case "redeemInvite": {
             const peerName = input.name?.trim() || `peer-${(yield* random.uuidV4()).slice(0, 8)}`;
-            const redeemFn = options?.redeemInvite ?? redeemOpenBotMcpInvite;
+            const redeemFn = runtime.redeemInvite ?? redeemOpenBotMcpInvite;
             const savedInput = yield* redeemFn(input.invite, peerName).pipe(
               Effect.mapError(mapMcpError("Could not redeem MCP invite link.")),
             );
-            const savePeer = options?.savePeer ?? defaultSavePeer;
+            const savePeer = runtime.savePeer ?? defaultSavePeer;
             const saved = yield* savePeer(savedInput).pipe(
               Effect.mapError(mapMcpError("Could not save redeemed MCP peer server.")),
             );
@@ -982,6 +1594,82 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
       ? server.linkAllowed(peerHostId)
       : Effect.succeed(false);
 
+  const receiveLinkRequest = Effect.fn("OpenBot.mcpAccessReceiveLinkRequest")(function* (
+    headers: Readonly<Record<string, string | string[] | undefined>>,
+    rawBody: Uint8Array | string,
+  ): Effect.fn.Return<{ readonly status: number; readonly body: McpLinkResponse | null }> {
+    const byteLength =
+      typeof rawBody === "string" ? Buffer.byteLength(rawBody, "utf8") : rawBody.byteLength;
+    if (byteLength > MCP_LINK_REQUEST_LIMIT) {
+      return { status: 413, body: null };
+    }
+    const text = typeof rawBody === "string" ? rawBody : Buffer.from(rawBody).toString("utf8");
+    const parsed = yield* Effect.try({
+      try: () => decodeIncomingLinkRequest(text),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (parsed === null || Buffer.byteLength(parsed.body, "utf8") > MCP_LINK_REQUEST_LIMIT) {
+      return { status: 400, body: null };
+    }
+    const peerHostId = headerString(headers, LINK_HOST_HEADER) ?? parsed.peerHostId?.trim() ?? null;
+    if (!peerHostId || !HOST_ID_PATTERN.test(peerHostId)) {
+      return { status: 400, body: null };
+    }
+    if (runtime.verifyLinkRequest) {
+      const verified = yield* runtime.verifyLinkRequest(peerHostId, headers);
+      if (!verified) {
+        return { status: 401, body: null };
+      }
+    }
+    if (!(yield* linkAllowed(peerHostId))) {
+      return { status: 403, body: null };
+    }
+    const result = yield* handleLink(peerHostId, parsed.body).pipe(
+      Effect.orElseSucceed((): McpLinkResponse | null => null),
+    );
+    if (result === null) {
+      return { status: 502, body: null };
+    }
+    return { status: 200, body: result };
+  });
+
+  const handleIncomingLinkRequestMethod = Effect.fn("OpenBot.mcpAccessHandleIncomingLinkRequest")(
+    function* (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) {
+      res.setHeader("cache-control", "no-store");
+      if (req.method !== "POST") {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      const rawBody = yield* readIncomingBodyWithin(req, MCP_LINK_REQUEST_LIMIT);
+      if (rawBody === null) {
+        res.writeHead(413);
+        res.end();
+        return;
+      }
+      const outcome = yield* receiveLinkRequest(req.headers, rawBody);
+      if (outcome.body === null) {
+        res.writeHead(outcome.status);
+        res.end();
+        return;
+      }
+      res.writeHead(outcome.status, { "content-type": "application/json" });
+      res.end(encodeOutboundLinkResult(outcome.body));
+    },
+  );
+
+  const linkRequest = (
+    hostId: string,
+    body: string,
+  ): Effect.Effect<McpLinkResponse, OpenBotChannelError> => {
+    const custom = runtime.linkRequest;
+    if (!custom) return defaultLinkRequest(hostId, body);
+    // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Vendored OpenBotMcpOptions.linkRequest declares unknown in its error channel before mapError.
+    return custom(hostId, body).pipe(
+      Effect.mapError(mapMcpError("Linked MCP server request failed.")),
+    );
+  };
+
   const createToolsServer = (
     grant: McpTaskGrant,
     senderId: string,
@@ -996,9 +1684,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
     mcpRoot,
     snapshot,
     refresh,
+    bindRuntime,
     action,
     handleLink,
     linkAllowed,
+    linkRequest,
+    receiveLinkRequest,
+    handleIncomingLinkRequest: handleIncomingLinkRequestMethod,
     createToolsServer,
     peerServers,
   };

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   OpenBotBot,
+  OpenBotCrmActivity,
   OpenBotCrmCustomer,
   OpenBotCrmPayment,
   OpenBotCrmProposal,
@@ -11,14 +12,17 @@ import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
+  ChevronRightIcon,
+  ClockIcon,
   DollarSignIcon,
   PlusIcon,
   RefreshCwIcon,
+  SaveIcon,
   Trash2Icon,
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
@@ -37,11 +41,23 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 
 type CrmTab = "customers" | "payments" | "review" | "sources";
+
+function formatActivityDetails(details: OpenBotCrmActivity["details"]): string {
+  return Object.entries(details)
+    .filter(([, value]) => value !== null && String(value).trim() !== "")
+    .map(([key, value]) => `${key}: ${String(value)}`)
+    .join(" · ");
+}
+
+function formatActivityKind(kind: string): string {
+  return kind.replace(/[-_]+/gu, " ");
+}
 
 const formatMinor = (minor: number, currency: string): string => {
   try {
@@ -134,6 +150,20 @@ function CrmEnvironmentPanel({
   const [stripeKey, setStripeKey] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // Selected customer slide-over detail drawer state
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [editCompany, setEditCompany] = useState("");
+  const [editContactName, setEditContactName] = useState("");
+  const [editContactEmail, setEditContactEmail] = useState("");
+  const [editStatusId, setEditStatusId] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const [detailPayments, setDetailPayments] = useState<ReadonlyArray<OpenBotCrmPayment>>([]);
+  const [detailPaymentState, setDetailPaymentState] = useState<"open" | "paid">("open");
+  const [detailActivity, setDetailActivity] = useState<ReadonlyArray<OpenBotCrmActivity>>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const detailRequestRef = useRef(0);
+
   const bots: readonly OpenBotBot[] = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
   const botName = (id: string | null) =>
     id ? (bots.find((bot) => bot.id === id)?.name ?? id) : "";
@@ -156,16 +186,119 @@ function CrmEnvironmentPanel({
   const snapshot: OpenBotCrmSnapshot = snapshotResult.value;
   const { overview } = snapshot;
 
-  const loadCustomers = () => {
+  const loadCustomers = async () => {
     setBusy(true);
-    void runAction({ environmentId, input: { _tag: "customers" } })
-      .then((res) => {
-        if (res._tag === "Success" && res.value._tag === "customers") {
-          setCustomers(res.value.customers);
-          setCustomersLoaded(true);
-        }
-      })
-      .finally(() => setBusy(false));
+    const res = await runAction({ environmentId, input: { _tag: "customers" } });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "customers") {
+      setCustomers(res.value.customers);
+      setCustomersLoaded(true);
+    }
+  };
+
+  const loadCustomerDetails = async (customerId: string, state: "open" | "paid") => {
+    const requestId = detailRequestRef.current + 1;
+    detailRequestRef.current = requestId;
+    setDetailPaymentState(state);
+    setDetailLoading(true);
+    const [paymentsRes, activityRes] = await Promise.all([
+      runAction({ environmentId, input: { _tag: "payments", state, customerId } }),
+      runAction({ environmentId, input: { _tag: "activity", customerId } }),
+    ]);
+    if (detailRequestRef.current !== requestId) return;
+    setDetailLoading(false);
+    if (paymentsRes._tag === "Success" && paymentsRes.value._tag === "payments") {
+      setDetailPayments(paymentsRes.value.payments);
+    }
+    if (activityRes._tag === "Success" && activityRes.value._tag === "activity") {
+      setDetailActivity(activityRes.value.activity);
+    }
+  };
+
+  const selectCustomer = (customer: OpenBotCrmCustomer) => {
+    setSelectedCustomerId(customer.id);
+    setEditCompany(customer.name);
+    setEditContactName(customer.contactName);
+    setEditContactEmail(customer.contactEmail);
+    setEditStatusId(customer.statusId);
+    setEditNotes(customer.notes);
+    setDetailPayments([]);
+    setDetailActivity([]);
+    void loadCustomerDetails(customer.id, "open");
+  };
+
+  const closeCustomerDetail = () => {
+    detailRequestRef.current += 1;
+    setSelectedCustomerId(null);
+  };
+
+  const selectedCustomer =
+    selectedCustomerId === null
+      ? null
+      : (customers.find((customer) => customer.id === selectedCustomerId) ?? null);
+
+  const isDetailDirty =
+    selectedCustomer !== null &&
+    (editCompany.trim() !== selectedCustomer.name ||
+      editContactName.trim() !== selectedCustomer.contactName ||
+      editContactEmail.trim() !== selectedCustomer.contactEmail ||
+      editStatusId !== selectedCustomer.statusId ||
+      editNotes.trim() !== selectedCustomer.notes);
+
+  const handleSaveCustomer = async () => {
+    if (!selectedCustomer || !editCompany.trim()) return;
+    setSavingCustomer(true);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "customer-update",
+          customerId: selectedCustomer.id,
+          baseRevision: selectedCustomer.revision,
+          patch: {
+            name: editCompany.trim(),
+            contactName: editContactName.trim(),
+            contactEmail: editContactEmail.trim(),
+            statusId: editStatusId || selectedCustomer.statusId,
+            notes: editNotes.trim(),
+          },
+        },
+      },
+    });
+    setSavingCustomer(false);
+    if (res._tag === "Success" && res.value._tag === "applied") {
+      if (res.value.ok) {
+        toastManager.add({ type: "success", title: gt`Customer updated` });
+        await loadCustomers();
+        await loadCustomerDetails(selectedCustomer.id, detailPaymentState);
+      } else if (res.value.conflict === "revision") {
+        toastManager.add({
+          type: "error",
+          title: gt`Customer was modified elsewhere. Refreshed latest record.`,
+        });
+        await loadCustomers();
+      } else {
+        toastManager.add({ type: "error", title: gt`Could not save customer changes.` });
+      }
+    }
+  };
+
+  const handleMarkDetailPaymentPaid = async (payment: OpenBotCrmPayment) => {
+    if (!selectedCustomer) return;
+    await runAction({
+      environmentId,
+      input: {
+        _tag: "apply",
+        change: {
+          kind: "payment-paid",
+          paymentIds: [payment.id],
+          paidAt: new Date().toISOString(),
+        },
+      },
+    });
+    await loadCustomers();
+    await loadCustomerDetails(selectedCustomer.id, detailPaymentState);
   };
 
   const loadPayments = (state: "open" | "paid") => {
@@ -209,7 +342,7 @@ function CrmEnvironmentPanel({
           setContactName("");
           setContactEmail("");
           setNotes("");
-          loadCustomers();
+          void loadCustomers();
           toastManager.add({ type: "success", title: gt`Customer added` });
         }
       })
@@ -229,7 +362,10 @@ function CrmEnvironmentPanel({
           _tag: "apply",
           change: { kind: "customer-delete", customerId: customer.id },
         },
-      }).then(() => loadCustomers());
+      }).then(() => {
+        if (selectedCustomerId === customer.id) closeCustomerDetail();
+        void loadCustomers();
+      });
     });
   };
 
@@ -263,7 +399,7 @@ function CrmEnvironmentPanel({
         type: "success",
         title: approve ? gt`Proposal approved` : gt`Proposal rejected`,
       });
-      if (customersLoaded) loadCustomers();
+      if (customersLoaded) void loadCustomers();
     });
   };
 
@@ -324,7 +460,7 @@ function CrmEnvironmentPanel({
             variant={tab === "customers" ? "secondary" : "ghost"}
             onClick={() => {
               setTab("customers");
-              if (!customersLoaded) loadCustomers();
+              if (!customersLoaded) void loadCustomers();
             }}
           >
             <UsersIcon className="size-3" aria-hidden />
@@ -363,7 +499,12 @@ function CrmEnvironmentPanel({
         <div className="flex items-center gap-1.5">
           {tab === "customers" ? (
             <>
-              <Button size="xs" variant="outline" disabled={busy} onClick={loadCustomers}>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void loadCustomers()}
+              >
                 <RefreshCwIcon className="size-3" aria-hidden />
                 <T>Refresh</T>
               </Button>
@@ -377,72 +518,368 @@ function CrmEnvironmentPanel({
       </div>
 
       {tab === "customers" ? (
-        <div className="space-y-3">
-          <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={gt`Search customers by name, contact, email, or domain…`}
-          />
-          {!customersLoaded ? (
-            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-              <Button size="xs" variant="outline" disabled={busy} onClick={loadCustomers}>
-                <T>Load customers</T>
-              </Button>
-            </div>
-          ) : visibleCustomers.length === 0 ? (
-            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-              <T>No customers yet.</T>
-            </div>
-          ) : (
-            <div className="divide-y rounded-lg border">
-              {visibleCustomers.map((customer) => (
-                <div
-                  key={customer.id}
-                  className="flex flex-wrap items-center justify-between gap-2 p-3"
+        <div
+          className={
+            selectedCustomer
+              ? "grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(340px,420px)]"
+              : "space-y-3"
+          }
+        >
+          <div className="min-w-0 space-y-3">
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder={gt`Search customers by name, contact, email, or domain…`}
+            />
+            {!customersLoaded ? (
+              <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void loadCustomers()}
                 >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-medium">{customer.name}</span>
-                      <Badge variant="outline">{statusLabel(customer.statusId)}</Badge>
-                      {customer.source ? (
-                        <Badge variant="secondary">{customer.source}</Badge>
-                      ) : null}
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {[customer.contactName, customer.contactEmail, customer.domain]
-                        .filter(Boolean)
-                        .join(" · ") || `#${customer.number}`}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs">
-                    <div className="text-right">
-                      <div className="font-medium">
-                        {formatMinor(customer.paidMinor, customer.currency)}
-                      </div>
-                      {customer.openMinor > 0 ? (
-                        <div className="text-muted-foreground">
-                          <T>
-                            Open <Var>{formatMinor(customer.openMinor, customer.currency)}</Var>
-                          </T>
-                        </div>
-                      ) : null}
-                    </div>
-                    {!customer.source ? (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        disabled={!canManage}
-                        aria-label={gt`Delete customer`}
-                        onClick={() => handleDeleteCustomer(customer)}
+                  <T>Load customers</T>
+                </Button>
+              </div>
+            ) : visibleCustomers.length === 0 ? (
+              <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
+                <T>No customers yet.</T>
+              </div>
+            ) : (
+              <div className="max-h-[34rem] divide-y overflow-y-auto rounded-lg border">
+                {visibleCustomers.map((customer) => {
+                  const isSelected = selectedCustomerId === customer.id;
+                  return (
+                    <div
+                      key={customer.id}
+                      className={`flex items-center gap-2 pr-2 transition-colors ${
+                        isSelected ? "bg-accent/50" : "hover:bg-accent/25"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => selectCustomer(customer)}
+                        className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 p-3 text-left"
                       >
-                        <Trash2Icon className="size-3.5" aria-hidden />
-                      </Button>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium">{customer.name}</span>
+                            <Badge variant="outline">{statusLabel(customer.statusId)}</Badge>
+                            {customer.source ? (
+                              <Badge variant="secondary">{customer.source}</Badge>
+                            ) : null}
+                          </div>
+                          <p className="truncate text-xs text-muted-foreground">
+                            {[customer.contactName, customer.contactEmail, customer.domain]
+                              .filter(Boolean)
+                              .join(" · ") || `#${customer.number}`}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs">
+                          <div className="text-right">
+                            <div className="font-medium">
+                              {formatMinor(customer.paidMinor, customer.currency)}
+                            </div>
+                            {customer.openMinor > 0 ? (
+                              <div className="text-muted-foreground">
+                                <T>
+                                  Open{" "}
+                                  <Var>{formatMinor(customer.openMinor, customer.currency)}</Var>
+                                </T>
+                              </div>
+                            ) : null}
+                          </div>
+                          <ChevronRightIcon
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden
+                          />
+                        </div>
+                      </button>
+                      {!customer.source ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={!canManage}
+                          aria-label={gt`Delete customer`}
+                          onClick={() => handleDeleteCustomer(customer)}
+                        >
+                          <Trash2Icon className="size-3.5" aria-hidden />
+                        </Button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {selectedCustomer ? (
+            <aside
+              aria-label={gt`Customer details`}
+              className="flex max-h-[38rem] flex-col overflow-hidden rounded-lg border bg-card"
+            >
+              <div className="flex items-start justify-between gap-2 border-b p-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h4 className="truncate text-sm font-semibold">{selectedCustomer.name}</h4>
+                    <span className="text-xs text-muted-foreground">
+                      #{selectedCustomer.number}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <span>
+                      <T>
+                        Paid{" "}
+                        <Var>
+                          {formatMinor(selectedCustomer.paidMinor, selectedCustomer.currency)}
+                        </Var>
+                      </T>
+                    </span>
+                    {selectedCustomer.openMinor > 0 ? (
+                      <span>
+                        ·{" "}
+                        <T>
+                          Open{" "}
+                          <Var>
+                            {formatMinor(selectedCustomer.openMinor, selectedCustomer.currency)}
+                          </Var>
+                        </T>
+                      </span>
+                    ) : null}
+                    {selectedCustomer.lateMinor > 0 ? (
+                      <Badge variant="error" size="sm">
+                        <T>
+                          Late{" "}
+                          <Var>
+                            {formatMinor(selectedCustomer.lateMinor, selectedCustomer.currency)}
+                          </Var>
+                        </T>
+                      </Badge>
                     ) : null}
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Close customer details`}
+                  onClick={closeCustomerDetail}
+                >
+                  <XIcon className="size-3.5" aria-hidden />
+                </Button>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto p-3">
+                {/* Inline-editable customer details */}
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      <T>Company</T>
+                    </label>
+                    <Input
+                      value={editCompany}
+                      disabled={!canManage || savingCustomer}
+                      onChange={(event) => setEditCompany(event.target.value)}
+                      placeholder={gt`Company or customer name`}
+                    />
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-muted-foreground">
+                        <T>Contact name</T>
+                      </label>
+                      <Input
+                        value={editContactName}
+                        disabled={!canManage || savingCustomer}
+                        onChange={(event) => setEditContactName(event.target.value)}
+                        placeholder={gt`Contact name`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-muted-foreground">
+                        <T>Email</T>
+                      </label>
+                      <Input
+                        type="email"
+                        value={editContactEmail}
+                        disabled={!canManage || savingCustomer}
+                        onChange={(event) => setEditContactEmail(event.target.value)}
+                        placeholder={gt`Contact email`}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      <T>Status</T>
+                    </label>
+                    <Select
+                      value={editStatusId}
+                      disabled={!canManage || savingCustomer}
+                      onValueChange={(value) => {
+                        if (typeof value === "string") setEditStatusId(value);
+                      }}
+                    >
+                      <SelectTrigger size="sm">
+                        <SelectValue>{statusLabel(editStatusId)}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {overview.statuses.map((status) => (
+                          <SelectItem key={status.id} value={status.id}>
+                            {status.label ?? status.id}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      <T>Notes</T>
+                    </label>
+                    <Textarea
+                      rows={3}
+                      value={editNotes}
+                      disabled={!canManage || savingCustomer}
+                      onChange={(event) => setEditNotes(event.target.value)}
+                      placeholder={gt`Add notes about this customer…`}
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-0.5">
+                    <Button
+                      size="xs"
+                      disabled={
+                        !canManage || savingCustomer || !editCompany.trim() || !isDetailDirty
+                      }
+                      onClick={() => void handleSaveCustomer()}
+                    >
+                      <SaveIcon className="size-3" aria-hidden />
+                      {savingCustomer ? <T>Saving…</T> : <T>Save</T>}
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Filtered customer payments */}
+                <div className="space-y-2 border-t pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h5 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <T>Payments</T>
+                    </h5>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant={detailPaymentState === "open" ? "secondary" : "ghost"}
+                        onClick={() => void loadCustomerDetails(selectedCustomer.id, "open")}
+                      >
+                        <T>Open</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={detailPaymentState === "paid" ? "secondary" : "ghost"}
+                        onClick={() => void loadCustomerDetails(selectedCustomer.id, "paid")}
+                      >
+                        <T>Paid</T>
+                      </Button>
+                    </div>
+                  </div>
+                  {detailLoading ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>Loading payments…</T>
+                    </p>
+                  ) : detailPayments.length === 0 ? (
+                    <p className="rounded-md border border-dashed p-2.5 text-xs text-muted-foreground">
+                      <T>No payments for this customer.</T>
+                    </p>
+                  ) : (
+                    <div className="divide-y rounded-md border">
+                      {detailPayments.map((payment) => (
+                        <div
+                          key={payment.id}
+                          className="flex items-center justify-between gap-2 p-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">{payment.label}</div>
+                            <div className="text-muted-foreground">
+                              <T>
+                                Due <Var>{payment.dueOn}</Var>
+                              </T>
+                              {payment.paidAt ? ` · ${payment.paidAt.slice(0, 10)}` : ""}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="font-medium">
+                              {formatMinor(payment.amountMinor, payment.currency)}
+                            </span>
+                            {!payment.paidAt && !payment.source ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={!canManage}
+                                onClick={() => void handleMarkDetailPaymentPaid(payment)}
+                              >
+                                <CheckIcon className="size-3" aria-hidden />
+                                <T>Paid</T>
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Activity timeline */}
+                <div className="space-y-2 border-t pt-3">
+                  <div className="flex items-center gap-1.5">
+                    <ClockIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                    <h5 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <T>Activity timeline</T>
+                    </h5>
+                  </div>
+                  {detailLoading ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>Loading activity…</T>
+                    </p>
+                  ) : detailActivity.length === 0 ? (
+                    <p className="rounded-md border border-dashed p-2.5 text-xs text-muted-foreground">
+                      <T>No activity recorded yet.</T>
+                    </p>
+                  ) : (
+                    <ol className="space-y-2 border-l border-border pl-3">
+                      {detailActivity.map((entry) => {
+                        const actorLabel =
+                          entry.actor.name ||
+                          (entry.actor.kind === "agent"
+                            ? botName(entry.actor.id)
+                            : entry.actor.kind);
+                        const detailText = formatActivityDetails(entry.details);
+                        return (
+                          <li key={entry.id} className="space-y-0.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span className="font-medium capitalize">
+                                {formatActivityKind(entry.kind)}
+                              </span>
+                              <span className="text-2xs text-muted-foreground">
+                                {entry.createdAt.slice(0, 16).replace("T", " ")}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+                              {actorLabel ? (
+                                <Badge variant="outline" size="sm">
+                                  {actorLabel}
+                                </Badge>
+                              ) : null}
+                              {detailText ? (
+                                <span className="wrap-anywhere">{detailText}</span>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+              </div>
+            </aside>
+          ) : null}
         </div>
       ) : null}
 
