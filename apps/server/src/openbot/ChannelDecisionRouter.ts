@@ -16,6 +16,8 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 const DEFAULT_DECISION_TIMEOUT_MS = 5_000;
 export const DEFAULT_DECISION_RECENT_MESSAGES = 6;
 const MEMBER_ROUTE_THRESHOLD = 0.55;
+const REDIRECT_ROUTE_THRESHOLD = 0.6;
+const REDIRECT_STRONG_MEMBER_THRESHOLD = 0.65;
 
 const MAX_TOPIC_CHARS = 1_200;
 const MAX_ROLE_CHARS = 400;
@@ -36,6 +38,13 @@ export interface DecisionRecentMessage {
   readonly text: string;
 }
 
+export interface DecisionReplyContext {
+  readonly authorId: string;
+  readonly authorName: string;
+  readonly authorKind: "member" | "agent" | "coordinator" | "system";
+  readonly text: string;
+}
+
 export interface DecisionModelEndpoint {
   readonly baseUrl: string;
   readonly apiKey: string;
@@ -50,6 +59,8 @@ export interface DecideChannelRouteInput {
   readonly members: ReadonlyArray<DecisionMemberBot>;
   readonly leadAgentId: string | null;
   readonly recentMessages: ReadonlyArray<DecisionRecentMessage>;
+  /** Quoted message when the user clicked Reply on a specific channel message. */
+  readonly replyToMessage?: DecisionReplyContext | null | undefined;
   readonly userMessage: string;
   /** Explicit recipient already chosen by the caller, if any. */
   readonly explicitRecipientAgentId?: string | null | undefined;
@@ -206,6 +217,12 @@ function memberDescription(member: DecisionMemberBot, isLead: boolean): string {
   return parts.join("; ");
 }
 
+function findRepliedMember(input: DecideChannelRouteInput): DecisionMemberBot | null {
+  const reply = input.replyToMessage;
+  if (!reply || reply.authorKind !== "agent") return null;
+  return input.members.find((member) => member.id === reply.authorId) ?? null;
+}
+
 function buildDecisionInputText(input: DecideChannelRouteInput): string {
   const lines: string[] = [`Channel: ${truncateText(input.channelName, 120)}`];
   if (input.channelTopic?.trim()) {
@@ -229,6 +246,14 @@ function buildDecisionInputText(input: DecideChannelRouteInput): string {
       );
     }
   }
+  if (input.replyToMessage) {
+    const reply = input.replyToMessage;
+    lines.push(
+      "",
+      `Replying to message from [${reply.authorKind}] ${truncateText(reply.authorName, 80)} (${reply.authorId}):`,
+      truncateText(reply.text, MAX_RECENT_MESSAGE_CHARS) || "(attachment)",
+    );
+  }
   lines.push("", "Latest user message:", truncateText(input.userMessage, MAX_USER_MESSAGE_CHARS));
   return lines.join("\n");
 }
@@ -243,22 +268,39 @@ function buildDecisionsRequest(
 } {
   const questions: Record<string, unknown> = {};
   const primaryCriteria: Record<string, string> = {};
+  const repliedMember = findRepliedMember(input);
 
   for (const [index, member] of input.members.entries()) {
     const key = `member_${index}`;
     const desc = memberDescription(member, input.leadAgentId === member.id);
     const identity = desc ? `${member.name} (${desc})` : member.name;
+    let instructions: string;
+    if (repliedMember && member.id === repliedMember.id) {
+      instructions = `The user directly replied to ${identity}. Should ${member.name} directly reply to the latest user message? Answer yes if the user is talking to ${member.name} or needs ${member.name} involved; answer no only if the user is merely quoting ${member.name} as context while addressing a different member.`;
+    } else if (repliedMember) {
+      instructions = `The user replied to ${repliedMember.name}, not ${member.name}. Should ${identity} directly reply to the latest user message? Answer yes only if the user explicitly addresses ${member.name}, asks for ${member.name} by role, or clearly needs ${member.name}'s expertise instead of (or in addition to) ${repliedMember.name}.`;
+    } else {
+      instructions = `Should member ${identity} directly reply to the latest user message? Answer yes only if the message addresses them, greets them or everyone, or requires their role or expertise.`;
+    }
     questions[key] = {
       type: "noul",
-      instructions: `Should member ${identity} directly reply to the latest user message? Answer yes only if the message addresses them, greets them or everyone, or requires their role or expertise.`,
+      instructions,
     };
     primaryCriteria[key] = desc ? `${member.name}: ${desc}` : member.name;
   }
 
+  if (repliedMember) {
+    questions.redirect = {
+      type: "noul",
+      instructions: `Even though the user replied to ${repliedMember.name}'s message, is the user actually redirecting the request to a DIFFERENT member (using ${repliedMember.name}'s message only as a quote/reference)?`,
+    };
+  }
+
   questions.primary = {
     type: "choice",
-    instructions:
-      "If only one member should handle the latest user message, which member is the single best match?",
+    instructions: repliedMember
+      ? `Which single member is the primary intended recipient of the latest user message? Remember the user directly replied to ${repliedMember.name}, so prefer ${repliedMember.name} unless the message clearly addresses another member or role.`
+      : "If only one member should handle the latest user message, which member is the single best match?",
     criteria: primaryCriteria,
   };
 
@@ -285,12 +327,14 @@ function buildFallbackOutcome(
   modelLabel: string,
   reason: string,
 ): DecisionRouteOutcome {
-  const lead =
+  const target =
+    findRepliedMember(input) ??
     (input.leadAgentId
       ? input.members.find((member) => member.id === input.leadAgentId)
-      : undefined) ?? input.members[0]!;
-  const targetBotIds = [lead.id];
-  const targetBotNames = [lead.name];
+      : undefined) ??
+    input.members[0]!;
+  const targetBotIds = [target.id];
+  const targetBotNames = [target.name];
   const shortReason = truncateText(reason, MAX_REASON_CHARS);
   return {
     kind: "fallback",
@@ -455,6 +499,10 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
     const answers = decoded.value.answers;
     const primaryAnswer = decodeChoiceAnswer(answers.primary);
     const primaryKey = Option.isSome(primaryAnswer) ? primaryAnswer.value.choice : null;
+    const redirectAnswer = decodeNoulAnswer(answers.redirect);
+    const redirectedAway =
+      Option.isSome(redirectAnswer) && redirectAnswer.value.noul >= REDIRECT_ROUTE_THRESHOLD;
+    const repliedMember = findRepliedMember(input);
 
     const scoredMembers = input.members.flatMap((member, index) => {
       const key = `member_${index}`;
@@ -475,6 +523,22 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
 
     let chosen: ReadonlyArray<{ readonly member: DecisionMemberBot; readonly score: number }> =
       selectedByNoul.map((entry) => ({ member: entry.member, score: entry.probability }));
+
+    // When directly replying to a bot without clearly redirecting elsewhere, keep that bot as default.
+    if (repliedMember && !redirectedAway) {
+      const repliedInChosen = chosen.some((entry) => entry.member.id === repliedMember.id);
+      const hasStrongOther = chosen.some(
+        (entry) =>
+          entry.member.id !== repliedMember.id && entry.score >= REDIRECT_STRONG_MEMBER_THRESHOLD,
+      );
+      if (!repliedInChosen && !hasStrongOther) {
+        const repliedScore =
+          scoredMembers.find((entry) => entry.member.id === repliedMember.id)?.probability ??
+          (Option.isSome(primaryAnswer) ? primaryAnswer.value.confidence : undefined) ??
+          0.7;
+        chosen = [{ member: repliedMember, score: Math.max(repliedScore, 0.5) }];
+      }
+    }
 
     if (chosen.length === 0 && Option.isSome(primaryAnswer)) {
       const match = /^member_(\d+)$/.exec(primaryAnswer.value.choice);

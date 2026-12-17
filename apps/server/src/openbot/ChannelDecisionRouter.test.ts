@@ -357,6 +357,91 @@ describe("ChannelDecisionRouter", () => {
     }),
   );
 
+  it.effect(
+    "keeps direct replies on the replied bot by default, while allowing quote-redirection to another bot",
+    () =>
+      Effect.gen(function* () {
+        const replyToFrontend = {
+          authorId: "bot-frontend",
+          authorName: "Frontend",
+          authorKind: "agent" as const,
+          text: "Frontend online, send any UI request my way.",
+        };
+
+        // 1. Ambiguous direct reply ("有需求找你") stays with replied bot even if noul scores are muted.
+        const capturedDirect: DecisionHttpRequest[] = [];
+        const direct = yield* decideChannelRoute(
+          makeInput({
+            replyToMessage: replyToFrontend,
+            userMessage: "有需求找你",
+          }),
+          {
+            fetcher: (req) => {
+              capturedDirect.push(req);
+              return jsonResponse({
+                answers: {
+                  member_0: { type: "noul", noul: 0.48 },
+                  member_1: { type: "noul", noul: 0.1 },
+                  member_2: { type: "noul", noul: 0.56 },
+                  redirect: { type: "noul", noul: 0.08 },
+                  primary: { type: "choice", choice: "member_2", confidence: 0.52 },
+                },
+              });
+            },
+          },
+        );
+        expect(direct.kind).toBe("decision");
+        if (direct.kind === "decision") {
+          expect(direct.targetBotIds).toEqual(["bot-frontend"]);
+        }
+        const parsedDirect = JSON.parse(capturedDirect[0]!.body) as {
+          input: string;
+          questions: Record<string, { type: string }>;
+        };
+        expect(parsedDirect.input).toContain("Replying to message from [agent] Frontend");
+        expect(parsedDirect.questions.redirect?.type).toBe("noul");
+
+        // 2. Quote-reply redirecting to Backend routes to Backend.
+        const redirected = yield* decideChannelRoute(
+          makeInput({
+            replyToMessage: replyToFrontend,
+            userMessage: "后端看下他说的接口格式",
+          }),
+          {
+            fetcher: () =>
+              jsonResponse({
+                answers: {
+                  member_0: { type: "noul", noul: 0.04 },
+                  member_1: { type: "noul", noul: 0.97 },
+                  member_2: { type: "noul", noul: 0.03 },
+                  redirect: { type: "noul", noul: 0.98 },
+                  primary: { type: "choice", choice: "member_1", confidence: 0.98 },
+                },
+              }),
+          },
+        );
+        expect(redirected.kind).toBe("decision");
+        if (redirected.kind === "decision") {
+          expect(redirected.targetBotIds).toEqual(["bot-backend"]);
+        }
+
+        // 3. Upstream failure on a direct reply falls back to the replied bot instead of channel lead.
+        const fallbackOnReply = yield* decideChannelRoute(
+          makeInput({
+            replyToMessage: replyToFrontend,
+            userMessage: "有需求找你",
+          }),
+          {
+            fetcher: () => jsonResponse({ error: "unavailable" }, 503),
+          },
+        );
+        expect(fallbackOnReply.kind).toBe("fallback");
+        if (fallbackOnReply.kind === "fallback") {
+          expect(fallbackOnReply.targetBotIds).toEqual(["bot-frontend"]);
+        }
+      }),
+  );
+
   it("detects explicit mentions and clamps confidence cleanly", () => {
     expect(hasExplicitBotMention("hello @Frontend!", MEMBERS)).toBe(true);
     expect(hasExplicitBotMention("hello world", MEMBERS)).toBe(false);

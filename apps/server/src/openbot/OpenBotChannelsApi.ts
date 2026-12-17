@@ -1110,6 +1110,20 @@ const make = Effect.gen(function* () {
               authorKind: entry.author.kind,
               text: entry.message.text,
             }));
+          const repliedEntry = input.replyToMessageId
+            ? (beforePage.messages.find((entry) => entry.id === input.replyToMessageId) ??
+              (yield* attempt(() =>
+                service.store.message(input.channelId, input.replyToMessageId!),
+              )))
+            : null;
+          const replyToMessage = repliedEntry
+            ? {
+                authorId: repliedEntry.author.id,
+                authorName: repliedEntry.author.name,
+                authorKind: repliedEntry.author.kind,
+                text: repliedEntry.message.text,
+              }
+            : null;
           const channelTopic = [beforePage.channel.title, beforePage.channel.instructions]
             .map((part) => part.trim())
             .filter((part) => part.length > 0)
@@ -1121,6 +1135,7 @@ const make = Effect.gen(function* () {
             members,
             leadAgentId: beforePage.channel.leadAgentId,
             recentMessages,
+            ...(replyToMessage ? { replyToMessage } : {}),
             userMessage: input.text,
             explicitRecipientAgentId: input.recipientAgentId,
             model: decisionModel,
