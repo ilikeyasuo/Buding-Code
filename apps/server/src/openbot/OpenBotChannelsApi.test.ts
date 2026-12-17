@@ -40,6 +40,8 @@ import {
   workflowFromFile,
 } from "@t3tools/openbot-vendor/workflow";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { ChannelDecisionRouter } from "./ChannelDecisionRouter.ts";
 import { readLocalAttention } from "./channelQuestions.ts";
 import { ChannelThreads } from "./ChannelThreads.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
@@ -1683,6 +1685,78 @@ describe("OpenBotChannelsApi", () => {
         ).toBe(true);
         expect(seen.afterDueRuns.length).toBeGreaterThanOrEqual(1);
         expect(seen.afterDelete).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "multi-bot decision routing keeps the user message text intact and queues tasks for every target bot",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+        const backendBot = { ...designBot, id: "bot-backend", name: "Backend" };
+        const decisionLayer = Layer.succeed(ChannelDecisionRouter, {
+          decide: () =>
+            Effect.succeed({
+              kind: "decision" as const,
+              mode: "decision" as const,
+              targetBotIds: [designBot.id, backendBot.id],
+              targetBotNames: [designBot.name, backendBot.name],
+              confidence: 0.94,
+              reason: "Greeting both frontend and backend bots.",
+              modelLabel: "gemini-3.5-flash-lite",
+              metadata: {
+                targetBotIds: [designBot.id, backendBot.id],
+                targetBotNames: [designBot.name, backendBot.name],
+                confidence: 0.94,
+                reason: "Greeting both frontend and backend bots.",
+                fallback: false,
+                model: "gemini-3.5-flash-lite",
+                decidedAt: "2026-12-17T17:15:00.000Z",
+              },
+            }),
+        });
+        const layer = channelsApiLayer.pipe(
+          Layer.provide(Layer.succeed(ChannelThreads, fakeThreads().service)),
+          Layer.provide(ServerSettingsService.layerTest()),
+          Layer.provide(decisionLayer),
+          Layer.provideMerge(DocumentText.layer),
+          Layer.provideMerge(channelsAt(baseDir)),
+        );
+
+        const result = yield* Effect.gen(function* () {
+          const { bots, service } = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          bots.upsert(designBot);
+          bots.upsert(backendBot);
+          const channel = yield* api.save({
+            draft: {
+              ...draft,
+              members: [{ agentId: designBot.id }, { agentId: backendBot.id }],
+              leadAgentId: designBot.id,
+              decisionRoutingEnabled: true,
+            },
+          });
+          yield* api.send({
+            channelId: channel.id,
+            text: "前端后端你们好",
+            recipientAgentId: null,
+            replyToMessageId: null,
+            attachments: [],
+          });
+          const page = Option.getOrThrow(yield* Stream.runHead(api.page(channel.id)));
+          const tasks = service.store.tasks(channel.id);
+          return { page, tasks };
+        }).pipe(Effect.scoped, Effect.provide(layer));
+
+        const sent = result.page.messages.find((entry) => entry.author.kind === "member");
+        expect(sent?.message.text).toBe("前端后端你们好");
+        expect(sent?.decisionRoute?.targetBotIds).toEqual([designBot.id, backendBot.id]);
+        const owners = result.tasks
+          .filter((task) => task.requestMessageId === sent?.id)
+          .map((task) => task.ownerAgentId)
+          .toSorted();
+        expect(owners).toEqual([backendBot.id, designBot.id]);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

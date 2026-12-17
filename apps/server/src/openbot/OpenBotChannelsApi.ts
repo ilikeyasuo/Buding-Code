@@ -113,7 +113,6 @@ import {
   channelFolderCoverage,
   folderInside,
 } from "@t3tools/openbot-vendor";
-import { serializeChatTagReference } from "@t3tools/shared/chat-tag-references";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1078,7 +1077,7 @@ const make = Effect.gen(function* () {
       );
 
       let effectiveRecipientAgentId = input.recipientAgentId;
-      let effectiveText = input.text;
+      let extraDecisionBotIds: ReadonlyArray<string> = [];
       let decisionMetadata: OpenBotChannelDecisionRoute | null = null;
 
       if (!input.recipientAgentId && decisionRoutingEnabled && Option.isSome(serverSettingsOpt)) {
@@ -1134,18 +1133,7 @@ const make = Effect.gen(function* () {
             decision.targetBotIds.length > 0
           ) {
             effectiveRecipientAgentId = decision.targetBotIds[0] ?? null;
-            if (decision.targetBotIds.length > 1) {
-              const mentionPrefix = decision.targetBotIds
-                .map((botId, index) =>
-                  serializeChatTagReference(
-                    "agent",
-                    decision.targetBotNames[index] ?? botId,
-                    botId,
-                  ),
-                )
-                .join(" ");
-              effectiveText = `${mentionPrefix} ${input.text}`;
-            }
+            extraDecisionBotIds = decision.targetBotIds.slice(1);
             decisionMetadata = decision.metadata;
           }
         }
@@ -1164,7 +1152,7 @@ const make = Effect.gen(function* () {
         type: "send",
         operationId,
         channelId: input.channelId,
-        text: effectiveText,
+        text: input.text,
         recipientAgentId: effectiveRecipientAgentId,
         replyToMessageId: input.replyToMessageId,
         attachmentDraftIds: ready.map((upload) => upload.id),
@@ -1191,14 +1179,69 @@ const make = Effect.gen(function* () {
             (entry) => entry.sequence > beforeMaxSeq && entry.author.kind === "member",
           );
         if (created !== undefined) {
+          let latestRevision = afterPage.channel.revision;
+          let fannedOut = false;
+          if (extraDecisionBotIds.length > 0) {
+            const currentChannel = yield* attempt(() => service.store.get(input.channelId));
+            const existingTasks = yield* attempt(() => service.store.tasks(input.channelId));
+            const primaryTask = existingTasks.find(
+              (task) => task.id === created.taskId || task.requestMessageId === created.id,
+            );
+            const existingOwners = new Set(
+              existingTasks
+                .filter(
+                  (task) => task.requestMessageId === created.id && task.ownerAgentId !== null,
+                )
+                .map((task) => task.ownerAgentId),
+            );
+            const memberIds = new Set(currentChannel.members.map((member) => member.agentId));
+            const fanoutBotIds = extraDecisionBotIds.filter(
+              (botId) => memberIds.has(botId) && !existingOwners.has(botId),
+            );
+            if (fanoutBotIds.length > 0) {
+              const extraTasks = yield* Effect.forEach(fanoutBotIds, (botId) =>
+                Effect.map(random.uuidV4(), (taskId) => ({
+                  id: taskId,
+                  channelId: input.channelId,
+                  parentTaskId: null,
+                  rootTaskId: taskId,
+                  ownerAgentId: botId,
+                  requestMessageId: created.id,
+                  instruction: created.message.text,
+                  attachmentDraftIds: [],
+                  expectedResult:
+                    primaryTask?.expectedResult ??
+                    "Complete the requested work and report the result.",
+                  sourceMessageIds: [created.id],
+                  dependencies: [],
+                  resources: [],
+                  state: "queued" as const,
+                  revision: 0,
+                  assignmentCount: 0,
+                  error: null,
+                })),
+              );
+              const fanoutOperationId = yield* random.uuidV4();
+              const updatedChannel = yield* attempt(() =>
+                service.store.update(currentChannel, { tasks: extraTasks }, fanoutOperationId),
+              );
+              latestRevision = updatedChannel.revision;
+              fannedOut = true;
+            }
+          }
           const metadata = decisionMetadata;
           yield* attempt(() => saveDecisionRoute(input.channelId, created.id, metadata));
           yield* PubSub.publish(channels.events, {
             type: "changed",
             channelId: input.channelId,
-            revision: afterPage.channel.revision,
-            messagesOnly: true,
+            revision: latestRevision,
+            messagesOnly: !fannedOut,
           });
+          if (fannedOut) {
+            yield* service
+              .wake(input.channelId)
+              .pipe(Effect.mapError((error) => failure("failed", error.message)));
+          }
         }
       }
     }),
