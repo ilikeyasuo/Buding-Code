@@ -26,6 +26,7 @@ import {
   StarIcon,
   Trash2Icon,
   UploadIcon,
+  XIcon,
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { create } from "zustand";
@@ -46,6 +47,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 export type BotDashboardTab = "cards" | "pages";
@@ -109,7 +111,7 @@ export default function BotDashboard({
     >
       <DialogPopup className="sm:max-w-6xl">
         <DialogHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3 pe-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 pe-10">
             <DialogTitle>
               <T>Dashboard</T>
             </DialogTitle>
@@ -408,18 +410,30 @@ function DashboardPagesSection({
 
   const list = snapshot.value;
   const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
-  const effectiveAgentId = bots.some((bot) => bot.id === selectedAgentId)
+  const ownerOptions = [
+    ...bots.map((bot) => ({ id: bot.id, name: bot.name })),
+    ...(bots.some((bot) => bot.id === "code") ? [] : [{ id: "code", name: gt`Code` }]),
+  ];
+  const effectiveAgentId = ownerOptions.some((owner) => owner.id === selectedAgentId)
     ? selectedAgentId
-    : (bots[0]?.id ?? "");
+    : (ownerOptions[0]?.id ?? "code");
   const selectedSummary = list.pages.find((page) => page.id === selectedPageId) ?? null;
   const activePage =
     selectedSummary !== null && loadedPage?.id === selectedSummary.id ? loadedPage : null;
-  const botNameOf = (agentId: string) => bots.find((bot) => bot.id === agentId)?.name ?? agentId;
+  const botNameOf = (agentId: string) =>
+    ownerOptions.find((owner) => owner.id === agentId)?.name ?? agentId;
 
   const dispatch = async (actionKey: string, input: OpenBotDashboardPageAction) => {
     setBusyAction(actionKey);
     const result = await runAction({ environmentId, input });
     setBusyAction(null);
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update dashboard page`,
+        description: formatEnvironmentQueryError(result.cause, m) ?? undefined,
+      });
+    }
     return result;
   };
 
@@ -548,7 +562,7 @@ function DashboardPagesSection({
             variant={creating ? "outline" : "default"}
             onClick={() => setCreating((open) => !open)}
           >
-            <PlusIcon aria-hidden />
+            {creating ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
             {creating ? <T>Cancel</T> : <T>New page</T>}
           </Button>
         ) : null}
@@ -577,31 +591,25 @@ function DashboardPagesSection({
             </div>
             <div className="grid gap-1.5">
               <span className="text-sm font-medium">
-                <T>Owner bot</T>
+                <T>Owner</T>
               </span>
-              {bots.length > 0 ? (
-                <Select
-                  value={effectiveAgentId}
-                  onValueChange={(value) => {
-                    if (value) setSelectedAgentId(value);
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`Owner bot`}>
-                    <SelectValue>{(value: string) => botNameOf(value)}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="start">
-                    {bots.map((bot) => (
-                      <SelectItem key={bot.id} value={bot.id}>
-                        {bot.name}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  <T>Create a bot first to own dashboard pages.</T>
-                </p>
-              )}
+              <Select
+                value={effectiveAgentId}
+                onValueChange={(value) => {
+                  if (value) setSelectedAgentId(value);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Owner`}>
+                  <SelectValue>{(value: string) => botNameOf(value)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="start">
+                  {ownerOptions.map((owner) => (
+                    <SelectItem key={owner.id} value={owner.id}>
+                      {owner.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
             </div>
           </div>
           <div className="grid gap-1.5">
@@ -641,7 +649,7 @@ function DashboardPagesSection({
 
       {list.pages.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          <T>No dashboard pages saved yet. Create one here or ask a bot to build a page.</T>
+          <T>No dashboard pages saved yet. Create one here or ask an agent to build a page.</T>
         </p>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">

@@ -180,6 +180,17 @@ export function OpenBotMcpAccessSettings({
     });
   };
 
+  const notifyActionFailure = (
+    cause: Parameters<typeof formatEnvironmentQueryError>[0],
+    fallback: string,
+  ) => {
+    toastManager.add({
+      type: "error",
+      title: fallback,
+      description: formatEnvironmentQueryError(cause, messages) ?? undefined,
+    });
+  };
+
   const handleToggleEnabled = async (enabled: boolean) => {
     setBusy(true);
     const res = await runAction({
@@ -192,6 +203,8 @@ export function OpenBotMcpAccessSettings({
         type: "success",
         title: enabled ? gt`MCP Access enabled` : gt`MCP Access disabled`,
       });
+    } else {
+      notifyActionFailure(res.cause, gt`Could not update MCP Access`);
     }
   };
 
@@ -210,6 +223,8 @@ export function OpenBotMcpAccessSettings({
     if (res._tag === "Success") {
       setPublicOriginDraft(null);
       toastManager.add({ type: "success", title: gt`Public origin saved` });
+    } else {
+      notifyActionFailure(res.cause, gt`Could not save public origin`);
     }
   };
 
@@ -240,6 +255,8 @@ export function OpenBotMcpAccessSettings({
         type: "success",
         title: gt`API key ${{ name: trimmedName }} created`,
       });
+    } else if (res._tag === "Failure") {
+      notifyActionFailure(res.cause, gt`Could not create API key`);
     }
   };
 
@@ -252,6 +269,8 @@ export function OpenBotMcpAccessSettings({
     setBusy(false);
     if (res._tag === "Success") {
       toastManager.add({ type: "info", title: gt`Revoked key ${{ name }}` });
+    } else {
+      notifyActionFailure(res.cause, gt`Could not revoke API key`);
     }
   };
 
@@ -268,6 +287,8 @@ export function OpenBotMcpAccessSettings({
       setCreatedInvite(res.value.invite);
       setInviteName("");
       toastManager.add({ type: "success", title: gt`Server link invite created` });
+    } else if (res._tag === "Failure") {
+      notifyActionFailure(res.cause, gt`Could not create server link invite`);
     }
   };
 
@@ -292,16 +313,21 @@ export function OpenBotMcpAccessSettings({
         type: "success",
         title: gt`Linked server ${{ name: res.value.serverName }}`,
       });
+    } else if (res._tag === "Failure") {
+      notifyActionFailure(res.cause, gt`Could not redeem server invite`);
     }
   };
 
   const handleToggleLink = async (peerHostId: string, peerName: string, enabled: boolean) => {
     setBusy(true);
-    await runAction({
+    const res = await runAction({
       environmentId,
       input: { _tag: "toggleServerLink", peerHostId, peerName, enabled },
     });
     setBusy(false);
+    if (res._tag === "Failure") {
+      notifyActionFailure(res.cause, gt`Could not update linked server`);
+    }
   };
 
   const handleRemoveLink = async (peerHostId: string, peerName: string) => {
@@ -313,6 +339,8 @@ export function OpenBotMcpAccessSettings({
     setBusy(false);
     if (res._tag === "Success") {
       toastManager.add({ type: "info", title: gt`Removed linked server ${{ name: peerName }}` });
+    } else {
+      notifyActionFailure(res.cause, gt`Could not remove linked server`);
     }
   };
 
@@ -433,69 +461,6 @@ export function OpenBotMcpAccessSettings({
         </div>
       </div>
 
-      {createdKey ? (
-        <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <p className="text-xs font-medium text-foreground">
-                <T>
-                  New API key created: <Var>{createdKey.name}</Var>
-                </T>
-              </p>
-              <p className="text-xs text-muted-foreground">
-                <T>Copy and store this key now. The full secret is only shown once.</T>
-              </p>
-            </div>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Dismiss key secret`}
-              onClick={() => setCreatedKey(null)}
-            >
-              <XIcon className="size-3.5" />
-            </Button>
-          </div>
-          {createdKey.connection ? (
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-1.5">
-                <code className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
-                  {createdKey.connection.apiKey}
-                </code>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    if (createdKey.connection) {
-                      copyToClipboard(createdKey.connection.apiKey, gt`API key`);
-                    }
-                  }}
-                >
-                  <CopyIcon className="size-3.5" />
-                  <T>Copy key</T>
-                </Button>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span className="truncate font-mono">{createdKey.connection.url}</span>
-                {createdKey.config ? (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      if (createdKey.config) {
-                        copyToClipboard(createdKey.config, gt`MCP config`);
-                      }
-                    }}
-                  >
-                    <CopyIcon className="size-3.5" />
-                    <T>Copy client config</T>
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
       <div className="space-y-3 border-t border-border pt-3">
         <div className="flex items-center gap-1.5">
           <KeyRoundIcon className="size-3.5 text-muted-foreground" />
@@ -581,6 +546,69 @@ export function OpenBotMcpAccessSettings({
             </div>
           ) : null}
         </div>
+
+        {createdKey ? (
+          <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <p className="text-xs font-medium text-foreground">
+                  <T>
+                    New API key created: <Var>{createdKey.name}</Var>
+                  </T>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  <T>Copy and store this key now. The full secret is only shown once.</T>
+                </p>
+              </div>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Dismiss key secret`}
+                onClick={() => setCreatedKey(null)}
+              >
+                <XIcon className="size-3.5" />
+              </Button>
+            </div>
+            {createdKey.connection ? (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-1.5">
+                  <code className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
+                    {createdKey.connection.apiKey}
+                  </code>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      if (createdKey.connection) {
+                        copyToClipboard(createdKey.connection.apiKey, gt`API key`);
+                      }
+                    }}
+                  >
+                    <CopyIcon className="size-3.5" />
+                    <T>Copy key</T>
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span className="truncate font-mono">{createdKey.connection.url}</span>
+                  {createdKey.config ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        if (createdKey.config) {
+                          copyToClipboard(createdKey.config, gt`MCP config`);
+                        }
+                      }}
+                    >
+                      <CopyIcon className="size-3.5" />
+                      <T>Copy client config</T>
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {state.grants.length === 0 ? (
           <p className="text-xs text-muted-foreground">

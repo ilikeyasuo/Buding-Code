@@ -2783,61 +2783,66 @@ export function BotEmailPanel({
                   </T>
                 </p>
               </div>
-              {bots.length === 0 ? (
-                <p className="rounded border border-dashed border-border p-3 text-xs text-muted-foreground">
-                  <T>No bots configured in this environment yet.</T>
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {bots.map((bot) => {
-                    const isAuto = (agentSendModes[bot.id] ?? "ask") === "auto";
-                    return (
-                      <div
-                        key={bot.id}
-                        className="flex items-center justify-between gap-3 rounded border border-border/60 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-medium">
-                            <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                            <span className="truncate">{bot.name}</span>
-                            <Badge variant={isAuto ? "secondary" : "outline"}>
-                              {isAuto ? <T>Auto-send</T> : <T>Ask first</T>}
-                            </Badge>
-                          </div>
-                          {bot.title ? (
-                            <div className="truncate text-2xs text-muted-foreground">
-                              {bot.title}
-                            </div>
-                          ) : null}
+              <div className="space-y-1.5">
+                {[
+                  ...(bots.some((bot) => bot.id === "code")
+                    ? []
+                    : [
+                        {
+                          id: "code",
+                          name: gt`Code`,
+                          title: gt`Default coding workspace`,
+                        },
+                      ]),
+                  ...bots.map((bot) => ({ id: bot.id, name: bot.name, title: bot.title })),
+                ].map((agent) => {
+                  const isAuto = (agentSendModes[agent.id] ?? "ask") === "auto";
+                  return (
+                    <div
+                      key={agent.id}
+                      className="flex items-center justify-between gap-3 rounded border border-border/60 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{agent.name}</span>
+                          <Badge variant={isAuto ? "secondary" : "outline"}>
+                            {isAuto ? <T>Auto-send</T> : <T>Ask first</T>}
+                          </Badge>
                         </div>
-                        <Switch
-                          checked={isAuto}
-                          disabled={!canManage || busy}
-                          aria-label={gt`Send email without asking for ${bot.name}`}
-                          onCheckedChange={async (checked) => {
-                            setBusy(true);
-                            const res = await runAction({
-                              environmentId,
-                              input: {
-                                _tag: "setAgentSendMode",
-                                agentId: bot.id,
-                                mode: checked ? "auto" : "ask",
-                              },
-                            });
-                            setBusy(false);
-                            if (res._tag === "Failure") {
-                              toastManager.add({
-                                type: "error",
-                                title: gt`Could not change the email setting. Try again.`,
-                              });
-                            }
-                          }}
-                        />
+                        {agent.title ? (
+                          <div className="truncate text-2xs text-muted-foreground">
+                            {agent.title}
+                          </div>
+                        ) : null}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                      <Switch
+                        checked={isAuto}
+                        disabled={!canManage || busy}
+                        aria-label={gt`Send email without asking for ${agent.name}`}
+                        onCheckedChange={async (checked) => {
+                          setBusy(true);
+                          const res = await runAction({
+                            environmentId,
+                            input: {
+                              _tag: "setAgentSendMode",
+                              agentId: agent.id,
+                              mode: checked ? "auto" : "ask",
+                            },
+                          });
+                          setBusy(false);
+                          if (res._tag === "Failure") {
+                            toastManager.add({
+                              type: "error",
+                              title: gt`Could not change the email setting. Try again.`,
+                            });
+                          }
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </>
