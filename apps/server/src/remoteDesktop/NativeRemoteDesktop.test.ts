@@ -507,7 +507,7 @@ describe("NativeRemoteDesktop", () => {
           expect(snap.host.desktopStatus).toBe("no_display");
           expect(snap.devices).toHaveLength(2);
           expect(snap.devices[0]?.deviceId).toBe("dev-mac-studio");
-          expect(snap.devices[0]?.connectionKind).toBe("tailscale");
+          expect(snap.devices[0]?.connectionKind).toBe("local");
           expect(snap.devices[1]?.deviceId).toBe("dev-linux-box");
 
           // Headless capture fails cleanly with no_display.

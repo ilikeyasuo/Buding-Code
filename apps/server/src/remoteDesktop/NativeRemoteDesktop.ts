@@ -861,7 +861,7 @@ export const makeNativeRemoteDesktop = Effect.fn("NativeRemoteDesktop.make")(fun
       online: true,
       desktopStatus,
       cliStatus: ownCliStatus,
-      connectionKind: discovered.connectionKind,
+      connectionKind: ownPref === "force_relay" ? "relay" : "local",
       transportPreference: ownPref,
       p2pEndpoints: [...discovered.p2pEndpoints],
       lastSeenAt: isoFromMs(nowMs),
