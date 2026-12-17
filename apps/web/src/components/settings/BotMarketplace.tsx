@@ -11,6 +11,7 @@ import {
 import { useMessages, T } from "gt-react";
 import { StoreIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -63,10 +64,12 @@ export function BotMarketplace(
   const m = useMessages();
   const [state, setState] = useState<MarketplaceState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const { environmentId } = props;
   const allowed = useAtomValue(serverEnvironment.openBotMarketplace.permissionAtom(environmentId));
   const request = useAtomCommand(serverEnvironment.openBotMarketplace);
   const run = async (input: MarketplaceAction) => {
+    setErrorText(null);
     if (input._tag == "display") return setState(input.state);
     setBusy(true);
     const result = await requestMarketplace(
@@ -75,7 +78,10 @@ export function BotMarketplace(
       (command) => request({ environmentId, input: command }),
     );
     setBusy(false);
-    if (result._tag != "Success") return;
+    if (result._tag != "Success") {
+      setErrorText(formatEnvironmentQueryError(result.cause, m));
+      return;
+    }
     if (result.value._tag == "installed" && !props.botId && props.onInstall)
       return props.onInstall();
     setState(marketplaceResult(state, input, result.value));
@@ -147,6 +153,14 @@ export function BotMarketplace(
                 Sign in with your OpenBot account email only if you want to publish bots/skills or
                 import private share links.
               </T>
+            </p>
+          ) : null}
+          {errorText ? (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+            >
+              {errorText}
             </p>
           ) : null}
           {controls.length > 0 ? (

@@ -154,10 +154,24 @@ export function marketplaceItems(state: MarketplaceState, props: MarketplaceProp
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     ...(modelSelection ? { modelSelection } : {}),
   });
+  const normalizePastedLink = (raw: string): string => {
+    const trimmed = raw.trim();
+    const parsedUrl = URL.parse(trimmed);
+    if (
+      parsedUrl &&
+      parsedUrl.protocol === "https:" &&
+      parsedUrl.hostname === "openbot.run" &&
+      (parsedUrl.pathname.startsWith("/marketplace/") || parsedUrl.pathname.startsWith("/agents/"))
+    ) {
+      return `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/u, "")}`;
+    }
+    return trimmed;
+  };
   const resolveLinkAction = (linkText: string): MarketplaceAction => {
-    const parsed = openBotMarketLink(linkText);
+    const normalized = normalizePastedLink(linkText);
+    const parsed = openBotMarketLink(normalized);
     if (parsed?._tag === "listingLink") return parsed;
-    return { _tag: "template", link: linkText };
+    return { _tag: "template", link: normalized };
   };
   if (page._tag == "account") {
     if (!page.email) {
