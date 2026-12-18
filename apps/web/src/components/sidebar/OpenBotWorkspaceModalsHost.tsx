@@ -1,3 +1,4 @@
+import { AsyncResult } from "effect/reactivity";
 import { T } from "gt-react";
 import { lazy, Suspense } from "react";
 import { create } from "zustand";
@@ -92,7 +93,7 @@ function SharedTablesModal({
                 {environments.length > 1 ? (
                   <h3 className="text-sm font-medium">{environment.label}</h3>
                 ) : null}
-                <BotSharedTables environmentId={environment.environmentId} />
+                <BotSharedTables environmentId={environment.environmentId} defaultExpanded />
               </section>
             ))}
           </div>
@@ -176,6 +177,7 @@ function MarketplaceModal({
                   environmentId={environment.environmentId}
                   botId={null}
                   modelSelection={null}
+                  bots={AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? []}
                   defaultOpen
                   onInstall={close}
                 />

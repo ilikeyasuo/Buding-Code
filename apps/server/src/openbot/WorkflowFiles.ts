@@ -36,7 +36,7 @@ export const makeWorkflowFiles = Effect.fn("OpenBot.makeWorkflowFiles")(function
     agents: () => bots.list(),
     channelName: (id) => (service.store.exists(id) ? service.store.get(id).name : null),
     attachment: (id) => mailbox.resolveAttachment(id).pipe(Effect.orElseSucceed(() => null)),
-    timezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: () => channels.adminPolicies.effectiveTimezone(),
     appVersion: packageJson.version,
   });
 

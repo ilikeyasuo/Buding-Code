@@ -1850,7 +1850,7 @@ export const makeBotTransfer = Effect.fn("OpenBot.makeBotTransfer")(function* (
             includeWorkflows: options?.includeWorkflows !== false,
             includeSettings: options?.includeSettings !== false,
             includeServerPreferences: options?.includeServerPreferences !== false,
-            timezone: options?.timezone || "UTC",
+            timezone: options?.timezone || channels.adminPolicies.effectiveTimezone(),
           },
           viewer,
         );

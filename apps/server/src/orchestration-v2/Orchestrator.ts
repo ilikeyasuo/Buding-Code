@@ -17,7 +17,12 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { isListedThreadLineage, sameThreadGroup, threadIssueKeysEqual } from "@t3tools/contracts";
+import {
+  isListedThreadLineage,
+  isOpenBotWorkThreadId,
+  sameThreadGroup,
+  threadIssueKeysEqual,
+} from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -4581,6 +4586,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         threadId: command.threadId,
       });
+    }
+
+    if (openbot._tag === "Some" && !isOpenBotWorkThreadId(command.threadId)) {
+      const bot = openbot.value.bots.forProject(command.projectId);
+      if (
+        bot !== undefined &&
+        openbot.value.adminPolicies.agentOverrides(bot.id).allowNewChat === false
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "New chats are disabled for this agent by host admin policy.",
+        });
+      }
     }
 
     const now = yield* DateTime.now;

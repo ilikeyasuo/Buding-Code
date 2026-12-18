@@ -1296,4 +1296,49 @@ describe("OpenBotBots", () => {
         });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "enforces maxAgents, applies notification and accentColor policy overrides, and appends audit entries",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-policy-bots-" });
+        const projects = fakeProjects();
+
+        yield* Effect.gen(function* () {
+          const bots = yield* OpenBotBots;
+          const channels = yield* OpenBotChannels;
+
+          yield* channels.adminPolicies.updatePolicies({
+            maxAgents: 1,
+            notificationDefaults: { mode: "mentions", sound: false },
+          });
+
+          const first = yield* bots.create({ name: "Alpha" });
+          expect(yield* bots.ownerNotificationLevel(first.projectId)).toBe("needs-me");
+
+          // Second bot exceeds maxAgents = 1.
+          const refused = yield* bots.create({ name: "Beta" }).pipe(Effect.flip);
+          expect(refused.message).toContain("Agent limit reached");
+
+          // Policy overrides for notification exception & accentColor take effect.
+          yield* channels.adminPolicies.setNotificationException(first.id, {
+            mode: "muted",
+            sound: false,
+          });
+          expect(yield* bots.ownerNotificationLevel(first.projectId)).toBe("nothing");
+
+          yield* channels.adminPolicies.setAgentOverrides(first.id, { accentColor: "215" });
+          expect(bots.list().bots.find((b) => b.id === first.id)?.avatarHue).toBe(215);
+
+          // Removing and restoring records audit entries.
+          yield* bots.remove(first.id);
+          yield* bots.restore(first.id);
+          const auditActions = channels.adminPolicies.listAudit().entries.map((e) => e.action);
+          expect(auditActions).toContain("bot.create");
+          expect(auditActions).toContain("bot.remove");
+          expect(auditActions).toContain("bot.restore");
+        }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

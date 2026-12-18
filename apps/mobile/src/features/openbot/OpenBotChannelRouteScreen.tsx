@@ -653,10 +653,12 @@ function ChannelView(props: {
         })}
       </View>
 
-      {!channel.archived && summary?.threads?.length ? (
+      {!channel.archived ? (
         <OpenBotChannelRequests
           environmentId={environmentId}
-          threads={summary.threads}
+          channelId={channel.id}
+          tasks={page.tasks}
+          threads={summary?.threads ?? []}
           members={members}
         />
       ) : null}

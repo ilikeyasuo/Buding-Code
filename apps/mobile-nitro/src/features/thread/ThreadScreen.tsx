@@ -147,6 +147,7 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
+import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard.tsx";
 import { BotVaultApprovalCard } from "../openbot/BotVaultApprovalCard.tsx";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
@@ -1772,6 +1773,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         ) : null}
         <BrowserTakeoverCard target={threadRef} />
         <BotVaultApprovalCard environmentId={threadRef.environmentId} />
+        <BotEmailConfirmCard environmentId={threadRef.environmentId} />
         <ChildThreadApprovals threadRef={threadRef} />
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
@@ -1941,6 +1943,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 <ThreadHandoffCard thread={shell} />
                 <BrowserTakeoverCard target={threadRef} />
                 <BotVaultApprovalCard environmentId={threadRef.environmentId} />
+                <BotEmailConfirmCard environmentId={threadRef.environmentId} />
                 <ChildThreadApprovals threadRef={threadRef} />
                 <ProviderSubagentBar
                   provider={providerSubagentProvider}

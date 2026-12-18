@@ -81,7 +81,7 @@ import { createOpenBotMcpActionsHost, makeBotMcpAccess } from "./BotMcpAccess.ts
 import { makeBotClientComputer } from "./BotClientComputer.ts";
 import { makeBotRoutineResults } from "./BotRoutineResults.ts";
 import { makeBotLibrary } from "./BotLibrary.ts";
-import { makeBotAdminPolicies } from "./BotAdminPolicies.ts";
+import { makeBotAdminPolicies, type AppendAuditInput } from "./BotAdminPolicies.ts";
 import { makeBotRoutineFlows } from "./BotRoutineFlows.ts";
 import { makeBotRoutineAutomation } from "./BotRoutineAutomation.ts";
 import { makeBotRoutineFeed } from "./BotRoutineFeed.ts";
@@ -268,6 +268,12 @@ const make = Effect.gen(function* () {
     bots,
   );
   const turns = new ChannelTurnState();
+  const adminPolicies = yield* makeBotAdminPolicies({
+    stateDir: config.stateDir,
+    changed: () => runSync(PubSub.publish(events, { type: "adminPolicies" })),
+  });
+  const auditAdmin = (entry: AppendAuditInput) =>
+    adminPolicies.appendAudit(entry).pipe(Effect.asVoid, Effect.ignore);
   let delivery = idleDeliveryPort;
   let channelService!: ChannelService;
   const logError = (message: string, error: unknown) => runSync(Effect.logError(message, error));
@@ -275,6 +281,7 @@ const make = Effect.gen(function* () {
     database,
     (botId) => runSync(PubSub.publish(events, { type: "botMemories", botId })),
     logError,
+    () => adminPolicies.policies().browsingMemoryEnabled,
   );
   const routines = new ChannelRoutines(database, {
     service: () => channelService,
@@ -286,6 +293,7 @@ const make = Effect.gen(function* () {
     changed: (channelId) => runSync(PubSub.publish(events, { type: "routines", channelId })),
     logError,
     randomUuid: () => runSync(random.uuidV4()),
+    timezone: adminPolicies.effectiveTimezone,
   });
 
   const parallelLimitDb = database.connection;
@@ -636,6 +644,9 @@ const make = Effect.gen(function* () {
     | null = null;
   const messaging = yield* makeBotMessaging(config.stateDir, {
     changed: () => runSync(PubSub.publish(events, { type: "messaging" })),
+    isAgentExternalMessagingAllowed: (agentId) =>
+      adminPolicies.agentOverrides(agentId).allowExternalMessaging !== false,
+    onAudit: auditAdmin,
     onSlackMention: (mention) =>
       workflowsHandle
         ? workflowsHandle.runtime.receiveSlack(mention).pipe(Effect.asVoid, Effect.ignore)
@@ -685,6 +696,13 @@ const make = Effect.gen(function* () {
       if (orchestratorBotCreator) {
         return yield* orchestratorBotCreator(preset);
       }
+      const maxAgents = adminPolicies.policies().maxAgents;
+      if (maxAgents !== null && bots.all().length >= maxAgents) {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: `Agent limit reached (max ${maxAgents} agents allowed by host policy).`,
+        });
+      }
       const base = `bot-${botIdSlug(preset.name)}`;
       let botId = base;
       for (let suffix = 2; bots.has(botId); suffix += 1) {
@@ -712,6 +730,13 @@ const make = Effect.gen(function* () {
       }
       yield* PubSub.publish(events, { type: "bots" });
       yield* PubSub.publish(events, { type: "botMemories", botId });
+      yield* auditAdmin({
+        actor: "owner",
+        action: "bot.create",
+        target: `agent:${botId}`,
+        summary: `Created orchestrator bot "${preset.name}"`,
+        outcome: "succeeded",
+      });
       return { botId };
     }),
   });
@@ -733,6 +758,7 @@ const make = Effect.gen(function* () {
       telegramSend: messaging.telegramSend,
       discordSend: messaging.discordSend,
       slackSend: messaging.slackSend,
+      timezone: adminPolicies.effectiveTimezone,
       emailSend: (accountId, send) =>
         email.service.settings().pipe(
           Effect.flatMap(
@@ -772,15 +798,23 @@ const make = Effect.gen(function* () {
   yield* messaging
     .pollTelegramOnce()
     .pipe(Effect.ignore, Effect.repeat(Schedule.spaced("5 seconds")), Effect.forkScoped);
-  const vault = yield* makeBotVault(config.stateDir, () =>
-    runSync(PubSub.publish(events, { type: "vault" })),
+  const vault = yield* makeBotVault(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "vault" })),
+    { onAudit: auditAdmin },
   );
   const crm = yield* makeBotCrm(database, config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "crm" })),
   );
   const tables = yield* makeBotTables(path.join(config.stateDir, "openbot-shared"));
-  const computerUse = yield* makeBotComputerUse(config.stateDir, () =>
-    runSync(PubSub.publish(events, { type: "computerUse" })),
+  const computerUse = yield* makeBotComputerUse(
+    config.stateDir,
+    () => runSync(PubSub.publish(events, { type: "computerUse" })),
+    {
+      canAgentUseComputer: (agentId) =>
+        adminPolicies.agentOverrides(agentId).allowComputerUse !== false,
+      onAudit: auditAdmin,
+    },
   );
   const extensions = yield* makeBotExtensions(config.stateDir, () =>
     runSync(PubSub.publish(events, { type: "extensions" })),
@@ -991,6 +1025,7 @@ const make = Effect.gen(function* () {
     {
       listAgents: () => bots.all().map((bot) => ({ id: bot.id, name: bot.name })),
       mailbox,
+      onAudit: auditAdmin,
     },
   );
   const mcpSenderMembers = new Map<string, { id: string; name: string }>();
@@ -1099,7 +1134,7 @@ const make = Effect.gen(function* () {
   });
   const workflowReadStore = new WorkflowStore({
     database,
-    nextDueAt: workflowScheduleDueAt(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+    nextDueAt: workflowScheduleDueAt(adminPolicies.effectiveTimezone),
   });
   const mcpActionsHost = createOpenBotMcpActionsHost({
     agents: {
@@ -1232,6 +1267,11 @@ const make = Effect.gen(function* () {
             .map((ctx) => ctx.delivery),
         }),
         startTask: Effect.fn("OpenBot.mcpStartTask")(function* (input, sender) {
+          if (adminPolicies.agentOverrides(input.agentId).allowNewChat === false) {
+            return yield* Effect.fail({
+              cause: new Error("New chats are disabled for this agent by host admin policy."),
+            });
+          }
           const receipt = yield* mcpSendMessage(input, sender);
           const first = receipt.deliveries[0];
           if (!first) {
@@ -1435,10 +1475,6 @@ const make = Effect.gen(function* () {
         })),
     ],
     changed: () => runSync(PubSub.publish(events, { type: "library" })),
-  });
-  const adminPolicies = yield* makeBotAdminPolicies({
-    stateDir: config.stateDir,
-    changed: () => runSync(PubSub.publish(events, { type: "adminPolicies" })),
   });
   const webhooks = yield* makeBotWebhooks(
     database,

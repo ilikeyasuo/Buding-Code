@@ -40,6 +40,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import type { AppendAuditInput } from "./BotAdminPolicies.ts";
 
 const parseJsonUnknown = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonUnknown = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -145,6 +146,8 @@ export interface BotComputerUseOptions {
     platform: NodeJS.Platform,
     targets: readonly MacAutomationTarget[],
   ) => Effect.Effect<readonly OpenBotMacAutomationPermissionResult[]>;
+  readonly canAgentUseComputer?: (agentId: string) => boolean;
+  readonly onAudit?: (entry: AppendAuditInput) => Effect.Effect<void>;
 }
 
 const CUA_CALL_TIMEOUT_MS = 10_000;
@@ -722,6 +725,12 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   const macRulesPath = path.join(stateDir, "openbot-mac-automation.json");
   const capturesDir = path.join(stateDir, "openbot-captures");
   const lock = Semaphore.makeUnsafe(1);
+  const audit = (entry: AppendAuditInput) =>
+    options?.onAudit ? options.onAudit(entry).pipe(Effect.ignore) : Effect.void;
+  const assertAgentAllowed = (agentId: string): Effect.Effect<void, OpenBotChannelError> =>
+    options?.canAgentUseComputer?.(agentId) === false
+      ? Effect.fail(refused("Computer Use is disabled for this agent by host admin policy."))
+      : Effect.void;
 
   const hostPlatform = yield* HostProcess.Platform;
   const platform = options?.platform ?? hostPlatform;
@@ -773,7 +782,9 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     cuaRuntime?.running() ? cuaRuntime.socketPath() : null,
   );
 
-  const computerIdle = createComputerIdle(() => false);
+  const computerIdle = process.versions.electron
+    ? createComputerIdle(() => false)
+    : { seconds: () => 0 };
   const runRequestMacAutomation = options?.requestMacAutomation ?? requestMacAutomation;
 
   let settings: StoredComputerUseSettings = {
@@ -1318,6 +1329,15 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* persistSettings(next).pipe(
       Effect.mapError(() => refused("Could not save target application lock.")),
     );
+    yield* audit({
+      actor: "owner",
+      action: "computer-use.target-app",
+      target: normalized ?? "any",
+      summary: normalized
+        ? `Locked Computer Use target app to "${normalized}"`
+        : "Cleared Computer Use target app lock",
+      outcome: "succeeded",
+    });
     changed();
     return snapshot();
   });
@@ -1327,6 +1347,13 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   ) {
     if (!enabled) {
       yield* stopKeepAwake();
+      yield* audit({
+        actor: "owner",
+        action: "computer-use.keep-awake",
+        target: "host",
+        summary: "Disabled Computer Use display keep-awake",
+        outcome: "succeeded",
+      });
       changed();
       return snapshot();
     }
@@ -1340,6 +1367,13 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
       );
     }
     yield* startKeepAwake();
+    yield* audit({
+      actor: "owner",
+      action: "computer-use.keep-awake",
+      target: "host",
+      summary: "Enabled Computer Use display keep-awake",
+      outcome: "succeeded",
+    });
     changed();
     return snapshot();
   });
@@ -1358,6 +1392,15 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     } else {
       emergencyStopped = false;
     }
+    yield* audit({
+      actor: "owner",
+      action: "computer-use.emergency-stop",
+      target: "host",
+      summary: stopped
+        ? "Activated Computer Use emergency stop"
+        : "Cleared Computer Use emergency stop",
+      outcome: "succeeded",
+    });
     changed();
     return snapshot();
   });
@@ -1374,6 +1417,13 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
     yield* persistMacRules(next).pipe(
       Effect.mapError(() => refused("Could not save macOS automation rules.")),
     );
+    yield* audit({
+      actor: "owner",
+      action: "computer-use.mac-rule",
+      target: app,
+      summary: `${allowed ? "Allowed" : "Blocked"} macOS automation for ${app}`,
+      outcome: "succeeded",
+    });
     changed();
     return snapshot();
   });
@@ -1473,6 +1523,13 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
             yield* persistSettings(next).pipe(
               Effect.mapError(() => refused("Could not save Computer Use settings.")),
             );
+            yield* audit({
+              actor: "owner",
+              action: "computer-use.settings",
+              target: "host",
+              summary: `Updated Computer Use (enabled=${String(next.enabled)}, screenCapture=${String(next.allowScreenCapture)}, inputControl=${String(next.allowInputControl)})`,
+              outcome: "succeeded",
+            });
             changed();
             return { _tag: "snapshot" as const, snapshot: snapshot() };
           }
@@ -1566,6 +1623,7 @@ export const makeBotComputerUse = Effect.fn("OpenBot.computerUse")(function* (
   return {
     snapshot,
     action,
+    assertAgentAllowed,
     captureScreen,
     listWindows,
     readStructuredTree,

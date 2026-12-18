@@ -1270,7 +1270,8 @@ function DashboardPagesSection({
                   <iframe
                     className="min-h-80 w-full rounded-lg border bg-background"
                     title={activePage.title}
-                    sandbox=""
+                    sandbox="allow-scripts allow-forms"
+                    referrerPolicy="no-referrer"
                     srcDoc={activePage.html}
                   />
                 ) : (

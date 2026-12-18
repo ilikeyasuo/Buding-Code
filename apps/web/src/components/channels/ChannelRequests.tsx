@@ -16,7 +16,7 @@ import { useParams } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useLocale, Var } from "gt-react";
 import { PaperclipIcon, PauseIcon, RotateCwIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { releaseDraftAttachment, startAttachmentUpload } from "../../lib/attachmentUploadQueue";
@@ -107,6 +107,20 @@ function formatRetryAt(timestamp: number, locale: string): string {
   }).format(new Date(timestamp));
 }
 
+function formatRetryCountdown(timestamp: number, now: number, locale: string): string {
+  if (!Number.isFinite(timestamp)) return "";
+  const seconds = Math.max(0, Math.ceil((timestamp - now) / 1000));
+  return new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit: "second",
+    unitDisplay: "narrow",
+  }).format(seconds);
+}
+
+type ScheduledRetryTask = OpenBotChannelTask & {
+  readonly retry: OpenBotChannelRetry & { readonly at: number };
+};
+
 function LiveChannelRetryCards({
   environmentId,
   channelId,
@@ -133,6 +147,24 @@ function ChannelRetryCards({
   readonly tasks: readonly OpenBotChannelTask[];
   readonly members: readonly Member[];
 }) {
+  const retryingTasks = tasks.filter(
+    (task): task is ScheduledRetryTask => task.state === "waiting" && task.retry?.at != null,
+  );
+  if (retryingTasks.length === 0) return null;
+  return (
+    <ScheduledRetryCardList environmentId={environmentId} tasks={retryingTasks} members={members} />
+  );
+}
+
+function ScheduledRetryCardList({
+  environmentId,
+  tasks,
+  members,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly tasks: readonly ScheduledRetryTask[];
+  readonly members: readonly Member[];
+}) {
   const gt = useGT();
   const locale = useLocale();
   const canOperate = useAtomValue(
@@ -142,18 +174,20 @@ function ChannelRetryCards({
     reportFailure: false,
   });
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
-  const retryingTasks = tasks.filter(
-    (task): task is OpenBotChannelTask & { readonly retry: OpenBotChannelRetry } =>
-      task.retry !== undefined,
-  );
-  if (retryingTasks.length === 0) return null;
+  const [now, setNow] = useState(() => Date.now());
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tick every second while scheduled retries are active so countdown badges stay live.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const ownerNameOf = (agentId: string | null) =>
     agentId === null
       ? gt`A member`
       : (members.find((member) => member.id === agentId)?.name ?? agentId);
 
-  const runRetryAction = async (task: OpenBotChannelTask, action: "retry-now" | "pause-retry") => {
+  const runRetryAction = async (task: ScheduledRetryTask, action: "retry-now" | "pause-retry") => {
     if (!canOperate || busyTaskId !== null) return;
     setBusyTaskId(task.id);
     const result = await actOnTask({
@@ -177,11 +211,10 @@ function ChannelRetryCards({
 
   return (
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 py-2">
-      {retryingTasks.map((task) => {
+      {tasks.map((task) => {
         const { retry } = task;
         const ownerName = ownerNameOf(task.ownerAgentId);
-        const canControlRetry =
-          canOperate && busyTaskId === null && task.state === "waiting" && retry.at !== null;
+        const canControlRetry = canOperate && busyTaskId === null;
         return (
           <section
             key={task.id}
@@ -191,23 +224,18 @@ function ChannelRetryCards({
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs font-semibold">{ownerName}</span>
-                <Badge variant={task.state === "paused" ? "secondary" : "warning"} size="sm">
+                <Badge variant="warning" size="sm">
                   <RotateCwIcon aria-hidden />
                   <T>
                     Attempt <Var>{retry.attempt}</Var> / <Var>{retry.limit}</Var>
                   </T>
                 </Badge>
-                {task.state === "paused" ? (
-                  <Badge variant="outline" size="sm">
-                    <T>Paused</T>
-                  </Badge>
-                ) : retry.at !== null ? (
-                  <Badge variant="outline" size="sm">
-                    <T>
-                      Scheduled for <Var>{formatRetryAt(retry.at, locale)}</Var>
-                    </T>
-                  </Badge>
-                ) : retry.fallback === "backup" ? (
+                <Badge variant="outline" size="sm" title={formatRetryAt(retry.at, locale)}>
+                  <T>
+                    Retrying in <Var>{formatRetryCountdown(retry.at, now, locale)}</Var>
+                  </T>
+                </Badge>
+                {retry.fallback === "backup" ? (
                   <Badge variant="info" size="sm">
                     <T>Backup model</T>
                   </Badge>
@@ -215,11 +243,7 @@ function ChannelRetryCards({
                   <Badge variant="info" size="sm">
                     <T>Channel lead</T>
                   </Badge>
-                ) : (
-                  <Badge variant="info" size="sm">
-                    <T>Retrying now</T>
-                  </Badge>
-                )}
+                ) : null}
               </div>
               {task.instruction ? (
                 <p className="truncate text-xs text-muted-foreground">

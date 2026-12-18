@@ -924,7 +924,9 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       )}
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
-          {!message.streaming ? <BotMessageActions id={message.id} /> : null}
+          {!message.streaming ? (
+            <BotMessageActions id={message.id} canMarkUnread={message.role === "assistant"} />
+          ) : null}
           <CopyButton text={message.text} size={30} />
           {hasText && !message.streaming ? (
             <ReadAloudButton

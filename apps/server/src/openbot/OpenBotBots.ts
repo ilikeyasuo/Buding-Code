@@ -4,6 +4,7 @@ import {
   type ApplicationStoredEvent,
   CommandId,
   type ModelSelection,
+  OPENBOT_AVATAR_HUES,
   type OpenBotAvatarHue,
   type OpenBotAvatarImage,
   type OpenBotBackupModels,
@@ -281,6 +282,15 @@ const make = Effect.gen(function* () {
   };
 
   const workspaceOf = (bot: Bot) => bot.workspacePath || path.join(config.stateDir, "bots", bot.id);
+  const resolvePolicyAvatarHue = (botId: string, current: OpenBotAvatarHue | null) => {
+    const accent = channels.adminPolicies.agentOverrides(botId).accentColor?.trim();
+    if (!accent) return current;
+    const numeric = Number(accent);
+    if (Number.isInteger(numeric) && (OPENBOT_AVATAR_HUES as readonly number[]).includes(numeric)) {
+      return numeric as OpenBotAvatarHue;
+    }
+    return current;
+  };
   const view = (bot: BotProfile): OpenBotBot => ({
     ...(bot.hiddenAt === undefined ? {} : { hiddenAt: bot.hiddenAt }),
     id: bot.id,
@@ -295,7 +305,7 @@ const make = Effect.gen(function* () {
     taskLimit: bot.taskLimit ?? null,
     busyMessageMode: bot.busyMessageMode ?? null,
     avatarUrl: bot.avatarUrl,
-    avatarHue: bot.avatarHue,
+    avatarHue: resolvePolicyAvatarHue(bot.id, bot.avatarHue),
     ...(bot.avatarSeed ? { avatarSeed: bot.avatarSeed } : {}),
   });
   const pictureKey = (botId: string) => `bot-${botId}`;
@@ -490,6 +500,13 @@ const make = Effect.gen(function* () {
       }),
     ),
     create: Effect.fn("OpenBotBots.create")(function* (input) {
+      const maxAgents = channels.adminPolicies.policies().maxAgents;
+      if (maxAgents !== null && bots.all().length >= maxAgents) {
+        return yield* failure(
+          "failed",
+          `Agent limit reached (max ${maxAgents} agents allowed by host policy).`,
+        );
+      }
       const name = input.name.trim();
       const source =
         input.copyFromBotId === undefined ? undefined : yield* viewOf(input.copyFromBotId);
@@ -625,6 +642,15 @@ const make = Effect.gen(function* () {
               );
           }
           yield* syncCreator(id);
+          yield* channels.adminPolicies
+            .appendAudit({
+              actor: "owner",
+              action: "bot.create",
+              target: `agent:${id}`,
+              summary: `Created bot "${name}"`,
+              outcome: "succeeded",
+            })
+            .pipe(Effect.ignore);
           yield* changed;
           return yield* viewOf(id);
         }),
@@ -700,7 +726,11 @@ const make = Effect.gen(function* () {
       if (!bot) return "all" as const;
       yield* loadNotifications;
       const override = notifications.levels(OWNER_NOTIFICATION_KEY).get(bot.id);
-      return override ?? (bot.hiddenAt == null ? "all" : "needs-me");
+      if (override !== undefined) return override;
+      const rule = channels.adminPolicies.effectiveNotificationRule(bot.id);
+      if (rule.mode === "muted") return "nothing" as const;
+      if (rule.mode === "mentions") return "needs-me" as const;
+      return bot.hiddenAt == null ? ("all" as const) : ("needs-me" as const);
     }),
     setMuted: Effect.fn("OpenBotBots.setMuted")(function* (botId, muted) {
       yield* loadNotifications;
@@ -722,22 +752,48 @@ const make = Effect.gen(function* () {
       return yield* viewOf(botId);
     }),
     remove: Effect.fn("OpenBotBots.remove")(function* (botId) {
-      yield* known(botId);
+      const existing = yield* known(botId);
       yield* channels.dashboard.service
         .removeAgent(botId)
         .pipe(Effect.mapError(failed("Could not remove this bot's dashboard cards")));
       yield* channels.dashboardPages.removeAgent(botId).pipe(Effect.ignore);
       yield* channels.widgets.removeAgent(botId).pipe(Effect.ignore);
       bots.remove(botId, DateTime.formatIso(yield* DateTime.now));
+      yield* channels.adminPolicies
+        .appendAudit({
+          actor: "owner",
+          action: "bot.remove",
+          target: `agent:${botId}`,
+          summary: `Removed bot "${existing.name}"`,
+          outcome: "succeeded",
+        })
+        .pipe(Effect.ignore);
       yield* changed;
     }),
     restore: Effect.fn("OpenBotBots.restore")(function* (botId) {
-      if (bots.getRemoved(botId) === undefined) {
+      const removed = bots.getRemoved(botId);
+      if (removed === undefined) {
         return yield* failure("not-found", `No removed bot ${botId}.`);
+      }
+      const maxAgents = channels.adminPolicies.policies().maxAgents;
+      if (maxAgents !== null && bots.all().length >= maxAgents) {
+        return yield* failure(
+          "failed",
+          `Agent limit reached (max ${maxAgents} agents allowed by host policy).`,
+        );
       }
       bots.restore(botId);
       yield* syncCreator(botId);
       yield* syncMemberFolders(botId);
+      yield* channels.adminPolicies
+        .appendAudit({
+          actor: "owner",
+          action: "bot.restore",
+          target: `agent:${botId}`,
+          summary: `Restored bot "${removed.name}"`,
+          outcome: "succeeded",
+        })
+        .pipe(Effect.ignore);
       yield* changed;
       return yield* viewOf(botId);
     }),

@@ -2980,7 +2980,9 @@ function renderFeedEntry(
         />
         {showAssistantMeta ? (
           <View className="mt-1 flex-row items-center gap-1">
-            {!message.streaming ? <BotMessageActions id={message.id} /> : null}
+            {!message.streaming ? (
+              <BotMessageActions id={message.id} canMarkUnread={message.role === "assistant"} />
+            ) : null}
             <CopyTextButton
               accessibilityLabel={m(msg("Copy message"))}
               text={renderedText}

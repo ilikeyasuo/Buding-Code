@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION,
   type EnvironmentId,
   type OpenBotMacAutomationApp,
   type OpenBotMacAutomationPermissionResult,
@@ -22,7 +21,7 @@ import {
   ShieldCheckIcon,
   SunIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -64,32 +63,6 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
   >([]);
 
   const snapshot = AsyncResult.getOrElse(stateResult, () => null);
-  const overlayActive = Boolean(snapshot?.enabled && !snapshot.emergencyStopped);
-  const overlayTargetApp = snapshot?.targetApp ?? null;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize native Electron highlight overlay and tray menu with Computer Use active state.
-  useEffect(() => {
-    const botPanels = window.desktopBridge?.botPanels;
-    if (!botPanels || !snapshot) return;
-    void botPanels.command({
-      type: "computerUseOverlay",
-      active: overlayActive,
-      targetApp: overlayTargetApp,
-    });
-  }, [overlayActive, overlayTargetApp, snapshot]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to Electron system tray Emergency Stop menu action.
-  useEffect(() => {
-    const onMenuAction = window.desktopBridge?.onMenuAction;
-    if (!onMenuAction) return;
-    return onMenuAction((menuAction) => {
-      if (menuAction !== COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION) return;
-      void runAction({
-        environmentId,
-        input: { _tag: "emergencyStop", stopped: true },
-      });
-    });
-  }, [environmentId, runAction]);
 
   const macAppLabel = (
     app: OpenBotMacAutomationApp | OpenBotMacAutomationPermissionTarget,

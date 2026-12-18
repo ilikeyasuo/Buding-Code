@@ -307,7 +307,13 @@ export function BotRoutineCards({ id }: { id: string }) {
   );
 }
 
-export function BotMessageActions({ id }: { id: string }) {
+export function BotMessageActions({
+  id,
+  canMarkUnread = false,
+}: {
+  readonly id: string;
+  readonly canMarkUnread?: boolean;
+}) {
   const chat = use(BotActions);
   const m = useMessages();
   const theme = useTheme();
@@ -321,13 +327,17 @@ export function BotMessageActions({ id }: { id: string }) {
   if (!chat.canOperate && !current && !pinned && !botReaction) return null;
   const title = m(msg("Message actions"));
   const items = [
-    {
-      id: "unread",
-      title: m(msg("Mark unread")),
-      systemImage: "envelope",
-      group: "pin",
-      on: false,
-    },
+    ...(canMarkUnread
+      ? [
+          {
+            id: "unread",
+            title: m(msg("Mark unread")),
+            systemImage: "envelope",
+            group: "pin",
+            on: false,
+          },
+        ]
+      : []),
     {
       id: "pin",
       title: pinned ? m(msg("Unpin message")) : m(msg("Pin message")),
@@ -344,7 +354,9 @@ export function BotMessageActions({ id }: { id: string }) {
   ];
   const select = (key: string) =>
     key == "unread"
-      ? chat.markUnread(messageId)
+      ? canMarkUnread
+        ? chat.markUnread(messageId)
+        : undefined
       : void chat.apply(
           messageId,
           key == "pin"

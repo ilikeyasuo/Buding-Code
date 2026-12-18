@@ -11,13 +11,16 @@ export const BOT_ESSENTIAL_MEMORY_BUDGET_BYTES = OPENBOT_BOT_ESSENTIAL_MEMORY_BU
 /** T3 prepares context on every turn. OpenBot's selection, conflict and commit rules still apply. */
 export class BotMemoryStore extends AgentMemoryStore {
   readonly actions: AgentMemories;
+  readonly #browsingMemoryEnabled: () => boolean;
 
   constructor(
     database: OpenBotDatabase,
     changed: (botId: string) => void,
     report: (code: string, cause: unknown) => void,
+    browsingMemoryEnabled: () => boolean = () => true,
   ) {
     super(database);
+    this.#browsingMemoryEnabled = browsingMemoryEnabled;
     this.actions = new AgentMemories({
       store: { database },
       conversation: {
@@ -51,7 +54,8 @@ export class BotMemoryStore extends AgentMemoryStore {
   }
 
   essentialBlock(botId: string) {
-    const entries = this.actions.essentialFor(botId);
+    const raw = this.actions.essentialFor(botId);
+    const entries = this.#browsingMemoryEnabled() ? raw : raw.filter((memory) => !memory.site);
     return entries.length ? serializeEssentialMemories(entries) : null;
   }
 

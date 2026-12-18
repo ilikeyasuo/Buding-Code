@@ -18,6 +18,7 @@ import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
   BellOffIcon,
   BotIcon,
+  CalendarClockIcon,
   CalendarDaysIcon,
   CheckCheckIcon,
   ChevronDownIcon,
@@ -25,6 +26,7 @@ import {
   EyeOffIcon,
   FilterIcon,
   FolderIcon,
+  FolderOpenIcon,
   FolderPlusIcon,
   HashIcon,
   KeyRoundIcon,
@@ -33,6 +35,8 @@ import {
   MailIcon,
   PlugIcon,
   SearchIcon,
+  StoreIcon,
+  TableIcon,
   UsersIcon,
   WorkflowIcon,
   MoreHorizontalIcon,
@@ -111,6 +115,7 @@ import {
   pinForHost,
 } from "./botsSidebarStore";
 import { ChannelRow, type ListedChannel, SidebarChannels } from "./SidebarChannels";
+import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
 import { SidebarFolderDialog, type SidebarFolderDialogRequest } from "./SidebarFolderDialog";
 
 const SidebarSection = Schema.Literals(["code", "bots"]);
@@ -1012,9 +1017,17 @@ export function BotsSidebar() {
                       <CalendarDaysIcon aria-hidden />
                       <T>Schedule</T>
                     </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("routineFeed")}>
+                      <CalendarClockIcon aria-hidden />
+                      <T>Routine feed</T>
+                    </MenuItem>
                     <MenuItem onClick={() => setWorkflows(true)}>
                       <WorkflowIcon aria-hidden />
                       <T>Workflows</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("library")}>
+                      <FolderOpenIcon aria-hidden />
+                      <T>Library</T>
                     </MenuItem>
                   </MenuGroup>
                   <MenuSeparator />
@@ -1037,6 +1050,14 @@ export function BotsSidebar() {
                     <MenuItem onClick={() => setIntegrations(true)}>
                       <PlugIcon aria-hidden />
                       <T>Connectors</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("tables")}>
+                      <TableIcon aria-hidden />
+                      <T>Shared tables</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("marketplace")}>
+                      <StoreIcon aria-hidden />
+                      <T>Marketplace</T>
                     </MenuItem>
                   </MenuGroup>
                 </MenuPopup>

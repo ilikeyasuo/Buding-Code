@@ -15,6 +15,7 @@ import {
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
   type OpenBotChannelTaskAction,
+  type OpenBotChannelThread,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
   openBotDictatedReply,
@@ -78,6 +79,7 @@ import {
 
 /** OpenBot's DICTATION_LIFETIME_MS: a reply after this long is not read aloud. */
 const DICTATED_REPLY_LIFETIME_MS = 10 * 60_000;
+const EMPTY_CHANNEL_THREADS: readonly OpenBotChannelThread[] = [];
 
 interface PendingChannelSend {
   readonly id: string;
@@ -889,10 +891,12 @@ function ChannelView(props: {
           })}
         </div>
 
-        {!channel.archived && summary?.threads?.length ? (
+        {!channel.archived ? (
           <ChannelRequests
             environmentId={environmentId}
-            threads={summary.threads}
+            channelId={channel.id}
+            tasks={page.tasks}
+            threads={summary?.threads ?? EMPTY_CHANNEL_THREADS}
             members={members}
           />
         ) : null}

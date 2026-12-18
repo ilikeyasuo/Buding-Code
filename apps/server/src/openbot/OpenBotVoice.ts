@@ -1,4 +1,5 @@
 import {
+  CODEX_LIVE_VOICES,
   CommandId,
   isListedThreadLineage,
   isOpenBotWorkThreadId,
@@ -31,7 +32,7 @@ export class OpenBotVoice extends Context.Service<
 >()("t3/openbot/OpenBotVoice") {}
 
 const make = Effect.gen(function* () {
-  const { bots } = yield* OpenBotChannels.OpenBotChannels;
+  const { bots, adminPolicies } = yield* OpenBotChannels.OpenBotChannels;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const turns = yield* ChannelThreads.ChannelThreads;
   const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -158,8 +159,16 @@ const make = Effect.gen(function* () {
       Stream.ignore,
       Stream.merge(Stream.fromQueue(notices)),
     );
+    const policyVoice = adminPolicies.agentOverrides(bot.id).voiceId?.trim();
+    const resolvedVoice =
+      offer.voice ??
+      (policyVoice && (CODEX_LIVE_VOICES as readonly string[]).includes(policyVoice)
+        ? (policyVoice as (typeof CODEX_LIVE_VOICES)[number])
+        : null);
+    const effectiveOffer: OpenBotVoiceInput =
+      resolvedVoice === offer.voice ? offer : { ...offer, voice: resolvedVoice };
     return provider
-      .liveVoice({ offer, name: bot.name, ask, progress })
+      .liveVoice({ offer: effectiveOffer, name: bot.name, ask, progress })
       .pipe(Stream.interruptWhen(Deferred.await(stop)));
   });
   return OpenBotVoice.of({ call: (owner, offer) => Stream.unwrap(start(owner, offer)) });

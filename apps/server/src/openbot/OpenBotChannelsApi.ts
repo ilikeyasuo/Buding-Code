@@ -1069,21 +1069,52 @@ const make = Effect.gen(function* () {
       }
       const decisionRoutingEnabled = yield* attempt(() => readDecisionRoutingEnabled(channelId));
       const parallelLimit = channels.channelParallelLimit(channelId);
+      const viewer = yield* ChannelViewer;
+      yield* channels.adminPolicies
+        .appendAudit({
+          actor: viewer.name || viewer.id || "owner",
+          action: input.channelId === undefined ? "channel.create" : "channel.update",
+          target: `channel:${channelId}`,
+          summary: `${input.channelId === undefined ? "Created" : "Updated"} channel "${channel.name}"`,
+          outcome: "succeeded",
+        })
+        .pipe(Effect.ignore);
       return { ...channel, decisionRoutingEnabled, parallelLimit };
     }),
     archive: Effect.fn("OpenBotChannelsApi.archive")(function* (channelId) {
       yield* requireAdmin;
       yield* known(channelId);
+      const viewer = yield* ChannelViewer;
       yield* command((operationId) => ({ type: "archive", operationId, channelId }));
+      yield* channels.adminPolicies
+        .appendAudit({
+          actor: viewer.name || viewer.id || "owner",
+          action: "channel.archive",
+          target: `channel:${channelId}`,
+          summary: `Archived channel ${channelId}`,
+          outcome: "succeeded",
+        })
+        .pipe(Effect.ignore);
     }),
     restore: Effect.fn("OpenBotChannelsApi.restore")(function* (channelId) {
       yield* requireAdmin;
       yield* known(channelId);
+      const viewer = yield* ChannelViewer;
       yield* command((operationId) => ({ type: "restore", operationId, channelId }));
+      yield* channels.adminPolicies
+        .appendAudit({
+          actor: viewer.name || viewer.id || "owner",
+          action: "channel.restore",
+          target: `channel:${channelId}`,
+          summary: `Restored channel ${channelId}`,
+          outcome: "succeeded",
+        })
+        .pipe(Effect.ignore);
     }),
     remove: Effect.fn("OpenBotChannelsApi.remove")(function* (channelId) {
       yield* requireAdmin;
       yield* known(channelId);
+      const viewer = yield* ChannelViewer;
       yield* service.deleteChannel(channelId).pipe(Effect.mapError(failed));
       yield* attempt(() => {
         db.prepare("DELETE FROM t3_channel_unread WHERE channel_id=?").run(channelId);
@@ -1092,6 +1123,15 @@ const make = Effect.gen(function* () {
         channels.deleteChannelParallelLimit(channelId);
       });
       yield* channels.sidebar.removeAgent(channelId).pipe(Effect.mapError(failed));
+      yield* channels.adminPolicies
+        .appendAudit({
+          actor: viewer.name || viewer.id || "owner",
+          action: "channel.remove",
+          target: `channel:${channelId}`,
+          summary: `Deleted channel ${channelId}`,
+          outcome: "succeeded",
+        })
+        .pipe(Effect.ignore);
     }),
     send: Effect.fn("OpenBotChannelsApi.send")(function* (input) {
       yield* known(input.channelId);

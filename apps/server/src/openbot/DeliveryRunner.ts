@@ -93,6 +93,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       turnId: string;
       channelId: string | undefined;
       observedRunIds: Set<string>;
+      observedToolSteps: Set<string>;
+      maxTurnsExceeded: boolean;
     }
   >();
   const priorRunIds = new Map<string, Set<string>>();
@@ -359,6 +361,28 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         }
         if (stepChanged && channelId !== undefined) {
           yield* PubSub.publish(channels.events, { type: "turnActivity", channelId });
+        }
+        if (item.type === "dynamic_tool") {
+          running.observedToolSteps.add(item.id);
+          const maxTurnsPerRun = channels.adminPolicies.policies().maxTurnsPerRun;
+          if (
+            maxTurnsPerRun !== null &&
+            !running.maxTurnsExceeded &&
+            running.observedToolSteps.size > maxTurnsPerRun
+          ) {
+            running.maxTurnsExceeded = true;
+            yield* Effect.logWarning(
+              "OpenBot channel turn exceeded maxTurnsPerRun host policy; interrupting turn.",
+              {
+                agentId,
+                threadId: item.threadId,
+                turnId,
+                maxTurnsPerRun,
+                observedSteps: running.observedToolSteps.size,
+              },
+            );
+            yield* threads.interrupt({ threadId: item.threadId, turnId }).pipe(Effect.ignore);
+          }
         }
         if (item.type === "assistant_message" || item.type === "dynamic_tool") {
           service.event({
@@ -895,6 +919,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const generation = links.generation(packet.threadId);
     const before = sessions.get(packet.threadId);
     const delta = service.delta(context.delivery.id);
+    const hostPolicies = channels.adminPolicies.turnPromptBlock();
     const essentialMemories = channels.botMemories.essentialBlock(agentId);
     const assignment = service.store.assignmentForDelivery(context.delivery.id);
     const task = assignment ? service.store.task(assignment.channelId, assignment.taskId) : null;
@@ -914,7 +939,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           before !== undefined && before.instanceId == selection.instanceId ? before.key : "",
         );
       const text = sendsDelta ? delta.text : `${OPENBOT_CHANNEL_STYLE_BLOCK}\n\n${packet.text}`;
-      const prompt = essentialMemories === null ? text : `${essentialMemories}\n\n${text}`;
+      const prefixParts = [hostPolicies, essentialMemories].filter(
+        (part): part is string => part !== null,
+      );
+      const prompt = prefixParts.length > 0 ? `${prefixParts.join("\n\n")}\n\n${text}` : text;
       const started = yield* Effect.result(
         threads.start({
           key:
@@ -944,6 +972,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           turnId: turn.turnId,
           channelId: context.channelId,
           observedRunIds: new Set([turn.turnId]),
+          observedToolSteps: new Set(),
+          maxTurnsExceeded: false,
         });
         yield* Effect.gen(function* () {
           mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });
@@ -1064,6 +1094,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 turnId: turn.turnId,
                 channelId: context.channelId,
                 observedRunIds: new Set([turn.turnId]),
+                observedToolSteps: new Set(),
+                maxTurnsExceeded: false,
               });
             }
             const outcome = yield* follow(context, openbotThreadId, turn, selection, tried).pipe(

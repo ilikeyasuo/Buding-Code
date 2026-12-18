@@ -9,21 +9,28 @@ import {
   OPENBOT_ADMIN_POLICY_LIMITS,
   type EnvironmentId,
   type OpenBotAdminPoliciesSnapshot,
+  type OpenBotAgentPolicyOverrides,
+  type OpenBotNotificationRule,
   type OpenBotServerAuditEntry,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   BellIcon,
+  PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SaveIcon,
   ScrollTextIcon,
   SearchIcon,
   ShieldIcon,
+  Trash2Icon,
+  UsersIcon,
 } from "lucide-react";
 import { useState } from "react";
 
+import { requestConfirmDialog } from "../../confirmDialog";
+import { useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -31,6 +38,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { Textarea } from "../ui/textarea";
@@ -45,6 +53,7 @@ export interface OpenBotAdminPoliciesValue {
   readonly sharedInstructions: string;
   readonly timezoneOverride: string;
   readonly maxTurnsPerRun: number;
+  readonly maxAgents: number | null;
   readonly browsingMemoryEnabled: boolean;
   readonly notificationDefault: OpenBotNotificationDefault;
   readonly notificationSound: boolean;
@@ -55,6 +64,7 @@ const DEFAULT_OPENBOT_ADMIN_POLICIES: OpenBotAdminPoliciesValue = {
   sharedInstructions: "",
   timezoneOverride: "",
   maxTurnsPerRun: 25,
+  maxAgents: null,
   browsingMemoryEnabled: true,
   notificationDefault: "all",
   notificationSound: true,
@@ -72,9 +82,18 @@ export interface OpenBotAuditLogEntry {
   readonly detail?: string | null;
 }
 
+export interface OpenBotNamedEntity {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface OpenBotAdminPoliciesSettingsProps {
   readonly environmentId?: EnvironmentId;
   readonly policies?: OpenBotAdminPoliciesValue;
+  readonly notificationExceptions?: Readonly<Record<string, OpenBotNotificationRule>>;
+  readonly agentAccessMatrix?: Readonly<Record<string, OpenBotAgentPolicyOverrides>>;
+  readonly bots?: readonly OpenBotNamedEntity[];
+  readonly channels?: readonly OpenBotNamedEntity[];
   readonly auditEntries?: readonly OpenBotAuditLogEntry[];
   readonly busy?: boolean;
   readonly saving?: boolean;
@@ -82,15 +101,88 @@ export interface OpenBotAdminPoliciesSettingsProps {
   readonly onSavePolicies?: (
     next: OpenBotAdminPoliciesValue,
   ) => void | boolean | Promise<void | boolean>;
+  readonly onSetNotificationException?: (
+    scopeKey: string,
+    rule: OpenBotNotificationRule,
+  ) => void | boolean | Promise<void | boolean>;
+  readonly onRemoveNotificationException?: (
+    scopeKey: string,
+  ) => void | boolean | Promise<void | boolean>;
+  readonly onSetAgentOverrides?: (
+    agentId: string,
+    overrides: OpenBotAgentPolicyOverrides | null,
+  ) => void | boolean | Promise<void | boolean>;
   readonly onRefreshAuditLog?: () => void | Promise<void>;
+  readonly onClearAuditLog?: () => void | boolean | Promise<void | boolean>;
 }
 
 const EMPTY_AUDIT_ENTRIES: readonly OpenBotAuditLogEntry[] = [];
+const EMPTY_ENTITIES: readonly OpenBotNamedEntity[] = [];
+const EMPTY_NOTIFICATION_EXCEPTIONS: Readonly<Record<string, OpenBotNotificationRule>> = {};
+const EMPTY_AGENT_ACCESS_MATRIX: Readonly<Record<string, OpenBotAgentPolicyOverrides>> = {};
+
 const MIN_TURNS_PER_RUN = 1;
 const MAX_TURNS_PER_RUN = OPENBOT_ADMIN_POLICY_LIMITS.maxTurnsPerRun;
+const MIN_AGENTS = 1;
+const MAX_AGENTS = OPENBOT_ADMIN_POLICY_LIMITS.maxAgents;
+const CUSTOM_SCOPE_OPTION = "__custom__";
+
+type TriStateOverride = "inherit" | "allow" | "deny";
 
 function isNotificationDefault(value: string): value is OpenBotNotificationDefault {
   return value === "all" || value === "mentions" || value === "muted";
+}
+
+function isTriStateOverride(value: string): value is TriStateOverride {
+  return value === "inherit" || value === "allow" || value === "deny";
+}
+
+function booleanToTriState(value: boolean | undefined): TriStateOverride {
+  if (value === true) return "allow";
+  if (value === false) return "deny";
+  return "inherit";
+}
+
+function triStateToBoolean(value: TriStateOverride): boolean | undefined {
+  if (value === "allow") return true;
+  if (value === "deny") return false;
+  return undefined;
+}
+
+function hasAnyAgentOverride(overrides: OpenBotAgentPolicyOverrides | undefined): boolean {
+  if (!overrides) return false;
+  return (
+    overrides.allowComputerUse !== undefined ||
+    overrides.allowNewChat !== undefined ||
+    overrides.allowExternalMessaging !== undefined ||
+    (overrides.browserProfileId !== undefined && overrides.browserProfileId !== null) ||
+    (overrides.voiceId !== undefined && overrides.voiceId !== null) ||
+    (overrides.accentColor !== undefined && overrides.accentColor !== null)
+  );
+}
+
+function cleanAgentOverrides(
+  overrides: OpenBotAgentPolicyOverrides,
+): OpenBotAgentPolicyOverrides | null {
+  const cleaned: OpenBotAgentPolicyOverrides = {
+    ...(overrides.allowComputerUse !== undefined
+      ? { allowComputerUse: overrides.allowComputerUse }
+      : {}),
+    ...(overrides.allowNewChat !== undefined ? { allowNewChat: overrides.allowNewChat } : {}),
+    ...(overrides.allowExternalMessaging !== undefined
+      ? { allowExternalMessaging: overrides.allowExternalMessaging }
+      : {}),
+    ...(overrides.browserProfileId !== undefined && overrides.browserProfileId !== null
+      ? { browserProfileId: overrides.browserProfileId }
+      : {}),
+    ...(overrides.voiceId !== undefined && overrides.voiceId !== null
+      ? { voiceId: overrides.voiceId }
+      : {}),
+    ...(overrides.accentColor !== undefined && overrides.accentColor !== null
+      ? { accentColor: overrides.accentColor }
+      : {}),
+  };
+  return hasAnyAgentOverride(cleaned) ? cleaned : null;
 }
 
 function samePolicies(left: OpenBotAdminPoliciesValue, right: OpenBotAdminPoliciesValue): boolean {
@@ -99,16 +191,28 @@ function samePolicies(left: OpenBotAdminPoliciesValue, right: OpenBotAdminPolici
     left.sharedInstructions === right.sharedInstructions &&
     left.timezoneOverride === right.timezoneOverride &&
     left.maxTurnsPerRun === right.maxTurnsPerRun &&
+    left.maxAgents === right.maxAgents &&
     left.browsingMemoryEnabled === right.browsingMemoryEnabled &&
     left.notificationDefault === right.notificationDefault &&
     left.notificationSound === right.notificationSound
   );
 }
 
+function omitRecordKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([entryKey]) => entryKey !== key));
+}
+
 function clampTurns(raw: string, fallback: number): number {
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(MAX_TURNS_PER_RUN, Math.max(MIN_TURNS_PER_RUN, parsed));
+}
+
+function parseMaxAgents(raw: string, fallback: number | null): number | null {
+  if (raw.trim().length === 0) return null;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(MAX_AGENTS, Math.max(MIN_AGENTS, parsed));
 }
 
 function formatAuditTimestamp(raw: string): string {
@@ -146,26 +250,336 @@ function AuditOutcomeBadge({ outcome }: { readonly outcome: OpenBotAuditOutcome 
   }
 }
 
+function AgentAccessMatrixRow({
+  agentId,
+  agentName,
+  overrides,
+  canManage,
+  disabled,
+  onSaveOverrides,
+}: {
+  readonly agentId: string;
+  readonly agentName: string;
+  readonly overrides: OpenBotAgentPolicyOverrides | undefined;
+  readonly canManage: boolean;
+  readonly disabled: boolean;
+  readonly onSaveOverrides: (
+    agentId: string,
+    next: OpenBotAgentPolicyOverrides | null,
+  ) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const committedBrowserProfile = overrides?.browserProfileId ?? "";
+  const committedVoiceId = overrides?.voiceId ?? "";
+  const committedAccentColor = overrides?.accentColor ?? "";
+
+  const [metaDraft, setMetaDraft] = useState<{
+    readonly browserProfileId: string;
+    readonly voiceId: string;
+    readonly accentColor: string;
+  } | null>(null);
+  const [savingRow, setSavingRow] = useState(false);
+
+  const browserProfileId = metaDraft?.browserProfileId ?? committedBrowserProfile;
+  const voiceId = metaDraft?.voiceId ?? committedVoiceId;
+  const accentColor = metaDraft?.accentColor ?? committedAccentColor;
+  const metaDirty =
+    metaDraft !== null &&
+    (metaDraft.browserProfileId !== committedBrowserProfile ||
+      metaDraft.voiceId !== committedVoiceId ||
+      metaDraft.accentColor !== committedAccentColor);
+
+  const customized = hasAnyAgentOverride(overrides);
+  const rowDisabled = !canManage || disabled || savingRow;
+
+  const triStateLabel = (value: string) => {
+    switch (value) {
+      case "allow":
+        return gt`Allow`;
+      case "deny":
+        return gt`Deny`;
+      default:
+        return gt`Inherit`;
+    }
+  };
+
+  const commitOverrides = async (next: OpenBotAgentPolicyOverrides | null) => {
+    setSavingRow(true);
+    const ok = await onSaveOverrides(agentId, next);
+    setSavingRow(false);
+    return ok;
+  };
+
+  const updatePermission = async (
+    field: "allowComputerUse" | "allowNewChat" | "allowExternalMessaging",
+    raw: string | null,
+  ) => {
+    if (!raw || !isTriStateOverride(raw)) return;
+    const nextValue = triStateToBoolean(raw);
+    const merged: OpenBotAgentPolicyOverrides = {
+      ...overrides,
+      ...(nextValue === undefined ? { [field]: undefined } : { [field]: nextValue }),
+    };
+    await commitOverrides(cleanAgentOverrides(merged));
+  };
+
+  const handleSaveMeta = async () => {
+    const trimmedBrowser = browserProfileId.trim();
+    const trimmedVoice = voiceId.trim();
+    const trimmedAccent = accentColor.trim();
+    const merged: OpenBotAgentPolicyOverrides = {
+      ...overrides,
+      browserProfileId: trimmedBrowser.length > 0 ? trimmedBrowser : null,
+      voiceId: trimmedVoice.length > 0 ? trimmedVoice : null,
+      accentColor: trimmedAccent.length > 0 ? trimmedAccent : null,
+    };
+    const ok = await commitOverrides(cleanAgentOverrides(merged));
+    if (ok) setMetaDraft(null);
+  };
+
+  const handleReset = async () => {
+    const ok = await commitOverrides(null);
+    if (ok) setMetaDraft(null);
+  };
+
+  const updateMetaField = (
+    field: "browserProfileId" | "voiceId" | "accentColor",
+    value: string,
+  ) => {
+    setMetaDraft({
+      browserProfileId,
+      voiceId,
+      accentColor,
+      [field]: value,
+    });
+  };
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border/70 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-xs font-medium text-foreground">{agentName}</span>
+          {agentName !== agentId ? (
+            <span className="truncate font-mono text-2xs text-muted-foreground">{agentId}</span>
+          ) : null}
+          <Badge size="sm" variant={customized ? "info" : "outline"}>
+            {customized ? <T>Custom</T> : <T>Default</T>}
+          </Badge>
+        </div>
+        {canManage && customized ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={rowDisabled}
+            onClick={() => void handleReset()}
+          >
+            <RotateCcwIcon className="size-3" aria-hidden />
+            <T>Reset</T>
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-3">
+        <div className="space-y-1">
+          <div className="text-2xs font-medium text-muted-foreground">
+            <T>Computer Use</T>
+          </div>
+          <Select
+            value={booleanToTriState(overrides?.allowComputerUse)}
+            disabled={rowDisabled}
+            onValueChange={(value) => void updatePermission("allowComputerUse", value)}
+          >
+            <SelectTrigger
+              size="xs"
+              aria-label={gt`Computer Use override for ${{ agent: agentName }}`}
+            >
+              <SelectValue>{(value: string) => triStateLabel(value)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="inherit">
+                <T>Inherit</T>
+              </SelectItem>
+              <SelectItem value="allow">
+                <T>Allow</T>
+              </SelectItem>
+              <SelectItem value="deny">
+                <T>Deny</T>
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-2xs font-medium text-muted-foreground">
+            <T>New Chat</T>
+          </div>
+          <Select
+            value={booleanToTriState(overrides?.allowNewChat)}
+            disabled={rowDisabled}
+            onValueChange={(value) => void updatePermission("allowNewChat", value)}
+          >
+            <SelectTrigger size="xs" aria-label={gt`New Chat override for ${{ agent: agentName }}`}>
+              <SelectValue>{(value: string) => triStateLabel(value)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="inherit">
+                <T>Inherit</T>
+              </SelectItem>
+              <SelectItem value="allow">
+                <T>Allow</T>
+              </SelectItem>
+              <SelectItem value="deny">
+                <T>Deny</T>
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-2xs font-medium text-muted-foreground">
+            <T>External Messaging</T>
+          </div>
+          <Select
+            value={booleanToTriState(overrides?.allowExternalMessaging)}
+            disabled={rowDisabled}
+            onValueChange={(value) => void updatePermission("allowExternalMessaging", value)}
+          >
+            <SelectTrigger
+              size="xs"
+              aria-label={gt`External Messaging override for ${{ agent: agentName }}`}
+            >
+              <SelectValue>{(value: string) => triStateLabel(value)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="inherit">
+                <T>Inherit</T>
+              </SelectItem>
+              <SelectItem value="allow">
+                <T>Allow</T>
+              </SelectItem>
+              <SelectItem value="deny">
+                <T>Deny</T>
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        </div>
+      </div>
+
+      <details className="text-xs">
+        <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
+          <T>Runtime overrides (browser profile, voice, accent color)</T>
+        </summary>
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <div className="space-y-1">
+            <div className="text-2xs font-medium text-muted-foreground">
+              <T>Browser Profile ID</T>
+            </div>
+            <Input
+              size="sm"
+              value={browserProfileId}
+              disabled={rowDisabled}
+              aria-label={gt`Browser Profile ID for ${{ agent: agentName }}`}
+              placeholder={gt`Inherit default`}
+              onChange={(event) => updateMetaField("browserProfileId", event.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-2xs font-medium text-muted-foreground">
+              <T>Voice ID</T>
+            </div>
+            <Input
+              size="sm"
+              value={voiceId}
+              disabled={rowDisabled}
+              aria-label={gt`Voice ID for ${{ agent: agentName }}`}
+              placeholder={gt`Inherit default`}
+              onChange={(event) => updateMetaField("voiceId", event.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-2xs font-medium text-muted-foreground">
+              <T>Accent Color</T>
+            </div>
+            <Input
+              size="sm"
+              value={accentColor}
+              disabled={rowDisabled}
+              aria-label={gt`Accent Color for ${{ agent: agentName }}`}
+              placeholder={gt`e.g. #3b82f6`}
+              onChange={(event) => updateMetaField("accentColor", event.target.value)}
+            />
+          </div>
+        </div>
+        {canManage && metaDirty ? (
+          <div className="mt-2 flex items-center justify-end gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={savingRow}
+              onClick={() => setMetaDraft(null)}
+            >
+              <T>Cancel</T>
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={rowDisabled}
+              onClick={() => void handleSaveMeta()}
+            >
+              <SaveIcon className="size-3" aria-hidden />
+              <T>Save overrides</T>
+            </Button>
+          </div>
+        ) : null}
+      </details>
+    </div>
+  );
+}
+
 function OpenBotAdminPoliciesSettings({
   policies,
+  notificationExceptions,
+  agentAccessMatrix,
+  bots = EMPTY_ENTITIES,
+  channels = EMPTY_ENTITIES,
   auditEntries = EMPTY_AUDIT_ENTRIES,
   busy = false,
   saving = false,
   canManage = true,
   onSavePolicies,
+  onSetNotificationException,
+  onRemoveNotificationException,
+  onSetAgentOverrides,
   onRefreshAuditLog,
+  onClearAuditLog,
 }: OpenBotAdminPoliciesSettingsProps) {
   const gt = useGT();
   const [localSaved, setLocalSaved] = useState<OpenBotAdminPoliciesValue>(
     policies ?? DEFAULT_OPENBOT_ADMIN_POLICIES,
   );
+  const [localExceptions, setLocalExceptions] = useState<
+    Readonly<Record<string, OpenBotNotificationRule>>
+  >(notificationExceptions ?? EMPTY_NOTIFICATION_EXCEPTIONS);
+  const [localMatrix, setLocalMatrix] = useState<
+    Readonly<Record<string, OpenBotAgentPolicyOverrides>>
+  >(agentAccessMatrix ?? EMPTY_AGENT_ACCESS_MATRIX);
   const [draft, setDraft] = useState<OpenBotAdminPoliciesValue | null>(null);
   const [localSaving, setLocalSaving] = useState(false);
+  const [exceptionBusy, setExceptionBusy] = useState(false);
+  const [clearingAudit, setClearingAudit] = useState(false);
   const [auditSearch, setAuditSearch] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState<OpenBotAuditOutcome | "all">("all");
 
+  const [selectedScopeOption, setSelectedScopeOption] = useState<string>("");
+  const [customScopeKey, setCustomScopeKey] = useState("");
+  const [newExceptionMode, setNewExceptionMode] = useState<OpenBotNotificationDefault>("muted");
+  const [newExceptionSound, setNewExceptionSound] = useState(false);
+  const [customAgentIdDraft, setCustomAgentIdDraft] = useState("");
+
   const committed = policies ?? localSaved;
   const current = draft ?? committed;
+  const effectiveExceptions = notificationExceptions ?? localExceptions;
+  const effectiveMatrix = agentAccessMatrix ?? localMatrix;
   const isDirty = draft !== null && !samePolicies(draft, committed);
   const isSaving = saving || localSaving;
   const controlsDisabled = !canManage || busy || isSaving;
@@ -184,6 +598,10 @@ function OpenBotAdminPoliciesSettings({
         MAX_TURNS_PER_RUN,
         Math.max(MIN_TURNS_PER_RUN, Math.round(current.maxTurnsPerRun)),
       ),
+      maxAgents:
+        current.maxAgents === null
+          ? null
+          : Math.min(MAX_AGENTS, Math.max(MIN_AGENTS, Math.round(current.maxAgents))),
     };
     if (onSavePolicies) {
       setLocalSaving(true);
@@ -195,6 +613,141 @@ function OpenBotAdminPoliciesSettings({
     }
     setDraft(null);
   };
+
+  const modeLabel = (mode: string) => {
+    switch (mode) {
+      case "all":
+        return gt`All`;
+      case "mentions":
+        return gt`Mentions only`;
+      case "muted":
+        return gt`Muted`;
+      default:
+        return mode;
+    }
+  };
+
+  const botNameById = new Map(bots.map((bot) => [bot.id, bot.name]));
+  const channelNameById = new Map(channels.map((channel) => [channel.id, channel.name]));
+
+  const describeScopeKey = (
+    scopeKey: string,
+  ): { readonly kind: "bot" | "channel" | "scope"; readonly label: string } => {
+    if (scopeKey.startsWith("agent:")) {
+      const id = scopeKey.slice("agent:".length);
+      return { kind: "bot", label: botNameById.get(id) ?? id };
+    }
+    if (scopeKey.startsWith("channel:")) {
+      const id = scopeKey.slice("channel:".length);
+      const name = channelNameById.get(id);
+      return { kind: "channel", label: name ? `#${name}` : id };
+    }
+    return { kind: "scope", label: scopeKey };
+  };
+
+  const scopeCandidates = [
+    ...bots.map((bot) => ({
+      value: `agent:${bot.id}`,
+      label: gt`Bot: ${{ name: bot.name }}`,
+    })),
+    ...channels.map((channel) => ({
+      value: `channel:${channel.id}`,
+      label: gt`Channel: #${{ name: channel.name }}`,
+    })),
+  ].filter((candidate) => !(candidate.value in effectiveExceptions));
+
+  const effectiveSelectedScope =
+    selectedScopeOption === CUSTOM_SCOPE_OPTION ||
+    scopeCandidates.some((candidate) => candidate.value === selectedScopeOption)
+      ? selectedScopeOption
+      : (scopeCandidates[0]?.value ?? CUSTOM_SCOPE_OPTION);
+
+  const resolvedNewScopeKey =
+    effectiveSelectedScope === CUSTOM_SCOPE_OPTION ? customScopeKey.trim() : effectiveSelectedScope;
+
+  const handleSetException = async (scopeKey: string, rule: OpenBotNotificationRule) => {
+    const trimmed = scopeKey.trim();
+    if (trimmed.length === 0) return false;
+    if (onSetNotificationException) {
+      setExceptionBusy(true);
+      const saved = await onSetNotificationException(trimmed, rule);
+      setExceptionBusy(false);
+      return saved !== false;
+    }
+    setLocalExceptions((prev) => ({ ...prev, [trimmed]: rule }));
+    return true;
+  };
+
+  const handleRemoveException = async (scopeKey: string) => {
+    if (onRemoveNotificationException) {
+      setExceptionBusy(true);
+      await onRemoveNotificationException(scopeKey);
+      setExceptionBusy(false);
+      return;
+    }
+    setLocalExceptions((prev) => omitRecordKey(prev, scopeKey));
+  };
+
+  const handleAddException = async () => {
+    if (resolvedNewScopeKey.length === 0) return;
+    const ok = await handleSetException(resolvedNewScopeKey, {
+      mode: newExceptionMode,
+      sound: newExceptionSound,
+    });
+    if (ok) {
+      setCustomScopeKey("");
+      setSelectedScopeOption("");
+    }
+  };
+
+  const handleSaveAgentOverrides = async (
+    agentId: string,
+    overrides: OpenBotAgentPolicyOverrides | null,
+  ): Promise<boolean> => {
+    const trimmed = agentId.trim();
+    if (trimmed.length === 0) return false;
+    if (onSetAgentOverrides) {
+      const saved = await onSetAgentOverrides(trimmed, overrides);
+      return saved !== false;
+    }
+    setLocalMatrix((prev) => {
+      if (overrides === null) {
+        return omitRecordKey(prev, trimmed);
+      }
+      return { ...prev, [trimmed]: overrides };
+    });
+    return true;
+  };
+
+  const handleAddCustomAgentOverride = async () => {
+    const trimmed = customAgentIdDraft.trim();
+    if (trimmed.length === 0) return;
+    const ok = await handleSaveAgentOverrides(trimmed, { allowComputerUse: false });
+    if (ok) setCustomAgentIdDraft("");
+  };
+
+  const handleClearAudit = async () => {
+    if (!onClearAuditLog) return;
+    const message = `${gt`Clear the server audit log?`}\n${gt`This permanently deletes all recorded audit events on this host.`}`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
+    if (!confirmed) return;
+    setClearingAudit(true);
+    await onClearAuditLog();
+    setClearingAudit(false);
+  };
+
+  const exceptionEntries = Object.entries(effectiveExceptions).toSorted(([left], [right]) =>
+    describeScopeKey(left).label.localeCompare(describeScopeKey(right).label),
+  );
+
+  const matrixAgentIds = new Set<string>([
+    ...bots.map((bot) => bot.id),
+    ...Object.keys(effectiveMatrix),
+  ]);
+  const matrixAgents = [...matrixAgentIds]
+    .map((id) => ({ id, name: botNameById.get(id) ?? id }))
+    .toSorted((left, right) => left.name.localeCompare(right.name));
 
   const needle = auditSearch.trim().toLowerCase();
   const filteredAuditEntries = auditEntries.filter((entry) => {
@@ -327,6 +880,35 @@ function OpenBotAdminPoliciesSettings({
         />
 
         <SettingsRow
+          title={<T>Max Agents</T>}
+          description={
+            <T>
+              Maximum number of bots allowed on this host (<Var>{MIN_AGENTS}</Var>–
+              <Var>{MAX_AGENTS}</Var>). Leave blank for unlimited.
+            </T>
+          }
+          control={
+            <div className="w-28">
+              <Input
+                size="sm"
+                type="number"
+                min={MIN_AGENTS}
+                max={MAX_AGENTS}
+                aria-label={gt`Max Agents`}
+                placeholder={gt`Unlimited`}
+                value={current.maxAgents === null ? "" : String(current.maxAgents)}
+                disabled={controlsDisabled}
+                onChange={(event) =>
+                  updateDraft({
+                    maxAgents: parseMaxAgents(event.target.value, current.maxAgents),
+                  })
+                }
+              />
+            </div>
+          }
+        />
+
+        <SettingsRow
           title={<T>Browsing Memory</T>}
           description={
             <T>Allow bots to retain visited page summaries and research context across turns.</T>
@@ -386,6 +968,262 @@ function OpenBotAdminPoliciesSettings({
             />
           }
         />
+
+        <SettingsRow
+          title={<T>Notification Exceptions</T>}
+          description={
+            <T>Override default alert level and sound for individual bots or channels.</T>
+          }
+        >
+          <div className="space-y-2.5 pt-2 pb-2">
+            {exceptionEntries.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                <T>No notification exceptions configured.</T>
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {exceptionEntries.map(([scopeKey, rule]) => {
+                  const target = describeScopeKey(scopeKey);
+                  return (
+                    <div
+                      key={scopeKey}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Badge size="sm" variant="outline">
+                          {target.kind === "bot" ? (
+                            <T>Bot</T>
+                          ) : target.kind === "channel" ? (
+                            <T>Channel</T>
+                          ) : (
+                            <T>Scope</T>
+                          )}
+                        </Badge>
+                        <span className="truncate font-medium text-foreground">{target.label}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="w-36">
+                          <Select
+                            value={rule.mode}
+                            disabled={!canManage || busy || exceptionBusy}
+                            onValueChange={(value) => {
+                              if (typeof value === "string" && isNotificationDefault(value)) {
+                                void handleSetException(scopeKey, { ...rule, mode: value });
+                              }
+                            }}
+                          >
+                            <SelectTrigger
+                              size="xs"
+                              aria-label={gt`Notification level for ${{ target: target.label }}`}
+                            >
+                              <SelectValue>{(value: string) => modeLabel(value)}</SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              <SelectItem value="all">
+                                <T>All</T>
+                              </SelectItem>
+                              <SelectItem value="mentions">
+                                <T>Mentions only</T>
+                              </SelectItem>
+                              <SelectItem value="muted">
+                                <T>Muted</T>
+                              </SelectItem>
+                            </SelectPopup>
+                          </Select>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-muted-foreground">
+                            <T>Sound</T>
+                          </span>
+                          <Switch
+                            checked={rule.sound}
+                            disabled={!canManage || busy || exceptionBusy}
+                            aria-label={gt`Notification sound for ${{ target: target.label }}`}
+                            onCheckedChange={(sound) => {
+                              void handleSetException(scopeKey, { ...rule, sound });
+                            }}
+                          />
+                        </div>
+
+                        {canManage ? (
+                          <Button
+                            size="icon-xs"
+                            variant="ghost-destructive"
+                            disabled={busy || exceptionBusy}
+                            aria-label={gt`Remove exception for ${{ target: target.label }}`}
+                            onClick={() => void handleRemoveException(scopeKey)}
+                          >
+                            <Trash2Icon className="size-3.5" aria-hidden />
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {canManage ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-border/80 p-2.5">
+                <div className="min-w-44 flex-1">
+                  <Select
+                    value={effectiveSelectedScope}
+                    disabled={busy || exceptionBusy}
+                    onValueChange={(value) => {
+                      if (typeof value === "string") setSelectedScopeOption(value);
+                    }}
+                  >
+                    <SelectTrigger size="xs" aria-label={gt`Exception target`}>
+                      <SelectValue>
+                        {(value: string) => {
+                          if (value === CUSTOM_SCOPE_OPTION) return gt`Custom scope key…`;
+                          return (
+                            scopeCandidates.find((candidate) => candidate.value === value)?.label ??
+                            value
+                          );
+                        }}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {scopeCandidates.map((candidate) => (
+                        <SelectItem key={candidate.value} value={candidate.value}>
+                          {candidate.label}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={CUSTOM_SCOPE_OPTION}>
+                        <T>Custom scope key…</T>
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                {effectiveSelectedScope === CUSTOM_SCOPE_OPTION ? (
+                  <div className="min-w-44 flex-1">
+                    <Input
+                      size="sm"
+                      value={customScopeKey}
+                      disabled={busy || exceptionBusy}
+                      aria-label={gt`Custom notification scope key`}
+                      placeholder={gt`e.g. agent:bot-id or channel:id`}
+                      onChange={(event) => setCustomScopeKey(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+
+                <div className="w-36">
+                  <Select
+                    value={newExceptionMode}
+                    disabled={busy || exceptionBusy}
+                    onValueChange={(value) => {
+                      if (typeof value === "string" && isNotificationDefault(value)) {
+                        setNewExceptionMode(value);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="xs" aria-label={gt`New exception alert level`}>
+                      <SelectValue>{(value: string) => modeLabel(value)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="all">
+                        <T>All</T>
+                      </SelectItem>
+                      <SelectItem value="mentions">
+                        <T>Mentions only</T>
+                      </SelectItem>
+                      <SelectItem value="muted">
+                        <T>Muted</T>
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                <div className="flex items-center gap-1.5 text-xs">
+                  <span className="text-muted-foreground">
+                    <T>Sound</T>
+                  </span>
+                  <Switch
+                    checked={newExceptionSound}
+                    disabled={busy || exceptionBusy}
+                    aria-label={gt`New exception notification sound`}
+                    onCheckedChange={(checked) => setNewExceptionSound(checked)}
+                  />
+                </div>
+
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || exceptionBusy || resolvedNewScopeKey.length === 0}
+                  onClick={() => void handleAddException()}
+                >
+                  <PlusIcon className="size-3.5" aria-hidden />
+                  <T>Add exception</T>
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection
+        title={<T>Agent Access Matrix</T>}
+        icon={<UsersIcon className="size-4 text-muted-foreground" aria-hidden />}
+        description={
+          <T>
+            Override host defaults per bot for computer use, starting new chats, external messaging,
+            and runtime configuration.
+          </T>
+        }
+      >
+        <div className="space-y-3 p-3 sm:p-4">
+          {matrixAgents.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              <T>
+                No bots on this host yet. Create a bot or enter an agent ID below to configure
+                per-agent policy overrides.
+              </T>
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {matrixAgents.map((agent) => (
+                <AgentAccessMatrixRow
+                  key={agent.id}
+                  agentId={agent.id}
+                  agentName={agent.name}
+                  overrides={effectiveMatrix[agent.id]}
+                  canManage={canManage}
+                  disabled={busy}
+                  onSaveOverrides={handleSaveAgentOverrides}
+                />
+              ))}
+            </div>
+          )}
+
+          {canManage && bots.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="min-w-48 flex-1">
+                <Input
+                  size="sm"
+                  value={customAgentIdDraft}
+                  disabled={busy}
+                  aria-label={gt`Agent ID`}
+                  placeholder={gt`Enter agent ID to add overrides…`}
+                  onChange={(event) => setCustomAgentIdDraft(event.target.value)}
+                />
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || customAgentIdDraft.trim().length === 0}
+                onClick={() => void handleAddCustomAgentOverride()}
+              >
+                <PlusIcon className="size-3.5" aria-hidden />
+                <T>Add agent</T>
+              </Button>
+            </div>
+          ) : null}
+        </div>
       </SettingsSection>
 
       <SettingsSection
@@ -397,16 +1235,31 @@ function OpenBotAdminPoliciesSettings({
           </T>
         }
         headerAction={
-          onRefreshAuditLog ? (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void onRefreshAuditLog()}
-            >
-              <RefreshCwIcon className="size-3" aria-hidden />
-              <T>Refresh</T>
-            </Button>
+          onRefreshAuditLog || (canManage && onClearAuditLog) ? (
+            <div className="flex items-center gap-1.5">
+              {onRefreshAuditLog ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || clearingAudit}
+                  onClick={() => void onRefreshAuditLog()}
+                >
+                  <RefreshCwIcon className="size-3" aria-hidden />
+                  <T>Refresh</T>
+                </Button>
+              ) : null}
+              {canManage && onClearAuditLog ? (
+                <Button
+                  size="xs"
+                  variant="destructive-outline"
+                  disabled={busy || clearingAudit || auditEntries.length === 0}
+                  onClick={() => void handleClearAudit()}
+                >
+                  <Trash2Icon className="size-3" aria-hidden />
+                  <T>Clear audit log</T>
+                </Button>
+              ) : null}
+            </div>
           ) : null
         }
       >
@@ -575,6 +1428,7 @@ function mapSnapshotPolicies(snapshot: OpenBotAdminPoliciesSnapshot): OpenBotAdm
     timezoneOverride: snapshot.policies.timezone ?? "",
     maxTurnsPerRun:
       snapshot.policies.maxTurnsPerRun ?? DEFAULT_OPENBOT_ADMIN_POLICIES.maxTurnsPerRun,
+    maxAgents: snapshot.policies.maxAgents,
     browsingMemoryEnabled: snapshot.policies.browsingMemoryEnabled,
     notificationDefault: snapshot.policies.notificationDefaults.mode,
     notificationSound: snapshot.policies.notificationDefaults.sound,
@@ -595,17 +1449,36 @@ function ConnectedOpenBotAdminPoliciesSettings({
   );
   const runAction = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction);
 
+  const openBotEnv = useOpenBotEnvironments().find(
+    (entry) => entry.environmentId === environmentId,
+  );
+  const bots = openBotEnv
+    ? (AsyncResult.getOrElse(openBotEnv.bots, () => null)?.bots ?? EMPTY_ENTITIES)
+    : EMPTY_ENTITIES;
+  const channels = openBotEnv
+    ? (AsyncResult.getOrElse(openBotEnv.channels, () => null)?.channels.filter(
+        (channel) => !channel.archived,
+      ) ?? EMPTY_ENTITIES)
+    : EMPTY_ENTITIES;
+
   const [saving, setSaving] = useState(false);
   const [refreshingAudit, setRefreshingAudit] = useState(false);
   const [loadedAudit, setLoadedAudit] = useState<{
     readonly updatedAt: string;
+    readonly auditCount: number;
     readonly entries: readonly OpenBotAuditLogEntry[];
   } | null>(null);
 
   const snapshot = AsyncResult.getOrElse(snapshotResult, () => null);
   const policies = snapshot ? mapSnapshotPolicies(snapshot) : DEFAULT_OPENBOT_ADMIN_POLICIES;
+  const notificationExceptions =
+    snapshot?.policies.notificationExceptions ?? EMPTY_NOTIFICATION_EXCEPTIONS;
+  const agentAccessMatrix = snapshot?.policies.agentAccessMatrix ?? EMPTY_AGENT_ACCESS_MATRIX;
   const auditEntries =
-    loadedAudit && snapshot && loadedAudit.updatedAt === snapshot.updatedAt
+    loadedAudit &&
+    snapshot &&
+    loadedAudit.updatedAt === snapshot.updatedAt &&
+    loadedAudit.auditCount === snapshot.auditCount
       ? loadedAudit.entries
       : snapshot
         ? mapAuditEntries(snapshot.recentAudit)
@@ -632,6 +1505,7 @@ function ConnectedOpenBotAdminPoliciesSettings({
           sharedInstructions: next.sharedInstructions,
           timezone: next.timezoneOverride.length > 0 ? next.timezoneOverride : null,
           maxTurnsPerRun: next.maxTurnsPerRun,
+          maxAgents: next.maxAgents,
           browsingMemoryEnabled: next.browsingMemoryEnabled,
           notificationDefaults: {
             mode: next.notificationDefault,
@@ -652,6 +1526,63 @@ function ConnectedOpenBotAdminPoliciesSettings({
     return false;
   };
 
+  const handleSetNotificationException = async (
+    scopeKey: string,
+    rule: OpenBotNotificationRule,
+  ): Promise<boolean> => {
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "setNotificationException", scopeKey, rule },
+    });
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Saved notification exception`,
+      });
+      return true;
+    }
+    showFailureToast(gt`Could not save notification exception`, result);
+    return false;
+  };
+
+  const handleRemoveNotificationException = async (scopeKey: string): Promise<boolean> => {
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "removeNotificationException", scopeKey },
+    });
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "info",
+        title: gt`Removed notification exception`,
+      });
+      return true;
+    }
+    showFailureToast(gt`Could not remove notification exception`, result);
+    return false;
+  };
+
+  const handleSetAgentOverrides = async (
+    agentId: string,
+    agentOverrides: OpenBotAgentPolicyOverrides | null,
+  ): Promise<boolean> => {
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "setAgentOverrides", agentId, overrides: agentOverrides },
+    });
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title:
+          agentOverrides === null
+            ? gt`Reset agent policy overrides`
+            : gt`Saved agent policy overrides`,
+      });
+      return true;
+    }
+    showFailureToast(gt`Could not update agent policy overrides`, result);
+    return false;
+  };
+
   const handleRefreshAuditLog = async () => {
     setRefreshingAudit(true);
     const result = await runAction({
@@ -662,11 +1593,29 @@ function ConnectedOpenBotAdminPoliciesSettings({
     if (result._tag === "Success" && result.value._tag === "audit") {
       setLoadedAudit({
         updatedAt: snapshot?.updatedAt ?? "",
+        auditCount: snapshot?.auditCount ?? result.value.total,
         entries: mapAuditEntries(result.value.entries),
       });
       return;
     }
     showFailureToast(gt`Could not refresh server audit log`, result);
+  };
+
+  const handleClearAuditLog = async (): Promise<boolean> => {
+    const result = await runAction({
+      environmentId,
+      input: { _tag: "clearAudit" },
+    });
+    if (result._tag === "Success") {
+      setLoadedAudit(null);
+      toastManager.add({
+        type: "info",
+        title: gt`Server audit log cleared`,
+      });
+      return true;
+    }
+    showFailureToast(gt`Could not clear server audit log`, result);
+    return false;
   };
 
   const queryError = AsyncResult.isFailure(snapshotResult)
@@ -687,12 +1636,24 @@ function ConnectedOpenBotAdminPoliciesSettings({
       <OpenBotAdminPoliciesSettings
         environmentId={environmentId}
         policies={overrides.policies ?? policies}
+        notificationExceptions={overrides.notificationExceptions ?? notificationExceptions}
+        agentAccessMatrix={overrides.agentAccessMatrix ?? agentAccessMatrix}
+        bots={overrides.bots ?? bots}
+        channels={overrides.channels ?? channels}
         auditEntries={overrides.auditEntries ?? auditEntries}
         busy={overrides.busy ?? (refreshingAudit || AsyncResult.isInitial(snapshotResult))}
         saving={overrides.saving ?? saving}
         canManage={overrides.canManage ?? canManagePermission}
         onSavePolicies={overrides.onSavePolicies ?? handleSavePolicies}
+        onSetNotificationException={
+          overrides.onSetNotificationException ?? handleSetNotificationException
+        }
+        onRemoveNotificationException={
+          overrides.onRemoveNotificationException ?? handleRemoveNotificationException
+        }
+        onSetAgentOverrides={overrides.onSetAgentOverrides ?? handleSetAgentOverrides}
         onRefreshAuditLog={overrides.onRefreshAuditLog ?? handleRefreshAuditLog}
+        onClearAuditLog={overrides.onClearAuditLog ?? handleClearAuditLog}
       />
     </div>
   );

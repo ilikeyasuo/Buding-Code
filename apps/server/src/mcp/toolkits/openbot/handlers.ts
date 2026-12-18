@@ -466,12 +466,21 @@ const changeMemory = Effect.fn("OpenBotTools.changeMemory")((tool: string, input
     Effect.mapError((error) => invalid(stated(error))),
   ),
 );
-const recallMemory = Effect.fn("OpenBotTools.recallMemory")((tool: string, input: unknown) =>
-  memoryTool(tool, input).pipe(
+const recallMemory = Effect.fn("OpenBotTools.recallMemory")(function* (
+  tool: string,
+  input: unknown,
+) {
+  const { channels } = yield* currentThreadCaller();
+  const recalled = yield* memoryTool(tool, input).pipe(
     Effect.flatMap(decodeRecall),
     Effect.mapError((error) => invalid(stated(error))),
-  ),
-);
+  );
+  if (channels.adminPolicies.policies().browsingMemoryEnabled) return recalled;
+  return {
+    ...recalled,
+    memories: recalled.memories.filter((entry) => !entry.site),
+  };
+});
 
 const markMessage = Effect.fn("OpenBotTools.markMessage")(function* (
   input: Parameters<OpenBotChannelsApi["Service"]["agentMark"]>[2],
@@ -1069,7 +1078,7 @@ const workflowTool = Effect.fn("OpenBotTools.workflows")(function* (name: string
     botId,
     callKey,
     knownAgents,
-    Intl.DateTimeFormat().resolvedOptions().timeZone,
+    channels.adminPolicies.effectiveTimezone(),
     (title) =>
       McpClientInput.askApproval({
         key: "delete-workflow",
@@ -1708,25 +1717,46 @@ const syncServerBrowserProfiles = Effect.fn("OpenBotTools.syncServerBrowserProfi
   ).pipe(Effect.ignore);
 });
 
-const requireComputerUseInput = (channels: OpenBotChannels["Service"], requestedApp?: string) => {
-  const snap = channels.computerUse.snapshot();
-  if (snap.emergencyStopped) {
-    return Effect.fail(
-      invalid("Computer Use is paused by Emergency Stop. Resume in Settings → Bots."),
-    );
-  }
-  if (!snap.enabled || !snap.allowInputControl) {
-    return Effect.fail(invalid("Desktop input control is disabled. Enable it in Settings → Bots."));
-  }
-  if (snap.targetApp && requestedApp && snap.targetApp !== requestedApp) {
-    return Effect.fail(
-      invalid(
-        `Computer Use is locked to "${snap.targetApp}". Unlock or switch targetApp to control "${requestedApp}".`,
-      ),
-    );
-  }
-  return Effect.succeed({ app: requestedApp ?? snap.targetApp ?? undefined });
-};
+const requireAgentComputerUse = (channels: OpenBotChannels["Service"], callerId: string) =>
+  channels.computerUse
+    .assertAgentAllowed(callerId)
+    .pipe(Effect.mapError((error) => invalid(error.message)));
+
+const requireAgentExternalMessaging = (channels: OpenBotChannels["Service"], callerId: string) =>
+  channels.adminPolicies.agentOverrides(callerId).allowExternalMessaging === false
+    ? Effect.fail(invalid("External messaging is disabled for this agent by host admin policy."))
+    : Effect.void;
+
+const requireComputerUseInput = (
+  channels: OpenBotChannels["Service"],
+  callerId: string,
+  requestedApp?: string,
+) =>
+  requireAgentComputerUse(channels, callerId).pipe(
+    Effect.andThen(
+      Effect.suspend(() => {
+        const snap = channels.computerUse.snapshot();
+        if (snap.emergencyStopped) {
+          return Effect.fail(
+            invalid("Computer Use is paused by Emergency Stop. Resume in Settings → Bots."),
+          );
+        }
+        if (!snap.enabled || !snap.allowInputControl) {
+          return Effect.fail(
+            invalid("Desktop input control is disabled. Enable it in Settings → Bots."),
+          );
+        }
+        if (snap.targetApp && requestedApp && snap.targetApp !== requestedApp) {
+          return Effect.fail(
+            invalid(
+              `Computer Use is locked to "${snap.targetApp}". Unlock or switch targetApp to control "${requestedApp}".`,
+            ),
+          );
+        }
+        return Effect.succeed({ app: requestedApp ?? snap.targetApp ?? undefined });
+      }),
+    ),
+  );
 
 const MAX_READ_IMAGE_BYTES = 10 * 1024 * 1024;
 type SupportedImageMimeType = "image/png" | "image/jpeg" | "image/webp";
@@ -1994,7 +2024,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_send_external_message: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentExternalMessaging(channels, callerId);
       const sent = yield* channels.messaging.post(
         input.connectionId,
         input.placeId ?? "",
@@ -2028,7 +2059,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   messaging_remember: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentExternalMessaging(channels, callerId);
       return yield* channels.messaging
         .rememberPlatformNote({
           connectionId: input.connectionId,
@@ -2040,7 +2072,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   messaging_forget_memory: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentExternalMessaging(channels, callerId);
       return yield* channels.messaging
         .forgetPlatformNote({
           connectionId: input.connectionId,
@@ -2051,7 +2084,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   messaging_post: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels, workspacePath } = yield* currentThreadCaller();
+      const { channels, callerId, workspacePath } = yield* currentThreadCaller();
+      yield* requireAgentExternalMessaging(channels, callerId);
       const pathOpt = yield* Effect.serviceOption(Path.Path);
       const resolvedFiles = input.files?.map((file) =>
         Option.isSome(pathOpt) && !pathOpt.value.isAbsolute(file)
@@ -2510,7 +2544,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_screen_capture: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       const shot = yield* channels.computerUse
         .captureScreen()
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -2519,7 +2554,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_desktop_windows: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       return yield* channels.computerUse
         .listWindows()
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -2527,7 +2563,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   openbot_desktop_action: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       if (input.kind === "activateApp") {
         if (!input.app) return yield* invalid("app is required for activateApp.");
         return yield* channels.computerUse
@@ -2552,7 +2589,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_mouse_click: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       return yield* channels.computerUse
         .mouseClick({
           x: input.x,
@@ -2565,7 +2603,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_mouse_move: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       return yield* channels.computerUse
         .mouseMove({ x: input.x, y: input.y })
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -2573,7 +2612,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_mouse_drag: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       return yield* channels.computerUse
         .mouseDrag({
           fromX: input.fromX,
@@ -2586,7 +2626,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_mouse_scroll: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       return yield* channels.computerUse
         .mouseScroll({
           x: input.x,
@@ -2599,7 +2640,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_set_target_app: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       const snap = yield* channels.computerUse
         .setTargetApp(input.app)
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -2608,7 +2650,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_keep_awake: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       const snap = yield* channels.computerUse
         .setKeepAwake(input.enabled)
         .pipe(Effect.mapError((error) => invalid(error.message)));
@@ -2617,13 +2660,15 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_idle_time: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       return yield* channels.computerUse.getIdleTime();
     }),
   ),
   computer_window_state: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       const snap = channels.computerUse.snapshot();
       if (snap.emergencyStopped) {
         return yield* invalid(
@@ -2666,8 +2711,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_invoke_menu: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
-      const { app } = yield* requireComputerUseInput(channels, input.app);
+      const { channels, callerId } = yield* currentThreadCaller();
+      const { app } = yield* requireComputerUseInput(channels, callerId, input.app);
       const cuaResult = yield* channels.computerUse
         .cuaCall("invoke_menu", {
           ...(app !== undefined ? { app } : {}),
@@ -2680,8 +2725,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_set_value: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
-      const { app } = yield* requireComputerUseInput(channels, input.app);
+      const { channels, callerId } = yield* currentThreadCaller();
+      const { app } = yield* requireComputerUseInput(channels, callerId, input.app);
       const cuaResult = yield* channels.computerUse
         .cuaCall("set_value", {
           value: input.value,
@@ -2698,7 +2743,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   computer_set_window_frame: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
       if (
         input.x === undefined &&
         input.y === undefined &&
@@ -2707,7 +2752,7 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
       ) {
         return yield* invalid("Pass at least one of x, y, width, or height.");
       }
-      const { app } = yield* requireComputerUseInput(channels, input.app);
+      const { app } = yield* requireComputerUseInput(channels, callerId, input.app);
       const cuaResult = yield* channels.computerUse
         .cuaCall("set_window_frame", {
           ...(app !== undefined ? { app } : {}),
@@ -2724,7 +2769,8 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   mac_automation: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { channels } = yield* currentThreadCaller();
+      const { channels, callerId } = yield* currentThreadCaller();
+      yield* requireAgentComputerUse(channels, callerId);
       return yield* channels.computerUse
         .runMacAutomation({
           app: input.app,
@@ -3403,7 +3449,10 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
             }
           }
         }
-        const currentActive = state.activeByBot[targetBotId] ?? state.activeProfile;
+        const policyProfileId =
+          channels.adminPolicies.agentOverrides(targetBotId).browserProfileId?.trim() || null;
+        const currentActive =
+          policyProfileId ?? state.activeByBot[targetBotId] ?? state.activeProfile;
         if (input.action === "list") {
           return {
             profiles: state.profiles,
@@ -3414,7 +3463,10 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
           };
         }
         const profile =
-          state.profiles.find((entry) => entry.name === currentActive) ?? state.profiles[0]!;
+          state.profiles.find((entry) => entry.name === currentActive) ??
+          (policyProfileId
+            ? { name: policyProfileId, createdAt: DateTime.formatIso(yield* DateTime.now) }
+            : state.profiles[0]!);
         return {
           profileName: profile.name,
           profile,
@@ -3982,6 +4034,9 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
     Effect.gen(function* () {
       const caller = yield* currentThreadCaller();
       const { channels, callerId, threadId, inChannel } = caller;
+      if (input.site !== undefined && !channels.adminPolicies.policies().browsingMemoryEnabled) {
+        return yield* invalid("Browsing memory is disabled by host admin policy.");
+      }
       if (caller.isBot) {
         const link = channels.links.byT3Thread(threadId);
         if (inChannel && !link) return yield* invalid("This channel is no longer available.");

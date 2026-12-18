@@ -7,6 +7,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  OpenBotAgentExtrasResult,
+  OpenBotAgentExtrasSnapshot,
   OpenBotCustomWidget,
   OpenBotCustomWidgetLayout,
   OpenBotCustomWidgetRefreshMinutes,
@@ -82,9 +84,24 @@ export function OpenBotAgentExtrasSettings({
   const [extrasBusy, setExtrasBusy] = useState(false);
   const [geminiKeyDraft, setGeminiKeyDraft] = useState("");
   const [widgetBusyId, setWidgetBusyId] = useState<string | null>(null);
+  const [pendingSnapshot, setPendingSnapshot] = useState<{
+    readonly base: OpenBotAgentExtrasSnapshot | null;
+    readonly next: OpenBotAgentExtrasSnapshot;
+  } | null>(null);
 
-  const extras = AsyncResult.getOrElse(extrasResult, () => null);
+  const streamExtras = AsyncResult.getOrElse(extrasResult, () => null);
+  const extras =
+    pendingSnapshot !== null && pendingSnapshot.base === streamExtras
+      ? pendingSnapshot.next
+      : streamExtras;
   const widgetsSnapshot = AsyncResult.getOrElse(widgetsResult, () => null);
+
+  const applySnapshotResult = (res: AtomCommandResult<OpenBotAgentExtrasResult, unknown>) => {
+    if (res._tag !== "Success") return;
+    if (res.value._tag === "snapshot" || res.value._tag === "geminiLiveSession") {
+      setPendingSnapshot({ base: streamExtras, next: res.value.snapshot });
+    }
+  };
 
   const showFailureToast = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
@@ -103,6 +120,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "setBackgroundCompaction", enabled },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     showFailureToast(gt`Could not update background compaction`, res);
   };
 
@@ -113,6 +131,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "setPromptSuggestions", enabled },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     showFailureToast(gt`Could not update prompt suggestions`, res);
   };
 
@@ -123,6 +142,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "setApiReference", enabled },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     showFailureToast(gt`Could not update API reference setting`, res);
   };
 
@@ -133,6 +153,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "setVoiceAudio", spokenReplies },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     showFailureToast(gt`Could not update spoken replies setting`, res);
   };
 
@@ -143,6 +164,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "setVoiceAudio", readRepliesAloud },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     showFailureToast(gt`Could not update read replies aloud setting`, res);
   };
 
@@ -153,6 +175,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "setVoiceAudio", provider, enabled },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     showFailureToast(gt`Could not update voice audio provider`, res);
   };
 
@@ -165,6 +188,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "setGeminiLiveKey", apiKey: trimmed },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     if (res._tag === "Success") {
       setGeminiKeyDraft("");
       toastManager.add({ type: "success", title: gt`Gemini Live API key saved` });
@@ -180,6 +204,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "clearGeminiLiveKey" },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     if (res._tag === "Success") {
       setGeminiKeyDraft("");
       toastManager.add({ type: "info", title: gt`Gemini Live API key cleared` });
@@ -195,6 +220,7 @@ export function OpenBotAgentExtrasSettings({
       input: { _tag: "geminiLiveSessionStop", sessionId },
     });
     setExtrasBusy(false);
+    applySnapshotResult(res);
     if (res._tag === "Success") {
       toastManager.add({ type: "info", title: gt`Gemini Live session stopped` });
     } else {

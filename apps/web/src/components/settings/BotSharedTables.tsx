@@ -9,10 +9,10 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 
-type Props = { environmentId: EnvironmentId };
+type Props = { environmentId: EnvironmentId; defaultExpanded?: boolean };
 export function BotSharedTables(props: Props) {
   const m = useMessages();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(props.defaultExpanded ?? false);
   return (
     <section className="grid min-w-0 gap-2">
       <Button

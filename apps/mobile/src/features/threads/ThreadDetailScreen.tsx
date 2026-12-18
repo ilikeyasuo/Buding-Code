@@ -5,6 +5,7 @@ import {
   BotSkillQuestion,
 } from "../openbot/BotMessageActions";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
+import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard";
 import { BotVaultApprovalCard } from "../openbot/BotVaultApprovalCard";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -1918,6 +1919,9 @@ function ThreadDetailBody(
                       <>
                         <BrowserTakeoverCard target={props.selectedThreadDetailRef} />
                         <BotVaultApprovalCard
+                          environmentId={props.selectedThreadDetailRef.environmentId}
+                        />
+                        <BotEmailConfirmCard
                           environmentId={props.selectedThreadDetailRef.environmentId}
                         />
                       </>

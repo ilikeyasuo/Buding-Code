@@ -1,34 +1,57 @@
 import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type OpenBotBot,
+  type OpenBotChannelRetry,
+  type OpenBotChannelTask,
   type OpenBotChannelThread,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
-import { useMemo } from "react";
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { msg } from "gt-i18n";
+import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
-import { useEnvironmentScope } from "../../state/server.ts";
+import { useMessages } from "../../i18n/messages.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
+import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { AgentRequestCard } from "../thread/AgentRequestCards.tsx";
 import { PendingApprovalCard, PendingUserInputCard } from "../thread/RequestCards.tsx";
 
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
+import { BotEmailConfirmCard } from "./BotEmailConfirmCard.tsx";
 import { BotVaultApprovalCard } from "./BotVaultApprovalCard.tsx";
+import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type Member = Pick<OpenBotBot, "id" | "name">;
+type RetryingChannelTask = OpenBotChannelTask & {
+  readonly retry: OpenBotChannelRetry & { readonly at: number };
+};
 
-/** The first member asking something in its channel thread: an approval, a question or a secret. */
+function formatRetryCountdown(retryAt: number, now: number): string {
+  const totalSeconds = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
+}
+
+/** Channel request cards: scheduled retries, browser takeovers, vault/email confirmations, and member prompts. */
 export function OpenBotChannelRequests(props: {
   readonly environmentId: EnvironmentId;
+  readonly channelId?: string;
+  readonly tasks?: readonly OpenBotChannelTask[];
   readonly threads: readonly OpenBotChannelThread[];
   readonly members: readonly Member[];
 }) {
-  const { environmentId, threads } = props;
+  const { environmentId, channelId, tasks, threads } = props;
   // Read only shells until a request needs its conversation. One card shows at a time.
   const pending = useMemo(
     () =>
@@ -46,12 +69,214 @@ export function OpenBotChannelRequests(props: {
   const member = request && props.members.find((bot) => bot.id == request.agentId);
   return (
     <>
+      {tasks !== undefined ? (
+        <ChannelRetryCards environmentId={environmentId} tasks={tasks} members={props.members} />
+      ) : channelId !== undefined ? (
+        <LiveChannelRetryCards
+          environmentId={environmentId}
+          channelId={channelId}
+          members={props.members}
+        />
+      ) : null}
       <BrowserTakeoverCard target={{ environmentId, threads, members: props.members }} />
       <BotVaultApprovalCard environmentId={environmentId} />
+      <BotEmailConfirmCard environmentId={environmentId} />
       {request && member ? (
         <MemberRequest key={request.ref.threadId} threadRef={request.ref} bot={member} />
       ) : null}
     </>
+  );
+}
+
+function LiveChannelRetryCards({
+  environmentId,
+  channelId,
+  members,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly channelId: string;
+  readonly members: readonly Member[];
+}) {
+  const result = useAtomValue(
+    serverEnvironment.openbotChannelLive({ environmentId, input: { channelId } }),
+  );
+  const page = AsyncResult.getOrElse(result, () => null);
+  if (!page || page.channel.archived) return null;
+  return <ChannelRetryCards environmentId={environmentId} tasks={page.tasks} members={members} />;
+}
+
+function ChannelRetryCards({
+  environmentId,
+  tasks,
+  members,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly tasks: readonly OpenBotChannelTask[];
+  readonly members: readonly Member[];
+}) {
+  const retryingTasks = tasks.filter(
+    (task): task is RetryingChannelTask => task.state === "waiting" && task.retry?.at != null,
+  );
+  if (retryingTasks.length === 0) return null;
+  return (
+    <RetryingTaskCardsList
+      environmentId={environmentId}
+      retryingTasks={retryingTasks}
+      members={members}
+    />
+  );
+}
+
+function RetryingTaskCardsList({
+  environmentId,
+  retryingTasks,
+  members,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly retryingTasks: readonly RetryingChannelTask[];
+  readonly members: readonly Member[];
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const canOperate = useAtomValue(
+    serverEnvironment.actOnOpenBotChannelTask.permissionAtom(environmentId),
+  );
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const ownerNameOf = (agentId: string | null) =>
+    agentId === null
+      ? m(msg("A member"))
+      : (members.find((member) => member.id === agentId)?.name ?? agentId);
+
+  const runRetryAction = async (
+    task: RetryingChannelTask,
+    action: "retry-now" | "pause-retry" | "cancel",
+  ) => {
+    if (!canOperate || busyTaskId !== null) return;
+    setBusyTaskId(task.id);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.actOnOpenBotChannelTask,
+      {
+        environmentId,
+        input: {
+          channelId: task.channelId,
+          taskId: task.id,
+          action,
+          recipientAgentId: null,
+          revision: task.revision,
+        },
+      },
+      { reportFailure: false },
+    );
+    setBusyTaskId(null);
+    reportOpenBotFailure(
+      action === "retry-now"
+        ? m(msg("Could not retry the task right now."))
+        : action === "pause-retry"
+          ? m(msg("Could not pause automatic retries."))
+          : m(msg("Could not cancel the task.")),
+      result,
+      m,
+    );
+  };
+
+  return (
+    <View layout={{ gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 8 }}>
+      {retryingTasks.map((task) => {
+        const { retry } = task;
+        const ownerName = ownerNameOf(task.ownerAgentId);
+        const countdown = formatRetryCountdown(retry.at, now);
+        const busy = busyTaskId !== null;
+        return (
+          <View
+            key={task.id}
+            layout={{
+              gap: 6,
+              paddingLeft: 12,
+              paddingRight: 12,
+              paddingTop: 8,
+              paddingBottom: 8,
+              borderWidth: 1,
+            }}
+            style={{
+              background: theme.card,
+              borderColor: theme.border,
+              cornerRadius: 12,
+            }}
+          >
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
+                {ownerName}
+              </Text>
+              <Text fontSize={12} color={theme.secondary}>
+                {m(msg`Attempt ${{ attempt: retry.attempt }} / ${{ limit: retry.limit }}`)}
+              </Text>
+              <Text fontSize={12} color={theme.secondary}>
+                {m(msg`Retrying in ${{ time: countdown }}`)}
+              </Text>
+              {retry.fallback === "backup" ? (
+                <Text fontSize={12} color={theme.secondary}>
+                  {m(msg("Backup model"))}
+                </Text>
+              ) : retry.fallback === "lead" ? (
+                <Text fontSize={12} color={theme.secondary}>
+                  {m(msg("Channel lead"))}
+                </Text>
+              ) : null}
+            </View>
+            {task.instruction ? (
+              <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
+                {expandChatTagReferences(task.instruction)}
+              </Text>
+            ) : null}
+            {task.error ? (
+              <Text fontSize={12} color={theme.secondary} numberOfLines={2}>
+                {task.error}
+              </Text>
+            ) : null}
+            {canOperate ? (
+              <View
+                layout={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  justifyContent: "flex-end",
+                  gap: 6,
+                }}
+              >
+                <Button
+                  compact
+                  tone="primary"
+                  label={m(msg("Retry now"))}
+                  disabled={busy}
+                  onPress={() => void runRetryAction(task, "retry-now")}
+                />
+                <Button
+                  compact
+                  tone="secondary"
+                  label={m(msg("Pause"))}
+                  disabled={busy}
+                  onPress={() => void runRetryAction(task, "pause-retry")}
+                />
+                <Button
+                  compact
+                  tone="text"
+                  label={m(msg("Cancel"))}
+                  disabled={busy}
+                  onPress={() => void runRetryAction(task, "cancel")}
+                />
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
   );
 }
 

@@ -198,6 +198,7 @@ export interface ChannelRoutineHost {
   readonly changed: (channelId: string) => void;
   readonly logError: (message: string, error: unknown) => void;
   readonly randomUuid: () => string;
+  readonly timezone?: () => string;
 }
 
 /** Schedules, runs, and reconciles a channel's routines on top of T3's `Scheduler`. */
@@ -211,7 +212,7 @@ export class ChannelRoutines {
   }
 
   timezone(): string {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    return this.#host.timezone?.() ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   }
 
   get records() {

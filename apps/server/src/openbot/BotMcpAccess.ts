@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Type-only Node HTTP signature for handleIncomingLinkRequest.
 import type * as NodeHttp from "node:http";
+import type { AppendAuditInput } from "./BotAdminPolicies.ts";
 import * as NodeNet from "node:net";
 import { OpenBotChannelError } from "@t3tools/contracts";
 import {
@@ -420,6 +421,7 @@ export interface BotMcpAccessRuntimeHooks {
 export interface BotMcpAccessOptions extends BotMcpAccessRuntimeHooks {
   readonly publicOrigin?: string | null;
   readonly preferredPort?: number;
+  readonly onAudit?: (entry: AppendAuditInput) => Effect.Effect<void>;
 }
 
 interface PersistedConfig {
@@ -651,6 +653,8 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const lock = Semaphore.makeUnsafe(1);
+  const audit = (entry: AppendAuditInput) =>
+    options?.onAudit ? options.onAudit(entry).pipe(Effect.ignore) : Effect.void;
 
   const mcpRoot = path.join(stateDir, "openbot-mcp");
   const configPath = path.join(stateDir, "openbot-mcp-access.json");
@@ -1413,6 +1417,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
               yield* startServerInternal();
             }
             const state = yield* refreshInternal();
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.enabled",
+              target: "host",
+              summary: `${input.enabled ? "Enabled" : "Disabled"} OpenBot MCP access`,
+              outcome: "succeeded",
+            });
             changed();
             return { _tag: "state" as const, state };
           }
@@ -1439,6 +1450,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
             };
             const managed = yield* runManage(manageInput);
             const state = yield* buildStateFromManagement(managed);
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.key-create",
+              target: input.name,
+              summary: `Created MCP key "${input.name}" for ${input.agentIds.length} agent(s)`,
+              outcome: "succeeded",
+            });
             changed();
             return {
               _tag: "keyCreated" as const,
@@ -1451,6 +1469,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
           }
           case "updateKey": {
             const state = yield* updateKeyInternal(input);
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.key-update",
+              target: input.name,
+              summary: `Updated MCP key "${input.name}"`,
+              outcome: "succeeded",
+            });
             return { _tag: "state" as const, state };
           }
           case "revokeKey": {
@@ -1463,6 +1488,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
             }
             const managed = yield* runManage({ action: "revoke", name: input.name });
             const state = yield* buildStateFromManagement(managed);
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.key-revoke",
+              target: input.name,
+              summary: `Revoked MCP key "${input.name}"`,
+              outcome: "succeeded",
+            });
             changed();
             return { _tag: "state" as const, state };
           }
@@ -1480,6 +1512,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
               return yield* failed("Could not generate an MCP invite link.");
             }
             const state = yield* buildStateFromManagement(managed);
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.invite-create",
+              target: input.name,
+              summary: `Created remote MCP invite for "${input.name}"`,
+              outcome: "succeeded",
+            });
             changed();
             return {
               _tag: "inviteCreated" as const,
@@ -1499,6 +1538,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
             );
             yield* access.audit(saved.name, "redeem", "ok").pipe(Effect.ignore);
             const state = yield* refreshInternal();
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.invite-redeem",
+              target: saved.name,
+              summary: `Redeemed remote MCP invite as "${saved.name}"`,
+              outcome: "succeeded",
+            });
             changed();
             return {
               _tag: "inviteRedeemed" as const,
@@ -1543,6 +1589,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
             );
 
             const state = yield* buildStateFromManagement(managed);
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.server-link",
+              target: input.peerHostId,
+              summary: `${input.enabled ? "Enabled" : "Disabled"} MCP server link "${peerName}"`,
+              outcome: "succeeded",
+            });
             changed();
             return { _tag: "state" as const, state };
           }
@@ -1568,6 +1621,13 @@ export const makeBotMcpAccess = Effect.fn("OpenBot.mcpAccess")(function* (
               Effect.mapError(() => failed("Could not remove MCP server link.")),
             );
             const state = yield* buildStateFromManagement(managed);
+            yield* audit({
+              actor: "owner",
+              action: "mcp-access.server-link-remove",
+              target: input.peerHostId,
+              summary: `Removed MCP server link "${existingLink?.name ?? input.peerHostId}"`,
+              outcome: "succeeded",
+            });
             changed();
             return { _tag: "state" as const, state };
           }

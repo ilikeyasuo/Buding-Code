@@ -52,6 +52,7 @@ import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import type { AppendAuditInput } from "./BotAdminPolicies.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 const DEFAULT_SECRET_APPROVAL_TIMEOUT_MS = 120_000;
@@ -329,10 +330,17 @@ const stated = (cause: unknown): string => {
   return cause instanceof Error ? cause.message : String(cause);
 };
 
+export interface BotVaultOptions {
+  readonly onAudit?: (entry: AppendAuditInput) => Effect.Effect<void>;
+}
+
 export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
   stateDir: string,
   changed: () => void,
+  options?: BotVaultOptions,
 ) {
+  const audit = (entry: AppendAuditInput) =>
+    options?.onAudit ? options.onAudit(entry).pipe(Effect.ignore) : Effect.void;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
@@ -1114,10 +1122,24 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           catch: (cause) => refused(stated(cause)),
         });
         yield* service.save(parsed).pipe(Effect.mapError((cause) => refused(stated(cause))));
+        yield* audit({
+          actor: "owner",
+          action: "vault.save",
+          target: parsed.id ?? parsed.kind,
+          summary: `Saved vault ${parsed.kind} item`,
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "delete": {
         yield* service.delete(input.id).pipe(Effect.mapError((cause) => refused(stated(cause))));
+        yield* audit({
+          actor: "owner",
+          action: "vault.delete",
+          target: input.id,
+          summary: `Deleted vault item ${input.id}`,
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "reveal": {
@@ -1128,6 +1150,13 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         const value = yield* Effect.try({
           try: () => service.reveal(parsed),
           catch: (cause) => refused(stated(cause)),
+        });
+        yield* audit({
+          actor: "owner",
+          action: "vault.reveal",
+          target: input.id,
+          summary: `Revealed vault field "${input.field}"`,
+          outcome: "succeeded",
         });
         return { _tag: "secret", value };
       }
@@ -1141,15 +1170,31 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         const imported = yield* service
           .importCsv(input.csv)
           .pipe(Effect.mapError((cause) => refused(stated(cause))));
+        const importedCount = imported?.imported ?? 0;
+        const skippedCount = imported?.skipped ?? 0;
+        yield* audit({
+          actor: "owner",
+          action: "vault.import-csv",
+          target: "vault",
+          summary: `Imported ${importedCount} vault items (${skippedCount} skipped)`,
+          outcome: "succeeded",
+        });
         return {
           _tag: "imported",
-          imported: imported?.imported ?? 0,
-          skipped: imported?.skipped ?? 0,
+          imported: importedCount,
+          skipped: skippedCount,
           snapshot: snapshot(),
         };
       }
       case "reset": {
         yield* service.reset().pipe(Effect.mapError((cause) => refused(stated(cause))));
+        yield* audit({
+          actor: "owner",
+          action: "vault.reset",
+          target: "vault",
+          summary: "Reset local OpenBot vault",
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "reload": {
@@ -1165,10 +1210,24 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
             masterPassword: input.masterPassword,
           })
           .pipe(Effect.mapError((cause) => refused(stated(cause))));
+        yield* audit({
+          actor: "owner",
+          action: "vault.provider-connect",
+          target: "bitwarden",
+          summary: "Connected Bitwarden password manager",
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "bitwardenDisconnect": {
         yield* bitwarden.disconnect().pipe(Effect.mapError((cause) => refused(stated(cause))));
+        yield* audit({
+          actor: "owner",
+          action: "vault.provider-disconnect",
+          target: "bitwarden",
+          summary: "Disconnected Bitwarden password manager",
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "bitwardenRefresh": {
@@ -1181,10 +1240,24 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         if (next.state !== "connected") {
           return yield* refused(next.error ?? "Unable to connect 1Password.");
         }
+        yield* audit({
+          actor: "owner",
+          action: "vault.provider-connect",
+          target: "1password",
+          summary: "Connected 1Password service account",
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "onePasswordDisconnect": {
         yield* onePassword.disconnect().pipe(Effect.mapError((cause) => refused(stated(cause))));
+        yield* audit({
+          actor: "owner",
+          action: "vault.provider-disconnect",
+          target: "1password",
+          summary: "Disconnected 1Password service account",
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "onePasswordInstallCheck": {
@@ -1226,6 +1299,13 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         if (next.state === "failed" && next.error) {
           return yield* refused(next.error);
         }
+        yield* audit({
+          actor: "owner",
+          action: "vault.provider-connect",
+          target: "protonpass",
+          summary: "Connected Proton Pass password manager",
+          outcome: "succeeded",
+        });
         return { _tag: "state", snapshot: snapshot() };
       }
       case "protonPassCancel": {
@@ -1269,6 +1349,13 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
         protonPassCliAvailable =
           (yield* findManagedProtonPassCli(fs, path, protonPassCliDir, platform)) !== null ||
           (yield* executableOnPath(fs, path, defaultPassBinary, env, platform));
+        yield* audit({
+          actor: "owner",
+          action: "vault.provider-disconnect",
+          target: "protonpass",
+          summary: "Disconnected Proton Pass password manager",
+          outcome: "succeeded",
+        });
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }
@@ -1282,6 +1369,13 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           yield* Deferred.fail(entry.deferred, refused("Secret request was denied by user.")).pipe(
             Effect.ignore,
           );
+          yield* audit({
+            actor: "owner",
+            action: "vault.secret-approval",
+            target: `agent:${entry.request.agentId}`,
+            summary: `Denied secret request "${entry.request.label}" (${entry.request.kind})`,
+            outcome: "denied",
+          });
           changed();
           return { _tag: "state", snapshot: snapshot() };
         }
@@ -1340,6 +1434,13 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
           saveToVault,
         };
         yield* Deferred.succeed(entry.deferred, decision).pipe(Effect.ignore);
+        yield* audit({
+          actor: "owner",
+          action: "vault.secret-approval",
+          target: `agent:${entry.request.agentId}`,
+          summary: `Approved secret request "${entry.request.label}" (${entry.request.kind})`,
+          outcome: "succeeded",
+        });
         changed();
         return { _tag: "state", snapshot: snapshot() };
       }
@@ -1351,6 +1452,13 @@ export const makeBotVault = Effect.fn("OpenBot.vault")(function* (
             entry.deferred,
             refused("Secret request was dismissed by user."),
           ).pipe(Effect.ignore);
+          yield* audit({
+            actor: "owner",
+            action: "vault.secret-dismiss",
+            target: `agent:${entry.request.agentId}`,
+            summary: `Dismissed secret request "${entry.request.label}" (${entry.request.kind})`,
+            outcome: "denied",
+          });
           changed();
         }
         return { _tag: "state", snapshot: snapshot() };

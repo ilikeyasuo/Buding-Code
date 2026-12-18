@@ -2080,4 +2080,64 @@ echo '{"wakeAgent": false}'
         }),
       ),
   );
+
+  it.effect(
+    "enforces BotAdminPolicies overrides (allowComputerUse, allowExternalMessaging, browsingMemoryEnabled, browserProfileId) and records audit logs",
+    () =>
+      withChannels(
+        Effect.gen(function* () {
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          const runBot = yield* botToolRunner();
+
+          // 1. Computer Use audit + per-agent allowComputerUse enforcement.
+          yield* channels.computerUse.action({
+            _tag: "setSettings",
+            enabled: true,
+            allowScreenCapture: true,
+            allowInputControl: true,
+          });
+          yield* channels.computerUse.action({ _tag: "emergencyStop", stopped: true });
+          yield* channels.computerUse.action({ _tag: "emergencyStop", stopped: false });
+          yield* channels.adminPolicies.setAgentOverrides(designBot.id, {
+            allowComputerUse: false,
+            allowExternalMessaging: false,
+            browserProfileId: "profile-work",
+          });
+
+          const blockedScreen = yield* runBot("openbot_screen_capture", {});
+          expect(blockedScreen.isFailure).toBe(true);
+          expect(String(blockedScreen.result)).toContain("Computer Use is disabled for this agent");
+
+          // 2. Per-agent allowExternalMessaging enforcement.
+          const blockedSend = yield* runBot("openbot_send_external_message", {
+            connectionId: "conn-1",
+            text: "hello",
+          });
+          expect(blockedSend.isFailure).toBe(true);
+          expect(String(blockedSend.result)).toContain(
+            "External messaging is disabled for this agent",
+          );
+
+          // 3. Per-agent browserProfileId override surfaced by browser_profile.
+          const activeBrowser = yield* runBot("browser_profile", { action: "get" });
+          expect(activeBrowser.isFailure).toBe(false);
+          expect(activeBrowser.result).toMatchObject({ profileName: "profile-work" });
+
+          // 4. browsingMemoryEnabled blocks saving site-scoped memories and hides them from recall.
+          yield* channels.adminPolicies.updatePolicies({ browsingMemoryEnabled: false });
+          const blockedSiteMemory = yield* runBot("openbot_remember", {
+            text: "Use SSO button on login page",
+            site: "https://example.com",
+          });
+          expect(blockedSiteMemory.isFailure).toBe(true);
+          expect(String(blockedSiteMemory.result)).toContain("Browsing memory is disabled");
+
+          // 5. Audit log recorded Computer Use mutations.
+          const auditActions = channels.adminPolicies.listAudit().entries.map((e) => e.action);
+          expect(auditActions).toContain("computer-use.settings");
+          expect(auditActions).toContain("computer-use.emergency-stop");
+        }),
+      ),
+  );
 });

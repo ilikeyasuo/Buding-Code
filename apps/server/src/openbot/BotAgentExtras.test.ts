@@ -1,9 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import { makeBotAgentExtras, type ApiReferenceClient } from "./BotAgentExtras.ts";
 
 const readEnvGeminiApiKey = () => process.env.GEMINI_API_KEY;
@@ -458,5 +461,62 @@ describe("BotAgentExtras", () => {
           }
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "syncs backgroundCompaction and promptSuggestions bidirectionally with ServerSettingsService",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const settingsService = yield* ServerSettingsService;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-sync-" });
+          let changeCount = 0;
+          let onSettingsSynced: Deferred.Deferred<void> | null = null;
+
+          const extras = yield* makeBotAgentExtras({
+            stateDir,
+            changed: () => {
+              changeCount += 1;
+              if (onSettingsSynced !== null) {
+                Deferred.doneUnsafe(onSettingsSynced, Effect.void);
+              }
+            },
+          });
+
+          try {
+            const initialServer = yield* settingsService.getSettings;
+            expect(extras.snapshot().backgroundCompaction.enabled).toBe(
+              initialServer.backgroundCompactionEnabled,
+            );
+            expect(extras.snapshot().promptSuggestions.enabled).toBe(
+              initialServer.promptSuggestionsEnabled,
+            );
+
+            // Toggling via BotAgentExtras writes through to ServerSettingsService.
+            yield* extras.action({ _tag: "setBackgroundCompaction", enabled: true });
+            yield* extras.action({ _tag: "setPromptSuggestions", enabled: false });
+            const afterExtras = yield* settingsService.getSettings;
+            expect(afterExtras.backgroundCompactionEnabled).toBe(true);
+            expect(afterExtras.promptSuggestionsEnabled).toBe(false);
+            expect(extras.isBackgroundCompactionEnabled()).toBe(true);
+            expect(extras.isPromptSuggestionsEnabled()).toBe(false);
+
+            // Updating ServerSettingsService directly (e.g. from Settings -> Labs/Chat) syncs back.
+            const changesBefore = changeCount;
+            onSettingsSynced = yield* Deferred.make<void>();
+            yield* settingsService.updateSettings({
+              backgroundCompactionEnabled: false,
+              promptSuggestionsEnabled: true,
+            });
+            yield* Deferred.await(onSettingsSynced);
+            expect(extras.snapshot().backgroundCompaction.enabled).toBe(false);
+            expect(extras.snapshot().promptSuggestions.enabled).toBe(true);
+            expect(changeCount).toBeGreaterThan(changesBefore);
+          } finally {
+            yield* extras.close();
+          }
+        }),
+      ).pipe(Effect.provide(Layer.merge(NodeServices.layer, ServerSettingsService.layerTest()))),
   );
 });

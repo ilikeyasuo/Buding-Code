@@ -174,6 +174,15 @@ const processBoundToolCallTypes: ReadonlySet<OrchestrationV2TurnItem["type"]> = 
   "dynamic_tool",
 ]);
 
+const countedMaxTurnStepTypes: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+  "subagent",
+]);
+
 type OpenRunOwnedSubagentProjection = {
   readonly subagents: ReadonlyMap<NodeId, OrchestrationV2Subagent>;
   readonly turnItems: ReadonlyMap<NodeId, SubagentTurnItem>;
@@ -1854,6 +1863,9 @@ export const layer: Layer.Layer<
         // Held text writes nothing, so its item would take a position only
         // when finally written, behind every item that began after it.
         const reservedHeldTurnItemIds = new Set<TurnItemId>();
+        const observedRunTurnSteps = new Set<string>();
+        let activeRootProviderTurnId: ProviderTurnId | undefined;
+        let maxTurnsLimitTriggered = false;
         // Ends once the root turn and the children it drives settle. Background commands such
         // as a dev server keep this consumer alive afterwards and must not pin preview focus.
         const endPreviewActivity = yield* previewAgentActivity.begin(input.run.threadId);
@@ -2223,6 +2235,60 @@ export const layer: Layer.Layer<
               runId: event.turnItem.runId,
             });
             reservedHeldTurnItemIds.add(event.turnItem.id);
+          }
+          if (event.type === "provider_turn.updated") {
+            if (event.providerTurn.providerThreadId === input.providerThread.id) {
+              activeRootProviderTurnId = event.providerTurn.id;
+            }
+          }
+          if (
+            openbot._tag === "Some" &&
+            !maxTurnsLimitTriggered &&
+            event.type === "turn_item.updated" &&
+            event.turnItem.runId === input.run.id &&
+            countedMaxTurnStepTypes.has(event.turnItem.type)
+          ) {
+            const maxTurnsPerRun = openbot.value.adminPolicies.policies().maxTurnsPerRun;
+            if (maxTurnsPerRun !== null) {
+              observedRunTurnSteps.add(event.turnItem.id);
+              const interruptTargetTurnId =
+                activeRootProviderTurnId ??
+                firstRootProviderTurnId ??
+                event.turnItem.providerTurnId;
+              if (
+                observedRunTurnSteps.size > maxTurnsPerRun &&
+                interruptTargetTurnId !== null &&
+                interruptTargetTurnId !== undefined
+              ) {
+                maxTurnsLimitTriggered = true;
+                yield* Effect.logWarning(
+                  "orchestration V2 interrupting run after exceeding OpenBot maxTurnsPerRun policy",
+                  {
+                    runId: input.run.id,
+                    threadId: input.run.threadId,
+                    maxTurnsPerRun,
+                    observedSteps: observedRunTurnSteps.size,
+                  },
+                );
+                yield* Ref.get(latestProviderThread).pipe(
+                  Effect.flatMap((providerThread) =>
+                    input.session.interruptTurn({
+                      providerThread,
+                      providerTurnId: interruptTargetTurnId,
+                    }),
+                  ),
+                  Effect.catchCauseIf(
+                    (cause) => !Cause.hasInterruptsOnly(cause),
+                    (cause) =>
+                      Effect.logWarning(
+                        "orchestration V2 failed to interrupt run after maxTurnsPerRun limit",
+                        { runId: input.run.id, cause },
+                      ),
+                  ),
+                  Effect.forkIn(scope),
+                );
+              }
+            }
           }
           if (event.type === "provider_thread.updated") {
             if (event.providerThread.id === input.providerThread.id && storedEventCount > 0) {

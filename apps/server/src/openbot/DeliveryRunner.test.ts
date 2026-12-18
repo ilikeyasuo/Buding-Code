@@ -1918,4 +1918,85 @@ describe("DeliveryRunner", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "injects host admin turnPromptBlock into channel prompts and interrupts turns exceeding maxTurnsPerRun",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-max-turns-" });
+          const threads = fakeThreads();
+          const interrupted = yield* Queue.unbounded<string>();
+          const spyThreads = {
+            ...threads.service,
+            interrupt: (turn: Parameters<typeof threads.service.interrupt>[0]) =>
+              Queue.offer(interrupted, turn.turnId).pipe(
+                Effect.andThen(threads.service.interrupt(turn)),
+              ),
+          };
+
+          yield* Effect.gen(function* () {
+            const channels = yield* OpenBotChannels;
+            yield* makeDeliveryRunner(channels, spyThreads);
+            channels.bots.upsert(designBot);
+            yield* channels.adminPolicies.updatePolicies({
+              sharedPersonality: "Direct and calm.",
+              maxTurnsPerRun: 1,
+            });
+            yield* channels.service.command(
+              {
+                type: "save",
+                operationId: "save-max-turns",
+                channelId: "channel-1",
+                draft: {
+                  name: "channel-1",
+                  title: "channel-1",
+                  instructions: "",
+                  members: [{ agentId: designBot.id }],
+                  leadAgentId: designBot.id,
+                },
+              },
+              actor,
+            );
+            yield* channels.service.command(
+              {
+                type: "send",
+                operationId: "send-max-turns",
+                channelId: "channel-1",
+                text: "@Dana run tools",
+                recipientAgentId: null,
+                replyToMessageId: null,
+                attachmentDraftIds: [],
+              },
+              actor,
+            );
+            const turn = yield* Queue.take(threads.startedTurns);
+            expect(turn.prompt).toContain("<openbot_host_policies>");
+            expect(turn.prompt).toContain("Direct and calm.");
+
+            // Emit 2 distinct tool steps to exceed maxTurnsPerRun = 1.
+            yield* Queue.offer(threads.updates, {
+              type: "dynamic_tool",
+              id: "tool-1",
+              threadId: turn.threadId,
+              runId: turn.turnId,
+              toolName: "read_file",
+              status: "completed",
+            } as unknown as OrchestrationV2TurnItem);
+            yield* Queue.offer(threads.updates, {
+              type: "dynamic_tool",
+              id: "tool-2",
+              threadId: turn.threadId,
+              runId: turn.turnId,
+              toolName: "write_file",
+              status: "running",
+            } as unknown as OrchestrationV2TurnItem);
+
+            const interruptedTurnId = yield* Queue.take(interrupted);
+            expect(interruptedTurnId).toBe(turn.turnId);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

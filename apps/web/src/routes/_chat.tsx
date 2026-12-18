@@ -6,6 +6,7 @@ import {
 } from "../components/bots/FirstBotOnboarding";
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
+import { ComputerUseOverlayBridge } from "../components/desktop/bots/ComputerUseOverlayBridge";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
@@ -35,6 +36,7 @@ function ChatRouteLayout() {
       {modalOpen ? <Outlet /> : null}
       <T3CodeFirstLaunchImportDialog disabled={modalOpen} />
       <GlobalVoiceInputIndicator hidden={modalOpen} />
+      <ComputerUseOverlayBridge />
     </>
   );
 }

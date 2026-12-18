@@ -33,7 +33,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { type ClipboardEvent, useRef, useState } from "react";
+import { type ClipboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
@@ -53,11 +53,27 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 
 type FilterKind = "all" | "login" | "card" | "contact" | "apiKey";
 type ItemKind = "login" | "card" | "contact" | "apiKey";
+
+interface LiveTwoStepCode {
+  readonly id: string;
+  readonly code: string;
+  readonly period: number;
+  readonly expiresAt: number;
+}
+
+const EMPTY_SELECT_VALUE = "__empty__";
+
+const formatTwoStepCode = (code: string): string =>
+  code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code.replace(/(.{3})(?=.)/gu, "$1 ");
+
+const twoStepSecondsLeft = (entry: LiveTwoStepCode, now: number): number =>
+  Math.max(0, Math.ceil((entry.expiresAt - now) / 1000));
 
 const LINE_BREAK = /[\r\n]/u;
 
@@ -169,7 +185,9 @@ interface VaultDraft {
   readonly website: string;
   readonly username: string;
   readonly password: string;
+  readonly hasTwoStep: boolean;
   readonly twoStepKey: string;
+  readonly twoStepRemoved: boolean;
   readonly notes: string;
   readonly label: string;
   readonly nameOnCard: string;
@@ -178,6 +196,7 @@ interface VaultDraft {
   readonly expYear: string;
   readonly securityCode: string;
   readonly billingContactId: string;
+  readonly fillSites: readonly string[];
   readonly fullName: string;
   readonly address: string;
   readonly address2: string;
@@ -198,7 +217,9 @@ const emptyDraft = (kind: ItemKind): VaultDraft => ({
   website: "",
   username: "",
   password: "",
+  hasTwoStep: false,
   twoStepKey: "",
+  twoStepRemoved: false,
   notes: "",
   label: "",
   nameOnCard: "",
@@ -207,6 +228,7 @@ const emptyDraft = (kind: ItemKind): VaultDraft => ({
   expYear: String(new Date().getFullYear() + 3),
   securityCode: "",
   billingContactId: "",
+  fillSites: [],
   fullName: "",
   address: "",
   address2: "",
@@ -231,6 +253,8 @@ const draftFromItem = (item: OpenBotVaultItemSummary): VaultDraft => {
         agents,
         website: item.website,
         username: item.username,
+        hasTwoStep: item.hasTwoStep,
+        twoStepRemoved: false,
         notes: item.notes,
       };
     case "card":
@@ -243,6 +267,7 @@ const draftFromItem = (item: OpenBotVaultItemSummary): VaultDraft => {
         expMonth: String(item.expMonth).padStart(2, "0"),
         expYear: String(item.expYear),
         billingContactId: item.billingContactId ?? "",
+        fillSites: [...item.fillSites],
       };
     case "contact":
       return {
@@ -274,7 +299,8 @@ const draftFromItem = (item: OpenBotVaultItemSummary): VaultDraft => {
 const toSavePayload = (draft: VaultDraft): Record<string, unknown> => {
   const scope = { agents: draft.agents, agentIds: draft.agents };
   switch (draft.kind) {
-    case "login":
+    case "login": {
+      const trimmedTwoStep = draft.twoStepKey.trim();
       return {
         kind: "login",
         id: draft.id,
@@ -282,9 +308,14 @@ const toSavePayload = (draft: VaultDraft): Record<string, unknown> => {
         username: draft.username,
         notes: draft.notes,
         password: draft.id !== null && draft.password.length === 0 ? null : draft.password,
-        ...(draft.twoStepKey.trim().length > 0 ? { twoStepKey: draft.twoStepKey.trim() } : {}),
+        ...(trimmedTwoStep.length > 0
+          ? { twoStepKey: trimmedTwoStep }
+          : draft.twoStepRemoved
+            ? { twoStepKey: "" }
+            : {}),
         ...scope,
       };
+    }
     case "card":
       return {
         kind: "card",
@@ -297,6 +328,7 @@ const toSavePayload = (draft: VaultDraft): Record<string, unknown> => {
         number: draft.id !== null && draft.number.length === 0 ? null : draft.number,
         securityCode:
           draft.id !== null && draft.securityCode.length === 0 ? null : draft.securityCode,
+        fillSites: [...draft.fillSites],
         ...scope,
       };
     case "contact":
@@ -437,6 +469,177 @@ export function BotVaultPanel({
   return <VaultEnvironmentPanel environmentId={environmentId} label={label} />;
 }
 
+function TwoStepCodesDialog({
+  environmentId,
+  logins,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly logins: ReadonlyArray<Extract<OpenBotVaultItemSummary, { readonly kind: "login" }>>;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const runAction = useAtomCommand(serverEnvironment.openbotVaultAction);
+  const [liveCodes, setLiveCodes] = useState<ReadonlyArray<LiveTwoStepCode>>([]);
+  const [now, setNow] = useState(() => Date.now());
+  const [loading, setLoading] = useState(true);
+  const refreshingRef = useRef(false);
+
+  const fetchCodes = useEffectEvent(async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    const res = await runAction({ environmentId, input: { _tag: "codes" } });
+    refreshingRef.current = false;
+    setLoading(false);
+    if (res._tag === "Success" && res.value._tag === "codes") {
+      const receivedAt = Date.now();
+      setNow(receivedAt);
+      setLiveCodes(
+        res.value.codes.map((entry: OpenBotVaultTwoStepCode) => ({
+          id: entry.id,
+          code: entry.code,
+          period: entry.period,
+          expiresAt: receivedAt + entry.remainingMs,
+        })),
+      );
+    }
+  });
+
+  const handleManualRefresh = () => {
+    setLoading(true);
+    void fetchCodes();
+  };
+
+  const handleTick = useEffectEvent((tick: number) => {
+    setNow(tick);
+    if (liveCodes.some((entry) => entry.expiresAt <= tick)) {
+      void fetchCodes();
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize live 2FA countdown and auto-refresh expired TOTP codes while the dialog is open.
+  useEffect(() => {
+    const initial = window.setTimeout(() => {
+      void fetchCodes();
+    }, 0);
+    const timer = window.setInterval(() => {
+      handleTick(Date.now());
+    }, 1000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const codeById = new Map(liveCodes.map((entry) => [entry.id, entry]));
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogPopup className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            <T>2FA codes</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T>One-time verification codes refresh automatically when they expire.</T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          {loading && liveCodes.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              <T>Loading 2FA codes…</T>
+            </p>
+          ) : logins.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              <T>No logins have two-step verification keys saved.</T>
+            </p>
+          ) : (
+            <div className="divide-y rounded-lg border">
+              {logins.map((login) => {
+                const entry = codeById.get(login.id);
+                const remaining = entry ? twoStepSecondsLeft(entry, now) : 0;
+                const period = entry && entry.period > 0 ? entry.period : 30;
+                const percent = Math.min(100, Math.max(0, (remaining / period) * 100));
+                const expiring = remaining <= 5;
+                return (
+                  <div key={login.id} className="space-y-1.5 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{login.website}</p>
+                        {login.username ? (
+                          <p className="truncate text-xs text-muted-foreground">{login.username}</p>
+                        ) : null}
+                      </div>
+                      {entry ? (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="font-mono text-base font-semibold tracking-wider tabular-nums">
+                            {formatTwoStepCode(entry.code)}
+                          </span>
+                          <Badge variant={expiring ? "destructive" : "secondary"} size="sm">
+                            {remaining}s
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Copy 2FA code for ${{ site: login.website }}`}
+                            onClick={() => {
+                              void navigator.clipboard.writeText(entry.code);
+                              toastManager.add({ type: "success", title: gt`Copied 2FA code` });
+                            }}
+                          >
+                            <CopyIcon className="size-3.5" aria-hidden />
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          <T>Unavailable</T>
+                        </span>
+                      )}
+                    </div>
+                    {entry ? (
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={
+                            expiring
+                              ? "h-full bg-warning transition-[width] duration-300"
+                              : "h-full bg-primary transition-[width] duration-300"
+                          }
+                          style={{ width: `${percent}%` }}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </DialogPanel>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onClick={handleManualRefresh}
+          >
+            <RefreshCwIcon className="size-3.5" aria-hidden />
+            <T>Refresh</T>
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            <T>Close</T>
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
 function VaultEnvironmentPanel({
   environmentId,
   label,
@@ -457,7 +660,7 @@ function VaultEnvironmentPanel({
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState<VaultDraft | null>(null);
   const [revealed, setRevealed] = useState<Record<string, string>>({});
-  const [codes, setCodes] = useState<ReadonlyArray<OpenBotVaultTwoStepCode>>([]);
+  const [codesOpen, setCodesOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [bitwardenOpen, setBitwardenOpen] = useState(false);
   const [bwServerUrl, setBwServerUrl] = useState("https://vault.bitwarden.com");
@@ -498,13 +701,16 @@ function VaultEnvironmentPanel({
 
   const snapshot: OpenBotVaultSnapshot = snapshotResult.value;
   const contacts = snapshot.items.filter((item) => item.kind === "contact");
+  const twoStepLogins = snapshot.items.filter(
+    (item): item is Extract<OpenBotVaultItemSummary, { readonly kind: "login" }> =>
+      item.kind === "login" && item.hasTwoStep,
+  );
   const needle = search.trim().toLowerCase();
   const visible = snapshot.items.filter(
     (item) =>
       (filter === "all" || item.kind === filter) &&
       (needle.length === 0 || itemSearchText(item).includes(needle)),
   );
-  const codeById = new Map(codes.map((entry) => [entry.id, entry]));
 
   const handleSave = () => {
     if (!draft) return;
@@ -557,12 +763,6 @@ function VaultEnvironmentPanel({
         void navigator.clipboard.writeText(res.value.value);
         toastManager.add({ type: "success", title: gt`Copied to clipboard` });
       }
-    });
-  };
-
-  const handleRefreshCodes = () => {
-    void runAction({ environmentId, input: { _tag: "codes" } }).then((res) => {
-      if (res._tag === "Success" && res.value._tag === "codes") setCodes(res.value.codes);
     });
   };
 
@@ -816,25 +1016,45 @@ function VaultEnvironmentPanel({
                     </Button>
                   </div>
 
-                  {matchingItems.length > 0 ? (
-                    <select
-                      className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                      value={reqDraft.itemId}
-                      onChange={(event) => updateSecretDraft(req, { itemId: event.target.value })}
-                    >
-                      <option value="">
-                        {req.kind === "card"
-                          ? gt`Select a saved card…`
-                          : gt`Enter a one-time value`}
-                      </option>
-                      {matchingItems.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {itemTitle(item)}
-                          {itemSubtitle(item) ? ` (${itemSubtitle(item)})` : ""}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
+                  {matchingItems.length > 0
+                    ? (() => {
+                        const selectedItem = matchingItems.find(
+                          (item) => item.id === reqDraft.itemId,
+                        );
+                        const selectedLabel = selectedItem
+                          ? `${itemTitle(selectedItem)}${itemSubtitle(selectedItem) ? ` (${itemSubtitle(selectedItem)})` : ""}`
+                          : req.kind === "card"
+                            ? gt`Select a saved card…`
+                            : gt`Enter a one-time value`;
+                        return (
+                          <Select
+                            value={reqDraft.itemId || EMPTY_SELECT_VALUE}
+                            onValueChange={(value) =>
+                              updateSecretDraft(req, {
+                                itemId: !value || value === EMPTY_SELECT_VALUE ? "" : value,
+                              })
+                            }
+                          >
+                            <SelectTrigger size="sm" aria-label={gt`Saved Vault item`}>
+                              <SelectValue>{selectedLabel}</SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup align="start">
+                              <SelectItem value={EMPTY_SELECT_VALUE}>
+                                {req.kind === "card"
+                                  ? gt`Select a saved card…`
+                                  : gt`Enter a one-time value`}
+                              </SelectItem>
+                              {matchingItems.map((item) => (
+                                <SelectItem key={item.id} value={item.id}>
+                                  {itemTitle(item)}
+                                  {itemSubtitle(item) ? ` (${itemSubtitle(item)})` : ""}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        );
+                      })()
+                    : null}
 
                   {useManual ? (
                     <div className="grid gap-2">
@@ -952,8 +1172,13 @@ function VaultEnvironmentPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {snapshot.items.some((item) => item.kind === "login" && item.hasTwoStep) ? (
-            <Button size="xs" variant="outline" disabled={!canManage} onClick={handleRefreshCodes}>
+          {twoStepLogins.length > 0 ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canManage}
+              onClick={() => setCodesOpen(true)}
+            >
               <ShieldCheckIcon className="size-3" aria-hidden />
               <T>2FA codes</T>
             </Button>
@@ -1017,7 +1242,6 @@ function VaultEnvironmentPanel({
                     : null;
             const revealKey = secretField ? `${item.id}:${secretField}` : null;
             const revealedValue = revealKey ? revealed[revealKey] : undefined;
-            const liveCode = item.kind === "login" ? codeById.get(item.id) : undefined;
             return (
               <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
                 <div className="flex min-w-0 flex-1 items-start gap-2.5">
@@ -1064,10 +1288,17 @@ function VaultEnvironmentPanel({
                         {revealedValue}
                       </p>
                     ) : null}
-                    {liveCode ? (
-                      <p className="font-mono text-xs text-primary">
-                        2FA: {liveCode.code} ({Math.ceil(liveCode.remainingMs / 1000)}s)
-                      </p>
+                    {item.kind === "card" && item.fillSites.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        <span className="text-2xs text-muted-foreground">
+                          <T>Approved sites:</T>
+                        </span>
+                        {item.fillSites.map((site) => (
+                          <Badge key={site} variant="outline" size="sm">
+                            {site}
+                          </Badge>
+                        ))}
+                      </div>
                     ) : null}
                   </div>
                 </div>
@@ -1669,10 +1900,69 @@ function VaultEnvironmentPanel({
                       showLabel={gt`Show password`}
                       hideLabel={gt`Hide password`}
                     />
+                    {draft.hasTwoStep ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-2.5 py-2 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          {draft.twoStepRemoved && draft.twoStepKey.trim().length === 0 ? (
+                            <>
+                              <ShieldAlertIcon
+                                className="size-3.5 shrink-0 text-warning"
+                                aria-hidden
+                              />
+                              <span className="text-muted-foreground">
+                                <T>2FA key will be removed when saved.</T>
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <ShieldCheckIcon
+                                className="size-3.5 shrink-0 text-primary"
+                                aria-hidden
+                              />
+                              <span className="font-medium">
+                                <T>Two-step verification enabled</T>
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {draft.twoStepRemoved && draft.twoStepKey.trim().length === 0 ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setDraft({ ...draft, twoStepRemoved: false })}
+                          >
+                            <T>Keep 2FA</T>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              setDraft({ ...draft, twoStepKey: "", twoStepRemoved: true })
+                            }
+                          >
+                            <T>Remove 2FA</T>
+                          </Button>
+                        )}
+                      </div>
+                    ) : null}
                     <Input
                       value={draft.twoStepKey}
-                      onChange={(event) => setDraft({ ...draft, twoStepKey: event.target.value })}
-                      placeholder={gt`2FA authenticator key or otpauth:// URL (optional)`}
+                      onChange={(event) => {
+                        const nextKey = event.target.value;
+                        setDraft({
+                          ...draft,
+                          twoStepKey: nextKey,
+                          twoStepRemoved: nextKey.trim().length > 0 ? false : draft.twoStepRemoved,
+                        });
+                      }}
+                      placeholder={
+                        draft.hasTwoStep
+                          ? gt`Replace 2FA authenticator key or otpauth:// URL (optional)`
+                          : gt`2FA authenticator key or otpauth:// URL (optional)`
+                      }
                     />
                     <Textarea
                       maxLength={OPENBOT_VAULT_NOTES_LIMIT}
@@ -1722,21 +2012,81 @@ function VaultEnvironmentPanel({
                         placeholder="CVV"
                       />
                     </div>
-                    {contacts.length > 0 ? (
-                      <select
-                        className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                        value={draft.billingContactId}
-                        onChange={(event) =>
-                          setDraft({ ...draft, billingContactId: event.target.value })
-                        }
-                      >
-                        <option value="">{gt`No billing contact`}</option>
-                        {contacts.map((contact) => (
-                          <option key={contact.id} value={contact.id}>
-                            {itemTitle(contact)}
-                          </option>
-                        ))}
-                      </select>
+                    {contacts.length > 0
+                      ? (() => {
+                          const selectedContact = contacts.find(
+                            (contact) => contact.id === draft.billingContactId,
+                          );
+                          return (
+                            <Select
+                              value={draft.billingContactId || EMPTY_SELECT_VALUE}
+                              onValueChange={(value) =>
+                                setDraft({
+                                  ...draft,
+                                  billingContactId:
+                                    !value || value === EMPTY_SELECT_VALUE ? "" : value,
+                                })
+                              }
+                            >
+                              <SelectTrigger size="sm" aria-label={gt`Billing contact`}>
+                                <SelectValue>
+                                  {selectedContact
+                                    ? itemTitle(selectedContact)
+                                    : gt`No billing contact`}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectPopup align="start">
+                                <SelectItem value={EMPTY_SELECT_VALUE}>
+                                  {gt`No billing contact`}
+                                </SelectItem>
+                                {contacts.map((contact) => (
+                                  <SelectItem key={contact.id} value={contact.id}>
+                                    {itemTitle(contact)}
+                                  </SelectItem>
+                                ))}
+                              </SelectPopup>
+                            </Select>
+                          );
+                        })()
+                      : null}
+                    {draft.fillSites.length > 0 ? (
+                      <div className="space-y-2 rounded-lg border p-2.5">
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-medium">
+                            <T>Sites approved for card fill</T>
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            <T>
+                              Agents can autofill this card on these domains without asking. Remove
+                              a site to require approval again.
+                            </T>
+                          </p>
+                        </div>
+                        <ul className="divide-y rounded-md border">
+                          {draft.fillSites.map((site) => (
+                            <li
+                              key={site}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                            >
+                              <span className="min-w-0 flex-1 truncate font-mono">{site}</span>
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={gt`Revoke autofill for ${{ site }}`}
+                                onClick={() =>
+                                  setDraft({
+                                    ...draft,
+                                    fillSites: draft.fillSites.filter((kept) => kept !== site),
+                                  })
+                                }
+                              >
+                                <XIcon className="size-3.5" aria-hidden />
+                              </Button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     ) : null}
                   </>
                 ) : null}
@@ -1883,6 +2233,13 @@ function VaultEnvironmentPanel({
             </DialogFooter>
           </DialogPopup>
         </Dialog>
+      ) : null}
+      {codesOpen ? (
+        <TwoStepCodesDialog
+          environmentId={environmentId}
+          logins={twoStepLogins}
+          onClose={() => setCodesOpen(false)}
+        />
       ) : null}
     </div>
   );

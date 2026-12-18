@@ -29,6 +29,7 @@ export type MarketplaceAction = Command | { _tag: "display"; state: MarketplaceS
 export type MarketplaceProps = {
   readonly botId: string | null;
   readonly modelSelection: ModelSelection | null;
+  readonly bots?: readonly Pick<OpenBotBot, "id" | "name">[];
   /** An external link can only preview a listing. Installing still requires a separate choice. */
   readonly incoming?: {
     readonly preview: OpenBotMarketLink;
@@ -184,6 +185,7 @@ export function marketplaceItems(state: MarketplaceState, props: MarketplaceProp
           button(m(msg("Browse skills")), { _tag: "skills" }, true);
         } else {
           button(m(msg("Browse bots")), { _tag: "agents" }, true);
+          button(m(msg("Browse skills")), { _tag: "skills" });
         }
         field(m(msg("OpenBot template link")), "link", 2048);
         button(m(msg("Preview")), resolveLinkAction(input), false, !input);
@@ -198,6 +200,7 @@ export function marketplaceItems(state: MarketplaceState, props: MarketplaceProp
         button(m(msg("Publish skill")), { _tag: "localSkills" });
       } else {
         button(m(msg("Browse bots")), { _tag: "agents" }, true);
+        button(m(msg("Browse skills")), { _tag: "skills" });
         field(m(msg("OpenBot template link")), "link", 2048);
         button(m(msg("Preview")), resolveLinkAction(input), false, !input);
       }

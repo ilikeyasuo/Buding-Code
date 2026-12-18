@@ -64,6 +64,7 @@ export interface BotWorkflowIntegrations {
   readonly discordSend?: WorkflowsDependencies["discordSend"];
   readonly slackSend?: WorkflowsDependencies["slackSend"];
   readonly emailSend?: WorkflowsDependencies["emailSend"];
+  readonly timezone?: () => string;
 }
 
 export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
@@ -82,7 +83,8 @@ export const makeBotWorkflows = Effect.fn("OpenBot.workflows")(function* (
   const path = yield* Path.Path;
   const generation = yield* TextGeneration;
   const media = yield* makeWorkflowServices(mailbox, servers);
-  const timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timezone =
+    integrations?.timezone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const store = new WorkflowStore({ database, nextDueAt: workflowScheduleDueAt(timezone) });
   const runs = new WorkflowRunStore({ database });
   const folders = new WorkflowFoldersStore(path.join(config.stateDir, WORKFLOW_FOLDERS_FILE));

@@ -19,11 +19,13 @@ import {
   type GeminiLiveVoiceHooks,
 } from "@t3tools/openbot-vendor/gemini-live";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import type {
   OpenBotAgentExtrasAction,
@@ -32,6 +34,7 @@ import type {
   OpenBotGeminiLiveKeySource,
 } from "@t3tools/contracts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { routineCipher } from "./routineCipher.ts";
 
 export type ApiReferenceClient = Parameters<typeof automaticApiReference>[0];
@@ -184,6 +187,7 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const secretStoreOption = yield* Effect.serviceOption(ServerSecretStore);
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettingsService);
   const persistLock = Semaphore.makeUnsafe(1);
 
   const redact = options.redact ?? ((text: string) => text);
@@ -342,35 +346,59 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
     return null;
   };
 
-  const backgroundCompactionStore = createBackgroundCompactionPreferenceStore(
-    path.join(options.stateDir, "openbot-background-compaction.json"),
-  );
-  const promptSuggestionsStore = createPromptSuggestionsPreferenceStore(
-    path.join(options.stateDir, "openbot-prompt-suggestions.json"),
-  );
   const voiceAudioStore = createVoiceAudioPreferenceStore(
     path.join(options.stateDir, "openbot-voice-audio.json"),
   );
-
-  yield* backgroundCompactionStore
-    .load()
-    .pipe(
-      Effect.mapError((error) =>
-        extrasFailure(error, "Could not load background compaction preference."),
-      ),
-    );
-  yield* promptSuggestionsStore
-    .load()
-    .pipe(
-      Effect.mapError((error) =>
-        extrasFailure(error, "Could not load prompt suggestions preference."),
-      ),
-    );
   yield* voiceAudioStore
     .load()
     .pipe(
       Effect.mapError((error) => extrasFailure(error, "Could not load voice audio preference.")),
     );
+
+  let syncedBackgroundCompaction = false;
+  let syncedPromptSuggestions = true;
+  let settingsSyncFiber: Fiber.Fiber<void> | null = null;
+  let fallbackCompactionCtrl: ReturnType<typeof backgroundCompactionControl> | null = null;
+  let fallbackSuggestionsCtrl: ReturnType<typeof promptSuggestionsControl> | null = null;
+
+  if (Option.isSome(serverSettingsOption)) {
+    const initialSettings = yield* serverSettingsOption.value.getSettings.pipe(
+      Effect.mapError((error) =>
+        extrasFailure(
+          error,
+          "Could not load background compaction and prompt suggestion settings.",
+        ),
+      ),
+    );
+    syncedBackgroundCompaction = initialSettings.backgroundCompactionEnabled;
+    syncedPromptSuggestions = initialSettings.promptSuggestionsEnabled;
+  } else {
+    const backgroundCompactionStore = createBackgroundCompactionPreferenceStore(
+      path.join(options.stateDir, "openbot-background-compaction.json"),
+    );
+    const promptSuggestionsStore = createPromptSuggestionsPreferenceStore(
+      path.join(options.stateDir, "openbot-prompt-suggestions.json"),
+    );
+    yield* backgroundCompactionStore
+      .load()
+      .pipe(
+        Effect.mapError((error) =>
+          extrasFailure(error, "Could not load background compaction preference."),
+        ),
+      );
+    yield* promptSuggestionsStore
+      .load()
+      .pipe(
+        Effect.mapError((error) =>
+          extrasFailure(error, "Could not load prompt suggestions preference."),
+        ),
+      );
+    fallbackCompactionCtrl = backgroundCompactionControl(backgroundCompactionStore, (enabled) => {
+      if (!enabled) baseCompaction.dropAll();
+      options.changed?.();
+    });
+    fallbackSuggestionsCtrl = promptSuggestionsControl(promptSuggestionsStore);
+  }
 
   const extrasFile = path.join(options.stateDir, "openbot-agent-extras-v1.json");
   let persisted: PersistedAgentExtras = { ...DEFAULT_PERSISTED_EXTRAS };
@@ -424,18 +452,119 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
     }
   };
 
+  const readBackgroundCompactionEnabled = () =>
+    Option.isSome(serverSettingsOption)
+      ? syncedBackgroundCompaction
+      : (fallbackCompactionCtrl?.get().enabled ?? false);
+
+  const readPromptSuggestionsEnabled = () =>
+    Option.isSome(serverSettingsOption)
+      ? syncedPromptSuggestions
+      : (fallbackSuggestionsCtrl?.get().enabled ?? true);
+
   const baseCompaction = new BackgroundCompaction({
-    enabled: () => backgroundCompactionStore.get().enabled,
+    enabled: readBackgroundCompactionEnabled,
   });
 
-  const compactionCtrl = backgroundCompactionControl(backgroundCompactionStore, (enabled) => {
-    if (!enabled) baseCompaction.dropAll();
-    options.changed?.();
-  });
+  if (Option.isSome(serverSettingsOption)) {
+    const settingsService = serverSettingsOption.value;
+    const settingsChanges = yield* settingsService.subscribeChanges;
+    settingsSyncFiber = yield* settingsChanges.pipe(
+      Stream.runForEach(() =>
+        settingsService.getSettings.pipe(
+          Effect.tap((latest) =>
+            Effect.sync(() => {
+              const compactionChanged =
+                latest.backgroundCompactionEnabled !== syncedBackgroundCompaction;
+              const suggestionsChanged =
+                latest.promptSuggestionsEnabled !== syncedPromptSuggestions;
+              if (!compactionChanged && !suggestionsChanged) return;
+              if (compactionChanged && !latest.backgroundCompactionEnabled) {
+                baseCompaction.dropAll();
+              }
+              syncedBackgroundCompaction = latest.backgroundCompactionEnabled;
+              syncedPromptSuggestions = latest.promptSuggestionsEnabled;
+              options.changed?.();
+            }),
+          ),
+          Effect.ignore,
+        ),
+      ),
+      Effect.forkDetach({ startImmediately: true }),
+    );
+  }
 
-  const suggestionsCtrl = promptSuggestionsControl(promptSuggestionsStore);
+  const compactionCtrl: {
+    readonly get: () => { readonly enabled: boolean };
+    readonly set: (
+      enabled: boolean,
+    ) => Effect.Effect<{ readonly enabled: boolean }, OpenBotChannelError>;
+  } = Option.isSome(serverSettingsOption)
+    ? {
+        get: () => ({ enabled: syncedBackgroundCompaction }),
+        set: Effect.fn("OpenBot.backgroundCompactionSet")(function* (enabled: boolean) {
+          const updated = yield* serverSettingsOption.value
+            .updateSettings({ backgroundCompactionEnabled: enabled })
+            .pipe(
+              Effect.mapError((error) =>
+                extrasFailure(error, "Could not update background compaction setting."),
+              ),
+            );
+          syncedBackgroundCompaction = updated.backgroundCompactionEnabled;
+          if (!syncedBackgroundCompaction) baseCompaction.dropAll();
+          options.changed?.();
+          return { enabled: syncedBackgroundCompaction };
+        }),
+      }
+    : {
+        get: () => fallbackCompactionCtrl!.get(),
+        set: Effect.fn("OpenBot.backgroundCompactionSet")(function* (enabled: boolean) {
+          return yield* fallbackCompactionCtrl!
+            .set(enabled)
+            .pipe(
+              Effect.mapError((error) =>
+                extrasFailure(error, "Could not update background compaction setting."),
+              ),
+            );
+        }),
+      };
+
+  const suggestionsCtrl: {
+    readonly get: () => { readonly enabled: boolean };
+    readonly set: (
+      enabled: boolean,
+    ) => Effect.Effect<{ readonly enabled: boolean }, OpenBotChannelError>;
+  } = Option.isSome(serverSettingsOption)
+    ? {
+        get: () => ({ enabled: syncedPromptSuggestions }),
+        set: Effect.fn("OpenBot.promptSuggestionsSet")(function* (enabled: boolean) {
+          const updated = yield* serverSettingsOption.value
+            .updateSettings({ promptSuggestionsEnabled: enabled })
+            .pipe(
+              Effect.mapError((error) =>
+                extrasFailure(error, "Could not update prompt suggestions setting."),
+              ),
+            );
+          syncedPromptSuggestions = updated.promptSuggestionsEnabled;
+          options.changed?.();
+          return { enabled: syncedPromptSuggestions };
+        }),
+      }
+    : {
+        get: () => fallbackSuggestionsCtrl!.get(),
+        set: Effect.fn("OpenBot.promptSuggestionsSet")(function* (enabled: boolean) {
+          return yield* fallbackSuggestionsCtrl!
+            .set(enabled)
+            .pipe(
+              Effect.mapError((error) =>
+                extrasFailure(error, "Could not update prompt suggestions setting."),
+              ),
+            );
+        }),
+      };
+
   const promptSuggestions = new PromptSuggestions({
-    enabled: () => suggestionsCtrl.get().enabled,
+    enabled: readPromptSuggestionsEnabled,
     emit: (event) => {
       (boundHooks.emitAgentEvent ?? options.emitAgentEvent)?.(event);
     },
@@ -562,24 +691,14 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
   ): Effect.fn.Return<OpenBotAgentExtrasResult, OpenBotChannelError> {
     switch (input._tag) {
       case "setBackgroundCompaction": {
-        yield* compactionCtrl
-          .set(input.enabled)
-          .pipe(
-            Effect.mapError((error) =>
-              extrasFailure(error, "Could not update background compaction setting."),
-            ),
-          );
+        yield* compactionCtrl.set(input.enabled);
         return { _tag: "snapshot", snapshot: snapshot() };
       }
       case "setPromptSuggestions": {
-        yield* suggestionsCtrl
-          .set(input.enabled)
-          .pipe(
-            Effect.mapError((error) =>
-              extrasFailure(error, "Could not update prompt suggestions setting."),
-            ),
-          );
-        options.changed?.();
+        yield* suggestionsCtrl.set(input.enabled);
+        if (Option.isNone(serverSettingsOption)) {
+          options.changed?.();
+        }
         return { _tag: "snapshot", snapshot: snapshot() };
       }
       case "setVoiceAudio": {
@@ -765,14 +884,18 @@ export const makeBotAgentExtras = Effect.fn("OpenBot.agentExtras")(function* (
     baseCompaction.observe(agentId, threadId, client, usage);
   };
 
-  const close = () =>
-    Effect.sync(() => {
-      pendingGeminiReplies.clear();
-      baseCompaction.dispose();
-      geminiLive.dispose();
-      activeGeminiSessionId = null;
-      activeGeminiAgentId = null;
-    });
+  const close = Effect.fn("OpenBot.agentExtrasClose")(function* () {
+    if (settingsSyncFiber !== null) {
+      const fiber = settingsSyncFiber;
+      settingsSyncFiber = null;
+      yield* Fiber.interrupt(fiber);
+    }
+    pendingGeminiReplies.clear();
+    baseCompaction.dispose();
+    geminiLive.dispose();
+    activeGeminiSessionId = null;
+    activeGeminiAgentId = null;
+  });
 
   return {
     snapshot,

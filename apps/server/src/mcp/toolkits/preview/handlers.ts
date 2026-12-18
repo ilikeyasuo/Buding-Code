@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import {
@@ -33,6 +34,8 @@ import {
 } from "../../../attachmentStore.ts";
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
 import * as ServerConfig from "../../../config.ts";
+import { OpenBotChannels } from "../../../openbot/OpenBotChannels.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -284,12 +287,37 @@ const handlers = {
   // Models often pass a dev server as both `url` and `target`; the target knows the environment.
   preview_open: McpToolAccess.actsAsCaller(({ target, url, ...input }) =>
     Effect.gen(function* () {
-      const opened = yield* invokeTargeted<PreviewAutomationStatus>(
-        "open",
-        normalizePreviewOpenInput(
-          target === undefined && url !== undefined ? { ...input, url } : input,
-        ),
-      );
+      let policyProfileId: string | undefined;
+      if (input.profileId === undefined) {
+        const [openbotOpt, threadsOpt, invocationOpt] = yield* Effect.all([
+          Effect.serviceOption(OpenBotChannels),
+          Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+          Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+        ]);
+        if (
+          Option.isSome(openbotOpt) &&
+          Option.isSome(threadsOpt) &&
+          Option.isSome(invocationOpt) &&
+          invocationOpt.value.thread !== undefined
+        ) {
+          const shell = yield* threadsOpt.value
+            .getThreadShell(invocationOpt.value.thread.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          const bot = shell ? openbotOpt.value.bots.forProject(shell.projectId) : undefined;
+          const override = openbotOpt.value.adminPolicies
+            .agentOverrides(bot ? bot.id : "code")
+            .browserProfileId?.trim();
+          if (override) {
+            policyProfileId = override;
+          }
+        }
+      }
+      const openInput = normalizePreviewOpenInput({
+        ...input,
+        ...(policyProfileId !== undefined ? { profileId: policyProfileId } : {}),
+        ...(target === undefined && url !== undefined ? { url } : {}),
+      });
+      const opened = yield* invokeTargeted<PreviewAutomationStatus>("open", openInput);
       if (target === undefined || opened.tabId === null) return opened;
       return yield* invokeTargeted<PreviewAutomationStatus>("navigate", {
         target,
