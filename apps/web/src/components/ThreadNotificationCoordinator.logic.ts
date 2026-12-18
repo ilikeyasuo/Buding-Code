@@ -2,8 +2,56 @@ import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import type {
+  OpenBotChannelAuthorKind,
+  OpenBotChannelSummary,
+  OpenBotMessageStatus,
+} from "@t3tools/contracts";
 
 export type ThreadNotificationKind = "input" | "completion";
+
+export interface ChannelNotificationSnapshot {
+  readonly unreadCount: number;
+  readonly activeTasks: number;
+  readonly lastMessageAt: string | null;
+  readonly lastMessageStatus: OpenBotMessageStatus | undefined;
+  readonly lastMessageAuthorKind: OpenBotChannelAuthorKind | undefined;
+}
+
+export function toChannelNotificationSnapshot(
+  channel: Pick<OpenBotChannelSummary, "unreadCount" | "activeTasks" | "lastMessage">,
+): ChannelNotificationSnapshot {
+  return {
+    unreadCount: channel.unreadCount,
+    activeTasks: channel.activeTasks,
+    lastMessageAt: channel.lastMessage?.at ?? null,
+    lastMessageStatus: channel.lastMessage?.status,
+    lastMessageAuthorKind: channel.lastMessage?.author?.kind,
+  };
+}
+
+/**
+ * Fires once per completed non-member channel reply after initial baseline seeding.
+ */
+export function shouldNotifyChannelReply(
+  prior: ChannelNotificationSnapshot | undefined,
+  next: ChannelNotificationSnapshot,
+  options: { readonly archived: boolean; readonly lastNotifiedAt: string | undefined },
+): boolean {
+  if (!prior || options.archived) return false;
+  if (next.lastMessageAt === null) return false;
+  if (next.lastMessageAuthorKind === "member") return false;
+  if (next.lastMessageStatus === "streaming" || next.lastMessageStatus === "interrupted") {
+    return false;
+  }
+  if (options.lastNotifiedAt === next.lastMessageAt) return false;
+  return (
+    next.lastMessageAt !== prior.lastMessageAt ||
+    prior.lastMessageStatus === "streaming" ||
+    next.unreadCount > prior.unreadCount ||
+    (prior.activeTasks > 0 && next.activeTasks === 0 && next.unreadCount > 0)
+  );
+}
 
 export interface ThreadNotificationObservation {
   /** Status and request key, or status and run without a request, while the thread needs attention. */

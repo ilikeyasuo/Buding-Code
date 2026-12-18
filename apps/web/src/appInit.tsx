@@ -3,9 +3,10 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createHashHistory } from "@tanstack/react-router";
+import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { getMessages, msg, onLocaleChange } from "gt-react";
 
@@ -56,6 +57,7 @@ import { startProviderAuthDelivery } from "./providerAuthDelivery";
 import { getRouter, type AppRouter } from "./router";
 import { useThreadPopoutStore } from "./threadPopoutStore";
 import { appAtomRegistry } from "./rpc/atomRegistry";
+import { openBotEnvironmentsAtom } from "./state/botProjects";
 import { environmentProjects } from "./state/projects";
 import { primaryRelayTracingAllowedAtom, primaryServerConfigAtom } from "./state/server";
 import { environmentShell } from "./state/shell";
@@ -139,6 +141,25 @@ function readOpenThreadRef(router: AppRouter): ScopedThreadRef | null {
   return resolveActiveThreadRouteRef(target, draft);
 }
 
+interface OpenChannelRef {
+  readonly environmentId: EnvironmentId;
+  readonly channelId: string;
+}
+
+function readOpenChannelRef(router: AppRouter): OpenChannelRef | null {
+  const params = (router.state.matches.at(-1)?.params ?? {}) as {
+    environmentId?: EnvironmentId;
+    channelId?: string;
+  };
+  return params.environmentId && params.channelId
+    ? { environmentId: params.environmentId, channelId: params.channelId }
+    : null;
+}
+
+function openChannelKey(ref: OpenChannelRef | null): string | null {
+  return ref === null ? null : `${ref.environmentId}:${ref.channelId}`;
+}
+
 /**
  * Names the open thread and its project in the window title, or the app when none is open.
  * Screen readers read it on Alt+Tab, so it can lead with the thread and what it's doing.
@@ -146,6 +167,7 @@ function readOpenThreadRef(router: AppRouter): ScopedThreadRef | null {
 function startDocumentTitle(router: AppRouter): void {
   const readOnGuestPage = () => router.state.matches.some((match) => match.routeId === "/guest");
   let openThreadRef = readOpenThreadRef(router);
+  let openChannelRef = readOpenChannelRef(router);
   let onGuestPage = readOnGuestPage();
   const write = async () => {
     const m = await getMessages();
@@ -163,6 +185,18 @@ function startDocumentTitle(router: AppRouter): void {
               scopeProjectRef(thread.environmentId, thread.projectId),
             ),
           );
+    const openBotEnv =
+      thread === null && openChannelRef !== null
+        ? appAtomRegistry
+            .get(openBotEnvironmentsAtom)
+            .find((entry) => entry.environmentId === openChannelRef?.environmentId)
+        : undefined;
+    const channel =
+      openBotEnv && openChannelRef !== null
+        ? (AsyncResult.getOrElse(openBotEnv.channels, () => null)?.channels.find(
+            (entry) => entry.id === openChannelRef?.channelId,
+          ) ?? null)
+        : null;
     const title = resolveWindowTitle({
       appDisplayName: resolveServerBackedAppDisplayName({
         baseName: APP_BASE_NAME,
@@ -171,8 +205,13 @@ function startDocumentTitle(router: AppRouter): void {
         primaryServerVersion:
           appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
       }),
-      projectTitle: project?.isScratch ? m(msg("No project")) : (project?.title ?? null),
-      threadTitle: thread?.title ?? null,
+      projectTitle:
+        thread !== null
+          ? project?.isScratch
+            ? m(msg("No project"))
+            : (project?.title ?? null)
+          : null,
+      threadTitle: thread?.title ?? (channel ? `#${channel.name}` : null),
       ...(getClientSettings().screenReaderWindowTitle && {
         screenReader: {
           threadStatus: thread === null ? null : resolveWindowTitleThreadStatus(thread, m),
@@ -195,22 +234,35 @@ function startDocumentTitle(router: AppRouter): void {
             write,
           );
   };
-  // The draft store changes on every keystroke; only a new open thread matters here.
+  let unsubscribeOpenChannel = () => {};
+  const watchOpenChannel = () => {
+    unsubscribeOpenChannel();
+    unsubscribeOpenChannel =
+      openChannelRef === null
+        ? () => {}
+        : appAtomRegistry.subscribe(openBotEnvironmentsAtom, write);
+  };
+  // The draft store changes on every keystroke; only a new open thread or channel matters here.
   const updateOpenThread = () => {
     const next = readOpenThreadRef(router);
+    const nextChannel = readOpenChannelRef(router);
     const nextOnGuestPage = readOnGuestPage();
     if (
       nextOnGuestPage === onGuestPage &&
-      (next && scopedThreadKey(next)) === (openThreadRef && scopedThreadKey(openThreadRef))
+      (next && scopedThreadKey(next)) === (openThreadRef && scopedThreadKey(openThreadRef)) &&
+      openChannelKey(nextChannel) === openChannelKey(openChannelRef)
     ) {
       return;
     }
     openThreadRef = next;
+    openChannelRef = nextChannel;
     onGuestPage = nextOnGuestPage;
     watchOpenThread();
+    watchOpenChannel();
     write();
   };
   watchOpenThread();
+  watchOpenChannel();
   appAtomRegistry.subscribe(primaryServerConfigAtom, write, { immediate: true });
   appAtomRegistry.subscribe(environmentProjects.projectsAtom, write);
   subscribeClientSettings(write);

@@ -7,18 +7,22 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { FetchHttpClient, HttpClient, HttpBody } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import {
   MessageId,
   ThreadId,
   ChatAttachmentId,
   ProjectId,
   RunId,
+  TurnItemId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -1831,5 +1835,282 @@ describe("OpenBotChannelsApi", () => {
       expect(result.startedCount).toBe(3);
       expect(result.channelFullWaits).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "page stream emits live workingSteps on turnActivity and clears them when the turn finishes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+        const threads = fakeThreads();
+
+        const observed = yield* Effect.gen(function* () {
+          const { channels } = yield* startRunner(threads);
+          const { turnRunning, replyLanded } = yield* listen();
+          yield* openChannel("channel-1");
+          const turn = yield* Queue.take(threads.startedTurns);
+          yield* turnRunning;
+
+          const api = yield* OpenBotChannelsApi;
+          const events = yield* PubSub.subscribe(channels.events);
+          const pages = yield* api
+            .page("channel-1")
+            .pipe(Stream.toQueue({ capacity: "unbounded" }));
+          const initial = yield* Queue.take(pages);
+
+          yield* Queue.offer(threads.updates, {
+            id: TurnItemId.make("cmd-live-1"),
+            threadId: ThreadId.make(turn.threadId),
+            runId: RunId.make(turn.turnId),
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "running",
+            title: null,
+            startedAt: DateTime.makeUnsafe("2026-12-18T01:00:00.000Z"),
+            completedAt: null,
+            updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:00.000Z"),
+            type: "command_execution",
+            input: "vp test run",
+          });
+
+          while (true) {
+            const event = yield* PubSub.take(events);
+            if (event.type === "turnActivity" && event.channelId === "channel-1") break;
+          }
+          yield* TestClock.adjust("150 millis");
+          const duringTurn = yield* Queue.take(pages);
+          const olderPage = yield* api.older("channel-1", duringTurn.throughSequence + 1);
+
+          threads.finish(turn.turnId, "All tests passed.");
+          yield* replyLanded;
+          while (true) {
+            const event = yield* PubSub.take(events);
+            if (event.type === "turnActivity" && event.channelId === "channel-1") break;
+          }
+          yield* TestClock.adjust("150 millis");
+          let afterFinish = yield* Queue.take(pages);
+          while (afterFinish.workingSteps !== undefined) {
+            yield* TestClock.adjust("150 millis");
+            afterFinish = yield* Queue.take(pages);
+          }
+
+          return { initial, duringTurn, olderPage, afterFinish };
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, threads)));
+
+        expect(observed.initial.workingSteps).toBeUndefined();
+        expect(observed.duringTurn.workingSteps).toEqual([
+          {
+            id: "cmd-live-1",
+            agentId: designBot.id,
+            turnId: expect.any(String),
+            kind: "command",
+            label: "vp test run",
+            status: "running",
+            startedAt: "2026-12-18T01:00:00.000Z",
+          },
+        ]);
+        expect(observed.olderPage.workingSteps).toBeUndefined();
+        expect(observed.afterFinish.workingSteps).toBeUndefined();
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "send claims pending attachments before decision routing and releases them if interrupted or send fails",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-api-" });
+        const backendBot = { ...designBot, id: "bot-backend", name: "Backend" };
+        let decideCalls = 0;
+        let claimedFilesAtDecide: string[] = [];
+        let holdGate: Deferred.Deferred<void> | null = null;
+        let enteredDecide: Deferred.Deferred<void> | null = null;
+        let currentAttachmentsDir = "";
+
+        const decisionLayer = Layer.succeed(ChannelDecisionRouter, {
+          decide: () =>
+            Effect.gen(function* () {
+              decideCalls += 1;
+              claimedFilesAtDecide = NodeFS.existsSync(currentAttachmentsDir)
+                ? NodeFS.readdirSync(currentAttachmentsDir).filter((name) =>
+                    name.startsWith("openbot-"),
+                  )
+                : [];
+              if (enteredDecide !== null) {
+                yield* Deferred.succeed(enteredDecide, undefined);
+              }
+              if (holdGate !== null) {
+                yield* Deferred.await(holdGate);
+              }
+              return {
+                kind: "decision" as const,
+                mode: "decision" as const,
+                targetBotIds: [designBot.id],
+                targetBotNames: [designBot.name],
+                confidence: 0.9,
+                reason: "Design question.",
+                modelLabel: "gemini-3.5-flash-lite",
+                metadata: {
+                  mode: "decision" as const,
+                  targetBotIds: [designBot.id],
+                  targetBotNames: [designBot.name],
+                  confidence: 90,
+                  reason: "Design question.",
+                  modelLabel: "gemini-3.5-flash-lite",
+                },
+              };
+            }),
+        });
+        const layer = channelsApiLayer.pipe(
+          Layer.provide(Layer.succeed(ChannelThreads, fakeThreads().service)),
+          Layer.provide(ServerSettingsService.layerTest()),
+          Layer.provide(decisionLayer),
+          Layer.provideMerge(DocumentText.layer),
+          Layer.provideMerge(channelsAt(baseDir)),
+        );
+
+        const result = yield* Effect.gen(function* () {
+          const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+          currentAttachmentsDir = attachmentsDir;
+          NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+          const { bots } = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          bots.upsert(designBot);
+          bots.upsert(backendBot);
+          const channel = yield* api.save({
+            draft: {
+              ...draft,
+              members: [{ agentId: designBot.id }, { agentId: backendBot.id }],
+              leadAgentId: designBot.id,
+              decisionRoutingEnabled: true,
+            },
+          });
+
+          // 1. Missing pending attachment fails fast before calling decision router.
+          const missingId = createPendingAttachmentId()!;
+          const missingExit = yield* api
+            .send({
+              channelId: channel.id,
+              text: "check this screenshot",
+              recipientAgentId: null,
+              replyToMessageId: null,
+              attachments: [
+                {
+                  type: "image",
+                  id: ChatAttachmentId.make(missingId),
+                  name: "missing.png",
+                  mimeType: "image/png",
+                  sizeBytes: 4,
+                },
+              ],
+            })
+            .pipe(Effect.exit);
+          const decideCallsAfterMissing = decideCalls;
+
+          // 2. Valid pending attachment is claimed BEFORE decision router runs.
+          const validId = createPendingAttachmentId()!;
+          NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${validId}.png`), "png!");
+          yield* api.send({
+            channelId: channel.id,
+            text: "review this mock",
+            recipientAgentId: null,
+            replyToMessageId: null,
+            attachments: [
+              {
+                type: "image",
+                id: ChatAttachmentId.make(validId),
+                name: "mock.png",
+                mimeType: "image/png",
+                sizeBytes: 4,
+              },
+            ],
+          });
+          const claimedDuringDecide = [...claimedFilesAtDecide];
+          const claimedAfterSuccess = NodeFS.readdirSync(attachmentsDir).filter((name) =>
+            name.startsWith("openbot-"),
+          );
+
+          // 3. Interrupting send during decision routing releases the newly claimed file.
+          const interruptedId = createPendingAttachmentId()!;
+          NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${interruptedId}.png`), "png2");
+          enteredDecide = yield* Deferred.make<void>();
+          holdGate = yield* Deferred.make<void>();
+          const sendFiber = yield* api
+            .send({
+              channelId: channel.id,
+              text: "will be cancelled",
+              recipientAgentId: null,
+              replyToMessageId: null,
+              attachments: [
+                {
+                  type: "image",
+                  id: ChatAttachmentId.make(interruptedId),
+                  name: "cancel.png",
+                  mimeType: "image/png",
+                  sizeBytes: 4,
+                },
+              ],
+            })
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(enteredDecide);
+          const claimedBeforeInterrupt = [...claimedFilesAtDecide];
+          yield* Fiber.interrupt(sendFiber);
+          const claimedAfterInterrupt = NodeFS.readdirSync(attachmentsDir).filter((name) =>
+            name.startsWith("openbot-"),
+          );
+
+          // 4. Failing command("send") (archived channel) releases the newly claimed file.
+          enteredDecide = null;
+          holdGate = null;
+          yield* api.archive(channel.id);
+          const archivedId = createPendingAttachmentId()!;
+          NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${archivedId}.png`), "png3");
+          const archivedExit = yield* api
+            .send({
+              channelId: channel.id,
+              text: "send to archived channel",
+              recipientAgentId: designBot.id,
+              replyToMessageId: null,
+              attachments: [
+                {
+                  type: "image",
+                  id: ChatAttachmentId.make(archivedId),
+                  name: "archived.png",
+                  mimeType: "image/png",
+                  sizeBytes: 4,
+                },
+              ],
+            })
+            .pipe(Effect.exit);
+          const claimedAfterArchivedFailure = NodeFS.readdirSync(attachmentsDir).filter((name) =>
+            name.startsWith("openbot-"),
+          );
+
+          return {
+            missingFailed: missingExit._tag === "Failure",
+            decideCallsAfterMissing,
+            claimedDuringDecide,
+            claimedAfterSuccess,
+            claimedBeforeInterrupt,
+            claimedAfterInterrupt,
+            archivedFailed: archivedExit._tag === "Failure",
+            claimedAfterArchivedFailure,
+          };
+        }).pipe(Effect.scoped, Effect.provide(layer));
+
+        expect(result.missingFailed).toBe(true);
+        expect(result.decideCallsAfterMissing).toBe(0);
+        expect(result.claimedDuringDecide).toHaveLength(1);
+        expect(result.claimedAfterSuccess).toEqual(result.claimedDuringDecide);
+        expect(result.claimedBeforeInterrupt).toHaveLength(2);
+        expect(result.claimedAfterInterrupt).toEqual(result.claimedAfterSuccess);
+        expect(result.archivedFailed).toBe(true);
+        expect(result.claimedAfterArchivedFailure).toEqual(result.claimedAfterSuccess);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -63,6 +63,7 @@ export type ChannelEvent =
   | { readonly type: "routines"; readonly channelId: string }
   | { readonly type: "memberFolders"; readonly agentIds: ReadonlyArray<string> }
   | { readonly type: "queue" }
+  | { readonly type: "turnActivity"; readonly channelId: string }
   /** A bot was added, changed or removed, or the settings it runs on changed. */
   | { readonly type: "bots" };
 

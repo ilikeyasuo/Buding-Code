@@ -44,6 +44,7 @@ import { useFormattingLocale } from "../../i18n/I18nProvider";
 import {
   awaitAttachmentUploads,
   getUploadedAttachments,
+  refreshExpiredAttachmentUploads,
   releaseDraftAttachment,
   startAttachmentUpload,
   useAttachmentUploadStore,
@@ -176,6 +177,10 @@ export function ChannelComposer(props: {
     const outgoing = draft.files;
     if (outgoing.length > 0) {
       await awaitAttachmentUploads(outgoing.map((attachment) => attachment.id));
+      await refreshExpiredAttachmentUploads({
+        environmentId: props.environmentId,
+        images: outgoing,
+      });
     }
     const attachments = getUploadedAttachments({
       environmentId: props.environmentId,
@@ -191,20 +196,31 @@ export function ChannelComposer(props: {
     }
     const serializedText = serializeOpenBotMentionDraft(draft.body).trim();
     const dictated = draft.dictated === true;
+    const outgoingIds = new Set(outgoing.map((attachment) => attachment.id));
     // Clear the composer immediately so optimistic messages feel instant while the server routes.
+    // Keep staged uploads alive until send succeeds so the server can claim them and failures restore intact.
     updateChannelDraft(draftKey, (current) => ({
       body: current.body == draft.body ? emptyOpenBotMentionDraft : current.body,
       replyId: current.replyId == draft.replyId ? null : current.replyId,
+      files: current.files.filter((candidate) => !outgoingIds.has(candidate.id)),
     }));
-    for (const attachment of outgoing) detach(attachment);
     inputRef.current?.focus();
 
     const sent = await props.onSend(serializedText, attachments, dictated);
     setSending(false);
-    if (!sent) {
+    if (sent) {
+      for (const attachment of outgoing) {
+        releaseDraftAttachment(attachment);
+        if (attachment.type === "image") URL.revokeObjectURL(attachment.previewUrl);
+      }
+    } else {
       updateChannelDraft(draftKey, (current) => ({
         body: current.body.text.length === 0 ? draft.body : current.body,
         replyId: current.replyId === null ? draft.replyId : current.replyId,
+        files: [
+          ...outgoing,
+          ...current.files.filter((candidate) => !outgoingIds.has(candidate.id)),
+        ],
       }));
     }
     inputRef.current?.focus();

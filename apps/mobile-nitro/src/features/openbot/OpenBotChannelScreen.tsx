@@ -15,8 +15,10 @@ import {
   type OpenBotChannel,
   type OpenBotChannelMessage,
   type OpenBotChannelPage,
+  type OpenBotChannelStepKind,
   type OpenBotChannelTaskAction,
   type OpenBotChannelTaskWait,
+  type OpenBotChannelWorkStep,
 } from "@t3tools/contracts";
 import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
@@ -126,6 +128,7 @@ function ChannelView(props: {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
   // Attachments and links resolve against the environment; this ref only names the channel.
@@ -274,6 +277,20 @@ function ChannelView(props: {
   const activeRuns = channel.archived ? [] : openBotChannelActiveRuns(page);
   const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
+  const workingSteps: readonly OpenBotChannelWorkStep[] = channel.archived
+    ? []
+    : (page.workingSteps ?? []);
+  const showSteps = stepsOpen && workingSteps.length > 0;
+  const latestStep = workingSteps.at(-1) ?? null;
+  let latestRunningStepId: string | null = null;
+  for (let index = workingSteps.length - 1; index >= 0; index -= 1) {
+    const step = workingSteps[index];
+    if (step?.status === "running") {
+      latestRunningStepId = step.id;
+      break;
+    }
+  }
+  const multiWorker = new Set([...working, ...workingSteps.map((step) => step.agentId)]).size > 1;
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
   const waitText = useWaitText(channel.id, bots);
   const waits = new Map<string, ReactNode[]>();
@@ -450,37 +467,181 @@ function ChannelView(props: {
             ))}
           </View>
         ) : null}
-        {working.length > 0 || activeRuns.length > 0 ? (
-          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <View
-              layout={{ width: 6, height: 6 }}
-              style={{ background: "#22c55e", cornerRadius: 3 }}
-            />
-            <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
-              {working.length === 1
-                ? m(
-                    msg({
-                      context: "after a bot's name",
-                    })`${{ name: nameOf(working[0]!) }} is working`,
-                  )
-                : working.length > 1
-                  ? m(
-                      msg({
-                        context: "after several bots' names",
-                      })`${{ names: listOf(working.map(nameOf)) }} are working`,
-                    )
-                  : ""}
-            </Text>
-            {activeRuns.length == 0 ? null : (
-              <Button
-                compact
-                tone="secondary"
-                icon="stop.fill"
-                label={m(msg("Stop"))}
-                disabled={stopping}
-                onPress={() => void stop(activeRuns)}
-              />
-            )}
+        {working.length > 0 || activeRuns.length > 0 || workingSteps.length > 0 ? (
+          <View layout={{ gap: 6 }}>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              {workingSteps.length > 0 ? (
+                <Pressable
+                  onPress={() => setStepsOpen((current) => !current)}
+                  layout={{ flex: 1, gap: 2 }}
+                >
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <View
+                      layout={{ width: 6, height: 6 }}
+                      style={{ background: "#22c55e", cornerRadius: 3 }}
+                    />
+                    <Text
+                      fontSize={12}
+                      color={theme.secondary}
+                      numberOfLines={1}
+                      layout={{ flex: 1 }}
+                    >
+                      {working.length === 1
+                        ? m(
+                            msg({
+                              context: "after a bot's name",
+                            })`${{ name: nameOf(working[0]!) }} is working`,
+                          )
+                        : working.length > 1
+                          ? m(
+                              msg({
+                                context: "after several bots' names",
+                              })`${{ names: listOf(working.map(nameOf)) }} are working`,
+                            )
+                          : latestStep
+                            ? `${multiWorker ? `${nameOf(latestStep.agentId)}: ` : ""}${latestStep.label}`
+                            : ""}
+                    </Text>
+                    <Text fontSize={12} color={theme.muted}>
+                      {String(workingSteps.length)}
+                    </Text>
+                    <Icon
+                      name={showSteps ? "chevron.up" : "chevron.down"}
+                      size={12}
+                      color={theme.iconMuted}
+                    />
+                  </View>
+                  {working.length > 0 && latestStep ? (
+                    <Text
+                      fontSize={12}
+                      color={theme.muted}
+                      numberOfLines={1}
+                      layout={{ paddingLeft: 12 }}
+                    >
+                      {`${multiWorker ? `${nameOf(latestStep.agentId)}: ` : ""}${latestStep.label}`}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              ) : (
+                <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <View
+                    layout={{ width: 6, height: 6 }}
+                    style={{ background: "#22c55e", cornerRadius: 3 }}
+                  />
+                  <Text
+                    fontSize={12}
+                    color={theme.secondary}
+                    numberOfLines={1}
+                    layout={{ flex: 1 }}
+                  >
+                    {working.length === 1
+                      ? m(
+                          msg({
+                            context: "after a bot's name",
+                          })`${{ name: nameOf(working[0]!) }} is working`,
+                        )
+                      : working.length > 1
+                        ? m(
+                            msg({
+                              context: "after several bots' names",
+                            })`${{ names: listOf(working.map(nameOf)) }} are working`,
+                          )
+                        : ""}
+                  </Text>
+                </View>
+              )}
+              {activeRuns.length == 0 ? null : (
+                <Button
+                  compact
+                  tone="secondary"
+                  icon="stop.fill"
+                  label={m(msg("Stop"))}
+                  disabled={stopping}
+                  onPress={() => void stop(activeRuns)}
+                />
+              )}
+            </View>
+            {showSteps ? (
+              <View layout={cardLayout} style={card}>
+                <ScrollView layout={{ flex: undefined, maxHeight: 180 }}>
+                  <ScrollViewContent layout={{ gap: 6 }}>
+                    {workingSteps.map((step) => {
+                      const isLatestRunning = step.id === latestRunningStepId;
+                      const failed = step.status === "failed";
+                      return (
+                        <View key={step.id} layout={{ gap: 2 }}>
+                          <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <View
+                              layout={{
+                                width: 14,
+                                height: 14,
+                                alignItems: "center",
+                                justifyContent: "center",
+                              }}
+                            >
+                              {step.status === "running" ? (
+                                <View
+                                  layout={{ width: 6, height: 6 }}
+                                  style={{ background: "#22c55e", cornerRadius: 3 }}
+                                />
+                              ) : step.status === "completed" ? (
+                                <Icon name="checkmark" size={11} color={theme.iconMuted} />
+                              ) : (
+                                <View
+                                  layout={{ width: 6, height: 6 }}
+                                  style={{ background: theme.danger, cornerRadius: 3 }}
+                                />
+                              )}
+                            </View>
+                            <Icon
+                              name={workStepIcon(step.kind)}
+                              size={12}
+                              color={
+                                failed
+                                  ? theme.danger
+                                  : isLatestRunning
+                                    ? theme.foreground
+                                    : theme.iconMuted
+                              }
+                            />
+                            {multiWorker ? (
+                              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                                {nameOf(step.agentId)}
+                              </Text>
+                            ) : null}
+                            <Text
+                              fontSize={12}
+                              fontWeight={isLatestRunning ? "medium" : undefined}
+                              color={
+                                failed
+                                  ? theme.danger
+                                  : isLatestRunning
+                                    ? theme.foreground
+                                    : theme.secondary
+                              }
+                              numberOfLines={1}
+                              layout={{ flex: 1 }}
+                            >
+                              {step.label}
+                            </Text>
+                          </View>
+                          {step.error ? (
+                            <Text
+                              fontSize={12}
+                              color={theme.danger}
+                              numberOfLines={4}
+                              layout={{ paddingLeft: 20 }}
+                            >
+                              {step.error}
+                            </Text>
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                  </ScrollViewContent>
+                </ScrollView>
+              </View>
+            ) : null}
           </View>
         ) : null}
         {[...notes].map((note) => (
@@ -866,6 +1027,25 @@ function ChannelComposer(props: {
       </View>
     </View>
   );
+}
+
+function workStepIcon(kind: OpenBotChannelStepKind): string {
+  switch (kind) {
+    case "thinking":
+      return "brain";
+    case "command":
+      return "terminal";
+    case "file_change":
+      return "pencil";
+    case "file_search":
+      return "magnifyingglass";
+    case "web_search":
+      return "globe";
+    case "subagent":
+      return "robot";
+    case "tool":
+      return "wrench.and.screwdriver";
+  }
 }
 
 function useWaitText(channelId: string, bots: ReadonlyArray<OpenBotBot>) {

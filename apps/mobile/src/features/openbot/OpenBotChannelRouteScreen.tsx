@@ -13,8 +13,10 @@ import {
   type OpenBotBot,
   type OpenBotChannelPage,
   type OpenBotChannelMessage,
+  type OpenBotChannelStepKind,
   type OpenBotChannelTaskAction,
   type OpenBotChannelTaskWait,
+  type OpenBotChannelWorkStep,
 } from "@t3tools/contracts";
 import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
@@ -28,12 +30,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   View,
   type ScrollViewInstance,
 } from "react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -121,6 +125,7 @@ function ChannelView(props: {
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
   const scrollRef = useRef<ScrollViewInstance>(null);
@@ -251,6 +256,20 @@ function ChannelView(props: {
   const activeRuns = channel.archived ? [] : openBotChannelActiveRuns(page);
   const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
+  const workingSteps: readonly OpenBotChannelWorkStep[] = channel.archived
+    ? []
+    : (page.workingSteps ?? []);
+  const showSteps = stepsOpen && workingSteps.length > 0;
+  const latestStep = workingSteps.at(-1) ?? null;
+  let latestRunningStepId: string | null = null;
+  for (let index = workingSteps.length - 1; index >= 0; index -= 1) {
+    const step = workingSteps[index];
+    if (step?.status === "running") {
+      latestRunningStepId = step.id;
+      break;
+    }
+  }
+  const multiWorker = new Set([...working, ...workingSteps.map((step) => step.agentId)]).size > 1;
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
   const waitText = useWaitText(channel.id, bots);
   const waits = new Map<string, ReactNode[]>();
@@ -425,30 +444,147 @@ function ChannelView(props: {
             ))}
           </View>
         ) : null}
-        {working.length > 0 || activeRuns.length > 0 ? (
-          <View className="flex-row items-center gap-2">
-            <View className="size-1.5 rounded-full bg-success" />
-            <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-              {working.length === 1 ? (
-                <T context="after a bot's name">
-                  <Var>{working.map(nameOf).join(", ")}</Var> is working
-                </T>
-              ) : working.length > 1 ? (
-                <T context="after several bots' names">
-                  <Var>{new Intl.ListFormat(locale).format(working.map(nameOf))}</Var> are working
-                </T>
-              ) : null}
-            </Text>
-            {activeRuns.length == 0 ? null : (
-              <Button
-                size="compact"
-                tone="secondary"
-                icon="stop.fill"
-                label={gt`Stop`}
-                disabled={stopping}
-                onPress={() => void stop(activeRuns)}
-              />
-            )}
+        {working.length > 0 || activeRuns.length > 0 || workingSteps.length > 0 ? (
+          <View className="gap-1.5">
+            <View className="flex-row items-center gap-2">
+              {workingSteps.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={showSteps ? gt`Hide steps` : gt`Show steps`}
+                  accessibilityState={{ expanded: showSteps }}
+                  onPress={() => setStepsOpen((current) => !current)}
+                  className="min-w-0 flex-1 gap-0.5 active:opacity-70"
+                >
+                  <View className="flex-row items-center gap-1.5">
+                    <View className="size-1.5 rounded-full bg-success" />
+                    <Text
+                      className="min-w-0 flex-1 text-xs text-foreground-muted"
+                      numberOfLines={1}
+                    >
+                      {working.length === 1 ? (
+                        <T context="after a bot's name">
+                          <Var>{working.map(nameOf).join(", ")}</Var> is working
+                        </T>
+                      ) : working.length > 1 ? (
+                        <T context="after several bots' names">
+                          <Var>{new Intl.ListFormat(locale).format(working.map(nameOf))}</Var> are
+                          working
+                        </T>
+                      ) : latestStep ? (
+                        <>
+                          {multiWorker ? `${nameOf(latestStep.agentId)}: ` : ""}
+                          {latestStep.label}
+                        </>
+                      ) : null}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">{workingSteps.length}</Text>
+                    <SymbolView
+                      name={showSteps ? "chevron.up" : "chevron.down"}
+                      size={12}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </View>
+                  {working.length > 0 && latestStep ? (
+                    <Text className="pl-3 text-xs text-foreground-muted" numberOfLines={1}>
+                      {multiWorker ? `${nameOf(latestStep.agentId)}: ` : ""}
+                      {latestStep.label}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              ) : (
+                <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                  <View className="size-1.5 rounded-full bg-success" />
+                  <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+                    {working.length === 1 ? (
+                      <T context="after a bot's name">
+                        <Var>{working.map(nameOf).join(", ")}</Var> is working
+                      </T>
+                    ) : working.length > 1 ? (
+                      <T context="after several bots' names">
+                        <Var>{new Intl.ListFormat(locale).format(working.map(nameOf))}</Var> are
+                        working
+                      </T>
+                    ) : null}
+                  </Text>
+                </View>
+              )}
+              {activeRuns.length == 0 ? null : (
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  icon="stop.fill"
+                  label={gt`Stop`}
+                  disabled={stopping}
+                  onPress={() => void stop(activeRuns)}
+                />
+              )}
+            </View>
+            {showSteps ? (
+              <View className="rounded-xl border border-border-subtle bg-sheet px-3 py-2">
+                <ScrollView
+                  nestedScrollEnabled
+                  style={{ maxHeight: 180 }}
+                  contentContainerStyle={{ gap: 6 }}
+                >
+                  {workingSteps.map((step) => {
+                    const isLatestRunning = step.id === latestRunningStepId;
+                    const failed = step.status === "failed";
+                    return (
+                      <View key={step.id} className="gap-0.5">
+                        <View className="flex-row items-center gap-1.5">
+                          <View className="size-3.5 items-center justify-center">
+                            {step.status === "running" ? (
+                              <View className="size-1.5 rounded-full bg-success" />
+                            ) : step.status === "completed" ? (
+                              <SymbolView
+                                name="checkmark"
+                                size={11}
+                                tintColorClassName="accent-foreground-muted"
+                              />
+                            ) : (
+                              <View className="size-1.5 rounded-full bg-danger" />
+                            )}
+                          </View>
+                          <SymbolView
+                            name={workStepIcon(step.kind)}
+                            size={12}
+                            tintColorClassName={
+                              failed
+                                ? "accent-danger"
+                                : isLatestRunning
+                                  ? "accent-foreground"
+                                  : "accent-foreground-muted"
+                            }
+                          />
+                          {multiWorker ? (
+                            <Text className="font-t3-medium text-xs text-foreground">
+                              {nameOf(step.agentId)}
+                            </Text>
+                          ) : null}
+                          <Text
+                            className={
+                              failed
+                                ? "min-w-0 flex-1 text-xs text-danger"
+                                : isLatestRunning
+                                  ? "min-w-0 flex-1 font-t3-medium text-xs text-foreground"
+                                  : "min-w-0 flex-1 text-xs text-foreground-muted"
+                            }
+                            numberOfLines={1}
+                          >
+                            {step.label}
+                          </Text>
+                        </View>
+                        {step.error ? (
+                          <Text className="pl-5 text-xs text-danger" numberOfLines={4}>
+                            {step.error}
+                          </Text>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ) : null}
           </View>
         ) : null}
         {[...notes].map((note) => (
@@ -554,6 +690,25 @@ function ChannelView(props: {
       <FilePreviewModal source={previewFile} onRequestClose={() => setPreviewFile(null)} />
     </KeyboardAvoidingView>
   );
+}
+
+function workStepIcon(kind: OpenBotChannelStepKind): AppSymbolName {
+  switch (kind) {
+    case "thinking":
+      return "brain";
+    case "command":
+      return "terminal";
+    case "file_change":
+      return "pencil";
+    case "file_search":
+      return "magnifyingglass";
+    case "web_search":
+      return "globe";
+    case "subagent":
+      return "robot";
+    case "tool":
+      return "wrench.and.screwdriver";
+  }
 }
 
 function ReassignMenu(props: {

@@ -1,14 +1,28 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type {
+  OpenBotChannelStepStatus,
+  OpenBotChannelWorkStep,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import { collectToolFilePaths, dynamicToolTitle } from "@t3tools/shared/toolActivity";
 import { channelFailure, type ChannelService } from "@t3tools/openbot-vendor";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 
 import type { TurnEnd } from "./ChannelThreads.ts";
 import { narrationId } from "./conversationSnapshot.ts";
 
+const MAX_STEPS_PER_TURN = 50;
+const MAX_CHANNEL_STEPS = 80;
+const MAX_LABEL_CHARS = 120;
+const MAX_ERROR_CHARS = 400;
+
 interface TurnState {
+  channelId?: string;
+  agentId?: string;
   pending?: { readonly id: string; readonly ordinal: number };
   readonly results: Set<string>;
+  readonly steps: Map<string, OpenBotChannelWorkStep>;
   acted: boolean;
   answered: boolean;
   quiet: boolean;
@@ -16,6 +30,275 @@ interface TurnState {
 }
 
 const channelResult = /(?:^|[._])channel_result$/u;
+
+const trimmed = (value: string | null | undefined): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const next = value.trim();
+  return next.length > 0 ? next : undefined;
+};
+
+const truncateLabel = (value: string, max = MAX_LABEL_CHARS): string => {
+  const collapsed = value.replace(/\s+/gu, " ").trim();
+  if (collapsed.length <= max) return collapsed;
+  return `${collapsed.slice(0, max - 1).trimEnd()}…`;
+};
+
+const firstNonEmptyLine = (value: string | null | undefined): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  for (const raw of value.split(/\r?\n/u)) {
+    const next = raw.trim();
+    if (next.length > 0) return next;
+  }
+  return undefined;
+};
+
+const extractReasoningLabel = (value: string | null | undefined): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  for (const raw of value.split(/\r?\n/u)) {
+    const cleaned = raw
+      .trim()
+      .replace(/^(?:#+\s*|>\s*|[-*+]\s+)/u, "")
+      .replace(/^\*+|\*+$/gu, "")
+      .replace(/^_+|_+$/gu, "")
+      .trim();
+    if (cleaned.length > 0) return truncateLabel(cleaned);
+  }
+  return undefined;
+};
+
+const tailText = (value: string | null | undefined, max = MAX_ERROR_CHARS): string | undefined => {
+  const next = trimmed(value);
+  if (next === undefined) return undefined;
+  if (next.length <= max) return next;
+  return `…${next.slice(-(max - 1)).trimStart()}`;
+};
+
+const pathBasename = (value: string | undefined): string | undefined => {
+  if (value === undefined) return undefined;
+  return value.split(/[\\/]/u).findLast((part) => part.length > 0 && part !== ".");
+};
+
+const toIsoTimestamp = (value: unknown): string | undefined => {
+  if (DateTime.isDateTime(value)) return DateTime.formatIso(value);
+  if (typeof value === "string" && value.trim().length > 0) return value;
+  return undefined;
+};
+
+const initialTimestamp = (item: OrchestrationV2TurnItem): string =>
+  toIsoTimestamp(item.startedAt) ??
+  toIsoTimestamp(item.updatedAt) ??
+  toIsoTimestamp(Reflect.get(item, "createdAt")) ??
+  DateTime.formatIso(DateTime.nowUnsafe());
+
+const stepIdOf = (turnId: string, item: OrchestrationV2TurnItem): string => {
+  if (typeof item.id === "string" && item.id.length > 0) return item.id;
+  if (
+    item.type === "assistant_message" &&
+    typeof item.messageId === "string" &&
+    item.messageId.length > 0
+  ) {
+    return item.messageId;
+  }
+  return `${turnId}:${item.type}:${item.ordinal}`;
+};
+
+const mapStepStatus = (status: string | undefined): OpenBotChannelStepStatus => {
+  switch (status) {
+    case "completed":
+      return "completed";
+    case "failed":
+    case "interrupted":
+    case "cancelled":
+      return "failed";
+    default:
+      return "running";
+  }
+};
+
+const extractToolError = (output: unknown): string | undefined => {
+  if (typeof output === "string") return tailText(output);
+  if (!Predicate.isObject(output)) return undefined;
+  for (const key of ["error", "message", "stderr", "detail"]) {
+    const candidate = Reflect.get(output, key);
+    if (typeof candidate === "string") {
+      const text = tailText(candidate);
+      if (text !== undefined) return text;
+    }
+  }
+  return undefined;
+};
+
+const formatDynamicToolLabel = (
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>,
+): string => {
+  const knownTitle = dynamicToolTitle(item.toolName, item.input, item.title);
+  if (knownTitle !== undefined) return truncateLabel(knownTitle);
+  const title = trimmed(item.title);
+  const toolName = trimmed(item.toolName);
+  if (
+    title !== undefined &&
+    (toolName === undefined || title.toLowerCase() !== toolName.toLowerCase())
+  ) {
+    return truncateLabel(title);
+  }
+  if (toolName !== undefined) {
+    const target = pathBasename(collectToolFilePaths(item.input)[0]);
+    const combined =
+      target !== undefined && !toolName.includes(target) ? `${toolName} ${target}` : toolName;
+    return truncateLabel(combined);
+  }
+  return truncateLabel(title ?? "Tool");
+};
+
+const formatWorkStep = (
+  turnId: string,
+  agentId: string,
+  item: OrchestrationV2TurnItem,
+  previous: OpenBotChannelWorkStep | undefined,
+): OpenBotChannelWorkStep | null => {
+  const id = stepIdOf(turnId, item);
+  const startedAt = previous?.startedAt ?? initialTimestamp(item);
+  switch (item.type) {
+    case "command_execution": {
+      if (id.includes("workspace-preparation")) return null;
+      const status: OpenBotChannelStepStatus =
+        item.status === "failed" ||
+        item.status === "interrupted" ||
+        item.status === "cancelled" ||
+        (item.exitCode != null && item.exitCode !== 0)
+          ? "failed"
+          : item.status === "completed"
+            ? "completed"
+            : "running";
+      const label = truncateLabel(
+        trimmed(item.title) ?? firstNonEmptyLine(item.input) ?? "Running command",
+      );
+      const error =
+        status === "failed"
+          ? (tailText(item.output) ??
+            (item.exitCode != null && item.exitCode !== 0
+              ? `Exit code ${item.exitCode}`
+              : undefined))
+          : undefined;
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "command",
+        label,
+        status,
+        startedAt,
+        ...(error !== undefined ? { error } : {}),
+      };
+    }
+    case "file_change":
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "file_change",
+        label: truncateLabel(trimmed(item.title) ?? trimmed(item.fileName) ?? "Editing file"),
+        status: mapStepStatus(item.status),
+        startedAt,
+      };
+    case "file_search":
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "file_search",
+        label: truncateLabel(trimmed(item.title) ?? trimmed(item.pattern) ?? "Searching files"),
+        status: mapStepStatus(item.status),
+        startedAt,
+      };
+    case "web_search":
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "web_search",
+        label: truncateLabel(
+          trimmed(item.title) ?? trimmed(item.patterns?.[0]) ?? "Searching the web",
+        ),
+        status: mapStepStatus(item.status),
+        startedAt,
+      };
+    case "dynamic_tool": {
+      const status = mapStepStatus(item.status);
+      const error = status === "failed" ? extractToolError(item.output) : undefined;
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "tool",
+        label: formatDynamicToolLabel(item),
+        status,
+        startedAt,
+        ...(error !== undefined ? { error } : {}),
+      };
+    }
+    case "subagent":
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "subagent",
+        label: truncateLabel(
+          trimmed(item.title) ??
+            firstNonEmptyLine(item.progress) ??
+            firstNonEmptyLine(item.prompt) ??
+            "Running subagent",
+        ),
+        status: mapStepStatus(item.status),
+        startedAt,
+      };
+    case "reasoning": {
+      const label = extractReasoningLabel(item.text);
+      if (label === undefined) return null;
+      const status: OpenBotChannelStepStatus =
+        item.status === "failed" || item.status === "interrupted" || item.status === "cancelled"
+          ? "failed"
+          : item.status === "completed"
+            ? "completed"
+            : item.streaming
+              ? "running"
+              : mapStepStatus(item.status);
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "thinking",
+        label,
+        status,
+        startedAt,
+      };
+    }
+    case "assistant_message": {
+      if (item.phase !== "commentary") return null;
+      const line = firstNonEmptyLine(item.text);
+      if (line === undefined) return null;
+      const status: OpenBotChannelStepStatus =
+        item.status === "failed" || item.status === "interrupted" || item.status === "cancelled"
+          ? "failed"
+          : item.streaming
+            ? "running"
+            : item.status !== undefined
+              ? mapStepStatus(item.status)
+              : "completed";
+      return {
+        id,
+        agentId,
+        turnId,
+        kind: "thinking",
+        label: truncateLabel(line),
+        status,
+        startedAt,
+      };
+    }
+    default:
+      return null;
+  }
+};
 
 const noteStep = (item: OrchestrationV2TurnItem) => {
   switch (item.type) {
@@ -55,34 +338,100 @@ export class ChannelTurnState {
   #start(turnId: string): TurnState {
     let state = this.#running.get(turnId);
     if (!state) {
-      state = { quiet: false, acted: false, answered: false, results: new Set() };
+      state = {
+        quiet: false,
+        acted: false,
+        answered: false,
+        results: new Set(),
+        steps: new Map(),
+      };
       this.#running.set(turnId, state);
     }
     return state;
   }
 
-  observe(turnId: string, item: OrchestrationV2TurnItem): void {
+  observe(
+    turnId: string,
+    item: OrchestrationV2TurnItem,
+    meta?: { readonly channelId: string; readonly agentId: string },
+  ): boolean {
     if (item.type == "assistant_message") {
       if (item.phase == "commentary") {
         const state = this.#start(turnId);
         if (!item.streaming && item.text.trim()) {
           state.pending = { id: narrationId(item.messageId), ordinal: item.ordinal };
         }
-        return;
-      }
-      if (!item.streaming && item.text.trim()) {
+      } else if (!item.streaming && item.text.trim()) {
         this.#start(turnId).answered = true;
       }
-      return;
+    } else {
+      const step = noteStep(item);
+      if (step !== null) {
+        const state = this.#start(turnId);
+        state.acted = true;
+        // Completion of an already open tool does not tell us what follows the narration.
+        if (state.pending && item.ordinal > state.pending.ordinal) {
+          if (step == "result") state.results.add(state.pending.id);
+          delete state.pending;
+        }
+      }
     }
-    const step = noteStep(item);
-    if (step === null) return;
-    const state = this.#start(turnId);
-    state.acted = true;
-    // Completion of an already open tool does not tell us what follows the narration.
-    if (!state.pending || item.ordinal <= state.pending.ordinal) return;
-    if (step == "result") state.results.add(state.pending.id);
-    delete state.pending;
+
+    const existingState = this.#running.get(turnId);
+    const channelId = meta?.channelId ?? existingState?.channelId;
+    const agentId = meta?.agentId ?? existingState?.agentId;
+    if (channelId === undefined || agentId === undefined) return false;
+
+    const state = existingState ?? this.#start(turnId);
+    state.channelId = channelId;
+    state.agentId = agentId;
+
+    const id = stepIdOf(turnId, item);
+    const prev = state.steps.get(id);
+    const next = formatWorkStep(turnId, agentId, item, prev);
+    if (next === null) return false;
+
+    if (prev !== undefined) {
+      if (
+        prev.kind === next.kind &&
+        prev.label === next.label &&
+        prev.status === next.status &&
+        prev.error === next.error
+      ) {
+        return false;
+      }
+      state.steps.set(id, next);
+      return true;
+    }
+
+    if (state.steps.size >= MAX_STEPS_PER_TURN) {
+      let evictId: string | undefined;
+      for (const [candidateId, candidate] of state.steps) {
+        if (candidate.status === "completed") {
+          evictId = candidateId;
+          break;
+        }
+      }
+      if (evictId === undefined) {
+        evictId = state.steps.keys().next().value;
+      }
+      if (evictId !== undefined) state.steps.delete(evictId);
+    }
+    state.steps.set(id, next);
+    return true;
+  }
+
+  channelSteps(channelId: string): readonly OpenBotChannelWorkStep[] {
+    const collected: OpenBotChannelWorkStep[] = [];
+    for (const state of this.#running.values()) {
+      if (state.channelId !== channelId || state.steps.size === 0) continue;
+      for (const step of state.steps.values()) {
+        collected.push(step);
+      }
+    }
+    if (collected.length <= 1) return collected;
+    collected.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    return collected.length > MAX_CHANNEL_STEPS ? collected.slice(-MAX_CHANNEL_STEPS) : collected;
   }
 
   readonly channelNote = (turnId: string, messageId: string) => {
@@ -173,6 +522,7 @@ export class ChannelTurnState {
     const state = this.#running.get(turnId);
     if (!state) return;
     this.#running.delete(turnId);
+    state.steps.clear();
     if (status != "completed") state.quiet = false;
     // The final snapshot and late channel events still need the completed turn's classifications.
     if (state.quiet || state.results.size || state.acted || state.answered) {

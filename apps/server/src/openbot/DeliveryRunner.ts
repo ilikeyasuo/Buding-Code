@@ -17,6 +17,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
@@ -68,7 +69,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   const atCapacity = (agentId: string) =>
     (lanes.get(agentId)?.size ?? 0) >= bots.taskLimit(agentId);
   const starts = new Map<string, { agentId: string; done: Deferred.Deferred<void> }>();
-  const active = new Map<string, { agentId: string; threadId: string; turnId: string }>();
+  const active = new Map<
+    string,
+    { agentId: string; threadId: string; turnId: string; channelId: string | undefined }
+  >();
   const taking = yield* Semaphore.make(1);
   // The provider conversation each bot thread continued when its channel history was last read.
   const sessions = new Map<string, ThreadSession>();
@@ -149,11 +153,17 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   );
   yield* threads.updates.pipe(
     Stream.runForEach((item) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const running = active.get(item.threadId);
         if (!running || running.turnId !== item.runId) return;
-        const { agentId, threadId, turnId } = running;
-        turns.observe(turnId, item);
+        const { agentId, threadId, turnId, channelId } = running;
+        const stepChanged =
+          channelId !== undefined
+            ? turns.observe(turnId, item, { channelId, agentId })
+            : turns.observe(turnId, item);
+        if (stepChanged && channelId !== undefined) {
+          yield* PubSub.publish(channels.events, { type: "turnActivity", channelId });
+        }
         if (item.type === "assistant_message") {
           const incoming = toConversationSnapshot(
             agentId,
@@ -859,6 +869,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 agentId: context.delivery.recipientAgentId,
                 threadId: openbotThreadId,
                 turnId: turn.turnId,
+                channelId: context.channelId,
               });
             }
             const outcome = yield* follow(context, openbotThreadId, turn, selection, tried).pipe(
@@ -869,9 +880,16 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 );
               }),
               Effect.ensuring(
-                Effect.sync(() => {
+                Effect.gen(function* () {
                   active.delete(turn.threadId);
                   if (openbotThreadId !== null) progress.delete(openbotThreadId);
+                  if (context.channelId !== undefined) {
+                    turns.finish(turn.turnId, "interrupted");
+                    yield* PubSub.publish(channels.events, {
+                      type: "turnActivity",
+                      channelId: context.channelId,
+                    });
+                  }
                 }),
               ),
             );
@@ -1009,8 +1027,16 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       keepChannel = false,
     ) {
       for (const id of links.workThreads(threadId)) {
+        const dropped = active.get(id);
         yield* threads.remove(id).pipe(Effect.mapError(channelFailure));
         active.delete(id);
+        if (dropped?.channelId !== undefined) {
+          turns.finish(dropped.turnId, "interrupted");
+          yield* PubSub.publish(channels.events, {
+            type: "turnActivity",
+            channelId: dropped.channelId,
+          });
+        }
       }
       links.forget(threadId, keepChannel);
       sessions.delete(threadId);

@@ -17,6 +17,7 @@ import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextM
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import type { OpenBotEnvironment } from "../../state/botProjects";
+import { useChannelActivityStatus } from "../../state/botActivitySummary";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTime } from "../../timestampFormat";
@@ -176,6 +177,9 @@ export function ChannelRow({
   const active = params.environmentId === environmentId && params.channelId === channel.id;
   const unread = channel.unreadCount;
   const hasUnread = unread > 0 || manuallyUnread;
+  const activityStatus = useChannelActivityStatus(itemKey);
+  const needsAttention = channel.archived ? null : (activityStatus?.needsAttention ?? null);
+  const attentionBotName = activityStatus?.attentionBotName ?? null;
 
   const open = () => {
     clearUnread(itemKey);
@@ -264,8 +268,31 @@ export function ChannelRow({
   const lastText = last
     ? `${last.authorName}: ${expandChatTagReferences(last.text)}`
     : gt`No messages yet`;
-  const preview = channel.activeTasks > 0 ? gt`Working · ${{ preview: lastText }}` : lastText;
+  const attentionLabel =
+    needsAttention === "approval"
+      ? attentionBotName
+        ? gt`${{ bot: attentionBotName }} needs approval`
+        : gt`Needs approval`
+      : needsAttention === "input"
+        ? attentionBotName
+          ? gt`${{ bot: attentionBotName }} needs input`
+          : gt`Needs input`
+        : needsAttention === "failed"
+          ? attentionBotName
+            ? gt`${{ bot: attentionBotName }} failed`
+            : gt`Failed`
+          : null;
+  const preview =
+    attentionLabel ?? (channel.activeTasks > 0 ? gt`Working · ${{ preview: lastText }}` : lastText);
   const time = formatRelativeTime(last?.at ?? channel.createdAt)?.value ?? "";
+  const avatarStatusDotClass =
+    needsAttention === "approval" || needsAttention === "input"
+      ? "bg-warning"
+      : needsAttention === "failed"
+        ? "bg-destructive"
+        : channel.activeTasks > 0
+          ? "bg-success"
+          : null;
 
   return (
     <li {...dragProps} className={sidebarDropIndicator}>
@@ -283,10 +310,13 @@ export function ChannelRow({
       >
         <span className="relative shrink-0">
           <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
-          {channel.activeTasks > 0 ? (
+          {avatarStatusDotClass ? (
             <span
               aria-hidden
-              className="absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-sidebar bg-success"
+              className={cn(
+                "absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-sidebar",
+                avatarStatusDotClass,
+              )}
             />
           ) : null}
         </span>
@@ -296,7 +326,7 @@ export function ChannelRow({
               dir="auto"
               className={cn(
                 "max-w-full shrink-0 truncate text-sm text-sidebar-foreground",
-                hasUnread ? "font-semibold" : "font-medium",
+                hasUnread || needsAttention !== null ? "font-semibold" : "font-medium",
               )}
             >
               {channel.name}
@@ -316,10 +346,28 @@ export function ChannelRow({
           <span className="flex min-w-0 items-center gap-1.5">
             <span
               dir="auto"
-              className="min-w-0 flex-1 truncate text-xs text-sidebar-muted-foreground"
+              className={cn(
+                "min-w-0 flex-1 truncate text-xs",
+                needsAttention === "approval" || needsAttention === "input"
+                  ? "font-medium text-warning-foreground"
+                  : needsAttention === "failed"
+                    ? "font-medium text-destructive-foreground"
+                    : "text-sidebar-muted-foreground",
+              )}
             >
               {preview}
             </span>
+            {needsAttention === "approval" || needsAttention === "input" ? (
+              <span
+                aria-label={attentionLabel ?? undefined}
+                className="size-2 shrink-0 rounded-full bg-warning"
+              />
+            ) : needsAttention === "failed" ? (
+              <span
+                aria-label={attentionLabel ?? undefined}
+                className="size-2 shrink-0 rounded-full bg-destructive"
+              />
+            ) : null}
             {unread > 0 ? (
               <span className="shrink-0 rounded-full bg-primary px-1.5 text-3xs leading-4 font-semibold text-primary-foreground tabular-nums">
                 <span className="sr-only">
@@ -327,7 +375,7 @@ export function ChannelRow({
                 </span>
                 {unread > 99 ? "99+" : unread}
               </span>
-            ) : manuallyUnread ? (
+            ) : manuallyUnread && needsAttention === null ? (
               <span aria-label={gt`Unread`} className="size-2 shrink-0 rounded-full bg-primary" />
             ) : null}
           </span>

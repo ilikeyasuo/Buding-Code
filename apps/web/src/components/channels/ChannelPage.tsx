@@ -18,11 +18,10 @@ import {
   openBotDictatedReply,
 } from "@t3tools/contracts";
 import { leadingAddress, expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
-import { Link } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
-import { CircleStopIcon, Settings2Icon, UsersRoundIcon } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Settings2Icon, UsersRoundIcon } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
@@ -39,6 +38,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
+import { ChannelActivityBar } from "./ChannelActivityBar";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { ChannelRequests } from "./ChannelRequests";
 import { ChannelComposer } from "./ChannelComposer";
@@ -629,56 +629,16 @@ function ChannelView(props: {
             ))}
           </details>
         ) : null}
-        {working.length > 0 || activeRuns.length > 0 ? (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            {working.length > 0 ? (
-              <>
-                <span aria-hidden className="size-1.5 rounded-full bg-success" />
-                <span className="min-w-0 flex-1 truncate">
-                  {working.map((agentId, index) => {
-                    const threadId = summary?.threads?.find(
-                      (thread) => thread.agentId == agentId,
-                    )?.threadId;
-                    return (
-                      <Fragment key={agentId}>
-                        {index > 0 ? ", " : null}
-                        {threadId ? (
-                          <Link
-                            to="/$environmentId/$threadId"
-                            params={{ environmentId, threadId }}
-                            className="font-medium text-foreground underline-offset-2 hover:underline"
-                          >
-                            {nameOf(agentId)}
-                          </Link>
-                        ) : (
-                          <span className="font-medium text-foreground">{nameOf(agentId)}</span>
-                        )}
-                      </Fragment>
-                    );
-                  })}{" "}
-                  {working.length === 1 ? (
-                    <T context="after a bot's name">is working</T>
-                  ) : (
-                    <T context="after several bots' names">are working</T>
-                  )}
-                </span>
-              </>
-            ) : (
-              <span className="flex-1" />
-            )}
-            {activeRuns.length == 0 ? null : (
-              <Button
-                size="xs"
-                variant="ghost-muted"
-                disabled={stopping}
-                onClick={() => void stop(activeRuns)}
-              >
-                <CircleStopIcon aria-hidden />
-                <T>Stop</T>
-              </Button>
-            )}
-          </div>
-        ) : null}
+        <ChannelActivityBar
+          environmentId={environmentId}
+          working={working}
+          workingSteps={channel.archived ? [] : (page.workingSteps ?? [])}
+          activeRuns={activeRuns}
+          bots={bots}
+          threads={summary?.threads}
+          stopping={stopping}
+          onStop={() => void stop(activeRuns)}
+        />
         {[...notes].map((note) => (
           <p key={note} role="status" className="text-xs text-muted-foreground">
             {note}

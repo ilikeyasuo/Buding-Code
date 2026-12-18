@@ -4,6 +4,8 @@ import {
   createThreadNotificationGate,
   isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
+  shouldNotifyChannelReply,
+  type ChannelNotificationSnapshot,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 
@@ -164,5 +166,83 @@ describe("isSnoozedForNotification", () => {
     ["before the snooze, processed after the wake", thread, snoozedAt - 1, later, false],
   ])("a completion %s is suppressed: %s", (_name, shell, completedAt, now, expected) => {
     expect(isSnoozedForNotification(shell, completedAt, now)).toBe(expected);
+  });
+});
+
+describe("shouldNotifyChannelReply", () => {
+  const base: ChannelNotificationSnapshot = {
+    unreadCount: 0,
+    activeTasks: 0,
+    lastMessageAt: "2026-09-13T07:00:00.000Z",
+    lastMessageStatus: "completed",
+    lastMessageAuthorKind: "agent",
+  };
+
+  it("never fires on initial seed, archived channels, member messages, or streaming replies", () => {
+    expect(
+      shouldNotifyChannelReply(undefined, base, { archived: false, lastNotifiedAt: undefined }),
+    ).toBe(false);
+    expect(
+      shouldNotifyChannelReply(
+        base,
+        { ...base, lastMessageAt: "2026-09-13T07:01:00.000Z", unreadCount: 1 },
+        { archived: true, lastNotifiedAt: undefined },
+      ),
+    ).toBe(false);
+    expect(
+      shouldNotifyChannelReply(
+        base,
+        {
+          ...base,
+          lastMessageAt: "2026-09-13T07:01:00.000Z",
+          unreadCount: 1,
+          lastMessageAuthorKind: "member",
+        },
+        { archived: false, lastNotifiedAt: undefined },
+      ),
+    ).toBe(false);
+    expect(
+      shouldNotifyChannelReply(
+        base,
+        {
+          ...base,
+          lastMessageAt: "2026-09-13T07:01:00.000Z",
+          unreadCount: 1,
+          lastMessageStatus: "streaming",
+        },
+        { archived: false, lastNotifiedAt: undefined },
+      ),
+    ).toBe(false);
+  });
+
+  it("fires once when a new completed or finished-streaming non-member reply arrives", () => {
+    const streaming: ChannelNotificationSnapshot = {
+      ...base,
+      activeTasks: 1,
+      unreadCount: 1,
+      lastMessageAt: "2026-09-13T07:01:00.000Z",
+      lastMessageStatus: "streaming",
+    };
+    const finished: ChannelNotificationSnapshot = {
+      ...streaming,
+      activeTasks: 0,
+      lastMessageStatus: "completed",
+    };
+    expect(
+      shouldNotifyChannelReply(streaming, finished, {
+        archived: false,
+        lastNotifiedAt: base.lastMessageAt ?? undefined,
+      }),
+    ).toBe(true);
+    expect(
+      shouldNotifyChannelReply(
+        finished,
+        { ...finished, unreadCount: 2 },
+        {
+          archived: false,
+          lastNotifiedAt: finished.lastMessageAt ?? undefined,
+        },
+      ),
+    ).toBe(false);
   });
 });

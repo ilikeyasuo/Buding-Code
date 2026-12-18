@@ -398,6 +398,32 @@ export const OpenBotChannelTaskWait = Schema.Struct({
 });
 export type OpenBotChannelTaskWait = typeof OpenBotChannelTaskWait.Type;
 
+export const OpenBotChannelStepKind = Schema.Literals([
+  "thinking",
+  "command",
+  "file_change",
+  "file_search",
+  "web_search",
+  "tool",
+  "subagent",
+]);
+export type OpenBotChannelStepKind = typeof OpenBotChannelStepKind.Type;
+
+export const OpenBotChannelStepStatus = Schema.Literals(["running", "completed", "failed"]);
+export type OpenBotChannelStepStatus = typeof OpenBotChannelStepStatus.Type;
+
+export const OpenBotChannelWorkStep = Schema.Struct({
+  id: Schema.String,
+  agentId: Schema.String,
+  turnId: Schema.String,
+  kind: OpenBotChannelStepKind,
+  label: Schema.String,
+  status: OpenBotChannelStepStatus,
+  startedAt: Schema.String,
+  error: Schema.optional(Schema.String),
+});
+export type OpenBotChannelWorkStep = typeof OpenBotChannelWorkStep.Type;
+
 export const OpenBotChannelPage = Schema.Struct({
   channel: OpenBotChannel,
   messages: Schema.Array(OpenBotChannelMessage),
@@ -408,6 +434,8 @@ export const OpenBotChannelPage = Schema.Struct({
   oldestAt: Schema.optional(Schema.String),
   waits: Schema.optional(Schema.Array(OpenBotChannelTaskWait)),
   startingTaskIds: Schema.optional(Schema.Array(Schema.String)),
+  /** Live in-progress steps for bots currently executing in this channel. */
+  workingSteps: Schema.optional(Schema.Array(OpenBotChannelWorkStep)),
   /** Optional message-id keyed map of decision routes for snapshot consumers. */
   decisionRoutes: Schema.optional(Schema.Record(Schema.String, OpenBotChannelDecisionRoute)),
 });

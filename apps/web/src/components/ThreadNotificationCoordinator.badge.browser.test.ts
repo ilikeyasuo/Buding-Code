@@ -10,12 +10,13 @@ import { fakeTimers, stubGlobal } from "../../test/render";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
-  bot: {} as { hiddenAt?: string; notificationLevel?: "nothing" | "all" },
+  bot: {} as { hiddenAt?: string; notificationLevel?: "nothing" | "needs-me" | "all" },
   mode: "notifications",
   inApp: false,
   toast: vi.fn(),
   closeToast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
+  channels: null as unknown as { set: (id: string, value: ReadonlyArray<unknown>) => void },
   navigate: vi.fn(),
   sound: vi.fn(),
   unlock: vi.fn(),
@@ -106,15 +107,26 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+const channelsAtom = Atom.family((_id: string) => Atom.make<ReadonlyArray<unknown>>([]));
 vi.mock(import("../state/botProjects"), async (original) => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   return {
     ...(await original()),
-    openBotEnvironmentsAtom: Atom.make(() =>
+    openBotEnvironmentsAtom: Atom.make((get) =>
       ["one", "two"].map((environmentId) => ({
         environmentId,
         bots: AsyncResult.success({
-          bots: [{ id: "bot", projectId: "project", ...(environmentId == "one" ? state.bot : {}) }],
+          bots: [
+            {
+              id: "bot",
+              name: "Scout",
+              projectId: "bot-project",
+              ...(environmentId == "one" ? state.bot : {}),
+            },
+          ],
+        }),
+        channels: AsyncResult.success({
+          channels: get(channelsAtom(environmentId)),
         }),
       })),
     ) as never,
@@ -124,7 +136,7 @@ const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
-  ["project", "other"].map((id) => ({
+  ["project", "other", "bot-project"].map((id) => ({
     id,
     environmentId: "one",
     title: id,
@@ -137,6 +149,7 @@ const projectsAtom = Atom.make(
   })),
 );
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
+state.channels = { set: (id, value) => registry.set(channelsAtom(id), value) };
 
 class TestNotification extends EventTarget {
   static permission = "granted";
@@ -156,6 +169,7 @@ class TestNotification extends EventTarget {
 
 const thread = {
   id: "thread",
+  projectId: "project",
   title: "Test thread",
   archivedAt: null as string | null,
   hasPendingApprovals: false,
@@ -173,7 +187,7 @@ function toV2ThreadShell(input: typeof thread) {
   const latestTurn = input.latestTurn;
   return {
     id: input.id,
-    projectId: "project",
+    projectId: input.projectId,
     title: input.title,
     providerInstanceId: "codex",
     modelSelection: { instanceId: "codex", model: "gpt-5.4" },
@@ -250,6 +264,8 @@ function setup() {
   registry.set(environmentIdsAtom, ["one", "two"]);
   state.shells.set("one", shell());
   state.shells.set("two", shell());
+  state.channels.set("one", []);
+  state.channels.set("two", []);
   focused = false;
   visibility = "visible";
   TestNotification.permission = "granted";
@@ -279,6 +295,10 @@ function setup() {
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
     openThread: (environmentId: string, threadId: string) => {
       route.params = { environmentId, threadId };
+      for (const listener of routeListeners) listener();
+    },
+    openChannel: (environmentId: string, channelId: string) => {
+      route.params = { environmentId, channelId };
       for (const listener of routeListeners) listener();
     },
     changeSettings: () => {
@@ -443,23 +463,26 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
 );
 
 it.each([
-  { bot: { hiddenAt: "2026-12-13T00:00:00.000Z" }, expected: ["Approval needed"] },
+  { bot: { hiddenAt: "2026-12-13T00:00:00.000Z" }, expected: ["Scout needs approval"] },
   { bot: { notificationLevel: "nothing" as const }, expected: [] },
   {
     bot: { hiddenAt: "2026-12-13T00:00:00.000Z", notificationLevel: "all" as const },
-    expected: ["Thread completed", "Approval needed"],
+    expected: ["Scout replied", "Scout needs approval"],
   },
 ])("applies the host's bot notification settings $bot", async ({ bot, expected }) => {
   await using app = setup();
   state.bot = bot;
+  state.shells.set("one", shell({ projectId: "bot-project" }));
   app.start();
   state.shells.set(
     "one",
     shell({
+      projectId: "bot-project",
       latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
     }),
   );
-  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  state.shells.set("one", shell({ projectId: "bot-project", hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(expected.length));
   expect(TestNotification.sent.map((entry) => entry.title)).toEqual(expected);
 });
 
@@ -470,14 +493,188 @@ it("mutes bot completions only in the environment where the bot was muted", asyn
     useBotsSidebarStore.setState({ mutedBotKeys: prior });
   });
   useBotsSidebarStore.setState({ mutedBotKeys: [botItemKey(EnvironmentId.make("one"), "bot")] });
+  state.shells.set("one", shell({ projectId: "bot-project" }));
+  state.shells.set("two", shell({ projectId: "bot-project" }));
   app.start();
   const completed = shell({
+    projectId: "bot-project",
     latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
   });
   state.shells.set("one", completed);
   expect(TestNotification.sent).toHaveLength(0);
   state.shells.set("two", completed);
-  expect(TestNotification.sent).toHaveLength(1);
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]!.title).toBe("Scout replied");
+});
+
+it("bypasses sidebar project scope filters for bot DMs", async () => {
+  await using app = setup();
+  state.shells.set("one", shell({ projectId: "bot-project", title: "Deploy check" }));
+  app.start();
+  useUiStateStore.setState({ sidebarProjectScopeKeys: ["one:/repo/other"] });
+  state.shells.set(
+    "one",
+    shell({
+      projectId: "bot-project",
+      title: "Deploy check",
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
+    }),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]!.title).toBe("Scout replied");
+  // Changing project scope must not close pending bot notifications.
+  useUiStateStore.setState({ sidebarProjectScopeKeys: ["one:/repo/project"] });
+  expect(TestNotification.sent[0]!.close).not.toHaveBeenCalled();
+});
+
+it("notifies for channel work thread input/approval and suppresses when viewing that channel", async () => {
+  await using app = setup();
+  const workThreadId = "openbot:chan-1:bot";
+  state.channels.set("one", [
+    {
+      id: "chan-1",
+      name: "ops",
+      title: "Operations",
+      archived: false,
+      revision: 1,
+      createdAt: "2026-09-13T07:00:00.000Z",
+      unreadCount: 0,
+      activeTasks: 1,
+      lastMessage: null,
+      threads: [{ agentId: "bot", threadId: workThreadId }],
+    },
+  ]);
+  state.shells.set("one", shell({ id: workThreadId, projectId: "bot-project" }));
+  app.start();
+
+  // Raw work-thread completion must not emit a duplicate notification.
+  state.shells.set(
+    "one",
+    shell({
+      id: workThreadId,
+      projectId: "bot-project",
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:01:00.000Z" },
+    }),
+  );
+  await Promise.resolve();
+  expect(TestNotification.sent).toHaveLength(0);
+
+  // Approval needed on a work thread notifies with channel copy and opens the channel.
+  state.shells.set(
+    "one",
+    shell({
+      id: workThreadId,
+      projectId: "bot-project",
+      hasPendingApprovals: true,
+      pendingRequestId: "req-1",
+    }),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]!.title).toBe("Approval needed in #ops");
+  TestNotification.sent[0]!.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/channels/$environmentId/$channelId",
+    params: { environmentId: EnvironmentId.make("one"), channelId: "chan-1" },
+  });
+
+  // Viewing the channel in a focused window suppresses follow-up work-thread input alerts.
+  focused = true;
+  state.inApp = true;
+  app.changeSettings();
+  app.openChannel("one", "chan-1");
+  state.shells.set(
+    "one",
+    shell({
+      id: workThreadId,
+      projectId: "bot-project",
+      hasPendingUserInput: true,
+      pendingRequestId: "req-2",
+    }),
+  );
+  await Promise.resolve();
+  expect(state.toast).not.toHaveBeenCalled();
+});
+
+it("notifies for channel replies, honors focus suppression, and clears when read", async () => {
+  await using app = setup();
+  const makeChannel = (overrides: Record<string, unknown> = {}) => ({
+    id: "chan-1",
+    name: "backend",
+    title: "Backend",
+    archived: false,
+    revision: 1,
+    createdAt: "2026-09-13T07:00:00.000Z",
+    unreadCount: 0,
+    activeTasks: 0,
+    lastMessage: {
+      authorName: "Scout",
+      author: { kind: "agent", id: "bot" },
+      status: "completed",
+      text: "Initial baseline message",
+      at: "2026-09-13T07:00:00.000Z",
+    },
+    threads: [],
+    ...overrides,
+  });
+  state.channels.set("one", [makeChannel()]);
+  app.start();
+  // Initial baseline must never notify.
+  await Promise.resolve();
+  expect(TestNotification.sent).toHaveLength(0);
+
+  // New completed agent reply fires once and updates the badge.
+  state.channels.set("one", [
+    makeChannel({
+      unreadCount: 1,
+      lastMessage: {
+        authorName: "Scout",
+        author: { kind: "agent", id: "bot" },
+        status: "completed",
+        text: "Finished running the migration",
+        at: "2026-09-13T07:05:00.000Z",
+      },
+    }),
+  ]);
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]!.title).toBe("Scout in #backend");
+  expect(TestNotification.sent[0]!.options.body).toBe("Finished running the migration");
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  // Marking read on another device closes the pending OS notification and clears the badge.
+  state.channels.set("one", [
+    makeChannel({
+      unreadCount: 0,
+      lastMessage: {
+        authorName: "Scout",
+        author: { kind: "agent", id: "bot" },
+        status: "completed",
+        text: "Finished running the migration",
+        at: "2026-09-13T07:05:00.000Z",
+      },
+    }),
+  ]);
+  expect(TestNotification.sent[0]!.close).toHaveBeenCalled();
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+
+  // Viewing the channel in a focused window suppresses in-app toasts for new replies.
+  focused = true;
+  state.inApp = true;
+  app.changeSettings();
+  app.openChannel("one", "chan-1");
+  state.channels.set("one", [
+    makeChannel({
+      unreadCount: 1,
+      lastMessage: {
+        authorName: "Scout",
+        author: { kind: "agent", id: "bot" },
+        status: "completed",
+        text: "Second reply while viewing",
+        at: "2026-09-13T07:06:00.000Z",
+      },
+    }),
+  ]);
+  await Promise.resolve();
+  expect(state.toast).not.toHaveBeenCalled();
 });
 
 it("closes a completion notification once the thread is read on another client", async () => {

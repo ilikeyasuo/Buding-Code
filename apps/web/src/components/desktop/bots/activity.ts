@@ -200,6 +200,7 @@ const panelData = Atom.make((get) => {
     }
     const members = new Map(bots.map((bot) => [bot.id, bot]));
     for (const channel of channels) {
+      const channelUnread = openBotChannelIsUnread(channel);
       const activities = (channel.threads ?? []).flatMap(({ agentId, threadId }) => {
         const bot = members.get(agentId);
         const thread = byId.get(JSON.stringify([environmentId, threadId]));
@@ -209,12 +210,12 @@ const panelData = Atom.make((get) => {
           bot,
           channel,
           takeovers.find((card) => card.threadId == threadId) ?? null,
-          false,
+          channelUnread,
         );
         return item ? [item] : [];
       });
       const key = channelItemKey(environmentId, channel.id);
-      const unread = openBotChannelIsUnread(channel) ? Math.max(channel.unreadCount, 1) : 0;
+      const unread = channelUnread ? Math.max(channel.unreadCount, 1) : 0;
       seats.set(key, {
         key,
         environmentId,

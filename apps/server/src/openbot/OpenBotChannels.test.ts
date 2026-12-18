@@ -7,9 +7,14 @@ import { automationRoot } from "@t3tools/openbot-vendor";
 import * as Layer from "effect/Layer";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  MessageId,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
   type ServerProvider,
   type OpenBotWebhookInput,
 } from "@t3tools/contracts";
@@ -22,6 +27,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as PubSub from "effect/PubSub";
 
 import { ServerSettingsService } from "../serverSettings.ts";
+import { ChannelTurnState } from "./ChannelTurnState.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import * as Queue from "effect/Queue";
 import {
@@ -634,4 +640,284 @@ describe("OpenBotChannels", () => {
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("ChannelTurnState tracks live working steps, deduplicates, enforces caps, and clears on finish", () => {
+    const turns = new ChannelTurnState();
+    const meta = { channelId: "ch-1", agentId: designBot.id };
+    const base = {
+      threadId: ThreadId.make("t3-thread-1"),
+      runId: RunId.make("turn-1"),
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      title: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:00.000Z"),
+    };
+
+    // Skips workspace-preparation commands and blank reasoning.
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("item-workspace-preparation-1"),
+          ordinal: 1,
+          status: "running",
+          type: "command_execution",
+          input: "mkdir -p /tmp/ws",
+        },
+        meta,
+      ),
+    ).toBe(false);
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("reason-empty"),
+          ordinal: 2,
+          status: "running",
+          type: "reasoning",
+          text: "   \n ** \n  ",
+          streaming: true,
+        },
+        meta,
+      ),
+    ).toBe(false);
+    expect(turns.channelSteps("ch-1")).toEqual([]);
+
+    // Tracks reasoning, deduplicates token deltas with unchanged first line, and preserves startedAt.
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("reason-1"),
+          ordinal: 3,
+          status: "running",
+          type: "reasoning",
+          text: "### Checking server files\nFirst detail",
+          streaming: true,
+        },
+        meta,
+      ),
+    ).toBe(true);
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("reason-1"),
+          ordinal: 3,
+          status: "running",
+          type: "reasoning",
+          text: "### Checking server files\nFirst detail\nMore streaming tokens",
+          streaming: true,
+          updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:02.000Z"),
+        },
+        meta,
+      ),
+    ).toBe(false);
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("reason-1"),
+          ordinal: 3,
+          status: "completed",
+          type: "reasoning",
+          text: "### Checking server files\nDone",
+          streaming: false,
+          updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:03.000Z"),
+        },
+        meta,
+      ),
+    ).toBe(true);
+
+    // Command failure captures truncated output tail and exit code fallback.
+    const longOutput = `${"x".repeat(450)}AssertionError: expected 1 to be 2`;
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("cmd-1"),
+          ordinal: 4,
+          status: "completed",
+          type: "command_execution",
+          input: "vp test run\necho done",
+          exitCode: 1,
+          output: longOutput,
+          updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:04.000Z"),
+        },
+        meta,
+      ),
+    ).toBe(true);
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("cmd-2"),
+          ordinal: 5,
+          status: "failed",
+          type: "command_execution",
+          input: "git status",
+          exitCode: 2,
+          updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:05.000Z"),
+        },
+        meta,
+      ),
+    ).toBe(true);
+
+    // Dynamic tool uses basename from input and captures error when failed.
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("tool-1"),
+          ordinal: 6,
+          status: "failed",
+          type: "dynamic_tool",
+          toolName: "Read",
+          input: { file_path: "/repo/src/ChannelTurnState.ts" },
+          output: { error: "ENOENT: file not found" },
+          updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:06.000Z"),
+        },
+        meta,
+      ),
+    ).toBe(true);
+
+    // Commentary assistant_message produces a thinking step; final answer does not.
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("msg-commentary"),
+          ordinal: 7,
+          status: "completed",
+          type: "assistant_message",
+          phase: "commentary",
+          messageId: MessageId.make("m-1"),
+          text: "Running the test suite next.",
+          streaming: false,
+          updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:07.000Z"),
+        },
+        meta,
+      ),
+    ).toBe(true);
+    expect(
+      turns.observe(
+        "turn-1",
+        {
+          ...base,
+          id: TurnItemId.make("msg-final"),
+          ordinal: 8,
+          status: "completed",
+          type: "assistant_message",
+          messageId: MessageId.make("m-2"),
+          text: "All done!",
+          streaming: false,
+          updatedAt: DateTime.makeUnsafe("2026-12-18T01:00:08.000Z"),
+        },
+        meta,
+      ),
+    ).toBe(false);
+
+    const steps = turns.channelSteps("ch-1");
+    expect(steps).toEqual([
+      {
+        id: "reason-1",
+        agentId: designBot.id,
+        turnId: "turn-1",
+        kind: "thinking",
+        label: "Checking server files",
+        status: "completed",
+        startedAt: "2026-12-18T01:00:00.000Z",
+      },
+      expect.objectContaining({
+        id: "cmd-1",
+        kind: "command",
+        label: "vp test run",
+        status: "failed",
+        error: expect.stringMatching(/^….*AssertionError: expected 1 to be 2$/u),
+      }),
+      expect.objectContaining({
+        id: "cmd-2",
+        kind: "command",
+        label: "git status",
+        status: "failed",
+        error: "Exit code 2",
+      }),
+      expect.objectContaining({
+        id: "tool-1",
+        kind: "tool",
+        label: "Read ChannelTurnState.ts",
+        status: "failed",
+        error: "ENOENT: file not found",
+      }),
+      expect.objectContaining({
+        id: "msg-commentary",
+        kind: "thinking",
+        label: "Running the test suite next.",
+        status: "completed",
+      }),
+    ]);
+    expect(steps[1]?.error?.length).toBeLessThanOrEqual(400);
+
+    // Enforces per-turn cap of 50 (evicting oldest completed step first) and channel cap of 80.
+    const capTurns = new ChannelTurnState();
+    for (let i = 0; i < 55; i += 1) {
+      capTurns.observe(
+        "turn-a",
+        {
+          ...base,
+          id: TurnItemId.make(`a-${i}`),
+          ordinal: i,
+          status: i < 10 ? "completed" : "running",
+          type: "file_search",
+          pattern: `pattern-${i}`,
+          updatedAt: DateTime.makeUnsafe(`2026-12-18T02:00:${String(i).padStart(2, "0")}.000Z`),
+        } as OrchestrationV2TurnItem,
+        { channelId: "ch-cap", agentId: "bot-a" },
+      );
+    }
+    const turnASteps = capTurns.channelSteps("ch-cap");
+    expect(turnASteps).toHaveLength(50);
+    // Oldest 5 completed steps (a-0..a-4) were evicted; a-5..a-54 remain.
+    expect(turnASteps[0]?.id).toBe("a-5");
+    expect(turnASteps.at(-1)?.id).toBe("a-54");
+
+    for (let i = 0; i < 45; i += 1) {
+      capTurns.observe(
+        "turn-b",
+        {
+          ...base,
+          id: TurnItemId.make(`b-${i}`),
+          ordinal: i,
+          status: "running",
+          type: "web_search",
+          patterns: [`query-${i}`],
+          updatedAt: DateTime.makeUnsafe(`2026-12-18T02:01:${String(i).padStart(2, "0")}.000Z`),
+        } as OrchestrationV2TurnItem,
+        { channelId: "ch-cap", agentId: "bot-b" },
+      );
+    }
+    const combinedSteps = capTurns.channelSteps("ch-cap");
+    expect(combinedSteps).toHaveLength(80);
+    expect(combinedSteps.at(-1)?.id).toBe("b-44");
+
+    // Finishing clears steps for that turn immediately.
+    capTurns.finish("turn-a", "completed");
+    expect(capTurns.channelSteps("ch-cap").every((step) => step.turnId === "turn-b")).toBe(true);
+    capTurns.finish("turn-b", "completed");
+    expect(capTurns.channelSteps("ch-cap")).toEqual([]);
+  });
 });

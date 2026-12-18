@@ -14,7 +14,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
   BellOffIcon,
   BotIcon,
@@ -56,6 +56,12 @@ import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
+import {
+  type BotAttentionKind,
+  type SidebarBotAttentionItem,
+  resolveThreadAttentionKind,
+  useBotActivitySummary,
+} from "../../state/botActivitySummary";
 import { threadEnvironment } from "../../state/threads";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -162,11 +168,22 @@ export function useSidebarSection() {
   return { section: showTabs ? stored : "code", setSection, showTabs } as const;
 }
 
+function formatTabBadgeCount(count: number): string {
+  return count > 99 ? "99+" : String(count);
+}
+
 export function SidebarSectionTabs(props: {
   readonly value: SidebarSection;
   readonly onChange: (value: SidebarSection) => void;
 }) {
   const gt = useGT();
+  const {
+    botsAttentionCount,
+    botsUnreadCount,
+    botsWorkingCount,
+    codeAttentionCount,
+    codeUnreadCount,
+  } = useBotActivitySummary();
   return (
     <div className="px-2 pt-2">
       <ToggleGroup
@@ -182,12 +199,173 @@ export function SidebarSectionTabs(props: {
         <Toggle value="code">
           <Code2Icon aria-hidden />
           <T context="sidebar section: projects and their threads">Code</T>
+          {codeAttentionCount > 0 ? (
+            <span className="shrink-0 rounded-full bg-warning/18 px-1.5 text-3xs leading-4 font-semibold text-warning-foreground ring-1 ring-warning/35 ring-inset tabular-nums">
+              <span className="sr-only">
+                <T>Needs attention:</T>{" "}
+              </span>
+              {formatTabBadgeCount(codeAttentionCount)}
+            </span>
+          ) : codeUnreadCount > 0 ? (
+            <span className="shrink-0 rounded-full bg-primary px-1.5 text-3xs leading-4 font-semibold text-primary-foreground tabular-nums">
+              <span className="sr-only">
+                <T>Unread:</T>{" "}
+              </span>
+              {formatTabBadgeCount(codeUnreadCount)}
+            </span>
+          ) : null}
         </Toggle>
         <Toggle value="bots">
           <BotIcon aria-hidden />
           <T context="sidebar section: bots, their DMs and channels">Bots</T>
+          {botsAttentionCount > 0 ? (
+            <span className="shrink-0 rounded-full bg-warning/18 px-1.5 text-3xs leading-4 font-semibold text-warning-foreground ring-1 ring-warning/35 ring-inset tabular-nums">
+              <span className="sr-only">
+                <T>Needs attention:</T>{" "}
+              </span>
+              {formatTabBadgeCount(botsAttentionCount)}
+            </span>
+          ) : botsUnreadCount > 0 ? (
+            <span className="shrink-0 rounded-full bg-primary px-1.5 text-3xs leading-4 font-semibold text-primary-foreground tabular-nums">
+              <span className="sr-only">
+                <T>Unread:</T>{" "}
+              </span>
+              {formatTabBadgeCount(botsUnreadCount)}
+            </span>
+          ) : botsWorkingCount > 0 ? (
+            <span aria-label={gt`Working`} className="size-1.5 shrink-0 rounded-full bg-success" />
+          ) : null}
         </Toggle>
       </ToggleGroup>
+    </div>
+  );
+}
+
+export function SidebarBotAttentionStrip(props: { readonly onOpenBots: () => void }) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const { attentionItems } = useBotActivitySummary();
+  const [collapsed, setCollapsed] = useState(false);
+
+  if (attentionItems.length === 0) return null;
+
+  const blocking = attentionItems.filter((item) => item.status !== "unread");
+  const unread = attentionItems.filter((item) => item.status === "unread");
+  const shown = [...blocking, ...unread.slice(0, 2)].slice(0, 3);
+  const remaining = attentionItems.length - shown.length;
+  const leadDotClass = attentionItems.some(
+    (item) => item.status === "approval" || item.status === "input",
+  )
+    ? "bg-warning"
+    : attentionItems.some((item) => item.status === "failed")
+      ? "bg-destructive"
+      : "bg-primary";
+
+  const openItem = (item: SidebarBotAttentionItem) => {
+    useBotsSidebarStore.getState().clearUnread(item.key);
+    if (isMobile) setOpenMobile(false);
+    if (item.kind === "channel") {
+      void navigate({
+        to: "/channels/$environmentId/$channelId",
+        params: { environmentId: item.environmentId, channelId: item.targetId },
+      });
+      return;
+    }
+    if (item.threadId) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: item.environmentId, threadId: item.threadId },
+      });
+      return;
+    }
+    props.onOpenBots();
+  };
+
+  return (
+    <div className="mx-2 mt-1.5 rounded-lg border border-sidebar-border/80 bg-accent/35 p-1">
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        onClick={() => setCollapsed((value) => !value)}
+        className="flex h-6 w-full items-center gap-1.5 rounded-md px-1.5 text-2xs font-medium text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", leadDotClass)} />
+        <span className="min-w-0 flex-1 truncate text-left">
+          {gt`${plural(
+            { count: attentionItems.length },
+            {
+              one: part`${{ count: attentionItems.length }} bot update`,
+              other: part`${{ count: attentionItems.length }} bot updates`,
+            },
+          )}`}
+        </span>
+        <ChevronDownIcon
+          aria-hidden
+          className={cn("size-3 shrink-0 transition-transform", collapsed && "-rotate-90")}
+        />
+      </button>
+      {!collapsed ? (
+        <ul className="mt-0.5 flex flex-col gap-0.5">
+          {shown.map((item) => (
+            <li key={item.key}>
+              <button
+                type="button"
+                onClick={() => openItem(item)}
+                className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left text-xs outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    item.status === "approval" || item.status === "input"
+                      ? "bg-warning"
+                      : item.status === "failed"
+                        ? "bg-destructive"
+                        : "bg-primary",
+                  )}
+                />
+                <span
+                  dir="auto"
+                  className="min-w-0 flex-1 truncate font-medium text-sidebar-foreground"
+                >
+                  {item.label}
+                </span>
+                {item.status === "approval" ? (
+                  <span className="shrink-0 text-2xs font-medium text-warning-foreground">
+                    <T>Needs approval</T>
+                  </span>
+                ) : item.status === "input" ? (
+                  <span className="shrink-0 text-2xs font-medium text-warning-foreground">
+                    <T>Needs input</T>
+                  </span>
+                ) : item.status === "failed" ? (
+                  <span className="shrink-0 text-2xs font-medium text-destructive-foreground">
+                    <T>Failed</T>
+                  </span>
+                ) : (
+                  <span className="shrink-0 text-2xs text-sidebar-muted-foreground">
+                    <T>Replied</T>
+                  </span>
+                )}
+              </button>
+            </li>
+          ))}
+          {remaining > 0 ? (
+            <li>
+              <button
+                type="button"
+                onClick={props.onOpenBots}
+                className="flex h-6 w-full items-center justify-center rounded-md px-1.5 text-2xs font-medium text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <T>
+                  +<Var>{remaining}</Var> more
+                </T>
+              </button>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
     </div>
   );
 }
@@ -208,6 +386,7 @@ interface ListedBot {
   readonly readState: ReturnType<typeof openBotReadState>;
   readonly dms: ReadonlyArray<ThreadShell>;
   readonly itemKey: string;
+  readonly needsAttention: BotAttentionKind | null;
   readonly working: boolean;
   readonly unread: boolean;
   readonly muted: boolean;
@@ -291,6 +470,16 @@ export function BotsSidebar() {
       const dms = list(environment.environmentId, bot);
       const itemKey = botItemKey(environment.environmentId, bot.id);
       const working = dms.some((thread) => resolveThreadWorkingStartedAt(thread) !== null);
+      let needsAttention: BotAttentionKind | null = null;
+      for (const thread of dms) {
+        const kind = resolveThreadAttentionKind(thread);
+        if (kind === "approval") {
+          needsAttention = "approval";
+          break;
+        }
+        if (kind === "input") needsAttention = "input";
+        else if (kind === "failed" && needsAttention === null) needsAttention = "failed";
+      }
       const readState = openBotReadState(dms, bot.id, environment.unreadMarkers);
       const unread = unreadKeys.includes(itemKey) || readState.unread;
       return {
@@ -299,6 +488,7 @@ export function BotsSidebar() {
         dms,
         readState,
         itemKey,
+        needsAttention,
         working,
         unread,
         muted: bot.notificationLevel == "nothing" || mutedBotKeys.includes(itemKey),
@@ -1329,7 +1519,8 @@ function BotCard(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { environment, bot, dms, itemKey, working, unread, muted, hidden } = props.entry;
+  const { environment, bot, dms, itemKey, needsAttention, working, unread, muted, hidden } =
+    props.entry;
   const environmentId: EnvironmentId = environment.environmentId;
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<boolean | null>(null);
@@ -1487,11 +1678,31 @@ function BotCard(props: {
 
   const latestDm = dms[0];
   const time = latestDm ? (formatRelativeTime(latestDm.updatedAt)?.value ?? "") : "";
-  const preview = working
+  const attentionCue =
+    needsAttention === "approval"
+      ? gt`Needs approval`
+      : needsAttention === "input"
+        ? gt`Needs input`
+        : needsAttention === "failed"
+          ? gt`Failed`
+          : null;
+  const preview = attentionCue
     ? latestDm
-      ? gt`Working · ${{ preview: latestDm.title }}`
-      : gt`Working`
-    : latestDm?.title;
+      ? gt`${{ status: attentionCue }} · ${{ preview: latestDm.title }}`
+      : attentionCue
+    : working
+      ? latestDm
+        ? gt`Working · ${{ preview: latestDm.title }}`
+        : gt`Working`
+      : latestDm?.title;
+  const avatarStatusDotClass =
+    needsAttention === "approval" || needsAttention === "input"
+      ? "bg-warning"
+      : needsAttention === "failed"
+        ? "bg-destructive"
+        : working
+          ? "bg-success"
+          : null;
 
   return (
     <li {...props.dragProps} className={cn("group/bot", sidebarDropIndicator)}>
@@ -1516,10 +1727,13 @@ function BotCard(props: {
             avatarSeed={bot.avatarSeed}
             className="size-10 rounded-xl text-base"
           />
-          {working ? (
+          {avatarStatusDotClass ? (
             <span
               aria-hidden
-              className="absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-sidebar bg-success"
+              className={cn(
+                "absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-sidebar",
+                avatarStatusDotClass,
+              )}
             />
           ) : null}
         </span>
@@ -1528,7 +1742,7 @@ function BotCard(props: {
             <span
               className={cn(
                 "max-w-full shrink-0 truncate text-base text-sidebar-foreground",
-                unread ? "font-bold" : "font-semibold",
+                unread || needsAttention !== null ? "font-bold" : "font-semibold",
               )}
             >
               {bot.name}
@@ -1555,7 +1769,18 @@ function BotCard(props: {
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
             {preview ? (
-              <span className="min-w-0 flex-1 truncate">{preview}</span>
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  needsAttention === "approval" || needsAttention === "input"
+                    ? "font-medium text-warning-foreground"
+                    : needsAttention === "failed"
+                      ? "font-medium text-destructive-foreground"
+                      : undefined,
+                )}
+              >
+                {preview}
+              </span>
             ) : (
               <>
                 <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
@@ -1563,7 +1788,17 @@ function BotCard(props: {
                 <span className="min-w-0 truncate">{environment.label}</span>
               </>
             )}
-            {unread ? (
+            {needsAttention === "approval" || needsAttention === "input" ? (
+              <span
+                aria-label={attentionCue ?? undefined}
+                className="size-2 shrink-0 rounded-full bg-warning"
+              />
+            ) : needsAttention === "failed" ? (
+              <span
+                aria-label={attentionCue ?? undefined}
+                className="size-2 shrink-0 rounded-full bg-destructive"
+              />
+            ) : unread ? (
               <span aria-label={gt`Unread`} className="size-2 shrink-0 rounded-full bg-primary" />
             ) : null}
           </span>

@@ -18,6 +18,7 @@ import { render } from "../../../test/render";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { previewEnvironment } from "../../state/preview";
 import { ChannelPage } from "./ChannelPage";
+import { clearChannelDraft } from "./channelDraftStore";
 import { closeChannelSettings } from "./channelSettingsStore";
 
 const laptop = EnvironmentId.make("laptop");
@@ -144,6 +145,7 @@ vi.mock(import("../../lib/attachmentUploadQueue"), async (original) => ({
   ...(await original()),
   startAttachmentUpload: () => {},
   awaitAttachmentUploads: async () => {},
+  refreshExpiredAttachmentUploads: async () => {},
   getUploadedAttachments: ({ images }) =>
     images.map((image) => ({
       type: image.type,
@@ -498,10 +500,18 @@ describe("ChannelPage", () => {
     );
   });
 
-  it("sends a picked file with the message", async () => {
+  it("sends a picked file with the message and releases it only after send succeeds", async () => {
     mockEnvironment(0);
     state.released.mockReset();
-    state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    let resolveSend!: (value: { channelId: string }) => void;
+    state.send.mockReset().mockReturnValue(
+      Effect.promise(
+        () =>
+          new Promise<{ channelId: string }>((resolve) => {
+            resolveSend = resolve;
+          }),
+      ),
+    );
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
 
     await userEvent.upload(
@@ -535,10 +545,100 @@ describe("ChannelPage", () => {
         }),
       ),
     );
+    expect(state.released).not.toHaveBeenCalled();
+
+    resolveSend({ channelId: "launch" });
+    await vi.waitFor(() => expect(state.released).toHaveBeenCalledOnce());
     await expect
       .element(screen.getByRole("list", { name: "Attached files" }))
       .not.toBeInTheDocument();
-    expect(state.released).toHaveBeenCalledOnce();
+  });
+
+  it("restores attached files without releasing uploads when send fails", async () => {
+    mockEnvironment(0);
+    state.released.mockReset();
+    state.send
+      .mockReset()
+      .mockReturnValue(Effect.fail({ _tag: "ChannelSendError", message: "network failed" }));
+    onTestFinished(() => {
+      clearChannelDraft(laptop, "launch");
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await userEvent.upload(
+      screen.getByLabelText("Files to attach"),
+      new File(["png-bytes"], "diagram.png", { type: "image/png" }),
+    );
+    await expect
+      .element(screen.getByRole("list", { name: "Attached files" }).getByAltText("diagram.png"))
+      .toBeVisible();
+    await userEvent.type(
+      screen.getByRole("combobox", { name: "Message the channel" }),
+      "check this image{Enter}",
+    );
+
+    await vi.waitFor(() => expect(state.send).toHaveBeenCalledOnce());
+    await expect
+      .element(screen.getByRole("list", { name: "Attached files" }).getByAltText("diagram.png"))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("combobox", { name: "Message the channel" }))
+      .toHaveValue("check this image");
+    expect(state.released).not.toHaveBeenCalled();
+  });
+
+  it("shows live working steps inline and expands failed error details", async () => {
+    mockEnvironment(0);
+    const live = state.live;
+    state.live = pageAtom({
+      ...channelPage,
+      workingSteps: [
+        {
+          id: "step-1",
+          agentId: dana.id,
+          turnId: "turn-1",
+          kind: "file_search",
+          label: "Search release notes",
+          status: "completed",
+          startedAt: "2026-12-10T09:01:00.000Z",
+        },
+        {
+          id: "step-2",
+          agentId: dana.id,
+          turnId: "turn-1",
+          kind: "command",
+          label: "Run smoke checks",
+          status: "failed",
+          startedAt: "2026-12-10T09:01:05.000Z",
+          error: "Command exited with status 1",
+        },
+        {
+          id: "step-3",
+          agentId: dana.id,
+          turnId: "turn-1",
+          kind: "thinking",
+          label: "Inspecting failure logs",
+          status: "running",
+          startedAt: "2026-12-10T09:01:10.000Z",
+        },
+      ],
+    });
+    onTestFinished(() => {
+      state.live = live;
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await expect.element(screen.getByText("Inspecting failure logs")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Show steps" }));
+    const stepsRegion = screen.getByRole("region", { name: "Working steps" });
+    await expect.element(stepsRegion.getByText("Search release notes")).toBeVisible();
+    await expect.element(stepsRegion.getByText("Run smoke checks")).toBeVisible();
+    await userEvent.click(stepsRegion.getByText("Show error"));
+    await expect.element(stepsRegion.getByText("Command exited with status 1")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Hide steps" }));
+    await expect
+      .element(screen.getByRole("region", { name: "Working steps" }))
+      .not.toBeInTheDocument();
   });
 
   it("starts a new conversation from the channel settings after confirming", async () => {

@@ -8,7 +8,15 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import {
+  isOpenBotWorkThreadId,
+  type EnvironmentId,
+  type OpenBotBot,
+  type OpenBotChannelSummary,
+  type OrchestrationV2ThreadShell,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -28,6 +36,7 @@ import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  channelNotificationTag,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
@@ -43,6 +52,9 @@ import {
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  shouldNotifyChannelReply,
+  toChannelNotificationSnapshot,
+  type ChannelNotificationSnapshot,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -73,32 +85,137 @@ interface WatchedEnvironment {
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
+interface WatchedChannelEnvironment {
+  readonly snapshots: Map<string, ChannelNotificationSnapshot>;
+  readonly notifiedAt: Map<string, string>;
+}
+
+type PendingNotification =
+  | {
+      readonly kind: "thread";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly notification: Notification;
+      readonly visitedAtMs: number;
+    }
+  | {
+      readonly kind: "channel";
+      readonly environmentId: EnvironmentId;
+      readonly channelId: string;
+      readonly notificationKind: ThreadNotificationKind;
+      readonly notification: Notification;
+    };
+
+type ToastTarget =
+  | {
+      readonly kind: "thread";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+    }
+  | {
+      readonly kind: "channel";
+      readonly environmentId: EnvironmentId;
+      readonly channelId: string;
+    };
+
+interface OpenToastEntry {
+  readonly target: ToastTarget;
+  readonly toasts: Array<{ readonly id: ToastId; readonly kind: ThreadNotificationKind }>;
+}
+
+const channelToastKey = (environmentId: EnvironmentId, channelId: string) =>
+  `channel:${environmentId}:${channelId}`;
+
+function isBotSilencedForNotification(
+  environmentId: EnvironmentId,
+  bot: OpenBotBot,
+  kind: ThreadNotificationKind,
+  status: ThreadListStatus,
+): boolean {
+  const { mutedBotKeys, hiddenBotKeys } = useBotsSidebarStore.getState();
+  const key = botItemKey(environmentId, bot.id);
+  if (bot.notificationLevel === "nothing" || mutedBotKeys.includes(key)) return true;
+  const hidden = bot.hiddenAt === undefined ? hiddenBotKeys.includes(key) : bot.hiddenAt != null;
+  if (
+    (kind === "completion" || status === "failed") &&
+    (bot.notificationLevel === "needs-me" || (bot.notificationLevel == null && hidden))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function notificationLeadingIcon(kind: ThreadNotificationKind, status: ThreadListStatus) {
+  if (kind === "completion") {
+    return <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />;
+  }
+  if (status === "approval") {
+    return <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />;
+  }
+  if (status === "limited") {
+    return <CircleAlertIcon aria-hidden className="size-4 text-warning-foreground" />;
+  }
+  if (status === "failed") {
+    return <CircleAlertIcon aria-hidden className="size-4 text-destructive-foreground" />;
+  }
+  return <MessageCircleQuestionIcon aria-hidden className="size-4 text-info-foreground" />;
+}
+
 /**
- * Turns thread status transitions in every connected environment into sounds, in-app toasts,
- * and desktop notifications, and keeps the dock badge in step with the unread ones.
+ * Turns thread, bot, and channel status transitions in every connected environment into sounds,
+ * in-app toasts, and desktop notifications, and keeps the dock badge in step with unread ones.
  */
 export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
 ): () => void {
-  const pending = new Map<
-    string,
-    {
-      environmentId: EnvironmentId;
-      threadId: ThreadId;
-      notification: Notification;
-      visitedAtMs: number;
-    }
-  >();
+  const pending = new Map<string, PendingNotification>();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
+  const watchedChannels = new Map<EnvironmentId, WatchedChannelEnvironment>();
   let notificationSequence = 0;
   let scopedProjectKeys: ReadonlySet<string> | null = null;
+
+  const findOpenBotEnvironment = (environmentId: EnvironmentId) =>
+    registry.get(openBotEnvironmentsAtom).find((entry) => entry.environmentId === environmentId);
+
+  const findBotForProject = (
+    environmentId: EnvironmentId,
+    projectId: EnvironmentThreadShell["projectId"],
+  ): OpenBotBot | undefined => {
+    const environment = findOpenBotEnvironment(environmentId);
+    if (!environment) return undefined;
+    return AsyncResult.getOrElse(environment.bots, () => null)?.bots.find(
+      (entry) => entry.projectId === projectId,
+    );
+  };
+
+  const findChannelForWorkThread = (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ): { readonly channel: OpenBotChannelSummary; readonly bot: OpenBotBot | undefined } | null => {
+    const environment = findOpenBotEnvironment(environmentId);
+    if (!environment?.channels) return null;
+    const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];
+    const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
+    for (const channel of channels) {
+      if (channel.archived) continue;
+      const workThread = (channel.threads ?? []).find((entry) => entry.threadId === threadId);
+      if (!workThread) continue;
+      const bot = bots.find((entry) => entry.id === workThread.agentId);
+      return { channel, bot };
+    }
+    return null;
+  };
+
   const inProjectScope = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) =>
-    scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${thread.projectId}`);
+    scopedProjectKeys === null ||
+    isOpenBotWorkThreadId(thread.id) ||
+    findBotForProject(environmentId, thread.projectId) !== undefined ||
+    scopedProjectKeys.has(`${environmentId}:${thread.projectId}`);
 
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
-  const trackNotification = (
+  const trackThreadNotification = (
     environmentId: EnvironmentId,
     thread: EnvironmentThreadShell,
     notification: Notification,
@@ -106,6 +223,7 @@ export function startThreadNotifications(
     const tag = threadNotificationTag(environmentId, thread.id);
     pending.get(tag)?.notification.close();
     pending.set(tag, {
+      kind: "thread",
       environmentId,
       threadId: thread.id,
       notification,
@@ -113,39 +231,117 @@ export function startThreadNotifications(
     });
     setNotificationBadge(pending.size);
   };
+  const trackChannelNotification = (
+    environmentId: EnvironmentId,
+    channelId: string,
+    notificationKind: ThreadNotificationKind,
+    notification: Notification,
+  ) => {
+    const tag = channelNotificationTag(environmentId, channelId);
+    pending.get(tag)?.notification.close();
+    pending.set(tag, {
+      kind: "channel",
+      environmentId,
+      channelId,
+      notificationKind,
+      notification,
+    });
+    setNotificationBadge(pending.size);
+  };
   // Visits are only recorded while a window is focused, so a later visit means another client read it.
   const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
     const tag = threadNotificationTag(environmentId, thread.id);
     const entry = pending.get(tag);
-    if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
+    if (
+      entry === undefined ||
+      entry.kind !== "thread" ||
+      !(visitedAtMs(thread) > entry.visitedAtMs)
+    ) {
+      return;
+    }
     entry.notification.close();
     pending.delete(tag);
     setNotificationBadge(pending.size);
   };
-  // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
-  const openToasts = new Map<string, Array<ToastId>>();
-  const forgetToast = (key: string, toastId: ToastId) => {
-    const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
-    if (remaining.length === 0) openToasts.delete(key);
-    else openToasts.set(key, remaining);
+  // Toast ids by target key, so hiding or opening a thread/channel, or removing its environment, closes them.
+  const openToasts = new Map<string, OpenToastEntry>();
+  const addTrackedToast = (
+    key: string,
+    target: ToastTarget,
+    kind: ThreadNotificationKind,
+    toastId: ToastId,
+  ) => {
+    const existing = openToasts.get(key);
+    openToasts.set(key, {
+      target,
+      toasts: [...(existing?.toasts ?? []), { id: toastId, kind }],
+    });
   };
-  const closeToasts = (shouldClose: (key: string) => boolean) => {
-    for (const [key, toastIds] of openToasts) {
-      if (!shouldClose(key)) continue;
-      for (const toastId of toastIds) toastManager.close(toastId);
-      openToasts.delete(key);
+  const forgetToast = (key: string, toastId: ToastId) => {
+    const existing = openToasts.get(key);
+    if (!existing) return;
+    const remaining = existing.toasts.filter((toast) => toast.id !== toastId);
+    if (remaining.length === 0) openToasts.delete(key);
+    else openToasts.set(key, { target: existing.target, toasts: remaining });
+  };
+  const closeToasts = (
+    shouldClose: (entry: OpenToastEntry, kind: ThreadNotificationKind) => boolean,
+  ) => {
+    for (const [key, entry] of openToasts) {
+      const remaining: Array<{ readonly id: ToastId; readonly kind: ThreadNotificationKind }> = [];
+      for (const toast of entry.toasts) {
+        if (shouldClose(entry, toast.kind)) toastManager.close(toast.id);
+        else remaining.push(toast);
+      }
+      if (remaining.length === 0) openToasts.delete(key);
+      else if (remaining.length !== entry.toasts.length) {
+        openToasts.set(key, { target: entry.target, toasts: remaining });
+      }
     }
   };
-  const activeThread = () =>
+  const closeChannelNotifications = (
+    environmentId: EnvironmentId,
+    channelId: string,
+    onlyCompletion: boolean,
+  ) => {
+    closeToasts(
+      (entry, kind) =>
+        entry.target.kind === "channel" &&
+        entry.target.environmentId === environmentId &&
+        entry.target.channelId === channelId &&
+        (!onlyCompletion || kind === "completion"),
+    );
+    const tag = channelNotificationTag(environmentId, channelId);
+    const entry = pending.get(tag);
+    if (
+      entry !== undefined &&
+      entry.kind === "channel" &&
+      (!onlyCompletion || entry.notificationKind === "completion")
+    ) {
+      entry.notification.close();
+      pending.delete(tag);
+      setNotificationBadge(pending.size);
+    }
+  };
+  const activeRoute = () =>
     (router.state.matches.at(-1)?.params ?? {}) as {
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
+      channelId?: string;
     };
-  const closeOpenedThreadToasts = () => {
-    const { environmentId, threadId } = activeThread();
-    if (environmentId === undefined || threadId === undefined) return;
-    const opened = threadKey({ environmentId, threadId });
-    closeToasts((key) => key === opened);
+  const closeOpenedRouteToasts = () => {
+    const { environmentId, threadId, channelId } = activeRoute();
+    if (environmentId !== undefined && threadId !== undefined) {
+      closeToasts(
+        (entry) =>
+          entry.target.kind === "thread" &&
+          entry.target.environmentId === environmentId &&
+          entry.target.threadId === threadId,
+      );
+    }
+    if (environmentId !== undefined && channelId !== undefined) {
+      closeChannelNotifications(environmentId, channelId, false);
+    }
   };
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
   // one whose thread left the live list (archived) cannot be judged, so it closes too.
@@ -154,7 +350,7 @@ export function startThreadNotifications(
     const live = registry.get(environmentThreadShells.anyEnvironmentHidingAtom)
       ? new Set(registry.get(environmentThreadShells.threadRefsAtom).map(threadKey))
       : null;
-    const shouldClose = (key: string) => {
+    const shouldCloseThreadKey = (key: string) => {
       const ref = parseThreadKey(key);
       const state = watched.get(ref.environmentId)?.previous.get(ref.threadId);
       return (
@@ -163,10 +359,13 @@ export function startThreadNotifications(
         (scopedProjectKeys !== null && (!state || !inProjectScope(ref.environmentId, state.thread)))
       );
     };
-    closeToasts(shouldClose);
+    closeToasts((entry) =>
+      entry.target.kind === "thread" ? shouldCloseThreadKey(threadKey(entry.target)) : false,
+    );
     const count = pending.size;
     for (const [tag, entry] of pending) {
-      if (!shouldClose(threadKey(entry))) continue;
+      if (entry.kind !== "thread") continue;
+      if (!shouldCloseThreadKey(threadKey(entry))) continue;
       entry.notification.close();
       pending.delete(tag);
     }
@@ -178,6 +377,91 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
+  const presentChannelNotification = (input: {
+    readonly environmentId: EnvironmentId;
+    readonly channelId: string;
+    readonly kind: ThreadNotificationKind;
+    readonly status: ThreadListStatus;
+    readonly title: string;
+    readonly description: string;
+    readonly m: MessageResolver;
+  }) => {
+    const { environmentId, channelId, kind, status, title, description, m } = input;
+    const active = activeRoute();
+    const focusedOnChannel =
+      document.visibilityState === "visible" &&
+      document.hasFocus() &&
+      active.environmentId === environmentId &&
+      active.channelId === channelId;
+    if (focusedOnChannel) return;
+
+    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    if (hasNotificationSound(mode)) {
+      void playNotificationSound(kind, () =>
+        hasNotificationSound(getClientSettings().notificationMode),
+      );
+    }
+    const openChannel = () => {
+      window.focus();
+      void window.desktopBridge?.revealWindow().catch(() => undefined);
+      void router.navigate({
+        to: "/channels/$environmentId/$channelId",
+        params: { environmentId, channelId },
+      });
+    };
+    if (
+      inAppNotificationsEnabled &&
+      document.visibilityState === "visible" &&
+      document.hasFocus()
+    ) {
+      const toastKey = channelToastKey(environmentId, channelId);
+      const toastId: ToastId = toastManager.add({
+        onRemove: (): void => forgetToast(toastKey, toastId),
+        type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
+        title,
+        description,
+        data: {
+          hideCopyButton: true,
+          leadingIcon: notificationLeadingIcon(kind, status),
+        },
+        actionProps: {
+          children: m(msg("Open channel")),
+          onClick: () => {
+            toastManager.close(toastId);
+            openChannel();
+          },
+        },
+      });
+      addTrackedToast(toastKey, { kind: "channel", environmentId, channelId }, kind, toastId);
+      return;
+    }
+    if (
+      !hasDesktopNotifications(mode) ||
+      (document.visibilityState === "visible" && document.hasFocus()) ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    ) {
+      return;
+    }
+    const windows = isWindowsPlatform(navigator.platform);
+    const tag = channelNotificationTag(environmentId, channelId);
+    try {
+      const notification = new Notification(title, {
+        body: description,
+        tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
+        silent: true,
+        requireInteraction: kind === "completion" && windows,
+      });
+      trackChannelNotification(environmentId, channelId, kind, notification);
+      notification.addEventListener("click", () => {
+        notification.close();
+        openChannel();
+      });
+    } catch {
+      // Some browsers expose Notification but reject desktop presentation.
+    }
+  };
+
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
@@ -185,37 +469,65 @@ export function startThreadNotifications(
     m: MessageResolver,
   ) => {
     const { thread, status } = state;
-    const environment = registry
-      .get(openBotEnvironmentsAtom)
-      .find((entry) => entry.environmentId == environmentId);
-    const bot =
-      environment &&
-      AsyncResult.getOrElse(environment.bots, () => null)?.bots.find(
-        (entry) => entry.projectId == thread.projectId,
-      );
-    if (bot) {
-      const { mutedBotKeys, hiddenBotKeys } = useBotsSidebarStore.getState();
-      const key = botItemKey(environmentId, bot.id);
-      if (bot.notificationLevel == "nothing" || mutedBotKeys.includes(key)) return;
-      const hidden =
-        bot.hiddenAt === undefined ? hiddenBotKeys.includes(key) : bot.hiddenAt != null;
-      if (
-        (kind == "completion" || status == "failed") &&
-        (bot.notificationLevel == "needs-me" || (bot.notificationLevel == null && hidden))
-      )
-        return;
+    if (isOpenBotWorkThreadId(thread.id)) {
+      if (kind !== "input") return;
+      const workChannel = findChannelForWorkThread(environmentId, thread.id);
+      if (!workChannel) return;
+      const { channel, bot } = workChannel;
+      if (bot && isBotSilencedForNotification(environmentId, bot, kind, status)) return;
+      const title =
+        status === "approval"
+          ? m(msg`Approval needed in #${{ channel: channel.name }}`)
+          : status === "limited"
+            ? bot
+              ? m(msg`${{ bot: bot.name }} reached usage limit in #${{ channel: channel.name }}`)
+              : m(msg`Usage limit reached in #${{ channel: channel.name }}`)
+            : status === "failed"
+              ? bot
+                ? m(msg`${{ bot: bot.name }} failed in #${{ channel: channel.name }}`)
+                : m(msg`Task failed in #${{ channel: channel.name }}`)
+              : bot
+                ? m(msg`${{ bot: bot.name }} in #${{ channel: channel.name }} needs input`)
+                : m(msg`Input needed in #${{ channel: channel.name }}`);
+      const description = channel.title.trim().length > 0 ? channel.title : thread.title;
+      presentChannelNotification({
+        environmentId,
+        channelId: channel.id,
+        kind,
+        status,
+        title,
+        description,
+        m,
+      });
+      return;
     }
+
+    const bot = findBotForProject(environmentId, thread.projectId);
+    if (bot && isBotSilencedForNotification(environmentId, bot, kind, status)) return;
     if (
       !inProjectScope(environmentId, thread) ||
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)
         .has(threadKey({ environmentId, threadId: thread.id }))
-    )
+    ) {
       return;
+    }
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
-    const active = activeThread();
-    const title =
-      kind === "completion"
+    const active = activeRoute();
+    const botName = bot?.name?.trim() ? bot.name : null;
+    const title = botName
+      ? kind === "completion"
+        ? m(msg`${{ bot: botName }} replied`)
+        : status === "approval"
+          ? m(msg`${{ bot: botName }} needs approval`)
+          : status === "limited"
+            ? m(msg`${{ bot: botName }} reached usage limit`)
+            : status === "failed"
+              ? m(msg`${{ bot: botName }} failed`)
+              : status === "request"
+                ? m(msg`Guest request for ${{ bot: botName }}`)
+                : m(msg`${{ bot: botName }} needs input`)
+      : kind === "completion"
         ? m(msg("Thread completed"))
         : status === "approval"
           ? m(msg("Approval needed"))
@@ -251,21 +563,10 @@ export function startThreadNotifications(
         description: thread.title,
         data: {
           hideCopyButton: true,
-          leadingIcon:
-            kind === "completion" ? (
-              <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
-            ) : status === "approval" ? (
-              <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
-            ) : status === "limited" ? (
-              <CircleAlertIcon aria-hidden className="size-4 text-warning-foreground" />
-            ) : status === "failed" ? (
-              <CircleAlertIcon aria-hidden className="size-4 text-destructive-foreground" />
-            ) : (
-              <MessageCircleQuestionIcon aria-hidden className="size-4 text-info-foreground" />
-            ),
+          leadingIcon: notificationLeadingIcon(kind, status),
         },
         actionProps: {
-          children: m(msg("Open thread")),
+          children: botName ? m(msg("Open chat")) : m(msg("Open thread")),
           onClick: () => {
             toastManager.close(toastId);
             if (revealThreadPopout(threadRef)) return;
@@ -276,7 +577,12 @@ export function startThreadNotifications(
           },
         },
       });
-      openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+      addTrackedToast(
+        toastKey,
+        { kind: "thread", environmentId, threadId: thread.id },
+        kind,
+        toastId,
+      );
       return;
     }
     if (
@@ -284,21 +590,22 @@ export function startThreadNotifications(
       (document.visibilityState === "visible" && document.hasFocus()) ||
       typeof Notification === "undefined" ||
       Notification.permission !== "granted"
-    )
+    ) {
       return;
+    }
     const windows = isWindowsPlatform(navigator.platform);
     const tag = threadNotificationTag(environmentId, thread.id);
     try {
       const notification = new Notification(title, {
         body: thread.title,
         // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
-        // trackNotification closes the thread's previous one instead.
+        // trackThreadNotification closes the thread's previous one instead.
         tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && windows,
       });
-      trackNotification(environmentId, thread, notification);
+      trackThreadNotification(environmentId, thread, notification);
       notification.addEventListener("click", () => {
         notification.close();
         if (revealThreadPopout(threadRef)) return;
@@ -329,6 +636,7 @@ export function startThreadNotifications(
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       if (
+        !isOpenBotWorkThreadId(rawThread.id) &&
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
           rawThread.lineage,
@@ -454,6 +762,103 @@ export function startThreadNotifications(
     return entry;
   };
 
+  const observeOpenBotChannels = () => {
+    const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+    const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
+    if (!enabled) {
+      watchedChannels.clear();
+      return;
+    }
+    const environments = registry.get(openBotEnvironmentsAtom);
+    const activeEnvIds = new Set(environments.map((entry) => entry.environmentId));
+    for (const environmentId of watchedChannels.keys()) {
+      if (!activeEnvIds.has(environmentId)) watchedChannels.delete(environmentId);
+    }
+    for (const environment of environments) {
+      const { environmentId } = environment;
+      if (!environment.channels || !AsyncResult.isSuccess(environment.channels)) {
+        watchedChannels.delete(environmentId);
+        continue;
+      }
+      const channels = environment.channels.value.channels;
+      const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
+      const existing = watchedChannels.get(environmentId);
+      if (!existing) {
+        const snapshots = new Map<string, ChannelNotificationSnapshot>();
+        const notifiedAt = new Map<string, string>();
+        for (const channel of channels) {
+          const snapshot = toChannelNotificationSnapshot(channel);
+          snapshots.set(channel.id, snapshot);
+          if (snapshot.lastMessageAt !== null && snapshot.lastMessageStatus !== "streaming") {
+            notifiedAt.set(channel.id, snapshot.lastMessageAt);
+          }
+        }
+        watchedChannels.set(environmentId, { snapshots, notifiedAt });
+        continue;
+      }
+      const seenChannelIds = new Set<string>();
+      for (const channel of channels) {
+        seenChannelIds.add(channel.id);
+        if (channel.unreadCount === 0) {
+          closeChannelNotifications(environmentId, channel.id, true);
+        }
+        const prior = existing.snapshots.get(channel.id);
+        const next = toChannelNotificationSnapshot(channel);
+        existing.snapshots.set(channel.id, next);
+        if (!prior) {
+          if (next.lastMessageAt !== null && next.lastMessageStatus !== "streaming") {
+            existing.notifiedAt.set(channel.id, next.lastMessageAt);
+          }
+          continue;
+        }
+        const lastNotifiedAt = existing.notifiedAt.get(channel.id);
+        if (
+          !shouldNotifyChannelReply(prior, next, { archived: channel.archived, lastNotifiedAt })
+        ) {
+          continue;
+        }
+        const lastMessage = channel.lastMessage;
+        if (!lastMessage) continue;
+        existing.notifiedAt.set(channel.id, lastMessage.at);
+        if (lastMessage.author?.kind === "agent") {
+          const authorBot = bots.find((entry) => entry.id === lastMessage.author?.id);
+          if (
+            authorBot &&
+            isBotSilencedForNotification(environmentId, authorBot, "completion", "ready")
+          ) {
+            continue;
+          }
+        }
+        const wasUnread = channel.unreadCount > 0;
+        const authorName = lastMessage.authorName;
+        const channelName = channel.name;
+        const channelId = channel.id;
+        const description = expandChatTagReferences(lastMessage.text).trim().slice(0, 140);
+        void getMessages().then((m) => {
+          const envState = watchedChannels.get(environmentId);
+          if (envState !== existing) return;
+          const latest = envState.snapshots.get(channelId);
+          if (!latest || (wasUnread && latest.unreadCount === 0)) return;
+          presentChannelNotification({
+            environmentId,
+            channelId,
+            kind: "completion",
+            status: "ready",
+            title: m(msg`${{ author: authorName }} in #${{ channel: channelName }}`),
+            description,
+            m,
+          });
+        });
+      }
+      for (const channelId of existing.snapshots.keys()) {
+        if (seenChannelIds.has(channelId)) continue;
+        existing.snapshots.delete(channelId);
+        existing.notifiedAt.delete(channelId);
+        closeChannelNotifications(environmentId, channelId, false);
+      }
+    }
+  };
+
   const syncEnvironments = () => {
     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
     const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
@@ -468,11 +873,12 @@ export function startThreadNotifications(
     for (const environmentId of environmentIds) {
       if (!watched.has(environmentId)) watched.set(environmentId, watchEnvironment(environmentId));
     }
+    observeOpenBotChannels();
   };
 
   const pruneRemovedEnvironments = () => {
     const activeIds = new Set(registry.get(environmentSummaries.environmentIdsAtom));
-    closeToasts((key) => !activeIds.has(parseThreadKey(key).environmentId));
+    closeToasts((entry) => !activeIds.has(entry.target.environmentId));
     const count = pending.size;
     for (const [tag, entry] of pending) {
       if (activeIds.has(entry.environmentId)) continue;
@@ -556,12 +962,16 @@ export function startThreadNotifications(
       syncEnvironments();
     },
   );
+  const unsubscribeOpenBotEnvironments = registry.subscribe(
+    openBotEnvironmentsAtom,
+    observeOpenBotChannels,
+  );
   const unsubscribeHidden = [
     registry.subscribe(environmentThreadShells.hiddenThreadKeysAtom, closeHiddenPending),
     registry.subscribe(environmentThreadShells.anyEnvironmentHidingAtom, closeHiddenPending),
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
-  const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
+  const unsubscribeRoute = router.subscribe("onResolved", closeOpenedRouteToasts);
   onSettings();
 
   return () => {
@@ -569,10 +979,12 @@ export function startThreadNotifications(
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();
     unsubscribeEnvironmentIds();
+    unsubscribeOpenBotEnvironments();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
+    watchedChannels.clear();
     stopModeListeners();
     closeToasts(() => true);
   };

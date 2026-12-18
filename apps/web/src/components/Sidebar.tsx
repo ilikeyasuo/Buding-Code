@@ -115,7 +115,12 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
-import { BotsSidebar, SidebarSectionTabs, useSidebarSection } from "./sidebar/SidebarBots";
+import {
+  BotsSidebar,
+  SidebarBotAttentionStrip,
+  SidebarSectionTabs,
+  useSidebarSection,
+} from "./sidebar/SidebarBots";
 import {
   buildProjectGroups,
   isSubfolderOfRepositoryGroup,
@@ -3676,7 +3681,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
       {sidebarSection.showTabs ? (
-        <SidebarSectionTabs value={sidebarSection.section} onChange={sidebarSection.setSection} />
+        <>
+          <SidebarSectionTabs value={sidebarSection.section} onChange={sidebarSection.setSection} />
+          <SidebarBotAttentionStrip onOpenBots={() => sidebarSection.setSection("bots")} />
+        </>
       ) : null}
       <SidebarContent
         ref={sidebarContentRef}

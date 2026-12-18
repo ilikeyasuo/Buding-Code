@@ -598,6 +598,7 @@ const make = Effect.gen(function* () {
     const messageIds = new Set(page.messages.map((entry) => entry.id));
     const routes = yield* attempt(() => readDecisionRoutesForChannel(channelId, messageIds));
     const decisionRoutes = routes.size > 0 ? Object.fromEntries(routes.entries()) : undefined;
+    const workingSteps = before === undefined ? channels.turns.channelSteps(channelId) : undefined;
     return {
       ...page,
       channel: {
@@ -613,6 +614,7 @@ const make = Effect.gen(function* () {
           ...(route !== undefined ? { decisionRoute: route } : {}),
         };
       }),
+      ...(workingSteps !== undefined && workingSteps.length > 0 ? { workingSteps } : {}),
       ...(decisionRoutes !== undefined ? { decisionRoutes } : {}),
     };
   });
@@ -1013,6 +1015,7 @@ const make = Effect.gen(function* () {
             changes(
               (event) =>
                 (event.type == "changed" && event.channelId == channelId) ||
+                (event.type == "turnActivity" && event.channelId == channelId) ||
                 event.type == "queue" ||
                 event.type == "bots",
               Effect.suspend(() => known(channelId)).pipe(Effect.andThen(readPage(channelId))),
@@ -1093,90 +1096,6 @@ const make = Effect.gen(function* () {
     send: Effect.fn("OpenBotChannelsApi.send")(function* (input) {
       yield* known(input.channelId);
       const viewer = yield* ChannelViewer;
-      const beforePage = yield* attempt(() => service.page(input.channelId));
-      const beforeMaxSeq = beforePage.messages.at(-1)?.sequence ?? 0;
-      const decisionRoutingEnabled = yield* attempt(() =>
-        readDecisionRoutingEnabled(input.channelId),
-      );
-
-      let effectiveRecipientAgentId = input.recipientAgentId;
-      let extraDecisionBotIds: ReadonlyArray<string> = [];
-      let decisionMetadata: OpenBotChannelDecisionRoute | null = null;
-
-      if (!input.recipientAgentId && decisionRoutingEnabled && Option.isSome(serverSettingsOpt)) {
-        const settings = yield* serverSettingsOpt.value.getSettings.pipe(
-          Effect.orElseSucceed(() => null),
-        );
-        if (settings !== null) {
-          const resolveSecret = Option.isSome(secretResolverOpt)
-            ? (secret: Parameters<typeof requireSettingsSecret>[1]) =>
-                requireSettingsSecret(secretResolverOpt.value, secret).pipe(
-                  Effect.orElseSucceed(() => ""),
-                )
-            : undefined;
-          const decisionModel = yield* resolveDecisionModelFromSettings(settings, resolveSecret);
-          const members = beforePage.channel.members.flatMap((member) => {
-            const bot = channels.bots.get(member.agentId);
-            if (!bot) return [];
-            return [
-              {
-                id: bot.id,
-                name: bot.name,
-                title: bot.title,
-              },
-            ];
-          });
-          const recentMessages = beforePage.messages
-            .slice(-DEFAULT_DECISION_RECENT_MESSAGES)
-            .map((entry) => ({
-              authorName: entry.author.name,
-              authorKind: entry.author.kind,
-              text: entry.message.text,
-            }));
-          const repliedEntry = input.replyToMessageId
-            ? (beforePage.messages.find((entry) => entry.id === input.replyToMessageId) ??
-              (yield* attempt(() =>
-                service.store.message(input.channelId, input.replyToMessageId!),
-              )))
-            : null;
-          const replyToMessage = repliedEntry
-            ? {
-                authorId: repliedEntry.author.id,
-                authorName: repliedEntry.author.name,
-                authorKind: repliedEntry.author.kind,
-                text: repliedEntry.message.text,
-              }
-            : null;
-          const channelTopic = [beforePage.channel.title, beforePage.channel.instructions]
-            .map((part) => part.trim())
-            .filter((part) => part.length > 0)
-            .join("\n");
-          const decisionInput = {
-            channelName: beforePage.channel.name,
-            ...(channelTopic.length > 0 ? { channelTopic } : {}),
-            decisionRoutingEnabled,
-            members,
-            leadAgentId: beforePage.channel.leadAgentId,
-            recentMessages,
-            ...(replyToMessage ? { replyToMessage } : {}),
-            userMessage: input.text,
-            explicitRecipientAgentId: input.recipientAgentId,
-            model: decisionModel,
-          };
-          const decision = Option.isSome(decisionRouterOpt)
-            ? yield* decisionRouterOpt.value.decide(decisionInput)
-            : yield* decideChannelRoute(decisionInput);
-          if (
-            (decision.kind === "decision" || decision.kind === "fallback") &&
-            decision.targetBotIds.length > 0
-          ) {
-            effectiveRecipientAgentId = decision.targetBotIds[0] ?? null;
-            extraDecisionBotIds = decision.targetBotIds.slice(1);
-            decisionMetadata = decision.metadata;
-          }
-        }
-      }
-
       const uploads = yield* claimPendingAttachments({
         threadId: `openbot-${input.channelId}`,
         attachments: input.attachments,
@@ -1185,23 +1104,126 @@ const make = Effect.gen(function* () {
         Effect.mapError((error) => failure("failed", error.message)),
       );
       const ready = uploads.attachments.flatMap(uploadOf);
-      for (const upload of ready) claimed.set(upload.id, upload);
-      yield* command((operationId) => ({
-        type: "send",
-        operationId,
-        channelId: input.channelId,
-        text: input.text,
-        recipientAgentId: effectiveRecipientAgentId,
-        replyToMessageId: input.replyToMessageId,
-        attachmentDraftIds: ready.map((upload) => upload.id),
-      })).pipe(
-        Effect.tapError(() =>
+
+      const { beforeMaxSeq, extraDecisionBotIds, decisionMetadata } = yield* Effect.gen(
+        function* () {
+          const beforePage = yield* attempt(() => service.page(input.channelId));
+          const beforeMaxSeq = beforePage.messages.at(-1)?.sequence ?? 0;
+          const decisionRoutingEnabled = yield* attempt(() =>
+            readDecisionRoutingEnabled(input.channelId),
+          );
+
+          let effectiveRecipientAgentId = input.recipientAgentId;
+          let extraDecisionBotIds: ReadonlyArray<string> = [];
+          let decisionMetadata: OpenBotChannelDecisionRoute | null = null;
+
+          if (
+            !input.recipientAgentId &&
+            decisionRoutingEnabled &&
+            Option.isSome(serverSettingsOpt)
+          ) {
+            const settings = yield* serverSettingsOpt.value.getSettings.pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (settings !== null) {
+              const resolveSecret = Option.isSome(secretResolverOpt)
+                ? (secret: Parameters<typeof requireSettingsSecret>[1]) =>
+                    requireSettingsSecret(secretResolverOpt.value, secret).pipe(
+                      Effect.orElseSucceed(() => ""),
+                    )
+                : undefined;
+              const decisionModel = yield* resolveDecisionModelFromSettings(
+                settings,
+                resolveSecret,
+              );
+              const members = beforePage.channel.members.flatMap((member) => {
+                const bot = channels.bots.get(member.agentId);
+                if (!bot) return [];
+                return [
+                  {
+                    id: bot.id,
+                    name: bot.name,
+                    title: bot.title,
+                  },
+                ];
+              });
+              const recentMessages = beforePage.messages
+                .slice(-DEFAULT_DECISION_RECENT_MESSAGES)
+                .map((entry) => ({
+                  authorName: entry.author.name,
+                  authorKind: entry.author.kind,
+                  text: entry.message.text,
+                }));
+              const repliedEntry = input.replyToMessageId
+                ? (beforePage.messages.find((entry) => entry.id === input.replyToMessageId) ??
+                  (yield* attempt(() =>
+                    service.store.message(input.channelId, input.replyToMessageId!),
+                  )))
+                : null;
+              const replyToMessage = repliedEntry
+                ? {
+                    authorId: repliedEntry.author.id,
+                    authorName: repliedEntry.author.name,
+                    authorKind: repliedEntry.author.kind,
+                    text: repliedEntry.message.text,
+                  }
+                : null;
+              const channelTopic = [beforePage.channel.title, beforePage.channel.instructions]
+                .map((part) => part.trim())
+                .filter((part) => part.length > 0)
+                .join("\n");
+              const decisionInput = {
+                channelName: beforePage.channel.name,
+                ...(channelTopic.length > 0 ? { channelTopic } : {}),
+                decisionRoutingEnabled,
+                members,
+                leadAgentId: beforePage.channel.leadAgentId,
+                recentMessages,
+                ...(replyToMessage ? { replyToMessage } : {}),
+                userMessage: input.text,
+                explicitRecipientAgentId: input.recipientAgentId,
+                model: decisionModel,
+              };
+              const decision = Option.isSome(decisionRouterOpt)
+                ? yield* decisionRouterOpt.value.decide(decisionInput)
+                : yield* decideChannelRoute(decisionInput);
+              if (
+                (decision.kind === "decision" || decision.kind === "fallback") &&
+                decision.targetBotIds.length > 0
+              ) {
+                effectiveRecipientAgentId = decision.targetBotIds[0] ?? null;
+                extraDecisionBotIds = decision.targetBotIds.slice(1);
+                decisionMetadata = decision.metadata;
+              }
+            }
+          }
+
+          yield* Effect.sync(() => {
+            for (const upload of ready) claimed.set(upload.id, upload);
+          }).pipe(
+            Effect.andThen(
+              command((operationId) => ({
+                type: "send",
+                operationId,
+                channelId: input.channelId,
+                text: input.text,
+                recipientAgentId: effectiveRecipientAgentId,
+                replyToMessageId: input.replyToMessageId,
+                attachmentDraftIds: ready.map((upload) => upload.id),
+              })),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                for (const upload of ready) claimed.delete(upload.id);
+              }),
+            ),
+          );
+
+          return { beforeMaxSeq, extraDecisionBotIds, decisionMetadata };
+        },
+      ).pipe(
+        Effect.onError(() =>
           releaseClaimedAttachments(uploads.claimedPaths).pipe(Effect.provide(claiming)),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            for (const upload of ready) claimed.delete(upload.id);
-          }),
         ),
       );
       if (decisionMetadata !== null) {
