@@ -343,7 +343,49 @@ function run(argv) {
   if (!key) throw new Error("Key is required.");
   const mods = argv.slice(1).filter(Boolean);
   const se = Application("System Events");
-  if (mods.length > 0) {
+  const keyCodes = {
+    return: 36,
+    enter: 36,
+    tab: 48,
+    space: 49,
+    backspace: 51,
+    delete: 51,
+    forwarddelete: 117,
+    escape: 53,
+    esc: 53,
+    left: 123,
+    arrowleft: 123,
+    right: 124,
+    arrowright: 124,
+    down: 125,
+    arrowdown: 125,
+    up: 126,
+    arrowup: 126,
+    home: 115,
+    end: 119,
+    pageup: 116,
+    pagedown: 121,
+    f1: 122,
+    f2: 120,
+    f3: 99,
+    f4: 118,
+    f5: 96,
+    f6: 97,
+    f7: 98,
+    f8: 100,
+    f9: 101,
+    f10: 109,
+    f11: 103,
+    f12: 111
+  };
+  const mappedCode = keyCodes[key.toLowerCase()];
+  if (mappedCode !== undefined) {
+    if (mods.length > 0) {
+      se.keyCode(mappedCode, { using: mods });
+    } else {
+      se.keyCode(mappedCode);
+    }
+  } else if (mods.length > 0) {
     se.keystroke(key, { using: mods });
   } else {
     se.keystroke(key);

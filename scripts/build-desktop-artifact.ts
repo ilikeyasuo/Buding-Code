@@ -3093,7 +3093,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   frpcBundled = false,
+  localMacSignIdentity?: string,
 ) {
+  const effectiveLocalMacSignIdentity =
+    platform === "mac" && !signed && localMacSignIdentity?.trim()
+      ? localMacSignIdentity.trim()
+      : undefined;
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
@@ -3105,7 +3110,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     electronFuses: {
       enableNodeCliInspectArguments: false,
       // Nothing signs an unsigned macOS build after the flip, which voids its ad hoc signature.
-      resetAdHocDarwinSignature: platform === "mac" && !signed,
+      resetAdHocDarwinSignature: platform === "mac" && !signed && !effectiveLocalMacSignIdentity,
     },
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -3210,6 +3215,14 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         },
       ],
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      ...(effectiveLocalMacSignIdentity
+        ? {
+            identity: effectiveLocalMacSignIdentity,
+            hardenedRuntime: false,
+            notarize: false,
+            sign: path.join(repoRoot, "scripts/sign-macos.ts"),
+          }
+        : {}),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,
@@ -4373,6 +4386,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform === "win"
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
+  const configuredLocalMacSignIdentity = yield* Config.String(
+    "T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY",
+  ).pipe(Config.option);
+  const localMacSignIdentity =
+    options.platform === "mac" && !options.signed
+      ? Option.getOrUndefined(configuredLocalMacSignIdentity)?.trim() || undefined
+      : undefined;
   const stagePackageJson: StagePackageJson = {
     name: "t3code",
     version: appVersion,
@@ -4404,6 +4424,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       frpcBundled,
+      localMacSignIdentity,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4500,7 +4521,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     delete buildEnv.CSC_KEY_PASSWORD;
   }
   if (!options.signed) {
-    buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+    if (localMacSignIdentity) {
+      buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = "true";
+      buildEnv.CSC_NAME = localMacSignIdentity;
+      yield* Effect.log(
+        `[desktop-artifact] Using local macOS signing identity: ${localMacSignIdentity}`,
+      );
+    } else {
+      buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+    }
     delete buildEnv.CSC_LINK;
     delete buildEnv.CSC_KEY_PASSWORD;
     delete buildEnv.APPLE_API_KEY;
