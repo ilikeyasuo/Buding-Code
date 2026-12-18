@@ -34,6 +34,7 @@ export const T3ImportResult = Schema.Struct({
   importedItems: Schema.Array(Schema.String),
   backupDir: Schema.NullOr(Schema.String),
   requiresRestart: Schema.Boolean,
+  autoRestarting: Schema.optionalKey(Schema.Boolean),
 });
 export type T3ImportResult = typeof T3ImportResult.Type;
 

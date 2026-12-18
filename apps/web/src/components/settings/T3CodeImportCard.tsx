@@ -141,7 +141,14 @@ function T3ImportResultNotice({ result }: { readonly result: T3ImportResult }) {
           {gt`Previous Bud Code files were backed up to ${{ path: result.backupDir }}.`}
         </p>
       ) : null}
-      {result.requiresRestart ? (
+      {result.autoRestarting ? (
+        <p className="mt-1.5 text-muted-foreground">
+          <T>
+            Reloading the local Bud Code service automatically. Your imported projects, history, and
+            bots will appear in a moment.
+          </T>
+        </p>
+      ) : result.requiresRestart ? (
         <p className="mt-1.5 text-muted-foreground">
           <T>
             Restart Bud Code (or restart the Bud Code server) so imported settings, history, and

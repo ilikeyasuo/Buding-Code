@@ -236,10 +236,12 @@ export const importFromT3Code = Effect.fn("T3Import.import")(function* (
       const sidecar = `${dbFileName}${suffix}`;
       const srcSidecar = path.join(resolvedSource, sidecar);
       const dstSidecar = path.join(resolvedTarget, sidecar);
+      // Unlink any live sidecar inode first so an active SQLite handle cannot overwrite the copy on close.
+      if (yield* existsQuietly(dstSidecar)) {
+        yield* fs.remove(dstSidecar, { force: true });
+      }
       if (yield* existsQuietly(srcSidecar)) {
         yield* fs.copy(srcSidecar, dstSidecar, { overwrite: true });
-      } else if (yield* existsQuietly(dstSidecar)) {
-        yield* fs.remove(dstSidecar, { force: true });
       }
     }
     return true;

@@ -21021,6 +21021,7 @@
   "546873c7a89f0466": "Copy settings, projects, chat history, bots, and channels from an existing T3 Code installation on this machine. Your T3 Code data is never modified.",
   "65e161986f53003e": ["Looked for existing T3 Code data in ", ["path"], "."],
   "56a9246b9ccdddf0": "Could not inspect the local T3 Code data directory on this environment.",
+  "2e9d55420e3b1074": "Reloading the local Bud Code service automatically. Your imported projects, history, and bots will appear in a moment.",
   "2b81a8a3c71cca46": "Restart Bud Code (or restart the Bud Code server) so imported settings, history, and bots take effect.",
   "5b523e0665c20ca9": "Checking for local T3 Code data…",
   "608f513e81ded676": "No local T3 Code data detected",

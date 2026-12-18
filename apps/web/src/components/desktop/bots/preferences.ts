@@ -50,7 +50,7 @@ const BrowserDockPreference = Schema.Struct({
 export type BrowserDockPreference = typeof BrowserDockPreference.Type;
 
 const DEFAULT_ISLAND: IslandPreference = {
-  enabled: !import.meta.env.DEV,
+  enabled: false,
   idle: true,
   additionalDisplays: true,
   haptics: true,
@@ -60,7 +60,7 @@ const DEFAULT_ISLAND: IslandPreference = {
   newEnvironments: true,
 };
 const DEFAULT_DOCK: DockPreference = {
-  enabled: !import.meta.env.DEV,
+  enabled: false,
   placement: "screen",
   display: "main",
   edge: "right",

@@ -3571,6 +3571,7 @@ const layerWsRpc = (
         const t3ImportSourceDir = yield* resolveDefaultT3SourceDir();
         const storageCleanup = yield* StorageCleanup.StorageCleanup;
         const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
+        const serverRestart = yield* DatabaseStorage.ServerRestart;
         const serverSettings = yield* ServerSettings.ServerSettingsService;
         const peerLinks = yield* PeerLinks.PeerLinks;
         const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
@@ -4672,6 +4673,18 @@ const layerWsRpc = (
               },
               input,
             ).pipe(
+              Effect.tap((result) => {
+                if (!result.requiresRestart || serverRestart === null) return Effect.void;
+                // Let the RPC response flush before restarting the supervised backend.
+                return Effect.forkDetach(
+                  Effect.sleep("500 millis").pipe(Effect.andThen(serverRestart)),
+                ).pipe(Effect.asVoid);
+              }),
+              Effect.map((result) =>
+                result.requiresRestart && serverRestart !== null
+                  ? { ...result, requiresRestart: false, autoRestarting: true }
+                  : result,
+              ),
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
             ),
