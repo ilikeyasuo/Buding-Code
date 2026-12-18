@@ -1,7 +1,7 @@
 import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-status";
 import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   type AssistantCitation,
   type ChatAttachment,
@@ -10,6 +10,8 @@ import {
   OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   OPENBOT_LOCAL_MEMBER_ID,
   isOwnOpenBotMessage,
+  type OpenBotAttachment,
+  type OpenBotChannelTask,
   type OpenBotChannelTaskWait,
   type OpenBotBot,
   type OpenBotChannelMessage,
@@ -23,7 +25,7 @@ import {
 import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
-import { Settings2Icon, UsersRoundIcon } from "lucide-react";
+import { PaperclipIcon, SearchIcon, Settings2Icon, UsersRoundIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { formatAssistantCitationForComposer } from "../../composer-logic";
@@ -52,8 +54,15 @@ import { ChannelActivityBar } from "./ChannelActivityBar";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { channelCitationThreadId, isChannelCitation } from "./channelCitations";
 import { ChannelRequests } from "./ChannelRequests";
-import { ChannelComposer } from "./ChannelComposer";
+import { ChannelComposer, stageAndUploadChannelFiles } from "./ChannelComposer";
 import { reportChannelFailure, useChannelLifecycle, useEnvironmentBots } from "./ChannelDialog";
+import {
+  preferredChannelScrollBehavior,
+  ReplyReturnButton,
+  ScrollToLatestButton,
+  UnreadMessagesBanner,
+} from "./ChannelNavigation";
+import { ChannelSearchBar } from "./ChannelSearchBar";
 import { ChannelSettingsSheet } from "./ChannelSettingsSheet";
 import { ChannelTimeline } from "./ChannelTimeline";
 import {
@@ -90,17 +99,42 @@ interface PendingChannelSend {
 
 let nextPendingSendSequence = 0;
 
+const CHAT_ATTACHMENT_ID_PATTERN = /^[a-z0-9_-]+$/i;
+
+function toOptimisticAttachments(attachments: ReadonlyArray<ChatAttachment>): OpenBotAttachment[] {
+  return attachments.map((attachment, index) => ({
+    id: CHAT_ATTACHMENT_ID_PATTERN.test(attachment.id)
+      ? attachment.id
+      : attachment.id.replace(/[^a-z0-9_-]/gi, "-") || `pending-attachment-${index}`,
+    name: attachment.name,
+    size: attachment.sizeBytes,
+    kind: attachment.type === "image" ? "image" : "file",
+    mimeType: attachment.mimeType,
+    previewKind:
+      attachment.type === "image"
+        ? "image"
+        : attachment.mimeType === "application/pdf"
+          ? "pdf"
+          : attachment.mimeType.startsWith("text/")
+            ? "text"
+            : "none",
+    previewUrl: null,
+  }));
+}
+
 function createPendingChannelSend(input: {
   readonly channelId: string;
   readonly afterSequence: number;
   readonly authorName: string;
   readonly text: string;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly replyToMessageId: string | null;
   readonly decisionPending: boolean;
 }): PendingChannelSend {
   nextPendingSendSequence += 1;
   const pendingId = `pending-${Date.now()}-${nextPendingSendSequence}`;
   const createdAt = new Date().toISOString();
+  const optimisticAttachments = toOptimisticAttachments(input.attachments);
   return {
     id: pendingId,
     afterSequence: input.afterSequence,
@@ -121,6 +155,7 @@ function createPendingChannelSend(input: {
         createdAt,
         status: "completed",
         ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+        ...(optimisticAttachments.length > 0 ? { attachments: optimisticAttachments } : {}),
       },
     },
   };
@@ -156,9 +191,12 @@ export function ChannelPage(props: {
 }) {
   const { environmentId, channelId } = props;
   const messages = useMessages();
-  const result = useAtomValue(
-    serverEnvironment.openbotChannelLive({ environmentId, input: { channelId } }),
-  );
+  const channelAtom = serverEnvironment.openbotChannelLive({
+    environmentId,
+    input: { channelId },
+  });
+  const result = useAtomValue(channelAtom);
+  const retry = useAtomRefresh(channelAtom);
   const page = AsyncResult.getOrElse(result, () => null);
   if (props.embedded && page)
     return <ChannelView key={channelId} environmentId={environmentId} page={page} embedded />;
@@ -167,7 +205,12 @@ export function ChannelPage(props: {
     return (
       <div className="grid flex-1 place-items-center p-4 text-sm" role="status">
         {result._tag == "Failure" ? (
-          formatEnvironmentQueryError(result.cause, messages)
+          <div className="flex flex-col items-center gap-3 text-center">
+            <p>{formatEnvironmentQueryError(result.cause, messages)}</p>
+            <Button type="button" size="sm" variant="outline" onClick={retry}>
+              <T>Retry</T>
+            </Button>
+          </div>
         ) : (
           <T>Loading channel…</T>
         )}
@@ -194,9 +237,16 @@ export function ChannelPage(props: {
                 )}
               </EmptyTitle>
               {result._tag === "Failure" ? (
-                <EmptyDescription>
-                  {formatEnvironmentQueryError(result.cause, messages)}
-                </EmptyDescription>
+                <>
+                  <EmptyDescription>
+                    {formatEnvironmentQueryError(result.cause, messages)}
+                  </EmptyDescription>
+                  <div className="mt-2">
+                    <Button type="button" size="sm" variant="outline" onClick={retry}>
+                      <T>Retry</T>
+                    </Button>
+                  </div>
+                </>
               ) : null}
             </EmptyHeader>
           </Empty>
@@ -215,6 +265,12 @@ function ChannelView(props: {
   const messages = useMessages();
   const { environmentId, page } = props;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const canSend = useAtomValue(
+    serverEnvironment.sendOpenBotChannelMessage.permissionAtom(environmentId),
+  );
+  const canOperateTasks = useAtomValue(
+    serverEnvironment.actOnOpenBotChannelTask.permissionAtom(environmentId),
+  );
   const channel = page.channel;
   const bots = useEnvironmentBots(environmentId);
   const listed = useOpenBotEnvironments().find((entry) => entry.environmentId === environmentId);
@@ -245,6 +301,21 @@ function ChannelView(props: {
   const [expandedMessageIds, setExpandedMessageIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchFocusRequestId, setSearchFocusRequestId] = useState(0);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [scrolledUpAtSequence, setScrolledUpAtSequence] = useState<number | null>(null);
+  const [dismissedNewCountAtSequence, setDismissedNewCountAtSequence] = useState(0);
+  const [replyReturn, setReplyReturn] = useState<{
+    readonly fromMessageId: string;
+    readonly scrollTop: number;
+  } | null>(null);
+  const [unreadBannerDismissed, setUnreadBannerDismissed] = useState(false);
+  const [markingRead, setMarkingRead] = useState(false);
+  const [continuingAll, setContinuingAll] = useState(false);
   const highlightCleanupRef = useRef<(() => void) | null>(null);
   const jumpFrameRef = useRef<number | null>(null);
   const locale = useLocale();
@@ -259,8 +330,14 @@ function ChannelView(props: {
     },
     [],
   );
-  // The unread count when the channel opened marks where the divider goes; reading clears it.
-  const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
+  // Latch the unread count once summary loads so opening before channels finish loading still marks the divider.
+  const [latchedUnread, setLatchedUnread] = useState<number | null>(() =>
+    summary !== undefined ? summary.unreadCount : null,
+  );
+  if (latchedUnread === null && summary !== undefined) {
+    setLatchedUnread(summary.unreadCount);
+  }
+  const unreadAtOpen = latchedUnread ?? 0;
   const readAloud = useClientSettings((settings) => settings.readAloud);
   // A message sent by dictation, found among the person's own once it lands, whose reply is read.
   const [dictated, setDictated] = useState<{
@@ -305,7 +382,9 @@ function ChannelView(props: {
         (entry) =>
           entry.sequence > pending.afterSequence &&
           isOwnOpenBotMessage(entry) &&
-          entry.message.text.trim() === pending.entry.message.text.trim(),
+          entry.message.text.trim() === pending.entry.message.text.trim() &&
+          (entry.message.attachments?.length ?? 0) ===
+            (pending.entry.message.attachments?.length ?? 0),
       ),
   );
   const allMessages =
@@ -336,16 +415,219 @@ function ChannelView(props: {
   const nameOf = (id: string | null) =>
     id === null ? gt`A member` : (bots.find((bot) => bot.id === id)?.name ?? id);
   const [readOnView] = useState(trackOpenBotChannelRead);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message
+  const latestPersistedSequence = persistedMessages.at(-1)?.sequence ?? 0;
+  const latestPersistedSequenceRef = useRef(latestPersistedSequence);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest sequence readable inside the passive scroll listener without re-attaching it on every message
   useEffect(() => {
+    latestPersistedSequenceRef.current = latestPersistedSequence;
+  }, [latestPersistedSequence]);
+
+  const [pageVisibleAndFocused, setPageVisibleAndFocused] = useState(
+    () =>
+      typeof document === "undefined" ||
+      (document.visibilityState === "visible" && document.hasFocus()),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks window focus and document visibility so channels are only marked read when actively viewed
+  useEffect(() => {
+    const view = timelineViewport?.ownerDocument.defaultView ?? window;
+    const doc = view.document;
+    const sync = () => {
+      setPageVisibleAndFocused(doc.visibilityState === "visible" && doc.hasFocus());
+    };
+    sync();
+    view.addEventListener("focus", sync);
+    view.addEventListener("blur", sync);
+    doc.addEventListener("visibilitychange", sync);
+    return () => {
+      view.removeEventListener("focus", sync);
+      view.removeEventListener("blur", sync);
+      doc.removeEventListener("visibilitychange", sync);
+    };
+  }, [timelineViewport]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message once visible and focused
+  useEffect(() => {
+    if (!pageVisibleAndFocused) return;
     const input = readOnView(summary, page.throughSequence);
     if (!input) return;
     void markRead({
       environmentId,
       input,
     });
-  }, [readOnView, summary, page.throughSequence, environmentId, markRead]);
+  }, [pageVisibleAndFocused, readOnView, summary, page.throughSequence, environmentId, markRead]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks scroll offset on the flex-col-reverse timeline viewport for ScrollToLatestButton
+  useEffect(() => {
+    if (!timelineViewport) return;
+    const onScroll = () => {
+      const scrollable = timelineViewport.scrollHeight > timelineViewport.clientHeight + 80;
+      const away = scrollable && Math.abs(timelineViewport.scrollTop) > 80;
+      if (away) {
+        setScrolledUpAtSequence((current) => current ?? latestPersistedSequenceRef.current);
+      } else {
+        setScrolledUpAtSequence(null);
+        setDismissedNewCountAtSequence(0);
+      }
+    };
+    onScroll();
+    timelineViewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => timelineViewport.removeEventListener("scroll", onScroll);
+  }, [timelineViewport]);
+
+  const openSearch = () => {
+    setSearchOpen(true);
+    setSearchFocusRequestId((current) => current + 1);
+  };
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchIndex(0);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Cmd+F / Ctrl+F to open the in-channel search bar and Escape to close it
+  useEffect(() => {
+    const view = timelineViewport?.ownerDocument.defaultView ?? window;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        setSearchOpen(true);
+        setSearchFocusRequestId((current) => current + 1);
+        return;
+      }
+      if (searchOpen && event.key === "Escape") {
+        event.preventDefault();
+        setSearchOpen(false);
+        setSearchQuery("");
+        setSearchIndex(0);
+      }
+    };
+    view.addEventListener("keydown", onKeyDown);
+    return () => view.removeEventListener("keydown", onKeyDown);
+  }, [timelineViewport, searchOpen]);
+
+  const searchTerms = searchOpen
+    ? searchQuery.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean)
+    : [];
+  const searchMatchKeys =
+    searchTerms.length === 0
+      ? []
+      : rows.flatMap((row) => {
+          if (row.kind === "day" || row.kind === "routing" || row.kind === "reset") return [];
+          const haystack =
+            `${row.entry.author.name} ${expandChatTagReferences(row.entry.message.text)}`.toLocaleLowerCase();
+          return searchTerms.every((term) => haystack.includes(term)) ? [row.key] : [];
+        });
+  const clampedSearchIndex =
+    searchMatchKeys.length > 0
+      ? ((searchIndex % searchMatchKeys.length) + searchMatchKeys.length) % searchMatchKeys.length
+      : 0;
+  const activeSearchMatchId =
+    searchOpen && searchMatchKeys.length > 0 ? (searchMatchKeys[clampedSearchIndex] ?? null) : null;
+  const searchMatchIds =
+    searchOpen && searchMatchKeys.length > 0 ? new Set(searchMatchKeys) : undefined;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the active search match into view when navigating search results
+  useEffect(() => {
+    if (!activeSearchMatchId || !timelineViewport) return;
+    const target = timelineViewport.ownerDocument.getElementById(
+      `channel-row-${activeSearchMatchId}`,
+    );
+    if (!target) return;
+    const view = timelineViewport.ownerDocument.defaultView ?? window;
+    const topInset = Math.min(120, timelineViewport.clientHeight / 3);
+    const targetTop =
+      timelineViewport.scrollTop +
+      target.getBoundingClientRect().top -
+      timelineViewport.getBoundingClientRect().top -
+      topInset;
+    timelineViewport.scrollTo({
+      top: targetTop,
+      behavior: preferredChannelScrollBehavior(view),
+    });
+  }, [activeSearchMatchId, timelineViewport]);
+
+  const isScrolledAway = scrolledUpAtSequence !== null;
+  const newMessagesWhileScrolledUp =
+    scrolledUpAtSequence === null
+      ? 0
+      : persistedMessages.filter(
+          (entry) =>
+            entry.sequence > Math.max(scrolledUpAtSequence, dismissedNewCountAtSequence) &&
+            !isOwnOpenBotMessage(entry),
+        ).length;
+
+  const scrollToLatest = () => {
+    if (!timelineViewport) return;
+    const view = timelineViewport.ownerDocument.defaultView ?? window;
+    timelineViewport.scrollTo({ top: 0, behavior: preferredChannelScrollBehavior(view) });
+    setScrolledUpAtSequence(null);
+    setDismissedNewCountAtSequence(0);
+    setReplyReturn(null);
+  };
+
+  const jumpToUnread = () => {
+    setUnreadBannerDismissed(true);
+    if (!timelineViewport) return;
+    const doc = timelineViewport.ownerDocument;
+    const target =
+      doc.getElementById("channel-unread-divider") ??
+      (unreadFromId ? doc.getElementById(`channel-row-${unreadFromId}`) : null);
+    if (!target) return;
+    const view = doc.defaultView ?? window;
+    const targetTop =
+      timelineViewport.scrollTop +
+      target.getBoundingClientRect().top -
+      timelineViewport.getBoundingClientRect().top -
+      16;
+    timelineViewport.scrollTo({ top: targetTop, behavior: preferredChannelScrollBehavior(view) });
+  };
+
+  const handleMarkBannerRead = async () => {
+    if (markingRead) return;
+    setMarkingRead(true);
+    const result = await markRead({
+      environmentId,
+      input: {
+        channelId: channel.id,
+        throughSequence: page.throughSequence,
+        ...(summary?.manualUnreadToken === undefined
+          ? {}
+          : { manualUnreadToken: summary.manualUnreadToken }),
+      },
+    }).finally(() => setMarkingRead(false));
+    if (result._tag !== "Success") {
+      reportChannelFailure(gt`Could not mark messages as read.`, result);
+      return;
+    }
+    setUnreadBannerDismissed(true);
+    setLatchedUnread(0);
+  };
+
+  const returnToReply = () => {
+    const saved = replyReturn;
+    setReplyReturn(null);
+    if (!saved || !timelineViewport) return;
+    const doc = timelineViewport.ownerDocument;
+    const view = doc.defaultView ?? window;
+    const fromRow = doc.getElementById(`channel-row-${saved.fromMessageId}`);
+    if (fromRow) {
+      const topInset = Math.min(120, timelineViewport.clientHeight / 3);
+      const targetTop =
+        timelineViewport.scrollTop +
+        fromRow.getBoundingClientRect().top -
+        timelineViewport.getBoundingClientRect().top -
+        topInset;
+      timelineViewport.scrollTo({
+        top: targetTop,
+        behavior: preferredChannelScrollBehavior(view),
+      });
+      return;
+    }
+    timelineViewport.scrollTo({
+      top: saved.scrollTop,
+      behavior: preferredChannelScrollBehavior(view),
+    });
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- archived channels close the shared settings sheet, including when another client archives them
   useEffect(() => {
@@ -392,6 +674,7 @@ function ChannelView(props: {
       afterSequence,
       authorName: gt`You`,
       text,
+      attachments,
       replyToMessageId: reply?.id ?? null,
       decisionPending,
     });
@@ -469,7 +752,24 @@ function ChannelView(props: {
     });
   };
 
-  const jumpToMessage = (messageId: string, citation?: AssistantCitation) => {
+  const onCancelTask = async (task: OpenBotChannelTask) => {
+    if (!canOperateTasks) return;
+    const subject = channelTaskInstructionPreview(
+      task.instruction,
+      task.ownerAgentId,
+      nameOf(task.ownerAgentId),
+    );
+    const message = `${gt`Cancel task`}\n${subject}: ${gt`You cannot continue canceled tasks.`}`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
+    if (!confirmed) return;
+    await onTask(task.id, "cancel");
+  };
+  const jumpToMessage = (
+    messageId: string,
+    citation?: AssistantCitation,
+    fromMessageId?: string,
+  ) => {
     const target = document.getElementById(`channel-row-${messageId}`);
     if (!target) {
       toastManager.add({
@@ -481,6 +781,12 @@ function ChannelView(props: {
         ...(olderCursor !== null ? { description: gt`Click the citation to try again.` } : {}),
       });
       return;
+    }
+    if (fromMessageId && fromMessageId !== messageId) {
+      setReplyReturn({
+        fromMessageId,
+        scrollTop: timelineViewport?.scrollTop ?? 0,
+      });
     }
 
     const reveal = () => {
@@ -594,6 +900,17 @@ function ChannelView(props: {
   };
 
   const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
+  const continuableStopped = stopped.filter(
+    (task) => task.ownerAgentId === null || memberIds.includes(task.ownerAgentId),
+  );
+  const continueAllStopped = async () => {
+    if (!canOperateTasks || continuingAll || continuableStopped.length === 0) return;
+    setContinuingAll(true);
+    for (const task of continuableStopped) {
+      if (!(await onTask(task.id, "resume"))) break;
+    }
+    setContinuingAll(false);
+  };
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
   const waits = new Map<string, ReactNode[]>();
@@ -626,9 +943,53 @@ function ChannelView(props: {
     waits.set(id, items);
   }
 
+  const canDropFiles = !channel.archived && canSend;
+  const showUnreadBanner = unreadAtOpen > 0 && !unreadBannerDismissed && unreadFromId !== null;
+
   return (
     <AssistantCitationClickContext value={handleOpenChannelCitation}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+      <div
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
+        onDragEnter={(event) => {
+          if (!canDropFiles || !event.dataTransfer.types.includes("Files")) return;
+          dragDepthRef.current += 1;
+          setIsDragOver(true);
+        }}
+        onDragOver={(event) => {
+          if (!canDropFiles) return;
+          if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+        }}
+        onDragLeave={(event) => {
+          if (!canDropFiles || !event.dataTransfer.types.includes("Files")) return;
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setIsDragOver(false);
+        }}
+        onDrop={(event) => {
+          if (!canDropFiles) return;
+          dragDepthRef.current = 0;
+          setIsDragOver(false);
+          if (event.dataTransfer.files.length === 0) return;
+          event.preventDefault();
+          void stageAndUploadChannelFiles({
+            environmentId,
+            draftKey,
+            picked: Array.from(event.dataTransfer.files),
+            limitReachedTitle: gt`The attachment limit has been reached.`,
+            messages,
+          });
+        }}
+      >
+        {isDragOver ? (
+          <div
+            data-channel-drop-overlay="true"
+            className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/70 bg-background/85 text-sm font-medium text-foreground backdrop-blur-xs"
+          >
+            <PaperclipIcon aria-hidden className="size-6 text-primary" />
+            <span>
+              <T>Drop files to attach</T>
+            </span>
+          </div>
+        ) : null}
         <WorkspacePageHeader
           electron={isElectron && !props.embedded}
           className="border-b border-border"
@@ -670,7 +1031,7 @@ function ChannelView(props: {
             {!channel.archived ? <RemoteDesktopHeaderButton environmentId={environmentId} /> : null}
             {!channel.archived && memberIds.length > 0 ? (
               <BotVoiceButton
-                disabled={false}
+                disabled={!canSend}
                 target={{
                   environmentId,
                   channelId: channel.id,
@@ -679,6 +1040,15 @@ function ChannelView(props: {
                 }}
               />
             ) : null}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`Search messages`}
+              aria-pressed={searchOpen}
+              onClick={openSearch}
+            >
+              <SearchIcon aria-hidden />
+            </Button>
             <Button
               size="icon-sm"
               variant="ghost"
@@ -691,70 +1061,125 @@ function ChannelView(props: {
           </div>
         </WorkspacePageHeader>
 
-        <div
-          ref={setTimelineViewport}
-          data-assistant-citation-viewport="true"
-          className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto"
-        >
-          <div>
-            {olderCursor !== null ? (
-              <div className="flex justify-center pt-4">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={loadingOlder}
-                  onClick={() => void loadOlder()}
-                >
-                  {olderCount != undefined ? (
-                    <T>
-                      Load <Var>{olderCount}</Var> older messages
-                    </T>
-                  ) : (
-                    <T>Load older messages</T>
-                  )}
-                </Button>
-              </div>
-            ) : null}
-            {rows.length === 0 ? (
-              <Empty className="my-16">
-                <EmptyHeader>
-                  <EmptyMedia>
-                    <ChannelAvatar
-                      environmentId={environmentId}
-                      channel={channel}
-                      bots={bots}
-                      className="size-14"
-                    />
-                  </EmptyMedia>
-                  <EmptyTitle>{channel.name}</EmptyTitle>
-                  {channel.title ? <EmptyDescription>{channel.title}</EmptyDescription> : null}
-                  {channel.instructions ? (
-                    <EmptyDescription>{channel.instructions}</EmptyDescription>
-                  ) : null}
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <ChannelTimeline
-                environmentId={environmentId}
-                rows={rows}
-                messages={allMessages}
-                bots={bots}
-                unreadFromId={unreadFromId}
-                archived={channel.archived}
-                waits={waits}
-                decisionRoutes={page.decisionRoutes}
-                pendingDecisionIds={pendingDecisionIds}
-                pendingSendingIds={pendingSendingIds}
-                expandedMessageIds={expandedMessageIds}
-                onCollapseMessage={handleCollapseMessage}
-                actions={{
-                  onReply: handleReply,
-                  onDelete: (entry) => void onDelete(entry),
-                  onJumpToMessage: (messageId) => jumpToMessage(messageId),
-                }}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <ChannelSearchBar
+            open={searchOpen}
+            query={searchQuery}
+            currentIndex={clampedSearchIndex}
+            totalMatches={searchMatchKeys.length}
+            focusRequestId={searchFocusRequestId}
+            onQueryChange={(next) => {
+              setSearchQuery(next);
+              setSearchIndex(0);
+            }}
+            onPrevious={() => {
+              if (searchMatchKeys.length === 0) return;
+              setSearchIndex(
+                (current) => (current - 1 + searchMatchKeys.length) % searchMatchKeys.length,
+              );
+            }}
+            onNext={() => {
+              if (searchMatchKeys.length === 0) return;
+              setSearchIndex((current) => (current + 1) % searchMatchKeys.length);
+            }}
+            onClose={closeSearch}
+          />
+          {showUnreadBanner ? (
+            <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-4">
+              <UnreadMessagesBanner
+                count={unreadAtOpen}
+                busy={markingRead}
+                onJumpToUnread={jumpToUnread}
+                onMarkRead={() => void handleMarkBannerRead()}
               />
-            )}
+            </div>
+          ) : null}
+          <div
+            ref={setTimelineViewport}
+            data-assistant-citation-viewport="true"
+            className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto"
+          >
+            <div>
+              {olderCursor !== null ? (
+                <div className="flex justify-center pt-4">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingOlder}
+                    onClick={() => void loadOlder()}
+                  >
+                    {olderCount != undefined ? (
+                      <T>
+                        Load <Var>{olderCount}</Var> older messages
+                      </T>
+                    ) : (
+                      <T>Load older messages</T>
+                    )}
+                  </Button>
+                </div>
+              ) : null}
+              {rows.length === 0 ? (
+                <Empty className="my-16">
+                  <EmptyHeader>
+                    <EmptyMedia>
+                      <ChannelAvatar
+                        environmentId={environmentId}
+                        channel={channel}
+                        bots={bots}
+                        className="size-14"
+                      />
+                    </EmptyMedia>
+                    <EmptyTitle>{channel.name}</EmptyTitle>
+                    {channel.title ? <EmptyDescription>{channel.title}</EmptyDescription> : null}
+                    {channel.instructions ? (
+                      <EmptyDescription>{channel.instructions}</EmptyDescription>
+                    ) : null}
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <ChannelTimeline
+                  environmentId={environmentId}
+                  rows={rows}
+                  messages={allMessages}
+                  bots={bots}
+                  unreadFromId={unreadFromId}
+                  archived={channel.archived}
+                  waits={waits}
+                  decisionRoutes={page.decisionRoutes}
+                  pendingDecisionIds={pendingDecisionIds}
+                  pendingSendingIds={pendingSendingIds}
+                  expandedMessageIds={expandedMessageIds}
+                  searchMatchIds={searchMatchIds}
+                  activeSearchMatchId={activeSearchMatchId}
+                  onCollapseMessage={handleCollapseMessage}
+                  actions={{
+                    onReply: handleReply,
+                    onDelete: (entry) => void onDelete(entry),
+                    onJumpToMessage: (messageId, fromMessageId) =>
+                      jumpToMessage(messageId, undefined, fromMessageId),
+                  }}
+                />
+              )}
+            </div>
           </div>
+          {replyReturn !== null || isScrolledAway ? (
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center gap-2 px-4">
+              {replyReturn !== null ? (
+                <ReplyReturnButton onBack={returnToReply} onStay={() => setReplyReturn(null)} />
+              ) : null}
+              {isScrolledAway ? (
+                <ScrollToLatestButton
+                  newMessageCount={newMessagesWhileScrolledUp}
+                  onClick={scrollToLatest}
+                  onDismiss={
+                    newMessagesWhileScrolledUp > 0
+                      ? () => setDismissedNewCountAtSequence(latestPersistedSequence)
+                      : undefined
+                  }
+                />
+              ) : null}
+            </div>
+          ) : null}
         </div>
         {!channel.archived ? (
           <AssistantSelectionToolbar
@@ -832,6 +1257,24 @@ function ChannelView(props: {
               {note}
             </p>
           ))}
+          {canOperateTasks && continuableStopped.length > 1 ? (
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                <T>
+                  <Var>{stopped.length}</Var> stopped tasks
+                </T>
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={continuingAll}
+                onClick={() => void continueAllStopped()}
+              >
+                <T>Continue all</T>
+              </Button>
+            </div>
+          ) : null}
           {stopped.map((task) => {
             const owners = new Set(
               page.tasks.flatMap((item) =>
@@ -872,20 +1315,31 @@ function ChannelView(props: {
                     <p className="truncate text-muted-foreground">{task.error}</p>
                   ) : null}
                 </div>
-                <>
-                  {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
-                    <Button size="xs" onClick={() => void onTask(task.id, "resume")}>
-                      <T>Continue</T>
+                {canOperateTasks ? (
+                  <>
+                    {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
+                      <Button
+                        size="xs"
+                        disabled={continuingAll}
+                        onClick={() => void onTask(task.id, "resume")}
+                      >
+                        <T>Continue</T>
+                      </Button>
+                    ) : null}
+                    <ReassignMenu
+                      members={members.filter((member) => member.id !== task.ownerAgentId)}
+                      onPick={(agentId) => void onTask(task.id, "reassign", agentId)}
+                    />
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={continuingAll}
+                      onClick={() => void onCancelTask(task)}
+                    >
+                      <T>Cancel task</T>
                     </Button>
-                  ) : null}
-                  <ReassignMenu
-                    members={members.filter((member) => member.id !== task.ownerAgentId)}
-                    onPick={(agentId) => void onTask(task.id, "reassign", agentId)}
-                  />
-                  <Button size="xs" variant="ghost" onClick={() => void onTask(task.id, "cancel")}>
-                    <T>Cancel task</T>
-                  </Button>
-                </>
+                  </>
+                ) : null}
               </section>
             );
           })}
@@ -920,7 +1374,9 @@ function ChannelView(props: {
             environmentId={environmentId}
             members={members}
             lead={lead}
-            decisionRoutingEnabled={channel.decisionRoutingEnabled}
+            decisionRoutingEnabled={channel.decisionRoutingEnabled !== false}
+            workingCount={working.length}
+            suppressDragDrop
             reply={reply}
             draftKey={draftKey}
             inputRef={inputRef}

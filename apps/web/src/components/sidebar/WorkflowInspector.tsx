@@ -1,4 +1,4 @@
-import { randomUUID } from "../../lib/utils";
+import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   OpenBotWorkflowDetail,
@@ -15,26 +15,38 @@ import {
   type RoutineScheduleDraft,
 } from "@t3tools/shared/openbotRoutineSchedule";
 import {
-  workflowFields,
-  setWorkflowField,
-  workflowStepName,
-  isWorkflowStepKind,
-  isWorkflowGraph,
-  linkType,
-  WORKFLOW_PORTS,
-  type WorkflowGraph,
-  type WorkflowNode,
-  type WorkflowBranch,
-} from "@t3tools/shared/openbotWorkflows";
-import {
   deleteWorkflowStep,
   duplicateWorkflowStep,
   type WorkflowCommand,
 } from "@t3tools/shared/openbotWorkflowDraft";
+import {
+  WORKFLOW_GITHUB_FILTERS,
+  WORKFLOW_PORTS,
+  isWorkflowGraph,
+  isWorkflowStepKind,
+  linkType,
+  setWorkflowField,
+  workflowFields,
+  workflowStepName,
+  type WorkflowBranch,
+  type WorkflowGraph,
+  type WorkflowNode,
+} from "@t3tools/shared/openbotWorkflows";
+import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
-import { CopyIcon, LockIcon, PlayIcon, Trash2Icon, UnlockIcon, UnplugIcon } from "lucide-react";
+import {
+  CheckIcon,
+  CopyIcon,
+  LockIcon,
+  PlayIcon,
+  Trash2Icon,
+  UnlockIcon,
+  UnplugIcon,
+} from "lucide-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
+import { randomUUID } from "../../lib/utils";
+import { serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -43,8 +55,40 @@ import { WorkflowAssetPicker } from "./WorkflowFiles";
 
 const answerSyntax = "summary: text\nscore: number";
 const conditionSyntax = "score >= 80";
-const EMAIL_FILTER_LIMIT = 200;
-const EMAIL_TRIGGER_FIELDS = ["connectionId", "folder", "from", "text", "files"] as const;
+const FILTER_TEXT_LIMIT = 200;
+const GITHUB_PR_EVENTS = new Set([
+  "pr.opened",
+  "pr.updated",
+  "pr.reviewRequested",
+  "pr.reviewSubmitted",
+  "pr.checksFailed",
+  "pr.merged",
+]);
+
+function copyText(value: string): Promise<boolean> {
+  if (!navigator.clipboard) return Promise.resolve(false);
+  return navigator.clipboard.writeText(value).then(
+    () => true,
+    () => false,
+  );
+}
+
+function splitLines(value: unknown): string[] {
+  return typeof value == "string"
+    ? value
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : [];
+}
+
+function withCurrentOption(
+  options: { value: string; label: string }[],
+  current: string,
+): { value: string; label: string }[] {
+  if (!current || options.some((option) => option.value == current)) return options;
+  return [...options, { value: current, label: current }];
+}
 
 export function WorkflowSelect({
   label,
@@ -79,6 +123,46 @@ export function WorkflowSelect({
         ))}
       </SelectPopup>
     </Select>
+  );
+}
+
+function CopyableReadOnlyField({
+  label,
+  value,
+  copyLabel,
+  copied,
+  onCopy,
+}: {
+  label: string;
+  value: string;
+  copyLabel: string;
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  return (
+    <div className="grid min-w-0 gap-1">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <div className="flex min-w-0 items-center gap-1">
+        <div className="min-w-0 flex-1">
+          <Input
+            size="sm"
+            readOnly
+            value={value}
+            aria-label={label}
+            onFocus={(e) => e.target.select()}
+          />
+        </div>
+        <Button
+          size="icon-sm"
+          variant="outline"
+          type="button"
+          aria-label={copyLabel}
+          onClick={onCopy}
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -200,69 +284,77 @@ export function WorkflowInspector({
 }: InspectorProps) {
   const gt = useGT();
   const m = useMessages();
-  const [secret, setSecret] = useState<string | null>(null);
-  const update = (next: WorkflowNode) =>
-    change({ ...graph, nodes: graph.nodes.map((n) => (n.id == node.id ? next : n)) });
+  const [rotated, setRotated] = useState<{ secret: string; urlToken?: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [models, setModels] = useState<Extract<OpenBotWorkflowResult, { _tag: "models" }>>();
   const [estimate, setEstimate] = useState<{
     fields: WorkflowNode["fields"];
     quote: Extract<OpenBotWorkflowResult, { _tag: "quote" }>;
   }>();
-  const baseFields = workflowFields(node, bots, channels, m, models);
-  const fields =
-    node.kind == "trigger"
-      ? baseFields.map((f) =>
-          f.key == "trigger" && f.options && !f.options.some((o) => o.value == "email")
-            ? { ...f, options: [...f.options, { value: "email", label: gt`New email` }] }
-            : f,
-        )
-      : baseFields;
-  const emailConnectionId =
-    typeof node.fields.connectionId == "string" ? node.fields.connectionId : "";
+  const messagingSnapshot = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotMessaging({ environmentId, input: {} })),
+    () => null,
+  );
+  const githubSnapshot = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotGitHub({ environmentId, input: {} })),
+    () => null,
+  );
+  const messagingConnections = messagingSnapshot?.connections ?? [];
+  const githubRepositories = githubSnapshot?.repositories ?? [];
+  const update = (next: WorkflowNode) =>
+    change({ ...graph, nodes: graph.nodes.map((n) => (n.id == node.id ? next : n)) });
+  const fields = workflowFields(node, bots, channels, m, models);
+  const triggerType =
+    node.kind == "trigger" && typeof node.fields.trigger == "string" ? node.fields.trigger : null;
+  const outputTarget =
+    node.kind == "output" && typeof node.fields.target == "string"
+      ? node.fields.target
+      : node.kind == "output"
+        ? "notify"
+        : null;
+  const connectionId = typeof node.fields.connectionId == "string" ? node.fields.connectionId : "";
+  const selectedConnection = messagingConnections.find((conn) => conn.id == connectionId);
   const emailFolder = typeof node.fields.folder == "string" ? node.fields.folder : "";
-  const emailFrom = typeof node.fields.from == "string" ? node.fields.from : "";
-  const emailSubject = typeof node.fields.text == "string" ? node.fields.text : "";
-  const emailFiles = node.fields.files == "only" ? "only" : "any";
-  const mailboxOptions = (() => {
-    const items = emailAccounts.map((account) => ({ value: account.id, label: account.address }));
-    if (emailConnectionId && !items.some((item) => item.value == emailConnectionId)) {
-      items.push({ value: emailConnectionId, label: emailConnectionId });
-    }
-    return items;
-  })();
   const mailboxFolders = emailFolders
-    .filter((folder) => folder.accountId == emailConnectionId)
+    .filter((folder) => folder.accountId == connectionId)
     .map((folder) => ({ value: folder.path, label: folder.name }));
-  const folderOptions = (() => {
-    const items = [{ value: "", label: gt`Any folder` }, ...mailboxFolders];
-    if (emailFolder && !items.some((item) => item.value == emailFolder)) {
-      items.push({ value: emailFolder, label: emailFolder });
-    }
-    return items;
-  })();
+  const folderOptions = withCurrentOption(
+    [{ value: "", label: gt`Any folder` }, ...mailboxFolders],
+    emailFolder,
+  );
   function setField(key: string, next: string) {
     if (node.kind == "trigger" && key == "trigger") {
       const switched = setWorkflowField(node, "trigger", next);
-      const nextFields = { ...switched.fields };
-      if (next == "email") {
-        if (!nextFields.connectionId && emailAccounts.length == 1 && emailAccounts[0]) {
-          nextFields.connectionId = emailAccounts[0].id;
-        }
-        if (nextFields.files != "only") nextFields.files = "any";
-      } else {
-        for (const emailKey of EMAIL_TRIGGER_FIELDS) delete nextFields[emailKey];
+      if (next == "email" && emailAccounts.length == 1 && emailAccounts[0]) {
+        update({
+          ...switched,
+          fields: { ...switched.fields, connectionId: emailAccounts[0].id },
+        });
+        return;
       }
-      update({ ...switched, fields: nextFields });
+      update(switched);
+      return;
+    }
+    if (node.kind == "trigger" && triggerType == "email" && key == "connectionId") {
+      const nextFields = { ...node.fields };
+      if (next) nextFields.connectionId = next;
+      else delete nextFields.connectionId;
+      delete nextFields.folder;
+      update({ ...node, fields: nextFields });
       return;
     }
     update(setWorkflowField(node, key, next));
   }
-  function setEmailMailbox(accountId: string) {
-    const nextFields = { ...node.fields };
-    if (accountId) nextFields.connectionId = accountId;
-    else delete nextFields.connectionId;
-    delete nextFields.folder;
-    update({ ...node, fields: nextFields });
+  function toggleListValue(key: string, item: string) {
+    const currentValues = splitLines(node.fields[key]);
+    const nextValues = currentValues.includes(item)
+      ? currentValues.filter((entry) => entry != item)
+      : [...currentValues, item];
+    setField(key, nextValues.join("\n"));
+  }
+  async function copyFieldValue(key: string, value: string) {
+    const ok = await copyText(value);
+    if (ok) setCopiedKey(key);
   }
   async function loadModels() {
     setEstimate(undefined);
@@ -284,6 +376,10 @@ export function WorkflowInspector({
       : [],
   );
   const current = detail.triggers.find((t) => t.nodeId == node.id);
+  const secretUrl =
+    current?.webhookUrl && rotated?.urlToken
+      ? `${current.webhookUrl.replace(/\/+$/u, "")}/${rotated.urlToken}`
+      : null;
   const rotate = async () => {
     if (
       current?.webhookUrl &&
@@ -291,8 +387,114 @@ export function WorkflowInspector({
     )
       return;
     const result = await act({ _tag: "rotate", workflowId: detail.summary.id, nodeId: node.id });
-    if (result?._tag == "rotated") setSecret(result.secret);
+    if (result?._tag == "rotated") {
+      setCopiedKey(null);
+      setRotated({
+        secret: result.secret,
+        ...(result.urlToken ? { urlToken: result.urlToken } : {}),
+      });
+    }
   };
+  function connectionOptionsForNode(): {
+    options: { value: string; label: string }[];
+    placeholder: string;
+    emptyHint?: string;
+  } | null {
+    if (triggerType == "email") {
+      const items = withCurrentOption(
+        emailAccounts.map((account) => ({ value: account.id, label: account.address })),
+        connectionId,
+      );
+      return {
+        options: items,
+        placeholder: gt`Choose mailbox`,
+        ...(emailAccounts.length == 0 ? { emptyHint: gt`No mailbox configured yet.` } : {}),
+      };
+    }
+    if (outputTarget == "email") {
+      const items = withCurrentOption(
+        [
+          { value: "trigger", label: gt`Same mailbox` },
+          ...emailAccounts.map((account) => ({ value: account.id, label: account.address })),
+        ],
+        connectionId,
+      );
+      return {
+        options: items,
+        placeholder: gt`Choose mailbox`,
+        ...(emailAccounts.length == 0 ? { emptyHint: gt`No mailbox configured yet.` } : {}),
+      };
+    }
+    if (triggerType == "message" || outputTarget == "channel") {
+      const base = messagingConnections.map((conn) => ({
+        value: conn.id,
+        label: `${conn.name} (${conn.platform})`,
+      }));
+      const items = withCurrentOption(
+        triggerType == "message" ? [{ value: "", label: gt`Any connection` }, ...base] : base,
+        connectionId,
+      );
+      return {
+        options: items,
+        placeholder: gt`Choose connection`,
+        ...(messagingConnections.length == 0
+          ? { emptyHint: gt`No messaging connections configured yet.` }
+          : {}),
+      };
+    }
+    if (triggerType == "discord" || outputTarget == "discord") {
+      const discord = messagingConnections
+        .filter((conn) => conn.platform == "discord")
+        .map((conn) => ({ value: conn.id, label: conn.name }));
+      const base =
+        outputTarget == "discord" && node.fields.action != "post"
+          ? [{ value: "trigger", label: gt`Same server` }, ...discord]
+          : discord;
+      return {
+        options: withCurrentOption(base, connectionId),
+        placeholder: gt`Choose server`,
+        ...(discord.length == 0 ? { emptyHint: gt`No Discord server connected yet.` } : {}),
+      };
+    }
+    if (triggerType == "telegram" || outputTarget == "telegram") {
+      const telegram = messagingConnections
+        .filter((conn) => conn.platform == "telegram")
+        .map((conn) => ({ value: conn.id, label: conn.name }));
+      const base =
+        triggerType == "telegram"
+          ? [{ value: "", label: gt`Any chat` }, ...telegram]
+          : [{ value: "trigger", label: gt`Same chat` }, ...telegram];
+      return {
+        options: withCurrentOption(base, connectionId),
+        placeholder: gt`Choose chat`,
+        ...(telegram.length == 0 ? { emptyHint: gt`No Telegram chat connected yet.` } : {}),
+      };
+    }
+    if (triggerType == "slack" || outputTarget == "slack") {
+      const slack = messagingConnections
+        .filter((conn) => conn.platform == "slack")
+        .map((conn) => ({ value: conn.id, label: conn.name }));
+      const base =
+        outputTarget == "slack" && node.fields.action != "post"
+          ? [{ value: "trigger", label: gt`Same workspace` }, ...slack]
+          : slack;
+      return {
+        options: withCurrentOption(base, connectionId),
+        placeholder: gt`Choose workspace`,
+        ...(slack.length == 0 ? { emptyHint: gt`No Slack workspace connected yet.` } : {}),
+      };
+    }
+    return null;
+  }
+  const connectionChoice = connectionOptionsForNode();
+  const githubFilterLabels: Record<(typeof WORKFLOW_GITHUB_FILTERS)[number], string> = {
+    notBot: gt`Ignore bots`,
+    firstTime: gt`First-time contributor`,
+    title: gt`Title contains`,
+    branch: gt`Base branch`,
+  };
+  const githubEventIsPr =
+    typeof node.fields.event == "string" && GITHUB_PR_EVENTS.has(node.fields.event);
   return (
     <div className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center gap-1">
@@ -391,6 +593,212 @@ export function WorkflowInspector({
                 />
               </div>
             );
+          if (f.key == "connectionId" && connectionChoice) {
+            return (
+              <div key={f.key} className="grid min-w-0 gap-1">
+                <span className="text-xs text-muted-foreground">{f.label}</span>
+                {connectionChoice.options.length > 0 ? (
+                  <WorkflowSelect
+                    label={f.label}
+                    value={value}
+                    placeholder={connectionChoice.placeholder}
+                    options={connectionChoice.options}
+                    change={set}
+                  />
+                ) : (
+                  <Input
+                    size="sm"
+                    aria-label={f.label}
+                    placeholder={connectionChoice.placeholder}
+                    value={value}
+                    onChange={(e) => set(e.target.value)}
+                  />
+                )}
+                {connectionChoice.emptyHint ? (
+                  <p className="text-xs text-muted-foreground">{connectionChoice.emptyHint}</p>
+                ) : null}
+              </div>
+            );
+          }
+          if (f.key == "folder" && triggerType == "email") {
+            return (
+              <div key={f.key} className="grid min-w-0 gap-1">
+                <span className="text-xs text-muted-foreground">{f.label}</span>
+                {mailboxFolders.length > 0 ? (
+                  <WorkflowSelect
+                    label={f.label}
+                    value={emailFolder}
+                    options={folderOptions}
+                    change={set}
+                  />
+                ) : (
+                  <Input
+                    size="sm"
+                    aria-label={f.label}
+                    placeholder={gt`Any folder`}
+                    maxLength={FILTER_TEXT_LIMIT}
+                    value={value}
+                    onChange={(e) => set(e.target.value.slice(0, FILTER_TEXT_LIMIT))}
+                  />
+                )}
+              </div>
+            );
+          }
+          if (f.key == "repositories" && triggerType == "github") {
+            const selectedRepos = splitLines(value);
+            return (
+              <div key={f.key} className="grid min-w-0 gap-1.5">
+                <span className="text-xs text-muted-foreground">{f.label}</span>
+                {githubRepositories.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {githubRepositories.map((repo) => {
+                      const active = selectedRepos.includes(repo.fullName);
+                      return (
+                        <Button
+                          key={repo.fullName}
+                          size="xs"
+                          variant={active ? "default" : "outline"}
+                          aria-pressed={active}
+                          onClick={() => toggleListValue("repositories", repo.fullName)}
+                        >
+                          {repo.fullName}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                <Textarea
+                  aria-label={f.label}
+                  value={value}
+                  rows={2}
+                  placeholder="owner/repo"
+                  onChange={(e) => set(e.target.value)}
+                />
+              </div>
+            );
+          }
+          if (f.key == "filters" && triggerType == "github") {
+            const selectedFilters = splitLines(value);
+            const available = WORKFLOW_GITHUB_FILTERS.filter(
+              (entry) => entry != "branch" || githubEventIsPr || selectedFilters.includes("branch"),
+            );
+            return (
+              <div key={f.key} className="grid min-w-0 gap-1">
+                <span className="text-xs text-muted-foreground">
+                  <T>Only when</T>
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {available.map((entry) => {
+                    const active = selectedFilters.includes(entry);
+                    return (
+                      <Button
+                        key={entry}
+                        size="xs"
+                        variant={active ? "default" : "outline"}
+                        aria-pressed={active}
+                        onClick={() => toggleListValue("filters", entry)}
+                      >
+                        {githubFilterLabels[entry]}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }
+          if (f.key == "repository" && outputTarget == "github") {
+            const repoOptions = withCurrentOption(
+              [
+                { value: "trigger", label: gt`Same repository` },
+                ...githubRepositories.map((repo) => ({
+                  value: repo.fullName,
+                  label: repo.fullName,
+                })),
+              ],
+              value || "trigger",
+            );
+            return (
+              <div key={f.key} className="grid min-w-0 gap-1">
+                <span className="text-xs text-muted-foreground">{f.label}</span>
+                {githubRepositories.length > 0 ? (
+                  <WorkflowSelect
+                    label={f.label}
+                    value={value || "trigger"}
+                    options={repoOptions}
+                    change={set}
+                  />
+                ) : (
+                  <Input
+                    size="sm"
+                    aria-label={f.label}
+                    placeholder={gt`Same repository or owner/repo`}
+                    value={value}
+                    onChange={(e) => set(e.target.value)}
+                  />
+                )}
+              </div>
+            );
+          }
+          if (f.key == "roles" && triggerType == "discord") {
+            const allowedRoles = selectedConnection?.discordAllowedRoles ?? [];
+            const selectedRoles = splitLines(value);
+            return (
+              <div key={f.key} className="grid min-w-0 gap-1.5">
+                <span className="text-xs text-muted-foreground">{f.label}</span>
+                {allowedRoles.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {allowedRoles.map((role) => {
+                      const active = selectedRoles.includes(role.id);
+                      return (
+                        <Button
+                          key={role.id}
+                          size="xs"
+                          variant={active ? "default" : "outline"}
+                          aria-pressed={active}
+                          onClick={() => toggleListValue("roles", role.id)}
+                        >
+                          {role.name}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                <Textarea
+                  aria-label={f.label}
+                  value={value}
+                  rows={2}
+                  placeholder={gt`Any role`}
+                  onChange={(e) => set(e.target.value)}
+                />
+              </div>
+            );
+          }
+          const filterLimited =
+            triggerType != null &&
+            (f.key == "from" || f.key == "text") &&
+            (triggerType == "email" ||
+              triggerType == "discord" ||
+              triggerType == "telegram" ||
+              triggerType == "slack" ||
+              triggerType == "message");
+          const inputPlaceholder =
+            f.key == "path"
+              ? "reports/summary.md"
+              : f.key == "placeId"
+                ? (selectedConnection?.defaultChatId ?? gt`Any channel`)
+                : f.key == "from"
+                  ? gt`Any sender`
+                  : f.key == "text" && triggerType == "email"
+                    ? gt`Any subject`
+                    : f.key == "text" && triggerType != null
+                      ? gt`Any text`
+                      : f.key == "to" && outputTarget == "email"
+                        ? "name@example.com"
+                        : f.key == "person" && outputTarget == "github"
+                          ? gt`Username or agent`
+                          : f.key == "branch" && triggerType == "github"
+                            ? "main"
+                            : undefined;
           return (
             <div key={f.key} className="grid min-w-0 gap-1">
               <span className="text-xs text-muted-foreground">{f.label}</span>
@@ -420,134 +828,60 @@ export function WorkflowInspector({
                 <Input
                   size="sm"
                   aria-label={f.label}
+                  placeholder={inputPlaceholder}
+                  maxLength={filterLimited ? FILTER_TEXT_LIMIT : undefined}
                   value={value}
-                  onChange={(e) => set(e.target.value)}
+                  onChange={(e) =>
+                    set(filterLimited ? e.target.value.slice(0, FILTER_TEXT_LIMIT) : e.target.value)
+                  }
                 />
               )}
             </div>
           );
         })}
         {node.fields.trigger == "schedule" ? <TriggerSchedule node={node} update={update} /> : null}
-        {node.kind == "trigger" && node.fields.trigger == "email" ? (
-          <div className="grid min-w-0 gap-2.5">
-            <div className="grid min-w-0 gap-1">
-              <span className="text-xs text-muted-foreground">
-                <T>Mailbox</T>
-              </span>
-              {mailboxOptions.length ? (
-                <WorkflowSelect
-                  label={gt`Mailbox`}
-                  value={emailConnectionId}
-                  placeholder={gt`Choose mailbox`}
-                  options={mailboxOptions}
-                  change={setEmailMailbox}
-                />
-              ) : (
-                <>
-                  <Input
-                    size="sm"
-                    aria-label={gt`Mailbox`}
-                    placeholder={gt`Choose mailbox`}
-                    value={emailConnectionId}
-                    onChange={(e) => setEmailMailbox(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    <T>No mailbox configured yet.</T>
-                  </p>
-                </>
-              )}
-            </div>
-            <div className="grid min-w-0 gap-1">
-              <span className="text-xs text-muted-foreground">
-                <T>Folder</T>
-              </span>
-              {mailboxFolders.length ? (
-                <WorkflowSelect
-                  label={gt`Folder`}
-                  value={emailFolder}
-                  options={folderOptions}
-                  change={(next) => setField("folder", next)}
-                />
-              ) : (
-                <Input
-                  size="sm"
-                  aria-label={gt`Folder`}
-                  placeholder={gt`Any folder`}
-                  value={emailFolder}
-                  onChange={(e) => setField("folder", e.target.value.slice(0, EMAIL_FILTER_LIMIT))}
-                />
-              )}
-            </div>
-            <div className="grid min-w-0 gap-1">
-              <span className="text-xs text-muted-foreground">
-                <T>From</T>
-              </span>
-              <Input
-                size="sm"
-                aria-label={gt`From`}
-                placeholder={gt`Any sender`}
-                maxLength={EMAIL_FILTER_LIMIT}
-                value={emailFrom}
-                onChange={(e) => setField("from", e.target.value.slice(0, EMAIL_FILTER_LIMIT))}
-              />
-            </div>
-            <div className="grid min-w-0 gap-1">
-              <span className="text-xs text-muted-foreground">
-                <T>Subject</T>
-              </span>
-              <Input
-                size="sm"
-                aria-label={gt`Subject`}
-                placeholder={gt`Any subject`}
-                maxLength={EMAIL_FILTER_LIMIT}
-                value={emailSubject}
-                onChange={(e) => setField("text", e.target.value.slice(0, EMAIL_FILTER_LIMIT))}
-              />
-            </div>
-            <div className="grid min-w-0 gap-1">
-              <span className="text-xs text-muted-foreground">
-                <T>Files</T>
-              </span>
-              <WorkflowSelect
-                label={gt`Files`}
-                value={emailFiles}
-                options={[
-                  { value: "any", label: gt`Any email` },
-                  { value: "only", label: gt`Only with files` },
-                ]}
-                change={(next) => setField("files", next)}
-              />
-            </div>
-          </div>
-        ) : null}
         {node.fields.trigger == "webhook" ? (
           <div className="grid gap-2">
             {current?.webhookUrl ? (
-              <Input
-                size="sm"
-                readOnly
+              <CopyableReadOnlyField
+                label={gt`Webhook URL`}
                 value={current.webhookUrl}
-                aria-label={gt`Webhook URL`}
-                onFocus={(e) => e.target.select()}
+                copyLabel={gt`Copy webhook URL`}
+                copied={copiedKey == "url"}
+                onCopy={() => void copyFieldValue("url", current.webhookUrl ?? "")}
               />
             ) : null}
             <Button size="xs" variant="outline" disabled={dirty} onClick={() => void rotate()}>
               {current?.webhookUrl ? gt`Rotate secret` : gt`Generate webhook URL`}
             </Button>
-            {secret ? (
-              <div className="grid gap-1">
+            {rotated ? (
+              <div className="grid gap-2 rounded-lg border bg-muted/40 p-2">
                 <p className="text-xs text-muted-foreground">
                   <T>Copy this secret now. It is only shown once.</T>
                 </p>
-                <Input
-                  size="sm"
-                  readOnly
-                  value={secret}
-                  aria-label={gt`Webhook secret`}
-                  onFocus={(e) => e.target.select()}
+                <CopyableReadOnlyField
+                  label={gt`Webhook secret`}
+                  value={rotated.secret}
+                  copyLabel={gt`Copy webhook secret`}
+                  copied={copiedKey == "secret"}
+                  onCopy={() => void copyFieldValue("secret", rotated.secret)}
                 />
-                <Button size="xs" variant="ghost" onClick={() => setSecret(null)}>
-                  <T>Hide</T>
+                {secretUrl ? (
+                  <>
+                    <CopyableReadOnlyField
+                      label={gt`Webhook URL with secret`}
+                      value={secretUrl}
+                      copyLabel={gt`Copy webhook URL with secret`}
+                      copied={copiedKey == "secretUrl"}
+                      onCopy={() => void copyFieldValue("secretUrl", secretUrl)}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      <T>Senders that cannot sign requests can post to this URL instead.</T>
+                    </p>
+                  </>
+                ) : null}
+                <Button size="xs" variant="ghost" onClick={() => setRotated(null)}>
+                  <T>Done</T>
                 </Button>
               </div>
             ) : null}

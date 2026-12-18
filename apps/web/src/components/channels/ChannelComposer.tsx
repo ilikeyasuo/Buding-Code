@@ -24,7 +24,7 @@ import {
   serializeOpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
 import { AsyncResult } from "effect/reactivity";
-import { Plural, T, useGT, useMessages, Var } from "gt-react";
+import { type M, Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   AtSignIcon,
@@ -130,6 +130,76 @@ function typedMention(text: string, caret: number) {
 
 const EVERYONE = "everyone";
 
+/** Validates, optionally compresses, stages, and uploads files into a channel draft. */
+export async function stageAndUploadChannelFiles(input: {
+  readonly environmentId: EnvironmentId;
+  readonly draftKey: string;
+  readonly picked: ReadonlyArray<File>;
+  readonly limitReachedTitle: string;
+  readonly messages: M;
+}): Promise<void> {
+  const { environmentId, draftKey, picked, limitReachedTitle, messages } = input;
+  if (picked.length === 0) return;
+  const currentCount = readChannelDraft(draftKey).files.length;
+  const remainingSlots = Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - currentCount);
+  if (remainingSlots === 0) {
+    toastManager.add({ type: "error", title: limitReachedTitle });
+    return;
+  }
+  const candidates = picked.slice(0, remainingSlots);
+  if (picked.length > remainingSlots) {
+    toastManager.add({ type: "error", title: limitReachedTitle });
+  }
+  const shouldResize = readResizeImageAttachments();
+  const added: StagedAttachment[] = [];
+  for (const rawFile of candidates) {
+    const kind = classifyComposerAttachmentFile(rawFile);
+    let fileToStage = rawFile;
+    if (kind === "image") {
+      if (
+        shouldResize ||
+        isHeicImageFile(rawFile) ||
+        rawFile.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+      ) {
+        const prepared = await prepareImageForAttachment(
+          rawFile,
+          PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+          { resize: shouldResize },
+        );
+        if (prepared.ok) {
+          fileToStage = prepared.file;
+        } else if (rawFile.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+          toastManager.add({
+            type: "error",
+            title: fileAttachmentTooLargeMessage(
+              rawFile.name,
+              PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+              messages,
+            ),
+          });
+          continue;
+        }
+      }
+    } else if (rawFile.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
+      toastManager.add({
+        type: "error",
+        title: fileAttachmentTooLargeMessage(
+          rawFile.name,
+          PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+          messages,
+        ),
+      });
+      continue;
+    }
+    const stagedItem = stageAttachment(fileToStage);
+    startAttachmentUpload({ environmentId, image: stagedItem });
+    added.push(stagedItem);
+  }
+  if (added.length > 0) {
+    updateChannelDraft(draftKey, (current) => ({ files: [...current.files, ...added] }));
+  }
+}
+
 /** Extracts `channelId` from `ChannelPage`'s `JSON.stringify([environmentId, channelId])` draft key. */
 function channelIdFromDraftKey(draftKey: string, environmentId: EnvironmentId): string | null {
   try {
@@ -158,6 +228,7 @@ export function ChannelComposer(props: {
   readonly directTo?: string;
   readonly decisionRoutingEnabled?: boolean | undefined;
   readonly workingCount?: number | undefined;
+  readonly suppressDragDrop?: boolean | undefined;
   readonly reply: OpenBotChannelMessage | null;
   readonly onSend: (
     text: string,
@@ -168,6 +239,9 @@ export function ChannelComposer(props: {
   const gt = useGT();
   const messages = useMessages();
   const { inputRef, draftKey } = props;
+  const canOperate = useAtomValue(
+    serverEnvironment.sendOpenBotChannelMessage.permissionAtom(props.environmentId),
+  );
   const composerRichTextEnabled = useClientSettings((settings) => settings.composerRichTextEnabled);
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -188,7 +262,7 @@ export function ChannelComposer(props: {
   const speech = useEnvironmentSpeechInput({
     environmentId: props.environmentId,
     ownerKey: speechOwnerKey,
-    disabled: sending,
+    disabled: sending || !canOperate,
     offerSetup: false,
     readsActivity: false,
     readDraft: () => {
@@ -220,7 +294,7 @@ export function ChannelComposer(props: {
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech,
-    disabled: sending,
+    disabled: sending || !canOperate,
     terminalOpen: false,
     modelPickerOpen: false,
     targetRef: composerBoxRef,
@@ -231,6 +305,7 @@ export function ChannelComposer(props: {
     if (recording) readAloudController.stop();
   }, [recording]);
   const canSend =
+    canOperate &&
     !sending &&
     !speech.preparing &&
     (text.trim().length > 0 || staged.length > 0 || speech.blocksSubmission);
@@ -257,65 +332,14 @@ export function ChannelComposer(props: {
   };
 
   const attach = async (picked: ReadonlyArray<File>) => {
-    if (picked.length === 0) return;
-    const currentCount = readChannelDraft(draftKey).files.length;
-    const remainingSlots = Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - currentCount);
-    if (remainingSlots === 0) {
-      toastManager.add({ type: "error", title: gt`The attachment limit has been reached.` });
-      return;
-    }
-    const candidates = picked.slice(0, remainingSlots);
-    if (picked.length > remainingSlots) {
-      toastManager.add({ type: "error", title: gt`The attachment limit has been reached.` });
-    }
-    const shouldResize = readResizeImageAttachments();
-    const added: StagedAttachment[] = [];
-    for (const rawFile of candidates) {
-      const kind = classifyComposerAttachmentFile(rawFile);
-      let fileToStage = rawFile;
-      if (kind === "image") {
-        if (
-          shouldResize ||
-          isHeicImageFile(rawFile) ||
-          rawFile.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
-        ) {
-          const prepared = await prepareImageForAttachment(
-            rawFile,
-            PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-            { resize: shouldResize },
-          );
-          if (prepared.ok) {
-            fileToStage = prepared.file;
-          } else if (rawFile.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
-            toastManager.add({
-              type: "error",
-              title: fileAttachmentTooLargeMessage(
-                rawFile.name,
-                PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-                messages,
-              ),
-            });
-            continue;
-          }
-        }
-      } else if (rawFile.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
-        toastManager.add({
-          type: "error",
-          title: fileAttachmentTooLargeMessage(
-            rawFile.name,
-            PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-            messages,
-          ),
-        });
-        continue;
-      }
-      const stagedItem = stageAttachment(fileToStage);
-      startAttachmentUpload({ environmentId: props.environmentId, image: stagedItem });
-      added.push(stagedItem);
-    }
-    if (added.length > 0) {
-      updateChannelDraft(draftKey, (current) => ({ files: [...current.files, ...added] }));
-    }
+    if (!canOperate) return;
+    await stageAndUploadChannelFiles({
+      environmentId: props.environmentId,
+      draftKey,
+      picked,
+      limitReachedTitle: gt`The attachment limit has been reached.`,
+      messages,
+    });
   };
 
   const detach = (attachment: StagedAttachment) => {
@@ -369,7 +393,8 @@ export function ChannelComposer(props: {
   const send = async () => {
     // Dictation may have written into the draft since this render.
     const draft = readChannelDraft(draftKey);
-    if (sending || (draft.body.text.trim().length === 0 && draft.files.length === 0)) return;
+    if (!canOperate || sending || (draft.body.text.trim().length === 0 && draft.files.length === 0))
+      return;
     setSending(true);
     const outgoing = draft.files;
     if (outgoing.length > 0) {
@@ -658,8 +683,9 @@ export function ChannelComposer(props: {
             <button
               key={member.id}
               type="button"
+              disabled={!canOperate}
               onClick={() => quickMention(member)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-64"
             >
               <MemberAvatar
                 id={member.id}
@@ -676,8 +702,9 @@ export function ChannelComposer(props: {
           {props.members.length > 1 ? (
             <button
               type="button"
+              disabled={!canOperate}
               onClick={() => quickMention(null)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-64"
             >
               <UsersIcon aria-hidden className="size-3" />
               <span>@everyone</span>
@@ -697,19 +724,23 @@ export function ChannelComposer(props: {
           }
         }}
         onDragEnter={(event) => {
-          if (!event.dataTransfer.types.includes("Files")) return;
+          if (props.suppressDragDrop || !canOperate || !event.dataTransfer.types.includes("Files"))
+            return;
           dragDepthRef.current += 1;
           setIsDragOver(true);
         }}
         onDragOver={(event) => {
+          if (props.suppressDragDrop || !canOperate) return;
           if (event.dataTransfer.types.includes("Files")) event.preventDefault();
         }}
         onDragLeave={(event) => {
-          if (!event.dataTransfer.types.includes("Files")) return;
+          if (props.suppressDragDrop || !canOperate || !event.dataTransfer.types.includes("Files"))
+            return;
           dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
           if (dragDepthRef.current === 0) setIsDragOver(false);
         }}
         onDrop={(event) => {
+          if (props.suppressDragDrop || !canOperate) return;
           dragDepthRef.current = 0;
           setIsDragOver(false);
           if (event.dataTransfer.files.length === 0) return;
@@ -844,7 +875,7 @@ export function ChannelComposer(props: {
               speech.submitAfterDictation(() => void send());
               return true;
             }}
-            disabled={sending || speech.freezesEditor}
+            disabled={!canOperate || sending || speech.freezesEditor}
             className="max-h-60 min-h-11"
             onChange={onEditorChange}
             onCommandKeyDown={onEditorCommandKeyDown}
@@ -867,6 +898,7 @@ export function ChannelComposer(props: {
           <Button
             size="icon-sm"
             variant="ghost"
+            disabled={!canOperate}
             aria-label={gt`Attach files`}
             onClick={() => fileInputRef.current?.click()}
           >
@@ -876,7 +908,7 @@ export function ChannelComposer(props: {
             <Menu>
               <MenuTrigger
                 render={<Button size="icon-sm" variant="ghost" aria-label={gt`Mention a member`} />}
-                disabled={props.members.length === 0}
+                disabled={!canOperate || props.members.length === 0}
               >
                 <AtSignIcon aria-hidden />
               </MenuTrigger>
@@ -918,7 +950,7 @@ export function ChannelComposer(props: {
               size="compact"
               state={speech.state}
               shortcutLabel={dictationShortcutLabel}
-              disabled={sending}
+              disabled={!canOperate || sending}
               onStart={() => void speech.start()}
               onPrewarm={speech.prewarm}
               onStop={() => void speech.stop()}

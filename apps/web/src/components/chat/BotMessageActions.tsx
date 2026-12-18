@@ -5,7 +5,11 @@ import {
   AuthOrchestrationOperateScope,
   isOpenBotWorkThreadId,
   MessageId,
+  OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   OPENBOT_MESSAGE_REACTIONS,
+  type EnvironmentId,
+  type OpenBotBot,
+  type OpenBotChannelSummary,
   type OpenBotMessageChange,
   type OpenBotMessageState,
   type ProjectId,
@@ -13,49 +17,67 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
-import { ClockIcon, MailIcon, PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
+import { ClockIcon, HashIcon, MailIcon, PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
 import {
   createContext,
   lazy,
   Suspense,
   type ReactNode,
   use,
-  useState,
   useEffect,
   useRef,
+  useState,
 } from "react";
 
+import { cn } from "~/lib/utils";
 import { useOpenBotEnvironments, useProjectBot } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ChannelAvatar } from "../channels/ChannelAvatar";
 import { reportChannelFailure } from "../channels/ChannelDialog";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
+import { toastManager } from "../ui/toast";
 
 type Action = OpenBotMessageChange["change"];
+
 const BotActions = createContext<{
   state: OpenBotMessageState;
   thread: ScopedThreadRef;
   botId: string;
   hasBot: boolean;
+  canOperate: boolean;
+  canSendToChannel: boolean;
+  channels: ReadonlyArray<OpenBotChannelSummary>;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, threadId?: ThreadId) => Promise<void>;
-  canOperate: boolean;
+  openSendToChannel: (text: string) => void;
 } | null>(null);
 
 export function BotMessageProvider(props: {
   thread: ScopedThreadRef | null;
   projectId: ProjectId | null;
-  open: (id: ThreadId) => void;
+  open?: (id: ThreadId) => void;
   children: ReactNode;
 }) {
   if (!props.thread || !props.projectId || isOpenBotWorkThreadId(props.thread.threadId))
     return props.children;
   return (
-    <BotScope thread={props.thread} projectId={props.projectId} open={props.open}>
+    <BotScope thread={props.thread} projectId={props.projectId}>
       {props.children}
     </BotScope>
   );
@@ -64,12 +86,10 @@ export function BotMessageProvider(props: {
 function BotScope({
   thread,
   projectId,
-  open,
   children,
 }: {
   thread: ScopedThreadRef;
   projectId: ProjectId;
-  open: (id: ThreadId) => void;
   children: ReactNode;
 }) {
   const openBotEnv = useOpenBotEnvironments().find(
@@ -78,8 +98,20 @@ function BotScope({
   const bot = useProjectBot(thread.environmentId, projectId);
   if (!openBotEnv || AsyncResult.isInitial(openBotEnv.bots)) return children;
   const agentId = bot?.id ?? "code";
+  const bots = AsyncResult.getOrElse(openBotEnv.bots, () => null)?.bots ?? [];
+  const channels =
+    AsyncResult.getOrElse(openBotEnv.channels, () => null)?.channels.filter(
+      (channel) => !channel.archived,
+    ) ?? [];
   return (
-    <BotSession key={agentId} thread={thread} botId={agentId} hasBot={bot != null} open={open}>
+    <BotSession
+      key={agentId}
+      thread={thread}
+      botId={agentId}
+      hasBot={bot != null}
+      bots={bots}
+      channels={channels}
+    >
       {children}
     </BotSession>
   );
@@ -89,26 +121,32 @@ function BotSession({
   thread,
   botId,
   hasBot,
-  open,
+  bots,
+  channels,
   children,
 }: {
   thread: ScopedThreadRef;
   botId: string;
   hasBot: boolean;
-  open: (id: ThreadId) => void;
+  bots: ReadonlyArray<OpenBotBot>;
+  channels: ReadonlyArray<OpenBotChannelSummary>;
   children: ReactNode;
 }) {
   const gt = useGT();
   const { threadId, environmentId } = thread;
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canSendChannelMessage = useAtomValue(
+    serverEnvironment.sendOpenBotChannelMessage.permissionAtom(environmentId),
+  );
+  const canSendToChannel = canOperate && canSendChannelMessage;
   const update = useAtomCommand(serverEnvironment.changeOpenBotMessage, { reportFailure: false });
   const snapshot = useAtomValue(
     serverEnvironment.openbotMessageState({ environmentId, input: { botId, threadId } }),
   );
   const state = AsyncResult.getOrElse(snapshot, () => null);
   const jump = useOpenBotMessage();
-  const [showPins, setShowPins] = useState(false);
   const changeUnread = useAtomCommand(serverEnvironment.changeOpenBotUnread);
+  const [forwardText, setForwardText] = useState<string | null>(null);
 
   const markers = useAtomValue(serverEnvironment.openbotUnread({ environmentId, input: {} }));
   const markUnread = async (messageId: MessageId) => {
@@ -133,6 +171,7 @@ function BotSession({
         input: { _tag: "read", botId, threadId, token: marker.token },
       });
   }, [environmentId, threadId, botId, markers, canOperate, changeUnread, jumpTo]);
+
   const apply = async (messageId: MessageId, change: Action, source = threadId) => {
     if (!canOperate) return;
     const result = await update({
@@ -141,60 +180,31 @@ function BotSession({
     });
     reportChannelFailure(gt`Could not update the message.`, result);
   };
+
+  const openSendToChannel = (text: string) => {
+    if (!canSendToChannel || channels.length === 0) return;
+    setForwardText(text);
+  };
+
   return (
     <BotActions
-      value={state ? { state, thread, botId, hasBot, canOperate, apply, markUnread } : null}
+      value={
+        state
+          ? {
+              state,
+              thread,
+              botId,
+              hasBot,
+              canOperate,
+              canSendToChannel,
+              channels,
+              apply,
+              markUnread,
+              openSendToChannel,
+            }
+          : null
+      }
     >
-      {state && state.pins.length ? (
-        <div className="flex justify-start border-b px-4 py-1">
-          <Popover open={showPins} onOpenChange={setShowPins}>
-            <PopoverTrigger render={<Button size="xs" variant="ghost" />}>
-              <PinIcon aria-hidden />
-              <T>Pinned messages</T> {state.pins.length}
-            </PopoverTrigger>
-            <PopoverPopup align="start" className="w-80">
-              <PopoverTitle>
-                <T>Pinned messages</T>
-              </PopoverTitle>
-              <div className="mt-2 max-h-80 divide-y overflow-y-auto">
-                {state.pins.map((pin) => (
-                  <div
-                    className="flex items-center gap-2 py-2"
-                    key={pin.threadId + ":" + pin.messageId}
-                  >
-                    <button
-                      type="button"
-                      className="grid min-w-0 flex-1 gap-1 text-left text-sm"
-                      onClick={() => {
-                        setShowPins(false);
-                        jumpTo(pin.threadId, pin.messageId);
-                        if (pin.threadId != threadId) open(pin.threadId);
-                      }}
-                    >
-                      <span className="truncate text-xs text-muted-foreground">
-                        {pin.threadTitle} · {pin.pinnedBy}
-                      </span>
-                      <span className="line-clamp-3 wrap-anywhere">{pin.text}</span>
-                    </button>
-                    {canOperate ? (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={gt`Unpin message`}
-                        onClick={() =>
-                          void apply(pin.messageId, { _tag: "pin", pinned: false }, pin.threadId)
-                        }
-                      >
-                        <PinOffIcon aria-hidden />
-                      </Button>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </PopoverPopup>
-          </Popover>
-        </div>
-      ) : null}
       {hasBot && state?.waits?.length ? (
         <BotWaits thread={thread} botId={botId} waits={state.waits} canOperate={canOperate} />
       ) : null}
@@ -207,7 +217,351 @@ function BotSession({
         />
       ) : null}
       {children}
+      {forwardText !== null ? (
+        <SendToChannelDialog
+          environmentId={environmentId}
+          bots={bots}
+          channels={channels}
+          text={forwardText}
+          onClose={() => setForwardText(null)}
+        />
+      ) : null}
     </BotActions>
+  );
+}
+
+/** Persistent header control for pinned messages so pins never shift the timeline layout. */
+export function BotPinnedMessagesButton(props: {
+  readonly thread: ScopedThreadRef | null;
+  readonly projectId: ProjectId | null;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+}) {
+  if (!props.thread || !props.projectId || isOpenBotWorkThreadId(props.thread.threadId)) {
+    return null;
+  }
+  return (
+    <BotPinnedMessagesScope
+      thread={props.thread}
+      projectId={props.projectId}
+      onOpenThread={props.onOpenThread}
+    />
+  );
+}
+
+function BotPinnedMessagesScope({
+  thread,
+  projectId,
+  onOpenThread,
+}: {
+  readonly thread: ScopedThreadRef;
+  readonly projectId: ProjectId;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+}) {
+  const openBotEnv = useOpenBotEnvironments().find(
+    (entry) => entry.environmentId == thread.environmentId,
+  );
+  const bot = useProjectBot(thread.environmentId, projectId);
+  if (!openBotEnv || AsyncResult.isInitial(openBotEnv.bots)) return null;
+  const botId = bot?.id ?? "code";
+  return (
+    <BotPinnedMessagesPopover
+      key={botId}
+      thread={thread}
+      botId={botId}
+      botName={bot?.name ?? null}
+      hasBot={bot != null}
+      onOpenThread={onOpenThread}
+    />
+  );
+}
+
+function BotPinnedMessagesPopover({
+  thread,
+  botId,
+  botName,
+  hasBot,
+  onOpenThread,
+}: {
+  readonly thread: ScopedThreadRef;
+  readonly botId: string;
+  readonly botName: string | null;
+  readonly hasBot: boolean;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const { environmentId, threadId } = thread;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const update = useAtomCommand(serverEnvironment.changeOpenBotMessage, { reportFailure: false });
+  const snapshot = useAtomValue(
+    serverEnvironment.openbotMessageState({ environmentId, input: { botId, threadId } }),
+  );
+  const state = AsyncResult.getOrElse(snapshot, () => null);
+  const jump = useOpenBotMessage();
+  const [open, setOpen] = useState(false);
+
+  const pins = state?.pins ?? [];
+  if (!hasBot && pins.length === 0) return null;
+
+  const unpin = async (messageId: MessageId, sourceThreadId: ThreadId) => {
+    if (!canOperate) return;
+    const result = await update({
+      environmentId,
+      input: { botId, threadId: sourceThreadId, messageId, change: { _tag: "pin", pinned: false } },
+    });
+    reportChannelFailure(gt`Could not update the message.`, result);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            size={pins.length > 0 ? "xs" : "icon-xs"}
+            variant="ghost"
+            aria-label={
+              pins.length > 0
+                ? gt`Pinned messages (${{ count: pins.length }})`
+                : gt`Pinned messages`
+            }
+            title={gt`Pinned messages`}
+          />
+        }
+      >
+        <PinIcon aria-hidden />
+        {pins.length > 0 ? <span className="tabular-nums">{pins.length}</span> : null}
+      </PopoverTrigger>
+      <PopoverPopup align="end" className="w-80">
+        <PopoverTitle>
+          <T>Pinned messages</T>
+        </PopoverTitle>
+        {pins.length === 0 ? (
+          <div className="flex flex-col items-center gap-1.5 py-6 text-center" role="status">
+            <PinIcon className="size-5 text-muted-foreground/60" aria-hidden />
+            <p className="text-sm font-medium">
+              <T>No pinned messages</T>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              <T>Pin important messages to find them quickly here.</T>
+            </p>
+          </div>
+        ) : (
+          <div className="mt-2 max-h-80 divide-y overflow-y-auto">
+            {pins.map((pin) => {
+              const authorLabel =
+                pin.author === "user"
+                  ? gt({ context: "author of the user's own message" })`You`
+                  : (botName ?? gt`Bot`);
+              return (
+                <div
+                  className="flex items-start gap-2 py-2"
+                  key={`${pin.threadId}:${pin.messageId}`}
+                >
+                  <button
+                    type="button"
+                    className="grid min-w-0 flex-1 cursor-pointer gap-1 rounded-sm text-left text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                    onClick={() => {
+                      setOpen(false);
+                      // Open target thread before scheduling the jump so cross-thread navigation lands cleanly.
+                      if (pin.threadId !== threadId) {
+                        onOpenThread(pin.threadId);
+                      }
+                      jump({ environmentId, threadId: pin.threadId, messageId: pin.messageId });
+                    }}
+                  >
+                    <span className="truncate text-xs text-muted-foreground">
+                      {authorLabel} · {pin.threadTitle} · {pin.pinnedBy}
+                    </span>
+                    <span className="line-clamp-3 wrap-anywhere">{pin.text}</span>
+                  </button>
+                  {canOperate ? (
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={gt`Unpin message`}
+                      title={gt`Unpin message`}
+                      onClick={() => void unpin(pin.messageId, pin.threadId)}
+                    >
+                      <PinOffIcon aria-hidden />
+                    </Button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+function SendToChannelDialog({
+  environmentId,
+  bots,
+  channels,
+  text,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly channels: ReadonlyArray<OpenBotChannelSummary>;
+  readonly text: string;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const send = useAtomCommand(serverEnvironment.sendOpenBotChannelMessage, {
+    reportFailure: false,
+  });
+  const [query, setQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(channels[0]?.id ?? null);
+  const [sending, setSending] = useState(false);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtered =
+    normalizedQuery.length === 0
+      ? channels
+      : channels.filter(
+          (channel) =>
+            channel.name.toLowerCase().includes(normalizedQuery) ||
+            channel.title.toLowerCase().includes(normalizedQuery),
+        );
+  const selectedChannel =
+    filtered.find((channel) => channel.id === selectedId) ?? filtered[0] ?? null;
+
+  const submitTo = async (channel: OpenBotChannelSummary) => {
+    if (sending) return;
+    setSending(true);
+    const result = await send({
+      environmentId,
+      input: {
+        channelId: channel.id,
+        text: text.slice(0, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH),
+        recipientAgentId: null,
+        replyToMessageId: null,
+        attachments: [],
+      },
+    });
+    setSending(false);
+    if (result._tag !== "Success") {
+      reportChannelFailure(gt`Could not send to channel.`, result);
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Sent to #${{ channel: channel.name }}`,
+    });
+    onClose();
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !sending) onClose();
+      }}
+    >
+      <DialogPopup className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            <T>Send to channel</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T>Choose an active channel to post this message to.</T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="grid gap-3">
+            <div className="rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <p className="line-clamp-4 whitespace-pre-wrap wrap-anywhere">{text}</p>
+            </div>
+            {channels.length > 5 ? (
+              <Input
+                size="sm"
+                value={query}
+                disabled={sending}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+                placeholder={gt`Filter channels…`}
+                aria-label={gt`Filter channels`}
+              />
+            ) : null}
+            {filtered.length === 0 ? (
+              <p className="py-4 text-center text-sm text-muted-foreground">
+                <T>No matching channels.</T>
+              </p>
+            ) : (
+              <div
+                role="radiogroup"
+                aria-label={gt`Choose channel`}
+                className="flex max-h-64 flex-col gap-1 overflow-y-auto"
+              >
+                {filtered.map((channel) => {
+                  const selected = selectedChannel?.id === channel.id;
+                  return (
+                    <button
+                      key={channel.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      disabled={sending}
+                      onClick={() => setSelectedId(channel.id)}
+                      onDoubleClick={() => void submitTo(channel)}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:pointer-events-none disabled:opacity-60",
+                        selected
+                          ? "border-primary/50 bg-accent text-foreground"
+                          : "border-transparent hover:bg-muted/60",
+                      )}
+                    >
+                      <ChannelAvatar
+                        environmentId={environmentId}
+                        channel={channel}
+                        bots={bots}
+                        className="size-7 rounded-lg"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1 truncate font-medium">
+                          <HashIcon
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden
+                          />
+                          <span className="truncate">{channel.name}</span>
+                        </span>
+                        {channel.title.trim().length > 0 ? (
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {channel.title}
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button type="button" size="sm" variant="outline" disabled={sending} onClick={onClose}>
+            <T>Cancel</T>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!selectedChannel || sending}
+            onClick={() => {
+              if (selectedChannel) void submitTo(selectedChannel);
+            }}
+          >
+            {selectedChannel ? (
+              <T>
+                Send to #<Var>{selectedChannel.name}</Var>
+              </T>
+            ) : (
+              <T>Send</T>
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -333,54 +687,173 @@ export function BotRoutineCards({ id }: { id: string }) {
   );
 }
 
-export function BotMessageActions({ id }: { id: string }) {
+export function BotMessageReactions({
+  id,
+  align = "start",
+  className,
+}: {
+  readonly id: string;
+  readonly align?: "start" | "end";
+  readonly className?: string;
+}) {
   const gt = useGT();
   const chat = use(BotActions);
-  const [open, setOpen] = useState(false);
   if (!chat) return null;
   const messageId = MessageId.make(id);
   const pinned = chat.state.pins.some(
     (pin) => pin.threadId == chat.thread.threadId && pin.messageId == messageId,
   );
-  const current = chat.state.reactions[messageId];
-  const botReaction = chat.state.botReactions[messageId];
-  if (!chat.canOperate)
-    return pinned || current || botReaction ? (
-      <span data-marked="true">
-        {pinned ? <PinIcon size={12} /> : null}
-        {botReaction}
-        {current}
-      </span>
-    ) : null;
+  const current = chat.state.reactions[messageId] ?? null;
+  const botReaction = chat.state.botReactions[messageId] ?? null;
+
+  const pills: Array<{
+    readonly emoji: string;
+    readonly count: number;
+    readonly reactedByUser: boolean;
+  }> = [];
+  if (botReaction !== null && current === botReaction) {
+    pills.push({ emoji: current, count: 2, reactedByUser: true });
+  } else {
+    if (botReaction !== null) {
+      pills.push({ emoji: botReaction, count: 1, reactedByUser: false });
+    }
+    if (current !== null) {
+      pills.push({ emoji: current, count: 1, reactedByUser: true });
+    }
+  }
+
+  if (!pinned && pills.length === 0) return null;
+
   return (
     <div
-      data-marked={pinned || current || botReaction ? "true" : undefined}
-      className="flex items-center gap-0.5"
+      className={cn(
+        "flex flex-wrap items-center gap-1",
+        align === "end" ? "justify-end" : "justify-start",
+        className,
+      )}
+      data-bot-message-reactions="true"
     >
-      {botReaction ? <span>{botReaction}</span> : null}
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        aria-label={gt`Mark unread`}
-        title={gt`Mark unread`}
-        onClick={() => chat.markUnread(messageId)}
-      >
-        <MailIcon aria-hidden />
-      </Button>
+      {pinned ? (
+        <Badge variant="secondary" size="sm">
+          <PinIcon aria-hidden />
+          <T>Pinned</T>
+        </Badge>
+      ) : null}
+      {pills.length > 0 ? (
+        <div role="group" aria-label={gt`Reactions`} className="flex flex-wrap items-center gap-1">
+          {pills.map((pill) => {
+            const toggleLabel = pill.reactedByUser
+              ? gt`Remove ${{ emoji: pill.emoji }} reaction`
+              : gt`React with ${{ emoji: pill.emoji }}`;
+            const readonlyLabel =
+              pill.count > 1
+                ? gt`${{ emoji: pill.emoji }} reaction, ${{ count: pill.count }}`
+                : gt`${{ emoji: pill.emoji }} reaction`;
+            return chat.canOperate ? (
+              <Button
+                key={pill.emoji}
+                type="button"
+                size="xs-pill"
+                variant={pill.reactedByUser ? "secondary" : "outline"}
+                aria-pressed={pill.reactedByUser}
+                aria-label={toggleLabel}
+                onClick={() =>
+                  void chat.apply(messageId, {
+                    _tag: "reaction",
+                    emoji: pill.reactedByUser ? null : pill.emoji,
+                  })
+                }
+              >
+                <span aria-hidden>{pill.emoji}</span>
+                <span className="tabular-nums">{pill.count}</span>
+              </Button>
+            ) : (
+              <Badge
+                key={pill.emoji}
+                variant="outline"
+                size="sm"
+                role="img"
+                aria-label={readonlyLabel}
+              >
+                <span aria-hidden>{pill.emoji}</span>
+                <span className="tabular-nums">{pill.count}</span>
+              </Badge>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function BotMessageActions({
+  id,
+  text,
+  canMarkUnread = false,
+}: {
+  readonly id: string;
+  readonly text?: string;
+  readonly canMarkUnread?: boolean;
+}) {
+  const gt = useGT();
+  const chat = use(BotActions);
+  const [open, setOpen] = useState(false);
+  if (!chat || !chat.canOperate) return null;
+  const messageId = MessageId.make(id);
+  const pinned = chat.state.pins.some(
+    (pin) => pin.threadId == chat.thread.threadId && pin.messageId == messageId,
+  );
+  const current = chat.state.reactions[messageId];
+  const trimmedText = text?.trim() ?? "";
+  const showSendToChannel =
+    chat.canSendToChannel && chat.channels.length > 0 && trimmedText.length > 0;
+
+  return (
+    <div className="flex items-center gap-0.5">
+      {canMarkUnread ? (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Mark unread`}
+          title={gt`Mark unread`}
+          onClick={() => chat.markUnread(messageId)}
+        >
+          <MailIcon aria-hidden />
+        </Button>
+      ) : null}
+      {showSendToChannel ? (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Send to channel`}
+          title={gt`Send to channel`}
+          onClick={() => chat.openSendToChannel(trimmedText)}
+        >
+          <HashIcon aria-hidden />
+        </Button>
+      ) : null}
       <Button
         size="icon-xs"
         variant={pinned ? "secondary" : "ghost"}
         aria-pressed={pinned}
         aria-label={pinned ? gt`Unpin message` : gt`Pin message`}
+        title={pinned ? gt`Unpin message` : gt`Pin message`}
         onClick={() => void chat.apply(messageId, { _tag: "pin", pinned: !pinned })}
       >
         {pinned ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
       </Button>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          render={<Button size="icon-xs" variant="ghost" aria-label={gt`React to message`} />}
+          render={
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`React to message`}
+              title={gt`React to message`}
+            />
+          }
         >
-          {current ?? <SmilePlusIcon aria-hidden />}
+          <SmilePlusIcon aria-hidden />
         </PopoverTrigger>
         <PopoverPopup className="w-fit">
           <PopoverTitle className="sr-only">
@@ -393,6 +866,7 @@ export function BotMessageActions({ id }: { id: string }) {
                 size="icon-sm"
                 variant={current == emoji ? "secondary" : "ghost"}
                 aria-pressed={current == emoji}
+                aria-label={gt`React with ${{ emoji }}`}
                 onClick={() => {
                   setOpen(false);
                   void chat.apply(messageId, {

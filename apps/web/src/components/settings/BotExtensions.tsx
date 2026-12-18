@@ -99,7 +99,11 @@ export function BotPluginsPanel({ environmentId }: { readonly environmentId: Env
     serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction);
+  const runCatalogAction = useAtomCommand(serverEnvironment.openbotExtensionsAction, {
+    reportFailure: false,
+  });
   const dispatch: DispatchAction = (input) => runAction({ environmentId, input });
+  const dispatchCatalog: DispatchAction = (input) => runCatalogAction({ environmentId, input });
 
   if (AsyncResult.isFailure(live)) {
     return (
@@ -116,7 +120,14 @@ export function BotPluginsPanel({ environmentId }: { readonly environmentId: Env
       </p>
     );
   }
-  return <PluginsTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />;
+  return (
+    <PluginsTab
+      snapshot={snapshot}
+      canManage={canManage}
+      dispatch={dispatch}
+      dispatchCatalog={dispatchCatalog}
+    />
+  );
 }
 
 export function BotExtensionsPanel({
@@ -135,6 +146,9 @@ export function BotExtensionsPanel({
     serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
   );
   const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction);
+  const runCatalogAction = useAtomCommand(serverEnvironment.openbotExtensionsAction, {
+    reportFailure: false,
+  });
   const defaultTab: ExtensionsTab =
     (["orgs", "sites", "processes", "near", "plugins", "remoteDesktop"] as const).find(
       (candidate) => !excludeTabs.includes(candidate),
@@ -160,6 +174,7 @@ export function BotExtensionsPanel({
   }
 
   const dispatch: DispatchAction = (input) => runAction({ environmentId, input });
+  const dispatchCatalog: DispatchAction = (input) => runCatalogAction({ environmentId, input });
   const pendingSignCount = snapshot.nearWallet.pendingRequests.filter(
     (req) => req.status === "pending",
   ).length;
@@ -226,7 +241,12 @@ export function BotExtensionsPanel({
       </div>
 
       {tab === "plugins" ? (
-        <PluginsTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+        <PluginsTab
+          snapshot={snapshot}
+          canManage={canManage}
+          dispatch={dispatch}
+          dispatchCatalog={dispatchCatalog}
+        />
       ) : null}
       {tab === "sites" ? (
         <HostedSitesTab snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
@@ -256,15 +276,18 @@ function PluginsTab({
   snapshot,
   canManage,
   dispatch,
+  dispatchCatalog,
 }: {
   readonly snapshot: OpenBotExtensionsSnapshot;
   readonly canManage: boolean;
   readonly dispatch: DispatchAction;
+  readonly dispatchCatalog: DispatchAction;
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
   const [catalogQuery, setCatalogQuery] = useState("");
   const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogRelayConnected, setCatalogRelayConnected] = useState(false);
   const [catalogPlugins, setCatalogPlugins] = useState<readonly OpenBotCatalogPlugin[]>([]);
 
@@ -275,24 +298,28 @@ function PluginsTab({
   const [description, setDescription] = useState("");
 
   const loadInitialCatalog = useEffectEvent(() => {
-    void dispatch({ _tag: "listCatalog" }).then((res) => {
+    void dispatchCatalog({ _tag: "listCatalog" }).then((res) => {
       if (res._tag === "Success" && res.value._tag === "catalog") {
+        setCatalogError(null);
         setCatalogPlugins(res.value.plugins);
         setCatalogRelayConnected(res.value.relayConnected);
         setCatalogLoaded(true);
+      } else {
+        setCatalogLoaded(true);
+        setCatalogError(gt`Could not load plugin catalog.`);
       }
     });
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the plugin store catalog on mount so plugins appear as a browsable store immediately.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the plugin store catalog on mount so both managers and read-only viewers can browse plugins immediately.
   useEffect(() => {
-    if (!canManage) return;
     loadInitialCatalog();
-  }, [canManage]);
+  }, []);
 
   const handleBrowseCatalog = async () => {
     setBusy(true);
-    const res = await dispatch({
+    setCatalogError(null);
+    const res = await dispatchCatalog({
       _tag: "listCatalog",
       ...(catalogQuery.trim() ? { query: catalogQuery.trim() } : {}),
     });
@@ -301,6 +328,9 @@ function PluginsTab({
       setCatalogPlugins(res.value.plugins);
       setCatalogRelayConnected(res.value.relayConnected);
       setCatalogLoaded(true);
+    } else {
+      setCatalogLoaded(true);
+      setCatalogError(gt`Could not load plugin catalog.`);
     }
   };
 
@@ -395,7 +425,7 @@ function PluginsTab({
             <Button
               size="xs"
               variant="outline"
-              disabled={busy || !canManage}
+              disabled={busy}
               onClick={() => void handleBrowseCatalog()}
             >
               <RefreshCwIcon className="size-3" />
@@ -407,6 +437,8 @@ function PluginsTab({
           <p className="text-xs text-muted-foreground">
             <T>Loading plugin catalog…</T>
           </p>
+        ) : catalogError ? (
+          <p className="text-xs text-muted-foreground">{catalogError}</p>
         ) : catalogPlugins.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             <T>No matching plugins in catalog.</T>

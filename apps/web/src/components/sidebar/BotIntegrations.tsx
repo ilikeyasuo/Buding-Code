@@ -4,6 +4,7 @@ import type {
   OpenBotDiscordRole,
   OpenBotMessagingAttachment,
   OpenBotMessagingConnection,
+  OpenBotMessagingHistoryEntry,
   OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
   OpenBotWhatsAppGroup,
@@ -16,6 +17,7 @@ import {
   CheckIcon,
   CopyIcon,
   GitBranchIcon,
+  HistoryIcon,
   MessageCircleIcon,
   PaperclipIcon,
   PencilIcon,
@@ -32,6 +34,7 @@ import { useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
+import { useEnvironment, useEnvironmentHttpBaseUrl } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -48,6 +51,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { QRCodeSvg } from "../ui/qr-code";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 
@@ -67,6 +71,44 @@ const LIVE_STATUS_LABELS = {
   disconnected: msg("disconnected"),
   error: msg("error"),
 } as const satisfies Record<OpenBotMessagingLiveStatus, string>;
+
+const NONE_SELECT_VALUE = "__none__";
+
+function resolveWebhookUrl(baseUrl: string | null, path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalizedBase = baseUrl?.trim() || window.location.origin;
+  const parsed = URL.parse(path, normalizedBase);
+  if (parsed) return parsed.href;
+  const trimmedBase = normalizedBase.replace(/\/+$/, "");
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${trimmedBase}${normalizedPath}`;
+}
+
+function needsConnectionReconnect(conn: OpenBotMessagingConnection): boolean {
+  const hasRowError =
+    conn.state === "error" || conn.state === "disconnected" || Boolean(conn.error);
+  if (conn.platform === "slack") {
+    if (!conn.socketModeEnabled) return false;
+    return (
+      hasRowError || conn.socketModeStatus === "disconnected" || conn.socketModeStatus === "error"
+    );
+  }
+  if (conn.platform === "discord") {
+    if (conn.gatewayEnabled === false) return false;
+    return hasRowError || conn.gatewayStatus === "disconnected" || conn.gatewayStatus === "error";
+  }
+  if (conn.platform === "whatsapp-agent") {
+    return (
+      hasRowError ||
+      conn.whatsappAgentStatus === "disconnected" ||
+      conn.whatsappAgentStatus === "error"
+    );
+  }
+  if (conn.platform === "telegram") {
+    return hasRowError;
+  }
+  return false;
+}
 
 interface PickedAttachment {
   readonly id: string;
@@ -145,6 +187,9 @@ export function BotIntegrationsPanel({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
+  const environment = useEnvironment(environmentId);
+  const webhookBaseUrl = environmentHttpBaseUrl ?? environment?.displayUrl ?? null;
   const githubResult = useAtomValue(serverEnvironment.openbotGitHub({ environmentId, input: {} }));
   const messagingResult = useAtomValue(
     serverEnvironment.openbotMessaging({ environmentId, input: {} }),
@@ -194,6 +239,9 @@ export function BotIntegrationsPanel({
   const [editClearAppToken, setEditClearAppToken] = useState(false);
   const [editGatewayEnabled, setEditGatewayEnabled] = useState(true);
   const [editDiscordGuildId, setEditDiscordGuildId] = useState("");
+  const [editSecret, setEditSecret] = useState("");
+  const [editPhoneId, setEditPhoneId] = useState("");
+  const [editVerifyToken, setEditVerifyToken] = useState("");
   const [editWhatsAppMode, setEditWhatsAppMode] = useState<OpenBotWhatsAppMode>("cloud");
   const [editEveryMessage, setEditEveryMessage] = useState(false);
   const [editReadOnly, setEditReadOnly] = useState(false);
@@ -215,6 +263,12 @@ export function BotIntegrationsPanel({
   const [manualRoleId, setManualRoleId] = useState<Record<string, string>>({});
   const [manualRoleName, setManualRoleName] = useState<Record<string, string>>({});
 
+  const [historyTarget, setHistoryTarget] = useState<OpenBotMessagingConnection | null>(null);
+  const [historyChatId, setHistoryChatId] = useState("");
+  const [historyEntries, setHistoryEntries] = useState<readonly OpenBotMessagingHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
   const [testTarget, setTestTarget] = useState<OpenBotMessagingConnection | null>(null);
   const [testPlaceId, setTestPlaceId] = useState("");
   const [testText, setTestText] = useState("");
@@ -227,7 +281,7 @@ export function BotIntegrationsPanel({
   );
 
   const copyPath = (path: string) => {
-    void navigator.clipboard.writeText(`${window.location.origin}${path}`);
+    void navigator.clipboard.writeText(resolveWebhookUrl(webhookBaseUrl, path));
     toastManager.add({ type: "success", title: gt`Webhook URL copied` });
   };
 
@@ -330,6 +384,9 @@ export function BotIntegrationsPanel({
     setEditClearAppToken(false);
     setEditGatewayEnabled(conn.gatewayEnabled !== false);
     setEditDiscordGuildId(conn.discordGuildId ?? "");
+    setEditSecret("");
+    setEditPhoneId("");
+    setEditVerifyToken("");
     setEditWhatsAppMode(conn.whatsappMode ?? "cloud");
     setEditEveryMessage(conn.everyMessage ?? false);
     setEditReadOnly(conn.readOnly ?? false);
@@ -342,6 +399,8 @@ export function BotIntegrationsPanel({
 
   const handleSaveEdit = () => {
     if (!editing || !editName.trim()) return;
+    const isEditingPersonalWhatsApp =
+      editing.platform === "whatsapp" && editWhatsAppMode === "personal";
     setBusy(true);
     void runMessaging({
       environmentId,
@@ -372,6 +431,20 @@ export function BotIntegrationsPanel({
               workingMessage: editWorkingMessage,
             }
           : {}),
+        ...(editing.platform !== "discord" &&
+        editing.platform !== "whatsapp-agent" &&
+        !isEditingPersonalWhatsApp &&
+        editSecret.trim()
+          ? { signingSecret: editSecret.trim() }
+          : {}),
+        ...(editing.platform === "whatsapp" && editWhatsAppMode === "cloud" && editPhoneId.trim()
+          ? { phoneNumberId: editPhoneId.trim() }
+          : {}),
+        ...(editing.platform === "whatsapp" &&
+        editWhatsAppMode === "cloud" &&
+        editVerifyToken.trim()
+          ? { verifyToken: editVerifyToken.trim() }
+          : {}),
         defaultChatId: editDefaultChat.trim() || null,
         channelId: editChannelId || null,
         botId: editBotId || null,
@@ -384,6 +457,57 @@ export function BotIntegrationsPanel({
         }
       })
       .finally(() => setBusy(false));
+  };
+
+  const handleReconnect = async (conn: OpenBotMessagingConnection) => {
+    setBusy(true);
+    if (conn.enabled) {
+      const disabled = await runMessaging({
+        environmentId,
+        input: { _tag: "update", id: conn.id, enabled: false },
+      });
+      if (disabled._tag !== "Success") {
+        setBusy(false);
+        return;
+      }
+    }
+    const res = await runMessaging({
+      environmentId,
+      input: { _tag: "update", id: conn.id, enabled: true },
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      toastManager.add({ type: "success", title: gt`Reconnecting ${{ name: conn.name }}` });
+    }
+  };
+
+  const loadWhatsAppHistory = async (conn: OpenBotMessagingConnection, chatId: string) => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    const trimmedChat = chatId.trim();
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappListHistory",
+        connectionId: conn.id,
+        ...(trimmedChat ? { chatId: trimmedChat } : {}),
+        limit: 50,
+      },
+    });
+    setHistoryLoading(false);
+    if (res._tag === "Success" && res.value._tag === "whatsappHistory") {
+      setHistoryEntries(res.value.messages);
+    } else if (res._tag !== "Success") {
+      setHistoryError(gt`Could not load WhatsApp message history.`);
+    }
+  };
+
+  const openWhatsAppHistory = (conn: OpenBotMessagingConnection) => {
+    setHistoryTarget(conn);
+    setHistoryChatId("");
+    setHistoryEntries([]);
+    setHistoryError(null);
+    void loadWhatsAppHistory(conn, "");
   };
 
   const handleStartWhatsAppPairing = (conn: OpenBotMessagingConnection) => {
@@ -676,7 +800,9 @@ export function BotIntegrationsPanel({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/50 px-2.5 py-2 text-xs">
-                  <span className="font-mono break-all">{githubResult.value.webhookPath}</span>
+                  <span className="font-mono break-all">
+                    {resolveWebhookUrl(webhookBaseUrl, githubResult.value.webhookPath)}
+                  </span>
                   <Button
                     size="xs"
                     variant="outline"
@@ -871,8 +997,33 @@ export function BotIntegrationsPanel({
                             .filter(Boolean)
                             .join(" · ")}
                         </p>
+                        {conn.error ? (
+                          <p className="text-xs text-destructive">{conn.error}</p>
+                        ) : null}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {needsConnectionReconnect(conn) ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canManageMessaging || busy}
+                            onClick={() => void handleReconnect(conn)}
+                          >
+                            <RefreshCwIcon className="size-3" aria-hidden />
+                            <T>Reconnect</T>
+                          </Button>
+                        ) : null}
+                        {conn.platform === "whatsapp" || conn.platform === "whatsapp-agent" ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canManageMessaging || busy}
+                            onClick={() => openWhatsAppHistory(conn)}
+                          >
+                            <HistoryIcon className="size-3" aria-hidden />
+                            <T>View history</T>
+                          </Button>
+                        ) : null}
                         {!conn.botId ? (
                           <Button
                             size="xs"
@@ -1117,19 +1268,34 @@ export function BotIntegrationsPanel({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <select
-                              className="h-8 rounded-md border bg-background px-2 text-xs"
-                              value={newSenderKind[conn.id] ?? "contact"}
-                              onChange={(event) =>
-                                setNewSenderKind((prev) => ({
-                                  ...prev,
-                                  [conn.id]: event.target.value === "group" ? "group" : "contact",
-                                }))
-                              }
-                            >
-                              <option value="contact">{gt`Contact`}</option>
-                              <option value="group">{gt`Group`}</option>
-                            </select>
+                            <div className="w-28 shrink-0">
+                              <Select
+                                value={newSenderKind[conn.id] ?? "contact"}
+                                onValueChange={(value) => {
+                                  if (value !== "contact" && value !== "group") return;
+                                  setNewSenderKind((prev) => ({
+                                    ...prev,
+                                    [conn.id]: value,
+                                  }));
+                                }}
+                              >
+                                <SelectTrigger size="xs" aria-label={gt`Allowed sender type`}>
+                                  <SelectValue>
+                                    {(value: string) =>
+                                      value === "group" ? gt`Group` : gt`Contact`
+                                    }
+                                  </SelectValue>
+                                </SelectTrigger>
+                                <SelectPopup>
+                                  <SelectItem value="contact">
+                                    <T>Contact</T>
+                                  </SelectItem>
+                                  <SelectItem value="group">
+                                    <T>Group</T>
+                                  </SelectItem>
+                                </SelectPopup>
+                              </Select>
+                            </div>
                             <Input
                               value={newSenderId[conn.id] ?? ""}
                               onChange={(event) =>
@@ -1395,10 +1561,13 @@ export function BotIntegrationsPanel({
                     ) : null}
                     {conn.webhookPath ? (
                       <div className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 text-xs">
-                        <span className="font-mono break-all">{conn.webhookPath}</span>
+                        <span className="font-mono break-all">
+                          {resolveWebhookUrl(webhookBaseUrl, conn.webhookPath)}
+                        </span>
                         <Button
                           size="xs"
                           variant="ghost"
+                          aria-label={gt`Copy webhook URL`}
                           onClick={() => copyPath(conn.webhookPath!)}
                         >
                           <CopyIcon className="size-3" aria-hidden />
@@ -1608,32 +1777,68 @@ export function BotIntegrationsPanel({
                   placeholder={gt`Default chat / channel ID (optional)`}
                 />
                 {channels.length > 0 ? (
-                  <select
-                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                    value={connChannelId}
-                    onChange={(event) => setConnChannelId(event.target.value)}
+                  <Select
+                    value={connChannelId || NONE_SELECT_VALUE}
+                    onValueChange={(value) => {
+                      if (typeof value !== "string") return;
+                      setConnChannelId(value === NONE_SELECT_VALUE ? "" : value);
+                    }}
                   >
-                    <option value="">{gt`Route inbound messages to OpenBot channel (optional)`}</option>
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id}>
-                        #{ch.name}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size="sm"
+                      aria-label={gt`Route inbound messages to OpenBot channel`}
+                    >
+                      <SelectValue>
+                        {(value: string) => {
+                          if (value === NONE_SELECT_VALUE) {
+                            return gt`Route inbound messages to OpenBot channel (optional)`;
+                          }
+                          const matched = channels.find((ch) => ch.id === value);
+                          return matched ? `#${matched.name}` : value;
+                        }}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value={NONE_SELECT_VALUE}>
+                        <T>Route inbound messages to OpenBot channel (optional)</T>
+                      </SelectItem>
+                      {channels.map((ch) => (
+                        <SelectItem key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 ) : null}
                 {bots.length > 0 ? (
-                  <select
-                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                    value={connBotId}
-                    onChange={(event) => setConnBotId(event.target.value)}
+                  <Select
+                    value={connBotId || NONE_SELECT_VALUE}
+                    onValueChange={(value) => {
+                      if (typeof value !== "string") return;
+                      setConnBotId(value === NONE_SELECT_VALUE ? "" : value);
+                    }}
                   >
-                    <option value="">{gt`Default recipient bot (optional)`}</option>
-                    {bots.map((bot) => (
-                      <option key={bot.id} value={bot.id}>
-                        {bot.name}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger size="sm" aria-label={gt`Default recipient bot`}>
+                      <SelectValue>
+                        {(value: string) => {
+                          if (value === NONE_SELECT_VALUE) {
+                            return gt`Default recipient bot (optional)`;
+                          }
+                          return bots.find((bot) => bot.id === value)?.name ?? value;
+                        }}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value={NONE_SELECT_VALUE}>
+                        <T>Default recipient bot (optional)</T>
+                      </SelectItem>
+                      {bots.map((bot) => (
+                        <SelectItem key={bot.id} value={bot.id}>
+                          {bot.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 ) : null}
               </div>
             </DialogPanel>
@@ -1676,6 +1881,20 @@ export function BotIntegrationsPanel({
                   onChange={(event) => setEditName(event.target.value)}
                   placeholder={gt`Connection name`}
                 />
+                {editing.platform === "whatsapp" && editWhatsAppMode === "cloud" ? (
+                  <>
+                    <Input
+                      value={editPhoneId}
+                      onChange={(event) => setEditPhoneId(event.target.value)}
+                      placeholder={gt`New Phone Number ID (leave blank to keep current)`}
+                    />
+                    <Input
+                      value={editVerifyToken}
+                      onChange={(event) => setEditVerifyToken(event.target.value)}
+                      placeholder={gt`New webhook verify token (leave blank to keep current)`}
+                    />
+                  </>
+                ) : null}
                 {editing.platform === "whatsapp" ? (
                   <div className="flex flex-wrap gap-1">
                     <Button
@@ -1702,6 +1921,20 @@ export function BotIntegrationsPanel({
                     onChange={(event) => setEditToken(event.target.value)}
                     placeholder={gt`Rotate bot / access token (leave blank to keep current)`}
                   />
+                ) : null}
+                {editing.platform === "whatsapp" && editWhatsAppMode === "cloud" ? (
+                  <>
+                    <Input
+                      value={editPhoneId}
+                      onChange={(event) => setEditPhoneId(event.target.value)}
+                      placeholder={gt`New Phone Number ID (leave blank to keep current)`}
+                    />
+                    <Input
+                      value={editVerifyToken}
+                      onChange={(event) => setEditVerifyToken(event.target.value)}
+                      placeholder={gt`New webhook verify token (leave blank to keep current)`}
+                    />
+                  </>
                 ) : null}
                 {editing.platform === "whatsapp" ? (
                   <div className="space-y-2 rounded-md border p-2.5">
@@ -1783,38 +2016,84 @@ export function BotIntegrationsPanel({
                     ) : null}
                   </div>
                 ) : null}
+                {editing.platform !== "discord" &&
+                editing.platform !== "whatsapp-agent" &&
+                !(editing.platform === "whatsapp" && editWhatsAppMode === "personal") ? (
+                  <Input
+                    type="password"
+                    value={editSecret}
+                    onChange={(event) => setEditSecret(event.target.value)}
+                    placeholder={gt`New webhook signing secret (leave blank to keep current)`}
+                  />
+                ) : null}
                 <Input
                   value={editDefaultChat}
                   onChange={(event) => setEditDefaultChat(event.target.value)}
                   placeholder={gt`Default chat / channel ID (optional)`}
                 />
                 {channels.length > 0 ? (
-                  <select
-                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                    value={editChannelId}
-                    onChange={(event) => setEditChannelId(event.target.value)}
+                  <Select
+                    value={editChannelId || NONE_SELECT_VALUE}
+                    onValueChange={(value) => {
+                      if (typeof value !== "string") return;
+                      setEditChannelId(value === NONE_SELECT_VALUE ? "" : value);
+                    }}
                   >
-                    <option value="">{gt`Route inbound messages to OpenBot channel (optional)`}</option>
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id}>
-                        #{ch.name}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size="sm"
+                      aria-label={gt`Route inbound messages to OpenBot channel`}
+                    >
+                      <SelectValue>
+                        {(value: string) => {
+                          if (value === NONE_SELECT_VALUE) {
+                            return gt`Route inbound messages to OpenBot channel (optional)`;
+                          }
+                          const matched = channels.find((ch) => ch.id === value);
+                          return matched ? `#${matched.name}` : value;
+                        }}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value={NONE_SELECT_VALUE}>
+                        <T>Route inbound messages to OpenBot channel (optional)</T>
+                      </SelectItem>
+                      {channels.map((ch) => (
+                        <SelectItem key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 ) : null}
                 {bots.length > 0 ? (
-                  <select
-                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                    value={editBotId}
-                    onChange={(event) => setEditBotId(event.target.value)}
+                  <Select
+                    value={editBotId || NONE_SELECT_VALUE}
+                    onValueChange={(value) => {
+                      if (typeof value !== "string") return;
+                      setEditBotId(value === NONE_SELECT_VALUE ? "" : value);
+                    }}
                   >
-                    <option value="">{gt`Default recipient bot (optional)`}</option>
-                    {bots.map((bot) => (
-                      <option key={bot.id} value={bot.id}>
-                        {bot.name}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger size="sm" aria-label={gt`Default recipient bot`}>
+                      <SelectValue>
+                        {(value: string) => {
+                          if (value === NONE_SELECT_VALUE) {
+                            return gt`Default recipient bot (optional)`;
+                          }
+                          return bots.find((bot) => bot.id === value)?.name ?? value;
+                        }}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value={NONE_SELECT_VALUE}>
+                        <T>Default recipient bot (optional)</T>
+                      </SelectItem>
+                      {bots.map((bot) => (
+                        <SelectItem key={bot.id} value={bot.id}>
+                          {bot.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 ) : null}
               </div>
             </DialogPanel>
@@ -1914,6 +2193,104 @@ export function BotIntegrationsPanel({
                 onClick={handleTestSend}
               >
                 <T>Send</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+
+      {historyTarget ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setHistoryTarget(null);
+          }}
+        >
+          <DialogPopup className="sm:max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>
+                <T>
+                  WhatsApp history: <Var>{historyTarget.name}</Var>
+                </T>
+              </DialogTitle>
+              <DialogDescription>
+                <T>Inspect recent incoming and outgoing messages archived for this connection.</T>
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="space-y-3">
+                <form
+                  className="flex flex-wrap items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void loadWhatsAppHistory(historyTarget, historyChatId);
+                  }}
+                >
+                  <div className="min-w-48 flex-1">
+                    <Input
+                      size="compact"
+                      value={historyChatId}
+                      onChange={(event) => setHistoryChatId(event.target.value)}
+                      placeholder={gt`Filter by chat JID or phone number (optional)`}
+                      aria-label={gt`Filter by chat ID`}
+                    />
+                  </div>
+                  <Button size="xs" variant="outline" type="submit" disabled={historyLoading}>
+                    <RefreshCwIcon className="size-3" aria-hidden />
+                    <T>Refresh</T>
+                  </Button>
+                </form>
+
+                {historyError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {historyError}
+                  </p>
+                ) : historyLoading && historyEntries.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Loading WhatsApp history…</T>
+                  </p>
+                ) : historyEntries.length === 0 ? (
+                  <div className="rounded-lg border p-4 text-center text-xs text-muted-foreground">
+                    <T>No archived WhatsApp messages found for this filter.</T>
+                  </div>
+                ) : (
+                  <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                    {historyEntries.map((entry) => (
+                      <div
+                        key={`${entry.chatId}:${entry.id}:${entry.sentAt}`}
+                        className="space-y-1 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              size="sm"
+                              variant={entry.direction === "outgoing" ? "secondary" : "outline"}
+                            >
+                              {entry.direction === "outgoing" ? <T>Outgoing</T> : <T>Incoming</T>}
+                            </Badge>
+                            <span className="font-medium text-foreground">
+                              {entry.authorName || entry.authorId}
+                            </span>
+                            <span className="font-mono text-muted-foreground">{entry.chatId}</span>
+                          </div>
+                          <span className="text-muted-foreground tabular-nums">
+                            {Number.isFinite(Date.parse(entry.sentAt))
+                              ? new Date(entry.sentAt).toLocaleString()
+                              : entry.sentAt}
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap break-words text-foreground">
+                          {entry.text}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setHistoryTarget(null)}>
+                <T>Close</T>
               </Button>
             </DialogFooter>
           </DialogPopup>

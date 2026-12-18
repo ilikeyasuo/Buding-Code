@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { BookOpenIcon, ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -28,10 +28,12 @@ import {
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
+import { useProjectBot } from "../../state/botProjects";
 import { useProjects } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
@@ -51,6 +53,10 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
+import { openBotDialog } from "../BotDialog";
+import { MemberAvatar } from "../channels/ChannelAvatar";
+import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
+import { BotPinnedMessagesButton } from "./BotMessageActions";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -97,6 +103,7 @@ export const ChatHeader = memo(function ChatHeader({
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
+  const bot = useProjectBot(activeThreadEnvironmentId, activeProject?.id ?? null);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const activeProjectName = activeProject
     ? activeProject.isScratch
@@ -172,6 +179,7 @@ export const ChatHeader = memo(function ChatHeader({
   }, [
     // Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
     activeProjectName,
+    bot?.name,
     activeThreadTitle,
     parentThreadLink,
     interfaceFont,
@@ -275,6 +283,25 @@ export const ChatHeader = memo(function ChatHeader({
       closeRename();
     }
   };
+  const botLabel = bot ? (
+    <>
+      <MemberAvatar
+        id={bot.id}
+        name={bot.name}
+        environmentId={activeThreadEnvironmentId}
+        avatarUrl={bot.avatarUrl}
+        avatarSeed={bot.avatarSeed}
+        avatarHue={bot.avatarHue}
+        className="size-4"
+      />
+      <MiddleTruncate
+        data-slot="workspace-breadcrumb-text"
+        value={bot.name}
+        showTitle={false}
+        variant="cap-aligned"
+      />
+    </>
+  ) : null;
   const projectLabel = activeProject ? (
     <>
       <ProjectFavicon project={activeProject} className="size-3.5" />
@@ -302,7 +329,44 @@ export const ChatHeader = memo(function ChatHeader({
         {activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
-              {onNewThreadInProject === undefined ? (
+              {bot ? (
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={gt`Bot settings for ${{ name: bot.name }}`}
+                      onClick={() =>
+                        openBotDialog({
+                          kind: "edit",
+                          environmentId: activeThreadEnvironmentId,
+                          bot,
+                        })
+                      }
+                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    />
+                  }
+                  label={
+                    bot.title.trim().length > 0 ? (
+                      <div className="grid gap-0.5">
+                        <span className="font-medium">{bot.title}</span>
+                        <span className="text-muted-foreground">
+                          <T>
+                            Bot settings for <Var>{bot.name}</Var>
+                          </T>
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <T>
+                          Bot settings for <Var>{bot.name}</Var>
+                        </T>
+                      </>
+                    )
+                  }
+                >
+                  {botLabel}
+                </SharedTooltipTrigger>
+              ) : onNewThreadInProject === undefined ? (
                 <SharedTooltipTrigger
                   render={
                     <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground" />
@@ -449,6 +513,35 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {bot ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Memories for ${{ name: bot.name }}`}
+              onClick={() =>
+                openBotMemoriesDialog({ environmentId: activeThreadEnvironmentId, bot })
+              }
+            />
+          }
+          label={
+            <>
+              <T>Memories</T>
+            </>
+          }
+        >
+          <BookOpenIcon aria-hidden />
+        </SharedTooltipTrigger>
+      ) : null}
+      {isServerThread ? (
+        <BotPinnedMessagesButton
+          thread={activeThreadRef}
+          projectId={activeProject?.id ?? null}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
       <RemoteDesktopHeaderButton environmentId={activeThreadEnvironmentId} />
     </div>

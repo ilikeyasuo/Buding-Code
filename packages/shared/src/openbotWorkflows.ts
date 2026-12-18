@@ -115,6 +115,88 @@ export function removeWorkflowNode(graph: WorkflowGraph, id: string): WorkflowGr
 type Name = { id: string; name: string };
 type FieldOption = { value: string; label: string };
 export type WorkflowModels = Extract<OpenBotWorkflowResult, { _tag: "models" }>;
+
+const WORKFLOW_GITHUB_EVENTS = [
+  "issue.opened",
+  "issue.closed",
+  "issue.labeled",
+  "pr.opened",
+  "pr.updated",
+  "pr.reviewRequested",
+  "pr.reviewSubmitted",
+  "pr.checksFailed",
+  "pr.merged",
+  "comment",
+  "mention",
+  "assigned",
+] as const;
+export const WORKFLOW_GITHUB_FILTERS = ["notBot", "firstTime", "title", "branch"] as const;
+const WORKFLOW_GITHUB_ACTIONS = [
+  "comment",
+  "label.add",
+  "label.remove",
+  "assign",
+  "review.request",
+  "review.approve",
+  "review.changes",
+  "close",
+  "reopen",
+  "issue.create",
+] as const;
+const WORKFLOW_CHAT_ACTIONS = ["reply", "post", "react"] as const;
+const WORKFLOW_DISCORD_SLACK_EMOJI = ["✅", "👀", "🎉", "❌"] as const;
+const WORKFLOW_TELEGRAM_EMOJI = ["👍", "👀", "🎉", "👌"] as const;
+
+const TRIGGER_SPECIFIC_FIELDS = [
+  "timezone",
+  "answer",
+  "connectionId",
+  "placeId",
+  "repositories",
+  "repository",
+  "event",
+  "filters",
+  "labels",
+  "titleText",
+  "branch",
+  "roles",
+  "text",
+  "folder",
+  "from",
+  "files",
+] as const;
+
+const OUTPUT_SPECIFIC_FIELDS = [
+  "channelId",
+  "connectionId",
+  "placeId",
+  "path",
+  "repository",
+  "item",
+  "action",
+  "to",
+  "mode",
+  "labels",
+  "labelsFrom",
+  "person",
+  "reason",
+  "title",
+  "emoji",
+] as const;
+
+const GITHUB_TEXT_ACTIONS = new Set(["comment", "review.changes", "issue.create"]);
+const GITHUB_LABEL_ACTIONS = new Set(["label.add", "label.remove", "issue.create"]);
+const GITHUB_PERSON_ACTIONS = new Set(["assign", "review.request"]);
+
+function listLines(value: unknown): string[] {
+  return typeof value == "string"
+    ? value
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : [];
+}
+
 type Field = {
   key: string;
   label: string;
@@ -140,6 +222,32 @@ export function workflowFields(
   const names = (items: readonly Name[]) =>
     items.map(({ id, name }) => ({ value: id, label: name }));
   const options = (items: readonly string[]) => items.map((value) => ({ value, label: value }));
+  const githubEventLabels: Record<(typeof WORKFLOW_GITHUB_EVENTS)[number], string> = {
+    "issue.opened": m(msg("Issue opened")),
+    "issue.closed": m(msg("Issue closed")),
+    "issue.labeled": m(msg("Issue labeled")),
+    "pr.opened": m(msg("Pull request opened")),
+    "pr.updated": m(msg("Pull request updated")),
+    "pr.reviewRequested": m(msg("Review requested")),
+    "pr.reviewSubmitted": m(msg("Review submitted")),
+    "pr.checksFailed": m(msg("Checks failed")),
+    "pr.merged": m(msg("Pull request merged")),
+    comment: m(msg("Comment created")),
+    mention: m(msg("Mentioned")),
+    assigned: m(msg("Assigned")),
+  };
+  const githubActionLabels: Record<(typeof WORKFLOW_GITHUB_ACTIONS)[number], string> = {
+    comment: m(msg("Comment")),
+    "label.add": m(msg("Add labels")),
+    "label.remove": m(msg("Remove labels")),
+    assign: m(msg("Assign")),
+    "review.request": m(msg("Request review")),
+    "review.approve": m(msg("Approve pull request")),
+    "review.changes": m(msg("Request changes")),
+    close: m(msg("Close")),
+    reopen: m(msg("Reopen")),
+    "issue.create": m(msg("Create issue")),
+  };
   const model = () => {
     if (catalog?.text.length) {
       const provider = node.fields.provider;
@@ -168,13 +276,101 @@ export function workflowFields(
   switch (node.kind) {
     case "trigger": {
       const types = [
-        { value: "manual", label: m(msg("Manual")) },
         { value: "schedule", label: m(msg("Schedule")) },
+        { value: "manual", label: m(msg("Manual")) },
         { value: "webhook", label: m(msg("Webhook")) },
+        { value: "message", label: m(msg("Message")) },
+        { value: "github", label: m(msg("GitHub")) },
+        { value: "discord", label: m(msg("Discord")) },
+        { value: "telegram", label: m(msg("Telegram")) },
+        { value: "slack", label: m(msg("Slack")) },
+        { value: "email", label: m(msg("New email")) },
       ];
-      select("trigger", m(msg("Trigger")), types);
-      if (node.fields.trigger == "schedule") field("timezone", m(msg("Time zone")));
-      if (node.fields.trigger == "webhook") answer();
+      const trigger = typeof node.fields.trigger == "string" ? node.fields.trigger : "manual";
+      select("trigger", m(msg("Trigger")), types, trigger);
+      switch (trigger) {
+        case "schedule":
+          field("timezone", m(msg("Time zone")));
+          break;
+        case "webhook":
+          answer();
+          break;
+        case "message":
+          field("connectionId", m(msg("Connection")));
+          field("placeId", m(msg("Channel or chat ID")));
+          field("text", m(msg("Contains text")));
+          break;
+        case "github": {
+          const filters = listLines(node.fields.filters);
+          const event =
+            typeof node.fields.event == "string" &&
+            WORKFLOW_GITHUB_EVENTS.some((entry) => entry == node.fields.event)
+              ? node.fields.event
+              : "issue.opened";
+          field("repositories", m(msg("Repositories (owner/repo, one per line)")), true);
+          select(
+            "event",
+            m(msg("Event")),
+            WORKFLOW_GITHUB_EVENTS.map((value) => ({ value, label: githubEventLabels[value] })),
+            event,
+          );
+          field("labels", m(msg("Labels (one per line)")), true);
+          field("filters", m(msg("Filters (one per line)")), true);
+          if (filters.includes("title") || node.fields.titleText)
+            field("titleText", m(msg("Title contains")));
+          if (filters.includes("branch") || node.fields.branch)
+            field("branch", m(msg("Base branch")));
+          break;
+        }
+        case "discord":
+          field("connectionId", m(msg("Server")));
+          select(
+            "event",
+            m(msg("Event")),
+            [{ value: "mention", label: m(msg("Mention")) }],
+            "mention",
+          );
+          field("placeId", m(msg("Channel ID")));
+          field("roles", m(msg("Allowed roles (one per line)")), true);
+          field("text", m(msg("Contains text")));
+          break;
+        case "telegram":
+          field("connectionId", m(msg("Chat")));
+          select(
+            "event",
+            m(msg("Event")),
+            [{ value: "mention", label: m(msg("Mention")) }],
+            "mention",
+          );
+          field("text", m(msg("Contains text")));
+          break;
+        case "slack":
+          field("connectionId", m(msg("Workspace")));
+          select(
+            "event",
+            m(msg("Event")),
+            [{ value: "mention", label: m(msg("Mention")) }],
+            "mention",
+          );
+          field("placeId", m(msg("Channel ID")));
+          field("text", m(msg("Contains text")));
+          break;
+        case "email":
+          field("connectionId", m(msg("Mailbox")));
+          field("folder", m(msg("Folder")));
+          field("from", m(msg("From")));
+          field("text", m(msg("Subject")));
+          select(
+            "files",
+            m(msg("Files")),
+            [
+              { value: "any", label: m(msg("Any email")) },
+              { value: "only", label: m(msg("Only with files")) },
+            ],
+            node.fields.files == "only" ? "only" : "any",
+          );
+          break;
+      }
       break;
     }
     case "agent":
@@ -196,16 +392,222 @@ export function workflowFields(
     case "approval":
       field("question", m(msg("Question")), true);
       break;
-    case "output":
-      select("target", m(msg("Destination")), [
-        { value: "notify", label: m(msg("Notification")) },
-        { value: "chat-channel", label: m(msg("Channel")) },
-      ]);
-      if (node.fields.target == "chat-channel")
-        select("channelId", m(msg("Channel")), names(channels));
-      else field("title", m(msg("Title")));
-      field("message", m(msg("Message")), true);
+    case "output": {
+      const target = typeof node.fields.target == "string" ? node.fields.target : "notify";
+      select(
+        "target",
+        m(msg("Destination")),
+        [
+          { value: "notify", label: m(msg("Notification")) },
+          { value: "chat-channel", label: m(msg("Channel")) },
+          { value: "channel", label: m(msg("Messaging channel")) },
+          { value: "file", label: m(msg("File")) },
+          { value: "github", label: m(msg("GitHub")) },
+          { value: "discord", label: m(msg("Discord")) },
+          { value: "telegram", label: m(msg("Telegram")) },
+          { value: "slack", label: m(msg("Slack")) },
+          { value: "email", label: m(msg("Email")) },
+        ],
+        target,
+      );
+      switch (target) {
+        case "chat-channel":
+          select("channelId", m(msg("Channel")), names(channels));
+          field("message", m(msg("Message")), true);
+          break;
+        case "channel":
+          field("connectionId", m(msg("Connection")));
+          field("placeId", m(msg("Channel or chat ID")));
+          field("message", m(msg("Message")), true);
+          break;
+        case "file":
+          field("path", m(msg("File path")));
+          break;
+        case "github": {
+          const action =
+            typeof node.fields.action == "string" &&
+            WORKFLOW_GITHUB_ACTIONS.some((entry) => entry == node.fields.action)
+              ? node.fields.action
+              : "comment";
+          field("repository", m(msg("Repository")));
+          if (action != "issue.create") {
+            select(
+              "item",
+              m(msg("Target item")),
+              [
+                { value: "event", label: m(msg("Same issue or PR")) },
+                { value: "input", label: m(msg("Number in input")) },
+              ],
+              node.fields.item == "input" ? "input" : "event",
+            );
+          }
+          select(
+            "action",
+            m(msg("Action")),
+            WORKFLOW_GITHUB_ACTIONS.map((value) => ({ value, label: githubActionLabels[value] })),
+            action,
+          );
+          if (action == "issue.create") field("title", m(msg("Title")));
+          if (GITHUB_LABEL_ACTIONS.has(action)) {
+            select(
+              "labelsFrom",
+              m(msg("Labels source")),
+              [
+                { value: "list", label: m(msg("Fixed list")) },
+                { value: "agent", label: m(msg("Agent chooses")) },
+              ],
+              node.fields.labelsFrom == "agent" ? "agent" : "list",
+            );
+            field("labels", m(msg("Labels (one per line)")), true);
+          }
+          if (GITHUB_PERSON_ACTIONS.has(action)) field("person", m(msg("Person")));
+          if (action == "close") {
+            select(
+              "reason",
+              m(msg("Close reason")),
+              [
+                { value: "completed", label: m(msg("Completed")) },
+                { value: "notPlanned", label: m(msg("Not planned")) },
+              ],
+              node.fields.reason == "notPlanned" ? "notPlanned" : "completed",
+            );
+          }
+          if (GITHUB_TEXT_ACTIONS.has(action)) field("message", m(msg("Message")), true);
+          break;
+        }
+        case "discord": {
+          const action =
+            typeof node.fields.action == "string" &&
+            WORKFLOW_CHAT_ACTIONS.some((entry) => entry == node.fields.action)
+              ? node.fields.action
+              : "reply";
+          field("connectionId", m(msg("Server")));
+          select(
+            "action",
+            m(msg("Action")),
+            [
+              { value: "reply", label: m(msg("Reply to message")) },
+              { value: "post", label: m(msg("Post to channel")) },
+              { value: "react", label: m(msg("Add reaction")) },
+            ],
+            action,
+          );
+          if (action == "post") field("placeId", m(msg("Channel ID")));
+          if (action == "react") {
+            select(
+              "emoji",
+              m(msg("Emoji")),
+              options(WORKFLOW_DISCORD_SLACK_EMOJI),
+              typeof node.fields.emoji == "string" &&
+                WORKFLOW_DISCORD_SLACK_EMOJI.some((entry) => entry == node.fields.emoji)
+                ? node.fields.emoji
+                : WORKFLOW_DISCORD_SLACK_EMOJI[0],
+            );
+          } else {
+            field("message", m(msg("Message")), true);
+          }
+          break;
+        }
+        case "telegram": {
+          const action =
+            typeof node.fields.action == "string" &&
+            WORKFLOW_CHAT_ACTIONS.some((entry) => entry == node.fields.action)
+              ? node.fields.action
+              : "reply";
+          field("connectionId", m(msg("Chat")));
+          select(
+            "action",
+            m(msg("Action")),
+            [
+              { value: "reply", label: m(msg("Reply to message")) },
+              { value: "post", label: m(msg("Send message")) },
+              { value: "react", label: m(msg("Add reaction")) },
+            ],
+            action,
+          );
+          if (action == "react") {
+            select(
+              "emoji",
+              m(msg("Emoji")),
+              options(WORKFLOW_TELEGRAM_EMOJI),
+              typeof node.fields.emoji == "string" &&
+                WORKFLOW_TELEGRAM_EMOJI.some((entry) => entry == node.fields.emoji)
+                ? node.fields.emoji
+                : WORKFLOW_TELEGRAM_EMOJI[0],
+            );
+          } else {
+            field("message", m(msg("Message")), true);
+          }
+          break;
+        }
+        case "slack": {
+          const action =
+            typeof node.fields.action == "string" &&
+            WORKFLOW_CHAT_ACTIONS.some((entry) => entry == node.fields.action)
+              ? node.fields.action
+              : "reply";
+          field("connectionId", m(msg("Workspace")));
+          select(
+            "action",
+            m(msg("Action")),
+            [
+              { value: "reply", label: m(msg("Reply in thread")) },
+              { value: "post", label: m(msg("Post to channel")) },
+              { value: "react", label: m(msg("Add reaction")) },
+            ],
+            action,
+          );
+          if (action == "post") field("placeId", m(msg("Channel ID")));
+          if (action == "react") {
+            select(
+              "emoji",
+              m(msg("Emoji")),
+              options(WORKFLOW_DISCORD_SLACK_EMOJI),
+              typeof node.fields.emoji == "string" &&
+                WORKFLOW_DISCORD_SLACK_EMOJI.some((entry) => entry == node.fields.emoji)
+                ? node.fields.emoji
+                : WORKFLOW_DISCORD_SLACK_EMOJI[0],
+            );
+          } else {
+            field("message", m(msg("Message")), true);
+          }
+          break;
+        }
+        case "email": {
+          const action = node.fields.action == "send" ? "send" : "reply";
+          field("connectionId", m(msg("Mailbox")));
+          select(
+            "action",
+            m(msg("Action")),
+            [
+              { value: "reply", label: m(msg("Reply to email")) },
+              { value: "send", label: m(msg("Send new email")) },
+            ],
+            action,
+          );
+          if (action == "send") {
+            field("to", m(msg("To")));
+            field("title", m(msg("Subject")));
+          }
+          select(
+            "mode",
+            m(msg("Delivery")),
+            [
+              { value: "send", label: m(msg("Send")) },
+              { value: "draft", label: m(msg("Save as draft")) },
+            ],
+            node.fields.mode == "draft" ? "draft" : "send",
+          );
+          field("message", m(msg("Message")), true);
+          break;
+        }
+        default:
+          field("title", m(msg("Title")));
+          field("message", m(msg("Message")), true);
+          break;
+      }
       break;
+    }
     case "asset":
       field("fileId", m(msg("Attachment ID")));
       break;
@@ -326,14 +728,71 @@ export function setWorkflowField(node: WorkflowNode, key: string, value: string)
     if (!/^\d{1,6}$/u.test(value)) return node;
     fields[key] = Number(value);
   } else fields[key] = value;
-  if (key == "trigger") {
+  if (key == "trigger" && node.kind == "trigger") {
     const { schedule, ...rest } = node;
+    for (const stale of TRIGGER_SPECIFIC_FIELDS) delete fields[stale];
     if (value == "schedule")
       return { ...rest, fields, schedule: schedule ?? { kind: "daily", time: "09:00" } };
-    delete fields.timezone;
+    if (value == "github") {
+      fields.event = "issue.opened";
+      fields.filters = "notBot";
+    } else if (value == "discord" || value == "telegram" || value == "slack") {
+      fields.event = "mention";
+    } else if (value == "email") {
+      fields.files = "any";
+    }
     return { ...rest, fields };
   }
-  if (key == "target" && value != "chat-channel") delete fields.channelId;
+  if (node.kind == "trigger" && node.fields.trigger == "github" && key == "repositories") {
+    const first = listLines(value)[0];
+    if (first) fields.repository = first;
+    else delete fields.repository;
+  }
+  if (key == "target" && node.kind == "output") {
+    for (const stale of OUTPUT_SPECIFIC_FIELDS) delete fields[stale];
+    if (value == "file") delete fields.message;
+    if (value == "github") {
+      fields.repository = "trigger";
+      fields.item = "event";
+      fields.action = "comment";
+    } else if (value == "discord" || value == "telegram" || value == "slack") {
+      fields.connectionId = "trigger";
+      fields.action = "reply";
+    } else if (value == "email") {
+      fields.connectionId = "trigger";
+      fields.action = "reply";
+      fields.mode = "send";
+    }
+    return { ...node, fields };
+  }
+  if (key == "action" && node.kind == "output") {
+    const target = node.fields.target;
+    if (target == "discord" || target == "slack") {
+      if (value == "react") fields.emoji = WORKFLOW_DISCORD_SLACK_EMOJI[0];
+      else delete fields.emoji;
+      if (value != "post") delete fields.placeId;
+    } else if (target == "telegram") {
+      if (value == "react") fields.emoji = WORKFLOW_TELEGRAM_EMOJI[0];
+      else delete fields.emoji;
+    } else if (target == "github") {
+      if (value == "close") fields.reason = "completed";
+      else delete fields.reason;
+      if (value != "issue.create") {
+        delete fields.title;
+        if (!fields.item) fields.item = "event";
+      } else {
+        delete fields.item;
+      }
+      if (!GITHUB_PERSON_ACTIONS.has(value)) delete fields.person;
+      if (!GITHUB_LABEL_ACTIONS.has(value)) {
+        delete fields.labels;
+        delete fields.labelsFrom;
+      }
+    } else if (target == "email" && value == "reply") {
+      delete fields.to;
+      delete fields.title;
+    }
+  }
   return { ...node, fields };
 }
 

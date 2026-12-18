@@ -6529,6 +6529,9 @@
   "b9581c6450f30308": "Инструменты устройства",
   "e7de4d2221b810ec": "Мобильный",
   "c147bd28217fd690": "Сервер",
+  "a0c32c9651332f0f": "Mention",
+  "326d036a1ab1ec2c": "Channel ID",
+  "7d80f091da8189b6": "Allowed roles (one per line)",
   "b45f9c97ff41e89b": "Веб",
   "754ba940c1d26125": "Тред больше недоступен",
   "fa3ff3772d3cb1ba": "Тред на другом компьютере",
@@ -7924,6 +7927,9 @@
   "0d2abe793e7a4c71": "Проверьте и подтвердите коммит. Оставьте сообщение пустым, чтобы сгенерировать его автоматически.",
   "c1899370994a56c8": "Провайдер",
   "5278f972c1aa05e9": "Репозиторий",
+  "8b3a4c41762b9506": "Target item",
+  "a3791e0182911eb4": "Same issue or PR",
+  "2567d1c5538a5a22": "Number in input",
   "138b1600461284c3": "Сводка",
   "7ac14f06dcc632f3": "Выберите, где разместить, затем укажите репозиторий для пуша.",
   "f1a92226021b1db2": "Приватный",
@@ -10357,7 +10363,14 @@
   "b90e87f4b7125237": "Подробности",
   "16dc67f5429d8bae": "Фоновая работа",
   "d3cf0e3438d7519a": "Quick starters",
+  "490e920fc6f42605": ["Copied ", ["address"]],
+  "31374f6dfa521e99": ["Copy ", ["address"]],
+  "9e4388419d50aa0a": "Email HTML preview",
   "09478c15497dc8f6": "Could not respond to the email confirmation",
+  "3072d5cb7811b081": "To:",
+  "e541f3dcea2b1c0a": "Cc:",
+  "747f119bd103e28b": "Bcc:",
+  "2d3cb1480b21b57c": "Email body view",
   "cd4d7b3556bc9fdf": "Вставленное изображение ещё не скопировалось. Вставьте его снова через мгновение.",
   "3a630343c380cc91": "Вывод терминала нельзя добавить к ответу на вопрос.",
   "f18898795b277134": "Сначала ответьте на вопрос или закройте его, затем добавьте в чат.",
@@ -10369,6 +10382,9 @@
   "80391d61ed9e0839": "Возобновить тред",
   "c15fea239e040477": "Откройте поле ввода, чтобы сжать и отправить",
   "6ed1f6ebea9e3f63": "Отправить сообщение",
+  "bb1e647ee84ab0ba": "Reply in thread",
+  "a93770d68b8c7e2d": "Reply to email",
+  "4ebfe986cc2ee06b": "Send new email",
   "ec537f9a128255ed": "Снимок больше недоступен.",
   "ea6854b703167275": "Снимок ещё не готов к копированию.",
   "27462e1470f4846e": "Подготовка голосового ввода",
@@ -10427,8 +10443,17 @@
   "bb5a5ea74c0d66a4": "Fast и Ultrafast недоступны с этим подключением ChatGPT. Используйте существующий вход в Codex CLI, чтобы получить варианты скорости, которые поддерживает ваш аккаунт.",
   "5c0eb4217bb673bd": "Используется тариф ChatGPT",
   "5ccdfad88d67abce": "Навигация по треду",
+  "82460a61c68e30ee": ["Bot settings for ", ["name"]],
   "e250dd3ecc9f364a": ["Открыть родительский тред: ", ["title"]],
   "8db02b98d4297404": ["Действия с тредом «", ["title"], "»"],
+  "7a08c0a26b3c089d": ["Memories for ", ["name"]],
+  "466737be95a61d46": [
+    "Bot settings for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6776c8c65bce6d94": [
     "Новый тред в ",
     {
@@ -10596,6 +10621,14 @@
   "22fd06b218d9da8a": "Отправка...",
   "90fb00d7799dd2a1": "Отправить",
   "41f80cd5e5ee9ff2": "Далее",
+  "35d5ff7a3a818eb3": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " scheduled retries"
+  ],
+  "ba61320f9ef0b960": "Pause all retries",
   "2fa72bc744969010": [
     "Attempt ",
     {
@@ -10806,6 +10839,15 @@
   "ddb7e6f8ce99e657": "Отправить отчёт или отклонить его может только тот, кто может запускать агентов на этом компьютере.",
   "03c1eb603c112f47": "Не отправлять",
   "653405e4ed498d9f": "Отправить",
+  "34c918a0b8e55d60": "Could not read the folder path.",
+  "12cd3efee6202c2a": [
+    "Drop folder to grant ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " access"
+  ],
   "a2d36524ccd2b5fb": ["Строки ", ["lineStart"], "–", ["lineEnd"]],
   "f63fb71a692af97e": "Содержимое файла",
   "a74ff7b09cc64019": [
@@ -11942,6 +11984,7 @@
   "7aed2deab99c1f43": "Корректировка",
   "6e597eeb80483dda": "Редактировать отсюда",
   "5b30ae788fdc4fd0": "Отправка…",
+  "a13639131a8975e6": "Send again",
   "835b802a3c6cb7ef": [
     "Скачать ",
     {
@@ -13056,6 +13099,11 @@
   "ad797bc56094cf47": "Восстановить 3D-вид",
   "1b47646e9cbdde4c": "Мелкий",
   "bfe26ebd9eb97d4f": "По умолчанию",
+  "254e107268b4438b": "Issue opened",
+  "3d123a64e21a8e57": "Issue closed",
+  "f3a6ce6a500bd145": "Issue labeled",
+  "4102356726b19802": "Pull request opened",
+  "f7d2d69ff76a02e7": "Pull request updated",
   "29d01a21b68f3db0": "Крупный",
   "fe5152e353840f46": "Очень крупный",
   "316ac452c3c225a4": "Портретная",
@@ -15724,6 +15772,17 @@
   "9dde74668b73ad29": "Ответить",
   "0bfeccb3889fefd7": "Комментарий",
   "c92c71007261fb79": "Ревью отправлено",
+  "31267e9436f284dd": "Checks failed",
+  "1ef8eda65f2b42d4": "Pull request merged",
+  "024e2862cb59d3ef": "Comment created",
+  "1eb90b0229a4c46f": "Mentioned",
+  "a9d88c71feeb3d4e": "Assigned",
+  "30f6db03422ec848": "Comment",
+  "c250e7baa84197cf": "Add labels",
+  "b4b0632388906b4a": "Remove labels",
+  "23c01cae7b433ee4": "Assign",
+  "6f697fefbc14c702": "Request review",
+  "c419a1f37cdea212": "Approve pull request",
   "1549a5d96bbb3b25": "Одобрить",
   "f398801cdffd7c63": "Вы одобрили",
   "7a05b13179a956f4": "Без доступа на запись ваше одобрение видно, но не засчитывается в обязательные ревью.",
@@ -15765,6 +15824,7 @@
   "ee3a20f49c8b9af2": ["Готов к ревью #", ["number"]],
   "e5fcab747adf049d": "Сразу отметить готовым к ревью",
   "9f25feb90583ab95": "Переоткрыть",
+  "cf52c8d1ae0fb151": "Create issue",
   "257dd12afa7a13d4": ["Переоткрыть #", ["number"]],
   "9cf3a541a162820a": "Переоткрыть сразу",
   "69f7891b457c0e93": [
@@ -17254,6 +17314,10 @@
   "3943d8479dc44551": "Опрашивать состояние питания хоста, когда нет активного клиента.",
   "d13f97c11d2f322b": "Сбросить всё",
   "cc310b2ec0179edf": "Настроить фоновую активность",
+  "3606d4512970a85c": "Could not check macOS system permissions.",
+  "caa9775bb05a688c": "Could not open macOS System Settings",
+  "44e26ec43f30be2c": "Open System Settings → Privacy & Security → Screen Recording manually.",
+  "f9f05f2a420c1be9": "Open System Settings → Privacy & Security → Accessibility manually.",
   "5d70d8f4b4a9f151": "Notes",
   "cc532498e9cd3042": "Mail.app",
   "84173d68900b5a55": "Messages",
@@ -17767,6 +17831,38 @@
   "988aa861f1b7241d": "Подробнее",
   "23f769dd2971059d": "Повторить сейчас",
   "b1156f9240a78dda": "Pause retry",
+  "1e32e5204801a98c": "Only this chat",
+  "7556fa532027c49b": [["place"], " (off)"],
+  "6b6212d36b26cd7c": "Could not update the routine result destination.",
+  "ee6d5c712f205a47": "Deliver routine results externally",
+  "755c375a40f5e933": "Remove result destination",
+  "ac8e9b9390ad8369": "Send answers to",
+  "452b62de867e56b9": ["Waiting to send to ", ["place"]],
+  "fa83dc17af449597": ["Sending to ", ["place"]],
+  "9224852b88da3c5d": ["Sent to ", ["place"]],
+  "79bd17ee903e08dd": ["Not sent to ", ["place"]],
+  "722b58494c17c769": ["May be incomplete in ", ["place"]],
+  "f28316fae95dfea6": "the connection was off for a day",
+  "42e9e39738e4ff0a": "the connection is off or removed",
+  "95765ad485ddadc2": "cannot post in this place",
+  "1d8ee80ed62bdc99": "the platform did not accept it",
+  "cce61f14f70892c6": "the server stopped during the send",
+  "4fecde24d5804f59": "sending to this place was turned off",
+  "5306dc6011755f4c": "Could not send the answer again.",
+  "6bccc6df4d13be3e": "Loading result destinations…",
+  "7a2266c720c35b78": "Could not load the messaging places.",
+  "74c61d7a2188eb46": "Send answers to",
+  "70abf8e40fd36583": "Connect Telegram, Discord, Slack, or WhatsApp in Integrations to deliver routine answers outside this chat.",
+  "f936cfb00f880318": [
+    "Could not load the places of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "8b0985cdf54d262d": "Result destinations",
+  "d9635ea97be93589": "Only this chat",
   "0d67a123a8dd869d": "Копировать диагностику",
   "6d8afa770f773281": "Добавить прямой маршрут",
   "cc02b788b6488cf4": "Включите сетевой доступ, чтобы обнаружить Tailscale.",
@@ -19275,6 +19371,8 @@
   "9a878e36991795ec": "Custom design",
   "41f492b40fc58e4e": ["Every ", ["minutes"], "m"],
   "7d326a736cb9fc2a": ["Every ", ["hours"], "h"],
+  "688c300fe84e1832": "No items yet",
+  "12dabb6989e67cac": "Custom design widget",
   "d5b185ebcbeb508c": "Shared agent context management, follow-up suggestions, and API reference lookups across Code and Bots.",
   "7508bcc06bfb6942": "Loading context and prompting settings...",
   "632bdf30b5bb4573": "Automatically summarize long thread history in the background before hitting model context limits.",
@@ -19540,6 +19638,9 @@
   "111a44209dc6e701": "Удалить",
   "daafb41c2b3c066f": "В файле рабочей области",
   "2c5c798252f91fdc": "Добавить",
+  "aa07b67c993825a5": ["Server Hermes directory (e.g. ", ["path"], ")"],
+  "8fea9bb692bbf9fd": "Server Hermes directory path (e.g. ~/.hermes)",
+  "6fce82061f108588": "Server Hermes directory path",
   "7e4d1ce9725c2327": "Отслеживайте репозиторий или папку в любом месте на машине этого проекта.",
   "477d4252dc7c3df4": "Путь к папке",
   "d00aa47a947923ee": "Загрузка папок…",
@@ -19672,6 +19773,8 @@
   ],
   "c0489ac065662f1d": "Remote Desktop",
   "a697d09d9d25dd04": "Ready",
+  "d9e44dab9947d91b": "macOS requires Screen Recording and Accessibility permissions for Computer Use. Status updates automatically when you return from System Settings.",
+  "9cfa507200553e0c": "On the macOS host, open System Settings → Privacy & Security and enable Screen Recording and Accessibility for the host app (or manage them directly in the macOS desktop app).",
   "5614897ecf82c1b2": "Runtime not installed",
   "a979d0b4896418aa": "Resume Remote Desktop",
   "d78fc3a06e46bd62": "Open Remote Desktop",
@@ -21760,6 +21863,10 @@
   "031f46152ebac07b": ["Настройка снимков для ", ["desktop"]],
   "ac7de7ef2de8a7ff": "Настройка снимков",
   "69a369f4b19909de": "Запись экрана",
+  "7cef120bbcdbc141": "Required so bots can capture screenshots and inspect open macOS windows.",
+  "88c9ee4fd0161c72": "Still missing. Toggle this app on in System Settings → Privacy & Security → Screen Recording, then restart the app if macOS prompts you.",
+  "1ccea83f46a0bed6": "Required so bots can control the mouse, keyboard, and read UI trees.",
+  "85dcc27afbe4cd29": "Still missing. Toggle this app on in System Settings → Privacy & Security → Accessibility.",
   "aa1b8a90a7b8453e": "Захватывать текущее окно.",
   "ee651b1d47da38e8": "Включать текст и элементы управления захваченного приложения.",
   "29f56c2d422b090a": "Необязательно. Включать текст и элементы управления захваченного приложения.",
@@ -26378,6 +26485,14 @@
   "d0f956f019da0a36": "Answer fields (one per line)",
   "81bf992266aa2a72": "Step name",
   "a46ed730961c1afd": "Time zone",
+  "4b600395ccdec9fc": "Connection",
+  "5db6328ef27f40ee": "Channel or chat ID",
+  "636574be346ce39b": "Contains text",
+  "ac041e5035d08986": "Repositories (owner/repo, one per line)",
+  "4c1effa647ffe7e9": "Event",
+  "56408df271a9567c": "Labels (one per line)",
+  "35f2b47f80d1bf16": "Filters (one per line)",
+  "4b3ab40ad9040d64": "Title contains",
   "7bf80b0f25115d02": "Task",
   "af8cf253663d2106": "System prompt",
   "871a23ac9044dbae": "Rule",
@@ -26385,7 +26500,18 @@
   "cd510d9826cff631": "Question",
   "734000a6af07603e": "Notification",
   "b9b6a36e551e90ef": "Channel",
+  "7b422a9a1ec904b5": "Messaging channel",
+  "191d679d77d4fa30": "File",
   "b8280dcc9dac7ca8": "Title",
+  "07d61a64e33a41f9": "Labels source",
+  "426ec611d3791e8c": "Fixed list",
+  "54b2198bc7d915cc": "Agent chooses",
+  "21f49a72dcc0ba5d": "Person",
+  "aa97622518dc2cde": "Close reason",
+  "52bb571627f99c73": "Not planned",
+  "4285c4d4e0f492f7": "Reply to message",
+  "e75076631624451e": "Post to channel",
+  "353896a3e1940ac9": "Add reaction",
   "239e02315a53e240": "Message",
   "542472b6546224f2": "Attachment ID",
   "a2abf7c762846f68": "Image",
@@ -26498,6 +26624,7 @@
   "19eebdbf2d04de85": "Mention a member",
   "e3ab2e2511c53475": "Sending",
   "3c1b66a2c683daa3": "Send",
+  "bdc4a6c3e2531ea9": "Save as draft",
   "a8dbd2df416b4f3c": "Everyone",
   "9968793ef4ec7fac": [
     "Replying to",
@@ -26782,13 +26909,54 @@
   "15e7a1936d3cab03": "No memories yet. The bots save what they learn in this channel here.",
   "f4eacbe796751185": "No memories match.",
   "55c30a0bb49f20c4": "Clear all memories",
+  "49318e1b23f9a511": [["count"], " new message"],
+  "f851b3c248840402": [["count"], " new messages"],
+  "cce11f35f61d4649": ["Jump to ", ["count"], " new message"],
+  "79d1aa48b660afb9": ["Jump to ", ["count"], " new messages"],
+  "6b5cfc0d648bb246": "Scroll to latest message",
+  "557d1dc2352d4c23": "Dismiss new message count",
+  "b899a2f9c05830f8": "Stay here",
+  "826746c822d9b0f3": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " new message"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " new messages"
+        ]
+      },
+      "t": "p"
+    }
+  },
+  "dd53c70f799bbca9": "Marking…",
+  "623a6466694ec500": "Mark as read",
+  "73cc7ac4ca1af700": "Back to the reply",
   "b0a9f248e9fa4e00": "A member",
+  "29bf9099804e17d9": "Could not mark messages as read.",
   "0f2b30ac22430332": "Could not load older messages.",
   "94dc4dac6881e65d": "The channel action failed.",
   "80fadefb65d2df0a": "Удалить сообщение?",
   "f16cb3ad6e902577": "Сообщение будет удалено у всех участников чата. Боты могут его помнить.",
   "0fe1cfb96a11ca50": "Could not delete the message.",
+  "22f83735edef37b5": "Cancel task",
+  "69c857cd8305d51b": "You cannot continue canceled tasks.",
   "86a54b5fcb1e78e9": [["count"], " members"],
+  "e33d833421eaad1d": "Search messages",
   "b410518d98128241": "Channel settings",
   "6443dfe78733c390": [["name"], "'s task stopped"],
   "b527b1ae2229fe09": ["Ожидание — ", ["holder"], " использует браузер раньше, чем ", ["name"]],
@@ -26834,6 +27002,14 @@
       "v": "v"
     }
   ],
+  "4b2b19471406dff7": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " stopped tasks"
+  ],
+  "c88b24ebd467cb28": "Continue all",
   "f299d7cafd6cde7c": "is working",
   "5e2260c9a2552cbc": "are working",
   "4f1f93ad9ab6349d": [
@@ -26949,6 +27125,8 @@
     },
     " on a schedule."
   ],
+  "6fc6d771153bc891": "Search conversation",
+  "1fee660d961cf3c1": "Close conversation search",
   "4450777be6d6cb11": "Wait and retry",
   "505f8ec40e0095b4": "Wait and retry up to 3 times",
   "7c4e02bc3e971dc4": "Backup model",
@@ -27000,9 +27178,13 @@
   "970868ea06b106b3": "Nobody",
   "9feed684537dce8d": "Automatic retries",
   "504941e50227c79e": "Choose what happens when a member hits a temporary error or rate limit.",
+  "f5675ef3d7fcbe89": "Up to 3 retries. Only 1 if the turn cost more than $0.25.",
   "533ff8a6e3ee0bee": "Delete channel",
   "9a726dafca1759f6": "Reply",
+  "7975d309d3daa6cb": "Copy text",
+  "75c0543706408a8c": ["Jump to ", ["name"], " DM"],
   "cd3d828e22d25ca4": "Delete message",
+  "4eeda5c8524a82a9": ["Open direct messages with ", ["name"]],
   "bf902cf99215e348": "Assigned to",
   "9719d634380ae7b9": "Continuing with",
   "0ae6282b8624e9c1": "New conversation",
@@ -27068,13 +27250,39 @@
   "48cf011c8cb21dc3": "Открыть бота…",
   "cf1ba2dfa7f24115": "Open channel…",
   "42a6c5976e6bf246": "Не удалось обновить сообщение.",
+  "6c1dfac5239933ad": ["Pinned messages (", ["count"], ")"],
+  "d69a57a70661adbb": "Pinned messages",
   "c13eacff748c818e": "Открепить сообщение",
+  "acfae34d2d76f6db": "Could not send to channel.",
+  "351bf45b726bf328": ["Sent to #", ["channel"]],
+  "0086d5dbd3e3ee47": "Filter channels…",
+  "e8cbe68e1144872a": "Filter channels",
+  "44f956b7725c7ca6": "Choose channel",
   "a7aa26cfc1d67279": "Обучение навыкам",
   "f574e91662aef3a8": "Отклонить",
   "a15041b8f737f1c4": "Принять",
+  "b72fabac88ade055": "Reactions",
+  "bca36e6e774eab9d": ["Remove ", ["emoji"], " reaction"],
+  "8748c5d75a58f27c": ["React with ", ["emoji"]],
+  "27d880a68d6d9b4c": [["emoji"], " reaction, ", ["count"]],
+  "c19573a778c08654": [["emoji"], " reaction"],
+  "dfefe3a51152149d": "Send to channel",
   "e7f022b49476cf3f": "Закрепить сообщение",
   "9fe72a0837681781": "Отреагировать на сообщение",
   "a30c0c3311abd999": "Закреплённые сообщения",
+  "0b5d01bfca87dde8": "No pinned messages",
+  "1667a3e063755055": "Pin important messages to find them quickly here.",
+  "b31682d3c780ef48": "Send to channel",
+  "fce3a4516f2422d2": "Choose an active channel to post this message to.",
+  "381c19b5c4d4dffa": "No matching channels.",
+  "f877eac37d144c9b": [
+    "Send to #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b67dfd6af7548dc9": "Pinned",
   "36d82540f878c3ab": "Отреагировать на сообщение",
   "2876b1551401fd18": "Could not respond to the vault request",
   "c6f6ab5e62c56cd9": "Не удалось открыть разговор с ботом.",
@@ -27136,7 +27344,12 @@
   "028e290d7e68ee9e": "Screen captured",
   "d7e5be0c0b269e77": "Host screen capture",
   "1ea4fd3bdc3949ab": ["macOS Automation checked (", ["_gt_1"], "/", ["_gt_2"], " granted)"],
+  "a21df78ddb99cf73": "macOS System Permissions",
   "3293ed634860c2ef": "Granted",
+  "a72ad01a6ab0217a": "Not granted",
+  "fdb9ad92336452ce": "Required on host",
+  "9f90d63bcad3e2a7": "Manage",
+  "d9610359e93336f7": "Open System Settings",
   "644694cc7cfcccda": "Loading Computer Use status…",
   "f0458a7e39de778f": "Enable Host Computer Use",
   "de505b6505960d3b": "Native desktop driver",
@@ -27200,6 +27413,7 @@
   "17e20054668bcd6b": "Guest sandbox",
   "d4a5e5e409606d25": "Paste clipboard",
   "13de75e54231d1f7": "Live",
+  "05c1f98cb5ba6a8b": "Could not load plugin catalog.",
   "70c17df9b32d39ec": "Background Processes",
   "e4fdf7d52857dcd2": "Organizations",
   "6349a0ebc48a9aa4": "Plugin installed",
@@ -27208,6 +27422,8 @@
   "d992ebe8d3cefe8a": "Plugin slug (e.g. sales-helper)",
   "31d9fe4095cbcb06": "Plugin slug",
   "8d655c20dbf6e650": "Импортировать ботов из ZIP",
+  "ab3678d86e39e8c4": "Load folder",
+  "08c9dfd4bb6997c8": "Transfer from another computer",
   "b31026f3a3f0de5f": "Search bots…",
   "f279c9b8d375003a": [
     "Install on ",
@@ -27313,6 +27529,7 @@
   "1481be6e71e34a11": "Export, restore, or copy a complete OpenBot instance (bots, files, memories, routines, channels, messages, conversation history, workflows, and server preferences). Secrets in Vault and connectors are never exported.",
   "078e59ae78359890": "Inspect instance",
   "ad820796c818cf75": "Import instance ZIP",
+  "e1eadba719612651": "Inspecting instance…",
   "246363f3883c2fd7": [
     {
       "i": 1,
@@ -27334,14 +27551,37 @@
     },
     " workflows"
   ],
+  "46d86f8760b87dd5": [
+    "Est. size: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "b72cf7118beec3b4": [
+    "Est. size: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "bbfed60dc7885ff9": "Export instance ZIP",
+  "b06493c5c090c5c6": "Scope preset:",
+  "ce7a7c312aeb4a25": "Templates only",
+  "2dd1fea50f2769cc": "Everything",
   "9f54c48b845bc07e": "Workspace files",
   "0e0f4e8e9e031451": "Channels",
   "a172940ebda6a45b": "Include channel messages",
   "d66400bec91c2bc5": "Include conversation history",
   "565eb5026014ae1b": "Sidebar layout",
   "3af85a38112d725c": "Include server preferences",
-  "11c520511e0610a5": [
+  "8074b86fb482f2f1": [
     {
       "i": 1,
       "v": "v"
@@ -27357,7 +27597,12 @@
       "i": 3,
       "v": "v"
     },
-    " files"
+    " files (",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    ")"
   ],
   "ad856c03892e0509": "Instance archive ready to import",
   "01dab9b199939b59": "Restore selected",
@@ -27754,8 +27999,29 @@
   "dfd8290f2963d1a6": "Bcc (comma-separated)",
   "ec4b4abd029af2c2": "Subject",
   "7ce98431f4d793cf": "Email body",
+  "9060c8eb842391f8": "Showing original HTML preview. Your plain text edits will be sent.",
   "cd9931a5e415cfec": "Email send confirmation",
   "5746e401f5ed02a8": "Review or edit before sending.",
+  "3da77272b5fc19df": [
+    "Replying to message #",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "4177c05df59aa08c": [
+    "Thread ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "2a1452701deecc97": "Write your message…",
   "e6803f5e38930d4f": "Add Cc",
   "f2c1353fca23ff2e": "Remove attachment",
@@ -27840,13 +28106,6 @@
   ],
   "a6a3610b693aa426": [
     "Cc: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "2e19497e85f027a5": [
-    "Bcc: ",
     {
       "i": 1,
       "v": "v"
@@ -27949,6 +28208,8 @@
   "e0c923ae93cca5ea": "GitHub connected",
   "5fee85632b147be1": "Channel connected",
   "9e65839c7aece410": "Channel updated",
+  "2fdfe10d288b1268": ["Reconnecting ", ["name"]],
+  "2adb65828315306d": "Could not load WhatsApp message history.",
   "38de5e1d2ae343e0": "Pairing request approved",
   "5d39472aa7f0fd07": "Pairing request denied",
   "f953c493e7a6215b": "Allowed sender added",
@@ -27965,6 +28226,7 @@
   "3bf3ae846b7ac4fb": "Phone number for pairing code (optional, leave blank for QR)",
   "c74962557307cc78": "Pairing code copied",
   "20a8ad1dd591b23f": "WhatsApp pairing QR code",
+  "017f2407f31affd3": "Allowed sender type",
   "d73f3c75d47514b1": "Connection name",
   "db7a56f5b9cacf5b": "WhatsApp Cloud API access token",
   "6a45110d4a0a6a70": "WhatsApp Agent API token",
@@ -27974,13 +28236,20 @@
   "5d5e99391b891eb9": "WhatsApp Phone Number ID",
   "6330adf86fcf93df": "Webhook verify token",
   "04ed924eb1f8aa9a": "Default chat / channel ID (optional)",
+  "63a3ad78a352e768": "Route inbound messages to OpenBot channel",
   "28270add844a64fe": "Route inbound messages to OpenBot channel (optional)",
+  "be4ead3dd8875946": "Default recipient bot",
   "d66bc29d7d1327c2": "Default recipient bot (optional)",
+  "cfdc7cc966179111": "New Phone Number ID (leave blank to keep current)",
+  "172ba4a0ad5b0768": "New webhook verify token (leave blank to keep current)",
   "b4753be2ee8f4b5b": "Rotate bot / access token (leave blank to keep current)",
   "868923ead281cfdf": "Update Socket Mode App-Level Token (xapp-…)",
   "5af3187c1d42daa6": "Set Socket Mode App-Level Token (xapp-…, optional)",
+  "5b629560661127fa": "New webhook signing secret (leave blank to keep current)",
   "e8da57475861def6": "Chat / channel / recipient ID",
   "9544fb98cb014a11": "Message text",
+  "7ba5e6d84af96b17": "Filter by chat JID or phone number (optional)",
+  "a23c32860948c8e7": "Filter by chat ID",
   "455919ad97c180a4": "Connectors & External Channels",
   "9a5e1486bd6b06bc": "Connect GitHub for workflow triggers and actions, or link Telegram, Discord, Slack, and WhatsApp bots.",
   "7ca9c9a15764489d": "GitHub",
@@ -28045,6 +28314,7 @@
     }
   ],
   "dc3d2cda81f567dc": "Two-way auto-reply",
+  "74e6066fbd093183": "View history",
   "194751b205dad7d5": "Create orchestrator bot",
   "355a6fe114d7ab99": "Gateway",
   "0ed4be02d824a0ff": "Disconnect session",
@@ -28077,6 +28347,8 @@
   "8c64bfbd6aa4b622": "React with 👀 and ✅ on incoming messages while processing.",
   "131fbe488b33bf90": "Working Message",
   "331aea87adcc1f31": "Send a temporary “Working on it…” reply while the bot runs.",
+  "4fa48e7c282d86a6": "Route inbound messages to OpenBot channel (optional)",
+  "55bb0eb10d18caf3": "Default recipient bot (optional)",
   "0760a433942200f5": "Disable Socket Mode (clear App-Level Token)",
   "e283f514a0702ebd": [
     "Send test message via ",
@@ -28085,6 +28357,18 @@
       "v": "v"
     }
   ],
+  "29f2d41382273a2c": [
+    "WhatsApp history: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e64a9870b6466783": "Inspect recent incoming and outgoing messages archived for this connection.",
+  "bc929fa3036f129c": "Loading WhatsApp history…",
+  "20b0294e4b0d7e93": "No archived WhatsApp messages found for this filter.",
+  "f99b6b7be187a452": "Outgoing",
+  "09ae1b666d3f7a52": "Incoming",
   "dc7e7202d7cd8e5d": "Could not create folder",
   "da254ded538b251b": "Could not rename folder",
   "67bacaf7b7d73362": "Could not move folder",
@@ -28523,6 +28807,12 @@
   "2c0d725bdf1939b7": "Top level",
   "37e8aca9f358a91f": "Recent",
   "46d8080d0925daca": "Images",
+  "8ad6f8570be411d9": "Slate",
+  "74a0be10c11e3bb7": "Amber",
+  "5f4606866cf58b5f": "Purple",
+  "6b573d2e7f85073a": "Thin",
+  "1385dbf1d12edecf": "Medium",
+  "9a64a16a019cbf63": "Thick",
   "58a56cb3f0905132": "Show more",
   "64472bea824f0f8e": "Workflow canvas",
   "905d79db56d73c41": "New email",
@@ -28532,7 +28822,11 @@
   "0f037f786023d68a": "Connect step",
   "4f51130320beea14": "Add a step to start your workflow.",
   "355888dd870327db": "Fit to view",
+  "efcc95310adc4a99": "Auto-tidy layout",
   "4ca9d21bdae513c5": "Draw",
+  "041e6d2480c6ff2e": "Erase ink",
+  "c4f63170286b3533": "Clear all ink",
+  "4941155566a0ed44": "Remove connection",
   "ae85091cc4d7fa3c": "Select a destination or cancel",
   "a8255afeb2daacf2": "These steps cannot be connected.",
   "0b2f41ab1f563681": "Step",
@@ -28564,16 +28858,42 @@
   "02cbc2cf1c49a7a2": "Lock",
   "3d05cd36d507fa40": "Duplicate step",
   "646b09e4c70ba364": "Remove step",
+  "43928500b58d2fc6": "Same repository",
+  "7abe1b570420629b": "Same repository or owner/repo",
+  "b643a6ad9466a0f3": "Any role",
+  "a3cfac7113fe208f": "Any channel",
   "32eb4273c43a5e00": "Choose…",
   "c2166dda11a79bd0": "Mailbox",
   "0866b7b18e26ff9c": "Choose mailbox",
+  "167efdf98b6bd3f0": "No mailbox configured yet.",
+  "c60b2158590af757": "Same mailbox",
+  "8d898d11bf534bf1": "Any connection",
+  "a419f50058e911d3": "Choose connection",
+  "dca8f89a23f9ac8b": "No messaging connections configured yet.",
+  "4fcaee740c99a4b5": "Same server",
+  "55ed92406845c490": "Choose server",
+  "ebd7604dce3e3e5f": "No Discord server connected yet.",
+  "b51f8e52b9ae1673": "Any chat",
+  "2a6f24bb84d700e5": "Same chat",
+  "b2d9122e9466125d": "Choose chat",
+  "b75e7df1b2b4320c": "No Telegram chat connected yet.",
+  "da7975fcb777550a": "Same workspace",
+  "9afc3f3e1bcc4e67": "Choose workspace",
+  "66b5a154255a468b": "No Slack workspace connected yet.",
+  "2a163661bb4920b0": "Ignore bots",
+  "c35981f4348cbee6": "First-time contributor",
   "98b28d934fd1a647": "Folder",
   "ef57a1c7dc0d7077": "Any sender",
   "aa2210f0988a944f": "Any subject",
+  "b95462284f381862": "Any text",
+  "5fbc7524c99b4df7": "Username or agent",
   "08fa07fcbfc0c824": "Any email",
   "de6c193f19ba9644": "Rotate secret",
   "bb48496da2509424": "Generate webhook URL",
   "4a8305ed2a31c04a": "Webhook secret",
+  "0a6f427aad5fdb26": "Copy webhook secret",
+  "02e6292ea6e27f24": "Webhook URL with secret",
+  "ad58aae194132a99": "Copy webhook URL with secret",
   "1576ca9943828f5c": "Yes",
   "8d237c21512045de": "No",
   "c692c133fd042255": "Disconnect",
@@ -28584,14 +28904,13 @@
   "a29215f57b5ce191": "Estimate cost",
   "b7917ea1be8ebe18": "Credits",
   "d237dd3dc9f4df3e": "Available credits",
-  "76794da30548a51e": "Mailbox",
-  "b73cc8d42dfb2fb2": "No mailbox configured yet.",
-  "7a67e61edaf6c666": "From",
+  "faba83198d65dfe9": "Only when",
   "12d60d080c45d3af": "Subject",
   "71f87201b59c61a8": "Body",
+  "c8914052716ba0ac": "HTML preview",
   "159418e116593529": "Always send for this agent",
   "d8e077c57ab60a11": "Copy this secret now. It is only shown once.",
-  "d95c0ec500affcbd": "Hide",
+  "74a7c438df2c2642": "Senders that cannot sign requests can post to this URL instead.",
   "b3e96afa793ade4e": "Next run",
   "4bfe603b7dcac995": "Connections",
   "0438e13b334d9ae7": "GitHub",
@@ -28601,6 +28920,7 @@
   "7793087463b04b11": "Run one at a time. No event is lost.",
   "0f8005af3416a8d4": "Run at the same time",
   "a1c72d4c69f661de": "Start each event right away. Events above the limit wait in line.",
+  "901353009dc6d345": "Check",
   "4e25dd4992f74fb5": "One by one",
   "0e6d0cc6f4df0da4": ["Up to ", ["limit"]],
   "1d6098fc733a4d3f": "Back to runs",
@@ -28691,6 +29011,28 @@
   "31637410c24b5bac": "Individual steps",
   "7e47bac34bc3263b": "Stop run",
   "8ef5e7e74475fde2": "Load older runs",
+  "99f7040672bbcd7d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " steps"
+  ],
+  "6d0660cf6bb0cf6e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " connections"
+  ],
+  "76fc7c5dac72f5b5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " drawings"
+  ],
+  "d2e1ba04b2408000": "Empty workflow",
   "e00d619207ec324c": "No earlier versions.",
   "4fc630d6b2bf647f": "Restore",
   "94cbe8133dc9c235": "обновите Bud Code на этом компьютере",

@@ -1,45 +1,79 @@
+import type { OpenBotWorkflowRuns } from "@t3tools/contracts";
 import {
+  WORKFLOW_PORTS,
   isWorkflowStepKind,
   workflowLoopEdges,
-  workflowStepName,
   workflowStatus,
-  WORKFLOW_PORTS,
+  workflowStepName,
+  type WorkflowBranch,
   type WorkflowGraph,
   type WorkflowNode,
   type WorkflowPoint,
-  type WorkflowBranch,
   type WorkflowStroke,
 } from "@t3tools/shared/openbotWorkflows";
-import type { OpenBotWorkflowRuns } from "@t3tools/contracts";
-import { useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import {
+  BellIcon,
   BotIcon,
   BracesIcon,
+  BrainCircuitIcon,
+  CalendarClockIcon,
   CircleCheckIcon,
   CircleDotIcon,
+  EraserIcon,
   FileImageIcon,
+  FileTextIcon,
   GitBranchIcon,
   HandIcon,
+  HashIcon,
+  LayoutGridIcon,
   LockIcon,
   MailIcon,
   MaximizeIcon,
+  MessageSquareIcon,
   MinusIcon,
   PencilIcon,
   PlusIcon,
-  BrainCircuitIcon,
+  SendIcon,
   StickyNoteIcon,
+  Trash2Icon,
   TypeIcon,
+  UnplugIcon,
   WaypointsIcon,
+  WebhookIcon,
   ZapIcon,
 } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { cn, randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
 
 const CARD_WIDTH = 202;
 const CARD_HEIGHT = 98;
+const ERASER_RADIUS = 10;
+const TIDY_COLUMN_GAP = 84;
+const TIDY_ROW_GAP = 42;
+const TIDY_PART_GAP = 84;
+const TIDY_LOOSE_ROW_WIDTH = 1040;
+const TIDY_SWEEPS = 4;
+
+const INK_COLORS = [
+  { hex: "#64748b", name: msg("Slate") },
+  { hex: "#3b82f6", name: msg("Blue") },
+  { hex: "#22c55e", name: msg("Green") },
+  { hex: "#f59e0b", name: msg("Amber") },
+  { hex: "#ef4444", name: msg("Red") },
+  { hex: "#a855f7", name: msg("Purple") },
+] as const;
+
+const INK_WIDTHS = [
+  { width: 2, label: msg("Thin") },
+  { width: 4, label: msg("Medium") },
+  { width: 8, label: msg("Thick") },
+] as const;
+
 const width = (node: WorkflowNode) => Math.max(146, node.size?.width ?? CARD_WIDTH);
 const height = (node: WorkflowNode) => Math.max(78, node.size?.height ?? CARD_HEIGHT);
+
 const icons = {
   text: TypeIcon,
   note: StickyNoteIcon,
@@ -54,14 +88,65 @@ const icons = {
   output: CircleCheckIcon,
   agent: BotIcon,
 };
+
+function nodeIcon(node: WorkflowNode) {
+  if (node.kind == "trigger") {
+    switch (node.fields.trigger) {
+      case "schedule":
+        return CalendarClockIcon;
+      case "webhook":
+        return WebhookIcon;
+      case "email":
+        return MailIcon;
+      case "github":
+        return GitBranchIcon;
+      case "discord":
+      case "message":
+        return MessageSquareIcon;
+      case "telegram":
+        return SendIcon;
+      case "slack":
+        return HashIcon;
+      default:
+        return ZapIcon;
+    }
+  }
+  if (node.kind == "output") {
+    switch (node.fields.target) {
+      case "file":
+        return FileTextIcon;
+      case "email":
+        return MailIcon;
+      case "github":
+        return GitBranchIcon;
+      case "discord":
+        return MessageSquareIcon;
+      case "telegram":
+        return SendIcon;
+      case "slack":
+      case "chat-channel":
+      case "channel":
+        return HashIcon;
+      case "notify":
+        return BellIcon;
+      default:
+        return CircleCheckIcon;
+    }
+  }
+  return icons[node.kind];
+}
+
 type Offset = { x: number; y: number; zoom: number };
+type InkTool = "off" | "pen" | "eraser";
 type Gesture = { start: WorkflowPoint; offset: Offset } & (
   | { mode: "pan" }
   | { mode: "node" | "resize"; node: WorkflowNode }
   | { mode: "draw"; stroke: WorkflowStroke }
+  | { mode: "erase"; strokes: WorkflowStroke[]; changed: boolean }
 );
 export type Wire = { from: string; branch?: WorkflowBranch };
 type Props = {
+  workflowId?: string;
   graph: WorkflowGraph;
   selected: string | null;
   setSelected: (id: string | null) => void;
@@ -74,6 +159,7 @@ type Props = {
   names: Map<string, string>;
   emailAccounts?: ReadonlyMap<string, string>;
 };
+
 function point(event: PointerEvent, offset: Offset, element: HTMLElement) {
   const rect = element.getBoundingClientRect();
   return {
@@ -81,6 +167,7 @@ function point(event: PointerEvent, offset: Offset, element: HTMLElement) {
     y: Math.round((event.clientY - rect.top - offset.y) / offset.zoom),
   };
 }
+
 function fitGraph(graph: WorkflowGraph, w: number, h: number): Offset {
   if (!graph.nodes.length) return { x: 32, y: 32, zoom: 1 };
   const left = Math.min(...graph.nodes.map((n) => n.at.x));
@@ -107,7 +194,305 @@ function pathBetween(a: WorkflowNode, b: WorkflowNode, branch?: WorkflowBranch) 
   return `M${x},${y} C${x + delta},${y} ${b.at.x - delta},${end} ${b.at.x - 5},${end}`;
 }
 
+function segmentDistance(p: WorkflowPoint, from: WorkflowPoint, to: WorkflowPoint): number {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const lenSq = dx * dx + dy * dy;
+  const t =
+    lenSq == 0 ? 0 : Math.min(Math.max(((p.x - from.x) * dx + (p.y - from.y) * dy) / lenSq, 0), 1);
+  return Math.hypot(p.x - (from.x + t * dx), p.y - (from.y + t * dy));
+}
+
+function touchesStroke(stroke: WorkflowStroke, at: WorkflowPoint, radius: number): boolean {
+  return stroke.points.some(
+    (pt, index) =>
+      segmentDistance(at, stroke.points[index - 1] ?? pt, pt) <= radius + stroke.width / 2,
+  );
+}
+
+interface TidyBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+interface TidyLink {
+  from: string;
+  to: string;
+}
+interface TidyPart {
+  ids: readonly string[];
+  links: readonly TidyLink[];
+}
+interface TidyPlaced {
+  at: Map<string, WorkflowPoint>;
+  width: number;
+  height: number;
+}
+
+const boxCenterY = (box: TidyBox) => box.y + box.height / 2;
+const mean = (values: readonly number[]) =>
+  values.reduce((sum, value) => sum + value, 0) / values.length;
+
+function splitParts(ids: readonly string[], links: readonly TidyLink[]): TidyPart[] {
+  const root = new Map(ids.map((id) => [id, id]));
+  const find = (id: string): string => {
+    let at = id;
+    while (root.get(at) != at) at = root.get(at) ?? at;
+    root.set(id, at);
+    return at;
+  };
+  for (const link of links) root.set(find(link.from), find(link.to));
+  const parts = new Map<string, { ids: string[]; links: TidyLink[] }>();
+  for (const id of ids) {
+    const key = find(id);
+    const part = parts.get(key) ?? { ids: [], links: [] };
+    part.ids.push(id);
+    parts.set(key, part);
+  }
+  for (const link of links) parts.get(find(link.from))?.links.push(link);
+  return [...parts.values()];
+}
+
+function acyclicLinks(
+  ids: readonly string[],
+  links: readonly TidyLink[],
+  boxes: ReadonlyMap<string, TidyBox>,
+): TidyLink[] {
+  const next = new Map<string, TidyLink[]>(ids.map((id) => [id, []]));
+  const entering = new Map<string, number>(ids.map((id) => [id, 0]));
+  for (const link of links) {
+    next.get(link.from)?.push(link);
+    entering.set(link.to, (entering.get(link.to) ?? 0) + 1);
+  }
+  const left = (id: string) => boxes.get(id)?.x ?? 0;
+  const starts = [...ids].sort(
+    (a, b) => (entering.get(a) ?? 0) - (entering.get(b) ?? 0) || left(a) - left(b),
+  );
+  const state = new Map<string, "open" | "done">();
+  const kept: TidyLink[] = [];
+  for (const start of starts) {
+    if (state.has(start)) continue;
+    const stack: { id: string; index: number }[] = [{ id: start, index: 0 }];
+    state.set(start, "open");
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (!top) break;
+      const link = next.get(top.id)?.[top.index];
+      if (!link) {
+        state.set(top.id, "done");
+        stack.pop();
+        continue;
+      }
+      top.index += 1;
+      const seen = state.get(link.to);
+      if (seen == "open") continue;
+      kept.push(link);
+      if (seen == undefined) {
+        state.set(link.to, "open");
+        stack.push({ id: link.to, index: 0 });
+      }
+    }
+  }
+  return kept;
+}
+
+function normalizePlaced(placed: ReadonlyMap<string, TidyBox>): TidyPlaced {
+  const boxes = [...placed.values()];
+  const left = Math.min(...boxes.map((box) => box.x));
+  const top = Math.min(...boxes.map((box) => box.y));
+  const right = Math.max(...boxes.map((box) => box.x + box.width));
+  const bottom = Math.max(...boxes.map((box) => box.y + box.height));
+  return {
+    at: new Map(
+      [...placed].map(([id, box]) => [
+        id,
+        { x: Math.round(box.x - left), y: Math.round(box.y - top) },
+      ]),
+    ),
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
+function placeTidyPart(part: TidyPart, boxes: ReadonlyMap<string, TidyBox>): TidyPlaced {
+  const links = acyclicLinks(part.ids, part.links, boxes);
+  const before = new Map<string, string[]>(part.ids.map((id) => [id, []]));
+  const after = new Map<string, string[]>(part.ids.map((id) => [id, []]));
+  for (const link of links) {
+    before.get(link.to)?.push(link.from);
+    after.get(link.from)?.push(link.to);
+  }
+  const waiting = new Map(part.ids.map((id) => [id, before.get(id)?.length ?? 0]));
+  const order: string[] = part.ids.filter((id) => waiting.get(id) == 0);
+  for (let index = 0; index < order.length; index++) {
+    const id = order[index];
+    if (id == undefined) continue;
+    for (const to of after.get(id) ?? []) {
+      const count = (waiting.get(to) ?? 0) - 1;
+      waiting.set(to, count);
+      if (count == 0) order.push(to);
+    }
+  }
+  const column = new Map<string, number>();
+  for (const id of order) {
+    column.set(
+      id,
+      Math.max(0, ...(before.get(id) ?? []).map((from) => (column.get(from) ?? 0) + 1)),
+    );
+  }
+  for (const id of [...order].reverse()) {
+    const targets = after.get(id) ?? [];
+    if ((before.get(id) ?? []).length > 0 || targets.length == 0) continue;
+    column.set(id, Math.min(...targets.map((to) => column.get(to) ?? 1)) - 1);
+  }
+  const count = Math.max(0, ...column.values()) + 1;
+  const columns: string[][] = Array.from({ length: count }, () => []);
+  for (const [id, index] of column) columns[index]?.push(id);
+  const yOf = (id: string) => {
+    const box = boxes.get(id);
+    return box ? boxCenterY(box) : 0;
+  };
+  for (const list of columns) list.sort((a, b) => yOf(a) - yOf(b));
+  const rank = new Map<string, number>();
+  const rerank = () => {
+    for (const list of columns) for (const [index, id] of list.entries()) rank.set(id, index);
+  };
+  const sweep = (list: string[], side: "before" | "after") => {
+    const key = new Map(
+      list.map((id) => {
+        const neighbours = links.flatMap((link) =>
+          side == "before" ? (link.to == id ? [link.from] : []) : link.from == id ? [link.to] : [],
+        );
+        const near = neighbours.flatMap((other) => rank.get(other) ?? []);
+        return [id, near.length > 0 ? mean(near) : (rank.get(id) ?? 0)];
+      }),
+    );
+    list.sort((a, b) => (key.get(a) ?? 0) - (key.get(b) ?? 0));
+  };
+  rerank();
+  for (let round = 0; round < TIDY_SWEEPS; round++) {
+    for (const list of columns.slice(1)) {
+      sweep(list, "before");
+      rerank();
+    }
+    for (const list of columns.slice(0, -1).reverse()) {
+      sweep(list, "after");
+      rerank();
+    }
+  }
+  const size = (id: string) =>
+    boxes.get(id) ?? { x: 0, y: 0, width: CARD_WIDTH, height: CARD_HEIGHT };
+  const placed = new Map<string, TidyBox>();
+  let x = 0;
+  for (const list of columns) {
+    const desired = list.map((id) => {
+      const from = links.flatMap((link) => (link.to == id ? (placed.get(link.from) ?? []) : []));
+      return from.length > 0 ? mean(from.map(boxCenterY)) : undefined;
+    });
+    const tops: number[] = [];
+    let floor = Number.NEGATIVE_INFINITY;
+    list.forEach((id, index) => {
+      const h = size(id).height;
+      const wish = desired[index];
+      const top = Math.max(
+        floor,
+        wish == undefined ? (Number.isFinite(floor) ? floor : 0) : wish - h / 2,
+      );
+      tops.push(top);
+      floor = top + h + TIDY_ROW_GAP;
+    });
+    const drift = list.flatMap((id, index) => {
+      const wish = desired[index];
+      const top = tops[index];
+      return wish == undefined || top == undefined ? [] : [top + size(id).height / 2 - wish];
+    });
+    const lift = drift.length > 0 ? mean(drift) : 0;
+    list.forEach((id, index) => {
+      const s = size(id);
+      placed.set(id, { x, y: (tops[index] ?? 0) - lift, width: s.width, height: s.height });
+    });
+    x += Math.max(0, ...list.map((id) => size(id).width)) + TIDY_COLUMN_GAP;
+  }
+  return normalizePlaced(placed);
+}
+
+function placeLooseNodes(
+  ids: readonly string[],
+  boxes: ReadonlyMap<string, TidyBox>,
+  rowWidth: number,
+): TidyPlaced {
+  const placed = new Map<string, TidyBox>();
+  let x = 0;
+  let y = 0;
+  let rowHeight = 0;
+  for (const id of ids) {
+    const box = boxes.get(id);
+    if (!box) continue;
+    if (x > 0 && x + box.width > rowWidth) {
+      x = 0;
+      y += rowHeight + TIDY_ROW_GAP;
+      rowHeight = 0;
+    }
+    placed.set(id, { x, y, width: box.width, height: box.height });
+    x += box.width + TIDY_COLUMN_GAP;
+    rowHeight = Math.max(rowHeight, box.height);
+  }
+  return normalizePlaced(placed);
+}
+
+function tidyWorkflowGraph(graph: WorkflowGraph): WorkflowGraph {
+  const movable = graph.nodes.filter((node) => !node.locked);
+  if (movable.length < 2) return graph;
+  const boxes = new Map<string, TidyBox>(
+    movable.map((node) => [
+      node.id,
+      { x: node.at.x, y: node.at.y, width: width(node), height: height(node) },
+    ]),
+  );
+  const uniqueLinks = new Map<string, TidyLink>();
+  for (const edge of graph.edges) {
+    if (edge.from != edge.to && boxes.has(edge.from) && boxes.has(edge.to)) {
+      uniqueLinks.set(`${edge.from}\u0000${edge.to}`, { from: edge.from, to: edge.to });
+    }
+  }
+  const parts = splitParts(
+    movable.map((node) => node.id),
+    [...uniqueLinks.values()],
+  );
+  const topOf = (part: TidyPart) => Math.min(...part.ids.map((id) => boxes.get(id)?.y ?? 0));
+  const leftOf = (part: TidyPart) => Math.min(...part.ids.map((id) => boxes.get(id)?.x ?? 0));
+  const flows = parts
+    .filter((part) => part.ids.length > 1)
+    .sort((a, b) => topOf(a) - topOf(b) || leftOf(a) - leftOf(b))
+    .map((part) => placeTidyPart(part, boxes));
+  const loose = parts
+    .filter((part) => part.ids.length == 1)
+    .sort((a, b) => topOf(a) - topOf(b) || leftOf(a) - leftOf(b))
+    .flatMap((part) => part.ids);
+  const rowWidth = Math.max(TIDY_LOOSE_ROW_WIDTH, ...flows.map((flow) => flow.width));
+  const blocks = loose.length > 0 ? [...flows, placeLooseNodes(loose, boxes, rowWidth)] : flows;
+  const originX = Math.min(...movable.map((node) => node.at.x));
+  const originY = Math.min(...movable.map((node) => node.at.y));
+  const positions = new Map<string, WorkflowPoint>();
+  let y = originY;
+  for (const block of blocks) {
+    for (const [id, at] of block.at) {
+      positions.set(id, { x: Math.round(originX + at.x), y: Math.round(y + at.y) });
+    }
+    y += block.height + TIDY_PART_GAP;
+  }
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      const at = positions.get(node.id);
+      return at ? { ...node, at } : node;
+    }),
+  };
+}
+
 export function WorkflowCanvas({
+  workflowId,
   graph,
   selected,
   setSelected,
@@ -125,13 +510,61 @@ export function WorkflowCanvas({
   const arrow = useId().replaceAll(":", "");
   const canvas = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<Offset>({ x: 26, y: 32, zoom: 1 });
-  const [pen, setPen] = useState(false);
+  const [inkTool, setInkTool] = useState<InkTool>("off");
+  const [inkColor, setInkColor] = useState<string>(INK_COLORS[0].hex);
+  const [inkWidth, setInkWidth] = useState<number>(3);
+  const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const [preview, setPreview] = useState<WorkflowGraph | null>(null);
   const shown = preview ?? graph;
+  const activeEdge = selectedEdge ? (shown.edges.find((e) => e.id == selectedEdge) ?? null) : null;
   const nodes = new Map(shown.nodes.map((n) => [n.id, n]));
   const loops = workflowLoopEdges(graph.nodes, graph.edges);
   const statuses = new Map(steps.map((step) => [step.nodeId, step.status]));
+  const fitKey = workflowId ?? "__mounted__";
+  const framedKey = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the graph once per workflow to the canvas DOM bounds.
+  useLayoutEffect(() => {
+    if (framedKey.current == fitKey) return;
+    const el = canvas.current;
+    if (!el) return;
+    framedKey.current = fitKey;
+    setView(fitGraph(graph, el.clientWidth, el.clientHeight));
+  }, [fitKey, graph]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attach a non-passive wheel listener to the canvas DOM element for trackpad pan and pinch zoom.
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        const factor = Math.exp(-e.deltaY * 0.008);
+        setView((prev) => {
+          const zoom = Math.max(0.15, Math.min(2.5, prev.zoom * factor));
+          const ratio = zoom / prev.zoom;
+          return {
+            zoom,
+            x: cx - (cx - prev.x) * ratio,
+            y: cy - (cy - prev.y) * ratio,
+          };
+        });
+      } else {
+        setView((prev) => ({
+          ...prev,
+          x: prev.x - e.deltaX,
+          y: prev.y - e.deltaY,
+        }));
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
   function zoomBy(factor: number) {
     const el = canvas.current;
     if (!el) return;
@@ -143,25 +576,38 @@ export function WorkflowCanvas({
       y: view.y * ratio + (el.clientHeight / 2) * (1 - ratio),
     });
   }
-  function fit() {
+  function fit(targetGraph: WorkflowGraph = graph) {
     const el = canvas.current;
-    if (el) setView(fitGraph(graph, el.clientWidth, el.clientHeight));
+    if (el) setView(fitGraph(targetGraph, el.clientWidth, el.clientHeight));
   }
-  const framedNodes = useRef<number | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the graph to the canvas DOM bounds.
-  useLayoutEffect(() => {
-    if (framedNodes.current == graph.nodes.length) return;
-    const el = canvas.current;
-    if (!el) return;
-    framedNodes.current = graph.nodes.length;
-    setView(fitGraph(graph, el.clientWidth, el.clientHeight));
-  }, [graph]);
+  function deleteEdge(edgeId: string) {
+    if (locked) return;
+    setSelectedEdge(null);
+    change({ ...graph, edges: graph.edges.filter((edge) => edge.id != edgeId) });
+  }
+  function autoTidy() {
+    if (locked) return;
+    const tidied = tidyWorkflowGraph(graph);
+    if (tidied != graph) {
+      change(tidied);
+      fit(tidied);
+    }
+  }
   function begin(e: PointerEvent<HTMLDivElement>) {
     if (!e.isPrimary || e.button != 0) return;
     const target = e.target;
-    if (!(target instanceof Element) || target.closest("button,[data-edge]")) return;
+    if (!(target instanceof Element) || target.closest("button")) return;
+    const edgeEl = target.closest<SVGElement>("[data-edge]");
+    if (edgeEl?.dataset.edge) {
+      setWire(null);
+      setSelected(null);
+      setSelectedEdge(edgeEl.dataset.edge);
+      e.currentTarget.focus();
+      return;
+    }
     const start = point(e, view, e.currentTarget);
     const node = nodes.get(target.closest<HTMLElement>("[data-node]")?.dataset.node ?? "");
+    setSelectedEdge(null);
     if (wire) {
       if (node) link(node.id);
       else setWire(null);
@@ -177,14 +623,32 @@ export function WorkflowCanvas({
         mode: target.closest("[data-resize]") ? "resize" : "node",
         node,
       };
-    else if (pen && !locked)
+    else if (inkTool == "pen" && !locked)
       gesture.current = {
         start,
         offset: view,
         mode: "draw",
-        stroke: { id: randomUUID(), brush: "pen", color: "#64748b", width: 3, points: [start] },
+        stroke: {
+          id: randomUUID(),
+          brush: "pen",
+          color: inkColor,
+          width: inkWidth,
+          points: [start],
+        },
       };
-    else gesture.current = { start, offset: view, mode: "pan" };
+    else if (inkTool == "eraser" && !locked) {
+      const radius = ERASER_RADIUS / view.zoom;
+      const remaining = graph.strokes.filter((stroke) => !touchesStroke(stroke, start, radius));
+      const erased = remaining.length != graph.strokes.length;
+      gesture.current = {
+        start,
+        offset: view,
+        mode: "erase",
+        strokes: remaining,
+        changed: erased,
+      };
+      if (erased) setPreview({ ...graph, strokes: remaining });
+    } else gesture.current = { start, offset: view, mode: "pan" };
   }
   function move(e: PointerEvent<HTMLDivElement>) {
     const down = gesture.current;
@@ -195,8 +659,8 @@ export function WorkflowCanvas({
     if (down.mode == "pan") {
       setView({
         ...down.offset,
-        x: down.offset.x + dx * view.zoom,
-        y: down.offset.y + dy * view.zoom,
+        x: down.offset.x + dx * down.offset.zoom,
+        y: down.offset.y + dy * down.offset.zoom,
       });
       return;
     }
@@ -206,6 +670,14 @@ export function WorkflowCanvas({
       const stroke = { ...down.stroke, points: [...down.stroke.points, pos] };
       gesture.current = { ...down, stroke };
       setPreview({ ...graph, strokes: [...graph.strokes, stroke] });
+      return;
+    }
+    if (down.mode == "erase") {
+      const radius = ERASER_RADIUS / down.offset.zoom;
+      const remaining = down.strokes.filter((stroke) => !touchesStroke(stroke, pos, radius));
+      if (remaining.length == down.strokes.length) return;
+      gesture.current = { ...down, strokes: remaining, changed: true };
+      setPreview({ ...graph, strokes: remaining });
       return;
     }
     const node = down.node;
@@ -225,9 +697,80 @@ export function WorkflowCanvas({
   function end(e: PointerEvent<HTMLDivElement>, cancel: boolean) {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
     e.currentTarget.releasePointerCapture(e.pointerId);
+    const down = gesture.current;
     gesture.current = null;
-    if (preview && !cancel && !locked) change(preview);
+    if (!cancel && !locked) {
+      if (preview) change(preview);
+      else if (down?.mode == "erase" && down.changed) change({ ...graph, strokes: down.strokes });
+    }
     setPreview(null);
+  }
+  function nodeSummary(node: WorkflowNode): string {
+    if (node.kind == "trigger") {
+      const type = typeof node.fields.trigger == "string" ? node.fields.trigger : "manual";
+      if (type == "email") {
+        return [
+          gt`New email`,
+          emailAccounts?.get(String(node.fields.connectionId ?? "")) ??
+            (typeof node.fields.connectionId == "string" && node.fields.connectionId
+              ? node.fields.connectionId
+              : null),
+          typeof node.fields.from == "string" && node.fields.from ? node.fields.from : null,
+          typeof node.fields.text == "string" && node.fields.text ? node.fields.text : null,
+          node.fields.files == "only" ? gt`Only with files` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      }
+      if (type == "github") {
+        const repo =
+          typeof node.fields.repositories == "string"
+            ? node.fields.repositories.split("\n").find((line) => line.trim())
+            : typeof node.fields.repository == "string"
+              ? node.fields.repository
+              : null;
+        return [gt`GitHub`, repo, node.fields.event].filter(Boolean).join(" · ");
+      }
+      if (type == "discord" || type == "telegram" || type == "slack" || type == "message") {
+        return [type, node.fields.placeId, node.fields.text].filter(Boolean).join(" · ");
+      }
+      return type;
+    }
+    if (node.kind == "output") {
+      const target = typeof node.fields.target == "string" ? node.fields.target : "notify";
+      if (target == "file") return [gt`File`, node.fields.path].filter(Boolean).join(" · ");
+      if (target == "github") {
+        return [gt`GitHub`, node.fields.action, node.fields.repository].filter(Boolean).join(" · ");
+      }
+      if (target == "email") {
+        return [gt`Email`, node.fields.action, node.fields.to, node.fields.title]
+          .filter(Boolean)
+          .join(" · ");
+      }
+      if (target == "discord" || target == "telegram" || target == "slack") {
+        return [target, node.fields.action, node.fields.message].filter(Boolean).join(" · ");
+      }
+      return [target == "channel" ? node.fields.placeId : null, node.fields.message]
+        .filter(Boolean)
+        .join(" · ");
+    }
+    const desc = node.kind == "agent" ? names.get(String(node.fields.agentId)) : null;
+    const primary =
+      node.fields[
+        {
+          agent: "task",
+          approval: "question",
+          prompt: "text",
+          condition: "rule",
+          llm: "prompt",
+          image: "prompt",
+          text: "text",
+          note: "text",
+          shape: "text",
+          asset: "file",
+        }[node.kind]
+      ];
+    return [desc, primary].filter(Boolean).join(" · ");
   }
 
   return (
@@ -235,15 +778,31 @@ export function WorkflowCanvas({
       <div
         ref={canvas}
         role="group"
+        tabIndex={-1}
         aria-label={gt`Workflow canvas`}
         className={cn(
-          "absolute inset-0 touch-none overflow-hidden select-none",
-          pen || wire ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing",
+          "absolute inset-0 touch-none overflow-hidden outline-none select-none",
+          inkTool != "off" || wire ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing",
         )}
         style={{
           backgroundImage: "radial-gradient(var(--border) 1px,transparent 1px)",
           backgroundPosition: `${view.x}px ${view.y}px`,
           backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`,
+        }}
+        onKeyDown={(e) => {
+          if (
+            e.target instanceof HTMLElement &&
+            e.target.closest("input,textarea,[contenteditable]")
+          )
+            return;
+          if ((e.key == "Backspace" || e.key == "Delete") && activeEdge && !locked) {
+            e.preventDefault();
+            deleteEdge(activeEdge.id);
+          } else if (e.key == "Escape") {
+            setSelectedEdge(null);
+            setWire(null);
+            setInkTool("off");
+          }
         }}
         onPointerDown={begin}
         onPointerMove={move}
@@ -254,7 +813,7 @@ export function WorkflowCanvas({
           className="absolute origin-top-left"
           style={{ transform: `translate(${view.x}px,${view.y}px) scale(${view.zoom})` }}
         >
-          <svg aria-hidden className="absolute size-px overflow-visible">
+          <svg aria-hidden className="pointer-events-none absolute size-px overflow-visible">
             <defs>
               <marker
                 id={arrow}
@@ -283,63 +842,43 @@ export function WorkflowCanvas({
               const a = nodes.get(edge.from);
               const b = nodes.get(edge.to);
               if (!a || !b) return null;
-              const active = selected == edge.from || selected == edge.to;
+              const isSelectedEdge = activeEdge?.id == edge.id;
+              const active = isSelectedEdge || selected == edge.from || selected == edge.to;
+              const d = pathBetween(a, b, edge.branch);
               return (
-                <path
-                  key={edge.id}
-                  d={pathBetween(a, b, edge.branch)}
-                  fill="none"
-                  strokeWidth={active ? 2.4 : 1.6}
-                  className={cn(
-                    active ? "stroke-primary" : "stroke-muted-foreground/65",
-                    edge.branch == "yes" && "stroke-success",
-                    edge.branch == "no" && "stroke-warning",
-                  )}
-                  strokeDasharray={loops.has(edge.id) ? "6 4" : undefined}
-                  markerEnd={`url(#${arrow})`}
-                />
+                <g key={edge.id}>
+                  <path
+                    data-edge={edge.id}
+                    d={d}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={14}
+                    className="pointer-events-auto cursor-pointer"
+                  />
+                  <path
+                    d={d}
+                    fill="none"
+                    strokeWidth={isSelectedEdge ? 3 : active ? 2.4 : 1.6}
+                    className={cn(
+                      isSelectedEdge
+                        ? "stroke-primary"
+                        : active
+                          ? "stroke-primary"
+                          : "stroke-muted-foreground/65",
+                      !isSelectedEdge && edge.branch == "yes" && "stroke-success",
+                      !isSelectedEdge && edge.branch == "no" && "stroke-warning",
+                    )}
+                    strokeDasharray={loops.has(edge.id) ? "6 4" : undefined}
+                    markerEnd={`url(#${arrow})`}
+                  />
+                </g>
               );
             })}
           </svg>
           {shown.nodes.map((node) => {
-            const isEmailTrigger = node.kind == "trigger" && node.fields.trigger == "email";
-            const Icon = isEmailTrigger ? MailIcon : icons[node.kind];
+            const Icon = nodeIcon(node);
             const state = statuses.get(node.id);
-            const desc = node.kind == "agent" ? names.get(String(node.fields.agentId)) : null;
-            const summary = isEmailTrigger
-              ? [
-                  gt`New email`,
-                  emailAccounts?.get(String(node.fields.connectionId ?? "")) ??
-                    (typeof node.fields.connectionId == "string" && node.fields.connectionId
-                      ? node.fields.connectionId
-                      : null),
-                  typeof node.fields.from == "string" && node.fields.from ? node.fields.from : null,
-                  typeof node.fields.text == "string" && node.fields.text ? node.fields.text : null,
-                  node.fields.files == "only" ? gt`Only with files` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-              : [
-                  desc,
-                  node.fields[
-                    {
-                      agent: "task",
-                      output: "message",
-                      approval: "question",
-                      trigger: "trigger",
-                      prompt: "text",
-                      condition: "rule",
-                      llm: "prompt",
-                      image: "prompt",
-                      text: "text",
-                      note: "text",
-                      shape: "text",
-                      asset: "file",
-                    }[node.kind]
-                  ],
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
+            const summary = nodeSummary(node);
             const title = workflowStepName(node, m);
             const ports = WORKFLOW_PORTS[node.kind];
             return (
@@ -423,6 +962,7 @@ export function WorkflowCanvas({
                                 : "top-1/2 bg-primary text-primary-foreground",
                           )}
                           onClick={() => {
+                            setSelectedEdge(null);
                             setSelected(node.id);
                             setWire({ from: node.id, ...(branch ? { branch } : {}) });
                           }}
@@ -466,22 +1006,101 @@ export function WorkflowCanvas({
         >
           <PlusIcon />
         </Button>
-        <Button size="icon-sm" variant="ghost" aria-label={gt`Fit to view`} onClick={fit}>
+        <Button size="icon-sm" variant="ghost" aria-label={gt`Fit to view`} onClick={() => fit()}>
           <MaximizeIcon />
         </Button>
         <Button
           size="icon-sm"
-          variant={pen ? "secondary" : "ghost"}
+          variant="ghost"
+          disabled={locked || graph.nodes.length < 2}
+          aria-label={gt`Auto-tidy layout`}
+          onClick={autoTidy}
+        >
+          <LayoutGridIcon />
+        </Button>
+        <Button
+          size="icon-sm"
+          variant={inkTool == "pen" ? "secondary" : "ghost"}
           disabled={locked}
-          aria-pressed={pen}
+          aria-pressed={inkTool == "pen"}
           aria-label={gt`Draw`}
           onClick={() => {
-            setPen(!pen);
+            setInkTool(inkTool == "pen" ? "off" : "pen");
             setWire(null);
+            setSelectedEdge(null);
           }}
         >
           <PencilIcon />
         </Button>
+        <Button
+          size="icon-sm"
+          variant={inkTool == "eraser" ? "secondary" : "ghost"}
+          disabled={locked || !shown.strokes.length}
+          aria-pressed={inkTool == "eraser"}
+          aria-label={gt`Erase ink`}
+          onClick={() => {
+            setInkTool(inkTool == "eraser" ? "off" : "eraser");
+            setWire(null);
+            setSelectedEdge(null);
+          }}
+        >
+          <EraserIcon />
+        </Button>
+        {inkTool == "pen" && !locked ? (
+          <div className="ml-1 flex items-center gap-1 border-l pl-1.5">
+            {INK_COLORS.map((swatch) => (
+              <button
+                key={swatch.hex}
+                type="button"
+                aria-label={m(swatch.name)}
+                aria-pressed={inkColor == swatch.hex}
+                onClick={() => setInkColor(swatch.hex)}
+                className={cn(
+                  "flex size-5 items-center justify-center rounded-full border transition-transform",
+                  inkColor == swatch.hex ? "scale-110 border-foreground" : "border-transparent",
+                )}
+              >
+                <span className="size-3 rounded-full" style={{ backgroundColor: swatch.hex }} />
+              </button>
+            ))}
+            <div className="ml-1 flex items-center gap-0.5 border-l pl-1">
+              {INK_WIDTHS.map((preset) => (
+                <Button
+                  key={preset.width}
+                  size="icon-xs"
+                  variant={inkWidth == preset.width ? "secondary" : "ghost"}
+                  aria-label={m(preset.label)}
+                  aria-pressed={inkWidth == preset.width}
+                  onClick={() => setInkWidth(preset.width)}
+                >
+                  <span
+                    className="rounded-full bg-current"
+                    style={{ width: preset.width + 2, height: preset.width + 2 }}
+                  />
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {inkTool != "off" && shown.strokes.length > 0 && !locked ? (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={gt`Clear all ink`}
+            onClick={() => {
+              setInkTool("off");
+              change({ ...graph, strokes: [] });
+            }}
+          >
+            <Trash2Icon />
+          </Button>
+        ) : null}
+        {activeEdge && !locked ? (
+          <Button size="xs" variant="destructive" onClick={() => deleteEdge(activeEdge.id)}>
+            <UnplugIcon />
+            {gt`Remove connection`}
+          </Button>
+        ) : null}
         {wire ? (
           <Button
             size="xs"

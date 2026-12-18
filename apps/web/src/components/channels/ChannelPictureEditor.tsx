@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   OpenBotBot,
@@ -28,11 +29,164 @@ import {
 import { reportChannelFailure } from "./ChannelDialog";
 
 const PICTURE_EDGE = 512;
+const PICTURE_STORED_MAX_BYTES = 1_500_000;
+const ANIMATED_OUTPUT_SIZES = [512, 448, 384, 320] as const;
+const ANIMATED_OUTPUT_QUALITIES = [0.88, 0.82, 0.76, 0.7] as const;
 
-/** Shrinks a picked picture to an avatar's size before it goes over the socket. */
+interface AnimatedPictureFrame {
+  readonly data: Blob;
+  readonly durationMs: number;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function isAnimatedWebp(bytes: Uint8Array): boolean {
+  if (bytes.length < 21) return false;
+  const header = String.fromCharCode(...bytes.subarray(0, 16));
+  return (
+    header.startsWith("RIFF") && header.endsWith("WEBPVP8X") && ((bytes[20] ?? 0) & 0x02) !== 0
+  );
+}
+
+function littleEndian(value: number, byteLength: number): number[] {
+  return Array.from({ length: byteLength }, (_, index) => (value >>> (8 * index)) & 0xff);
+}
+
+function webpChunk(fourCC: string, payload: Blob | Uint8Array<ArrayBuffer>): Blob {
+  const size = payload instanceof Blob ? payload.size : payload.byteLength;
+  return new Blob([
+    fourCC,
+    Uint8Array.from(littleEndian(size, 4)),
+    payload,
+    new Uint8Array(size % 2),
+  ]);
+}
+
+async function extractWebpFrameData(still: Blob): Promise<Blob> {
+  const bytes = new Uint8Array(await still.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  const chunks: Blob[] = [];
+  for (let offset = 12; offset + 8 <= bytes.byteLength;) {
+    const size = view.getUint32(offset + 4, true);
+    const next = offset + 8 + size + (size % 2);
+    const fourCC = String.fromCharCode(...bytes.subarray(offset, offset + 4));
+    if (fourCC === "ALPH" || fourCC === "VP8 " || fourCC === "VP8L") {
+      chunks.push(still.slice(offset, next));
+    }
+    offset = next;
+  }
+  return new Blob(chunks);
+}
+
+function muxAnimatedWebp(frames: ReadonlyArray<AnimatedPictureFrame>, size: number): Blob {
+  const extent = [...littleEndian(size - 1, 3), ...littleEndian(size - 1, 3)];
+  const body = new Blob([
+    webpChunk("VP8X", Uint8Array.of(0x12, 0, 0, 0, ...extent)),
+    webpChunk("ANIM", new Uint8Array(6)),
+    ...frames.map(({ data, durationMs }) =>
+      webpChunk(
+        "ANMF",
+        new Blob([
+          Uint8Array.of(0, 0, 0, 0, 0, 0, ...extent, ...littleEndian(durationMs, 3), 0x02),
+          data,
+        ]),
+      ),
+    ),
+  ]);
+  return new Blob(["RIFF", Uint8Array.from(littleEndian(body.size + 4, 4)), "WEBP", body], {
+    type: "image/webp",
+  });
+}
+
+async function renderCroppedWebpFrame(
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+  outputSize: number,
+  quality: number,
+): Promise<Blob | null> {
+  const canvas = document.createElement("canvas");
+  canvas.width = outputSize;
+  canvas.height = outputSize;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  const sourceSize = Math.min(width, height);
+  const sourceX = Math.max(0, (width - sourceSize) / 2);
+  const sourceY = Math.max(0, (height - sourceSize) / 2);
+  context.drawImage(source, sourceX, sourceY, sourceSize, sourceSize, 0, 0, outputSize, outputSize);
+  return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", quality));
+}
+
+async function renderAnimatedWebp(
+  bytes: Uint8Array<ArrayBuffer>,
+  type: string,
+  outputSize: number,
+  quality: number,
+): Promise<Blob | null> {
+  const ImageDecoderCtor = globalThis.ImageDecoder;
+  if (typeof ImageDecoderCtor === "undefined") return null;
+  const decoder = new ImageDecoderCtor({ data: bytes, type });
+  const decodeFrames = async (): Promise<Blob | null> => {
+    await decoder.tracks.ready;
+    const frameCount = decoder.tracks.selectedTrack?.frameCount ?? 0;
+    if (frameCount <= 0) return null;
+    const frames: AnimatedPictureFrame[] = [];
+    let frameBytes = 0;
+    for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
+      const { image } = await decoder.decode({ frameIndex });
+      const still = await renderCroppedWebpFrame(
+        image,
+        image.displayWidth,
+        image.displayHeight,
+        outputSize,
+        quality,
+      );
+      const durationMs = Math.round((image.duration ?? 0) / 1000);
+      image.close();
+      if (!still) return null;
+      if (frameCount === 1) return still;
+      const data = await extractWebpFrameData(still);
+      frameBytes += data.size;
+      if (frameBytes > PICTURE_STORED_MAX_BYTES) return null;
+      frames.push({ data, durationMs });
+    }
+    return muxAnimatedWebp(frames, outputSize);
+  };
+  const blob = await decodeFrames().catch(() => null);
+  decoder.close();
+  return blob;
+}
+
+/** Shrinks a picked picture to an avatar's size before it goes over the socket, preserving GIF/WebP animation. */
 export async function shrinkPicture(
   file: File,
 ): Promise<NonNullable<OpenBotChannelImageInput["image"]> | null> {
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const animatedWebp = file.type === "image/webp" && isAnimatedWebp(rawBytes);
+  if (animatedWebp && rawBytes.byteLength <= PICTURE_STORED_MAX_BYTES) {
+    return { mimeType: "image/webp", base64: bytesToBase64(rawBytes) };
+  }
+  if (
+    (file.type === "image/gif" || animatedWebp) &&
+    typeof globalThis.ImageDecoder !== "undefined"
+  ) {
+    for (const [index, outputSize] of ANIMATED_OUTPUT_SIZES.entries()) {
+      const quality = ANIMATED_OUTPUT_QUALITIES[index] ?? 0.7;
+      const blob = await renderAnimatedWebp(rawBytes, file.type, outputSize, quality);
+      if (blob && blob.size <= PICTURE_STORED_MAX_BYTES) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        return { mimeType: "image/webp", base64: bytesToBase64(bytes) };
+      }
+    }
+  }
   // A file the browser cannot decode is not a picture; say so instead of failing silently.
   const bitmap = await createImageBitmap(file).catch(() => null);
   if (bitmap === null) return null;
@@ -47,13 +201,9 @@ export async function shrinkPicture(
   );
   if (blob === null) return null;
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
   return {
     mimeType: blob.type === "image/webp" ? "image/webp" : "image/png",
-    base64: btoa(binary),
+    base64: bytesToBase64(bytes),
   };
 }
 
@@ -104,31 +254,39 @@ export function ChannelPictureEditor(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: OpenBotChannel;
   readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly disabled?: boolean | undefined;
   readonly onSelectIcon: (icon: OpenBotChannelIcon | null) => Promise<boolean>;
 }) {
   const gt = useGT();
   const hueNames = useHueNames();
   const iconNames = useIconNames();
   const { environmentId, channel } = props;
+  const canEditImage = useAtomValue(
+    serverEnvironment.setOpenBotChannelImage.permissionAtom(environmentId),
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const setImage = useAtomCommand(serverEnvironment.setOpenBotChannelImage, {
     reportFailure: false,
   });
+  const disabled = props.disabled === true || !canEditImage;
   const hasImage = Boolean(channel.imageUrl);
   const icon = channel.icon && isChannelIconName(channel.icon.name) ? channel.icon : null;
   const chosen = hasImage ? null : icon;
   const hue = icon?.hue ?? DEFAULT_CHANNEL_ICON_HUE;
 
   const changeImage = async (image: OpenBotChannelImageInput["image"]) => {
+    if (disabled) return false;
     const result = await setImage({ environmentId, input: { channelId: channel.id, image } });
     reportChannelFailure(gt`Could not change the channel picture.`, result);
     return result._tag === "Success";
   };
   const changeIcon = async (next: OpenBotChannelIcon | null) => {
+    if (disabled) return;
     if ((await props.onSelectIcon(next)) && hasImage) await changeImage(null);
   };
   const run = async (action: () => Promise<unknown>) => {
+    if (disabled) return;
     setBusy(true);
     await action().finally(() => setBusy(false));
   };
@@ -144,11 +302,13 @@ export function ChannelPictureEditor(props: {
   return (
     <Popover>
       <PopoverTrigger
+        disabled={disabled}
         render={
           <button
             type="button"
+            disabled={disabled}
             aria-label={gt`Edit channel picture`}
-            className="relative w-fit rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="relative w-fit rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-64"
           />
         }
       >

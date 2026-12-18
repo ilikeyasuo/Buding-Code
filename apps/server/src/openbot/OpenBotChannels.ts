@@ -660,6 +660,20 @@ const make = Effect.gen(function* () {
         ? workflowsHandle.runtime.receiveDiscord(mention).pipe(Effect.asVoid, Effect.ignore)
         : Effect.void,
     onInboundMessage: Effect.fn("OpenBot.messagingInbound")(function* (msg) {
+      if (workflowsHandle) {
+        yield* workflowsHandle
+          .receiveMessage({
+            connectionId: msg.connectionId,
+            platform: msg.platform,
+            chatId: msg.chatId,
+            channelId: msg.channelId,
+            senderName: msg.senderName,
+            senderId: msg.senderId ?? null,
+            text: msg.text,
+            messageId: msg.replyToMessageId ?? null,
+          })
+          .pipe(Effect.asVoid, Effect.ignore);
+      }
       if (msg.channelId && service.store.exists(msg.channelId)) {
         const opId = yield* random.uuidV4();
         yield* service

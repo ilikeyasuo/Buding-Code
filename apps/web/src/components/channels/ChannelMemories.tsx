@@ -82,6 +82,7 @@ function MemoryEditor(props: {
 
 function MemoryRow(props: {
   readonly memory: OpenBotChannelMemory;
+  readonly canEdit: boolean;
   readonly saving: boolean;
   readonly onChange: (change: MemoryChange, failure: string) => Promise<boolean>;
 }) {
@@ -90,7 +91,7 @@ function MemoryRow(props: {
   const [editing, setEditing] = useState(false);
   const { memory } = props;
 
-  if (editing) {
+  if (editing && props.canEdit) {
     return (
       <li className="py-3">
         <MemoryEditor
@@ -123,33 +124,35 @@ function MemoryRow(props: {
           <span>{formatDateTimeTimestamp(memory.updatedAt, timestampFormat)}</span>
         </div>
       </div>
-      <div className="flex shrink-0 gap-1">
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Edit memory`}
-          disabled={props.saving}
-          onClick={() => setEditing(true)}
-        >
-          <PencilIcon aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Delete memory`}
-          disabled={props.saving}
-          onClick={() =>
-            void props.onChange(
-              { _tag: "delete", memoryId: memory.id },
-              gt`Could not delete the memory.`,
-            )
-          }
-        >
-          <Trash2Icon aria-hidden />
-        </Button>
-      </div>
+      {props.canEdit ? (
+        <div className="flex shrink-0 gap-1">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Edit memory`}
+            disabled={props.saving}
+            onClick={() => setEditing(true)}
+          >
+            <PencilIcon aria-hidden />
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Delete memory`}
+            disabled={props.saving}
+            onClick={() =>
+              void props.onChange(
+                { _tag: "delete", memoryId: memory.id },
+                gt`Could not delete the memory.`,
+              )
+            }
+          >
+            <Trash2Icon aria-hidden />
+          </Button>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -167,6 +170,9 @@ export function ChannelMemories(props: {
     }),
   );
   const memories = AsyncResult.getOrElse(result, () => null)?.memories ?? null;
+  const canEdit = useAtomValue(
+    serverEnvironment.changeOpenBotChannelMemory.permissionAtom(props.environmentId),
+  );
   const change = useAtomCommand(serverEnvironment.changeOpenBotChannelMemory, {
     reportFailure: false,
   });
@@ -176,6 +182,7 @@ export function ChannelMemories(props: {
   const name = props.channel.name;
 
   const run = async (next: MemoryChange, failure: string) => {
+    if (!canEdit) return false;
     setSaving(true);
     const outcome = await change({
       environmentId: props.environmentId,
@@ -245,13 +252,15 @@ export function ChannelMemories(props: {
           </DialogHeader>
           <DialogPanel>
             <div className="grid gap-4">
-              <MemoryEditor
-                label={gt`New memory`}
-                initial=""
-                saveLabel={gt`Add memory`}
-                saving={saving}
-                onSave={(text) => run({ _tag: "create", text }, gt`Could not save the memory.`)}
-              />
+              {canEdit ? (
+                <MemoryEditor
+                  label={gt`New memory`}
+                  initial=""
+                  saveLabel={gt`Add memory`}
+                  saving={saving}
+                  onSave={(text) => run({ _tag: "create", text }, gt`Could not save the memory.`)}
+                />
+              ) : null}
               {memories === null ? (
                 <p className="text-sm text-muted-foreground" role="status">
                   <T>Loading memories…</T>
@@ -281,11 +290,17 @@ export function ChannelMemories(props: {
                   ) : (
                     <ul className="divide-y">
                       {matches.map((memory) => (
-                        <MemoryRow key={memory.id} memory={memory} saving={saving} onChange={run} />
+                        <MemoryRow
+                          key={memory.id}
+                          memory={memory}
+                          canEdit={canEdit}
+                          saving={saving}
+                          onChange={run}
+                        />
                       ))}
                     </ul>
                   )}
-                  {words.length === 0 ? (
+                  {canEdit && words.length === 0 ? (
                     <div>
                       <Button
                         type="button"

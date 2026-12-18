@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   OpenBotChannel,
@@ -34,11 +35,15 @@ export function ChannelContextActions(props: {
   readonly channel: OpenBotChannel;
 }) {
   const gt = useGT();
+  const canChange = useAtomValue(
+    serverEnvironment.changeOpenBotChannelContext.permissionAtom(props.environmentId),
+  );
   const change = useAtomCommand(serverEnvironment.changeOpenBotChannelContext, {
     reportFailure: false,
   });
   const [running, setRunning] = useState<OpenBotChannelContextAction | null>(null);
   const run = async (action: OpenBotChannelContextAction, failure: string, confirm?: string) => {
+    if (!canChange) return;
     if (confirm !== undefined) {
       const confirmed =
         (await requestConfirmDialog(confirm, {
@@ -66,7 +71,7 @@ export function ChannelContextActions(props: {
           size="sm"
           variant="outline"
           aria-label={gt`Start new conversation`}
-          disabled={running !== null}
+          disabled={!canChange || running !== null}
           onClick={() =>
             void run(
               "new-conversation",
@@ -88,7 +93,7 @@ export function ChannelContextActions(props: {
           type="button"
           size="sm"
           variant="outline"
-          disabled={running !== null}
+          disabled={!canChange || running !== null}
           onClick={() => void run("compact", gt`Could not compact the channel context.`)}
         >
           <T context="verb, compacts the context">Compact</T>
@@ -103,7 +108,7 @@ export function ChannelContextActions(props: {
           size="sm"
           variant="destructive-outline"
           aria-label={gt`Delete history`}
-          disabled={running !== null}
+          disabled={!canChange || running !== null}
           onClick={() =>
             void run(
               "delete-history",

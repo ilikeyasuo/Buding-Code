@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { BrowserTakeoverCard } from "./preview/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "./chat/BotEmailConfirmCard";
+import { BotFolderDropOverlay } from "./chat/BotFolderDropOverlay";
 import { BotVaultApprovalCard } from "./chat/BotVaultApprovalCard";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -13,7 +14,7 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
-import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
+import { ScrollToEndButton } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
 import {
@@ -3948,6 +3949,9 @@ export default function ChatView(props: ChatViewProps) {
     (folders: Parameters<ChatComposerHandle["addDroppedFolders"]>[0]) =>
       composerRef.current?.addDroppedFolders(folders),
   );
+  const clearWorkspaceFileDragActiveStable = useStableCallback(() => {
+    setIsWorkspaceFileDragActive(false);
+  });
   // Above the early return, where React Compiler can cache it for the side chat pane.
   const sideChatParentPanel = {
     hostRef: scopeThreadRef(environmentId, threadId),
@@ -4166,7 +4170,13 @@ export default function ChatView(props: ChatViewProps) {
             onDrop={workspaceFileDropHandlers.onDrop}
           >
             <ThreadFind onClose={focusComposerStable} />
-            {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
+            {isWorkspaceFileDragActive ? (
+              <BotFolderDropOverlay
+                environmentId={activeThread.environmentId}
+                projectId={activeProject?.id ?? null}
+                onDropHandled={clearWorkspaceFileDragActiveStable}
+              />
+            ) : null}
             <ChatBannerLane
               environmentId={activeThread.environmentId}
               providerStatus={visibleProviderStatus}

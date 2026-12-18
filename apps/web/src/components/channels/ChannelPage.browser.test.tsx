@@ -18,6 +18,7 @@ import { render } from "../../../test/render";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { previewEnvironment } from "../../state/preview";
 import { ChannelPage } from "./ChannelPage";
+import { ChannelRoutines } from "./ChannelRoutines";
 import { channelCitationThreadId } from "./channelCitations";
 import { clearChannelDraft } from "./channelDraftStore";
 import { closeChannelSettings } from "./channelSettingsStore";
@@ -135,9 +136,13 @@ const state = vi.hoisted(() => ({
   released: vi.fn(),
   context: vi.fn(),
   save: vi.fn(),
+  retryRule: vi.fn(),
+  image: vi.fn(),
   memory: vi.fn(),
   folder: vi.fn(),
   routine: vi.fn(),
+  routineResults: vi.fn(),
+  deleteMessage: vi.fn(),
   page: null as OpenBotChannelPage | null,
   live: null as Atom.Atom<unknown> | null,
 }));
@@ -176,7 +181,7 @@ vi.mock(import("../../state/server"), async (original) => {
       ],
     }),
   );
-  const canChangeFolders = Atom.make(true);
+  const canOperate = Atom.make(true);
   const folders = Atom.make(() =>
     AsyncResult.success({
       folders: [{ path: "/work/design-system", found: true }],
@@ -219,32 +224,58 @@ vi.mock(import("../../state/server"), async (original) => {
       openbotChannelRoutineRuns: (() => routineRuns) as never,
       changeOpenBotChannelMemory: {
         ...actual.serverEnvironment.changeOpenBotChannelMemory,
+        permissionAtom: () => canOperate,
         run: state.memory,
       },
       changeOpenBotChannelFolder: {
         ...actual.serverEnvironment.changeOpenBotChannelFolder,
-        permissionAtom: () => canChangeFolders,
+        permissionAtom: () => canOperate,
         run: state.folder,
       },
       changeOpenBotChannelRoutine: {
         ...actual.serverEnvironment.changeOpenBotChannelRoutine,
+        permissionAtom: () => canOperate,
         run: state.routine,
+      },
+      openbotRoutineResultsAction: {
+        ...actual.serverEnvironment.openbotRoutineResultsAction,
+        permissionAtom: () => canOperate,
+        run: state.routineResults,
       },
       sendOpenBotChannelMessage: {
         ...actual.serverEnvironment.sendOpenBotChannelMessage,
+        permissionAtom: () => canOperate,
         run: state.send,
       },
       actOnOpenBotChannelTask: {
         ...actual.serverEnvironment.actOnOpenBotChannelTask,
+        permissionAtom: () => canOperate,
         run: state.act,
       },
       saveOpenBotChannel: {
         ...actual.serverEnvironment.saveOpenBotChannel,
+        permissionAtom: () => canOperate,
         run: state.save,
+      },
+      setOpenBotChannelRetry: {
+        ...actual.serverEnvironment.setOpenBotChannelRetry,
+        permissionAtom: () => canOperate,
+        run: state.retryRule,
+      },
+      setOpenBotChannelImage: {
+        ...actual.serverEnvironment.setOpenBotChannelImage,
+        permissionAtom: () => canOperate,
+        run: state.image,
       },
       changeOpenBotChannelContext: {
         ...actual.serverEnvironment.changeOpenBotChannelContext,
+        permissionAtom: () => canOperate,
         run: state.context,
+      },
+      deleteOpenBotChannelMessage: {
+        ...actual.serverEnvironment.deleteOpenBotChannelMessage,
+        permissionAtom: () => canOperate,
+        run: state.deleteMessage,
       },
       markOpenBotChannelRead: {
         ...actual.serverEnvironment.markOpenBotChannelRead,
@@ -280,6 +311,8 @@ const mockEnvironment = (unreadCount: number, members = [dana, otto], manualUnre
 
 describe("ChannelPage", () => {
   it("clears the reminder on entry without fabricating an unread message", async () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    onTestFinished(() => hasFocus.mockRestore());
     mockEnvironment(0, [dana, otto], "read-on-entry");
     state.read.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
@@ -292,7 +325,10 @@ describe("ChannelPage", () => {
       }),
     );
   });
-  it("shows who a request went to and marks the channel read", async () => {
+  it("shows who a request went to and marks the channel read only when focused", async () => {
+    let focused = false;
+    const hasFocus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    onTestFinished(() => hasFocus.mockRestore());
     mockEnvironment(1);
     state.read.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
@@ -302,6 +338,11 @@ describe("ChannelPage", () => {
     await expect.element(screen.getByText("Here is the plan.")).toBeVisible();
     await expect.element(screen.getByText(/^Assigned to/)).toBeVisible();
     await expect.element(screen.getByText("New messages")).toBeVisible();
+    await expect.element(screen.getByText("1 new message")).toBeVisible();
+    expect(state.read).not.toHaveBeenCalled();
+
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() =>
       expect(state.read).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
         environmentId: laptop,
@@ -1177,5 +1218,146 @@ describe("ChannelPage", () => {
     await expect
       .element(browserPage.elementLocator(longRow).getByRole("button", { name: "Show more" }))
       .toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("filters loaded messages with in-channel search, cycles matches, and closes on Escape", async () => {
+    mockEnvironment(0);
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Search messages" }));
+    const searchInput = screen.getByRole("searchbox", { name: "Search messages" });
+    await expect.element(searchInput).toBeVisible();
+    await userEvent.type(searchInput, "plan");
+
+    await expect.element(screen.getByText("1 / 2")).toBeVisible();
+    expect(document.getElementById("channel-row-entry-m-1")?.dataset.searchMatch).toBe("active");
+    expect(document.getElementById("channel-row-entry-m-2")?.dataset.searchMatch).toBe("match");
+
+    await userEvent.click(screen.getByRole("button", { name: "Next match" }));
+    await expect.element(screen.getByText("2 / 2")).toBeVisible();
+    expect(document.getElementById("channel-row-entry-m-2")?.dataset.searchMatch).toBe("active");
+
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(screen.getByRole("searchbox", { name: "Search messages" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("confirms before cancelling a stopped task and supports bulk Continue all and Pause all retries", async () => {
+    mockEnvironment(0);
+    state.act.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    const live = state.live;
+    const futureAt = Date.parse("2099-01-01T00:00:00.000Z");
+    state.live = pageAtom({
+      ...channelPage,
+      tasks: [
+        task("task-otto", otto.id, "paused", "Stopped for review"),
+        task("task-dana-paused", dana.id, "paused", "Also paused"),
+        {
+          ...task("task-retry-1", dana.id, "waiting"),
+          retry: { attempt: 1, limit: 3, at: futureAt },
+        },
+        {
+          ...task("task-retry-2", otto.id, "waiting"),
+          retry: { attempt: 2, limit: 3, at: futureAt + 5_000 },
+        },
+      ],
+    });
+    onTestFinished(() => {
+      state.live = live;
+      confirm.mockRestore();
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const cancelButtons = screen.getByRole("button", { name: "Cancel task" });
+    await userEvent.click(cancelButtons.first());
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(state.act).not.toHaveBeenCalled();
+
+    await userEvent.click(cancelButtons.first());
+    await vi.waitFor(() =>
+      expect(state.act).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          channelId: "launch",
+          taskId: "task-otto",
+          action: "cancel",
+          recipientAgentId: null,
+        },
+      }),
+    );
+
+    state.act.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Continue all" }));
+    await vi.waitFor(() => expect(state.act).toHaveBeenCalledTimes(2));
+
+    state.act.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Pause all retries" }));
+    await vi.waitFor(() => expect(state.act).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows and updates bot routine result destinations", async () => {
+    state.routineResults.mockReset().mockImplementation((_ctx, payload) => {
+      const action = (payload as { readonly input: { readonly _tag: string } }).input;
+      if (action._tag === "options") {
+        return Effect.succeed({
+          _tag: "options",
+          connections: [
+            {
+              connectionId: "slack-1",
+              platform: "slack",
+              connectionName: "Acme Slack",
+              places: [{ id: "C123", name: "#releases" }],
+              placesFailed: false,
+            },
+          ],
+        });
+      }
+      if (action._tag === "destination") {
+        return Effect.succeed({ _tag: "destination", destination: null });
+      }
+      if (action._tag === "setDestination") {
+        return Effect.succeed({
+          _tag: "destination",
+          destination: {
+            connectionId: "slack-1",
+            platform: "slack",
+            connectionName: "Acme Slack",
+            placeId: "C123",
+            placeName: "#releases",
+          },
+        });
+      }
+      return Effect.succeed({ _tag: "deliveries", deliveries: [] });
+    });
+
+    await using screen = await render(
+      <ChannelRoutines environmentId={laptop} target={{ botId: dana.id }} name="Dana" />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Routines/ }));
+    await userEvent.click(browserPage.getByText("Result destinations"));
+    await expect.element(browserPage.getByLabelText("Send answers to")).toBeVisible();
+    await userEvent.click(
+      browserPage.getByRole("switch", { name: "Deliver routine results externally" }),
+    );
+    await vi.waitFor(() =>
+      expect(state.routineResults).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          _tag: "setDestination",
+          agentId: dana.id,
+          routineId: "routine-1",
+          destination: {
+            connectionId: "slack-1",
+            placeId: "C123",
+            placeName: "#releases",
+          },
+        },
+      }),
+    );
   });
 });

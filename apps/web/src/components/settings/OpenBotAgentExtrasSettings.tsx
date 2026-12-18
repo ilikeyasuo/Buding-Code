@@ -10,6 +10,8 @@ import type {
   OpenBotAgentExtrasResult,
   OpenBotAgentExtrasSnapshot,
   OpenBotCustomWidget,
+  OpenBotCustomWidgetAccent,
+  OpenBotCustomWidgetBody,
   OpenBotCustomWidgetLayout,
   OpenBotCustomWidgetRefreshMinutes,
 } from "@t3tools/contracts";
@@ -55,6 +57,157 @@ function refreshCadenceLabel(
   }
   const hours = Math.round(minutes / 60);
   return gt`Every ${{ hours }}h`;
+}
+
+const WIDGET_ACCENT_CLASSES: Record<
+  OpenBotCustomWidgetAccent,
+  { readonly dot: string; readonly bar: string; readonly stroke: string }
+> = {
+  blue: { dot: "bg-blue-500", bar: "bg-blue-500", stroke: "stroke-blue-500" },
+  green: { dot: "bg-emerald-500", bar: "bg-emerald-500", stroke: "stroke-emerald-500" },
+  orange: { dot: "bg-orange-500", bar: "bg-orange-500", stroke: "stroke-orange-500" },
+  purple: { dot: "bg-purple-500", bar: "bg-purple-500", stroke: "stroke-purple-500" },
+  pink: { dot: "bg-pink-500", bar: "bg-pink-500", stroke: "stroke-pink-500" },
+  teal: { dot: "bg-teal-500", bar: "bg-teal-500", stroke: "stroke-teal-500" },
+  red: { dot: "bg-red-500", bar: "bg-red-500", stroke: "stroke-red-500" },
+  gray: {
+    dot: "bg-muted-foreground",
+    bar: "bg-muted-foreground",
+    stroke: "stroke-muted-foreground",
+  },
+};
+
+function sparklinePoints(values: readonly number[], width: number, height: number): string {
+  if (values.length < 2) return "";
+  let min = values[0]!;
+  let max = values[0]!;
+  for (const value of values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  const span = max - min;
+  const padY = 3;
+  const usableHeight = Math.max(1, height - padY * 2);
+  const stepX = width / (values.length - 1);
+  return values
+    .map((value, index) => {
+      const x = Number((index * stepX).toFixed(1));
+      const normalized = span === 0 ? 0.5 : (value - min) / span;
+      const y = Number((height - padY - normalized * usableHeight).toFixed(1));
+      return `${x},${y}`;
+    })
+    .join(" ");
+}
+
+function WidgetBodyPreview({
+  body,
+  accent,
+}: {
+  readonly body: OpenBotCustomWidgetBody;
+  readonly accent: OpenBotCustomWidgetAccent;
+}) {
+  const accentStyle = WIDGET_ACCENT_CLASSES[accent];
+
+  if (body.layout === "number") {
+    const points = body.trend?.points ?? [];
+    return (
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+            {body.value}
+          </div>
+          {body.caption ? <p className="text-xs text-muted-foreground">{body.caption}</p> : null}
+        </div>
+        {points.length >= 2 ? (
+          <svg viewBox="0 0 120 28" className="h-7 w-28 shrink-0" aria-hidden="true">
+            <polyline
+              fill="none"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className={accentStyle.stroke}
+              points={sparklinePoints(points, 120, 28)}
+            />
+          </svg>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (body.layout === "progress") {
+    const percent = body.max > 0 ? Math.max(0, Math.min(100, (body.value / body.max) * 100)) : 0;
+    const roundedPercent = Math.round(percent);
+    return (
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2 text-xs">
+          <span className="font-medium text-foreground tabular-nums">
+            {body.value} / {body.max}
+          </span>
+          <span className="text-muted-foreground tabular-nums">{roundedPercent}%</span>
+        </div>
+        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            className={`h-full rounded-full ${accentStyle.bar}`}
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+        {body.caption ? <p className="text-xs text-muted-foreground">{body.caption}</p> : null}
+      </div>
+    );
+  }
+
+  if (body.layout === "text") {
+    return (
+      <p className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+        {body.text}
+      </p>
+    );
+  }
+
+  if (body.layout === "list") {
+    if (body.items.length === 0) {
+      return (
+        <p className="text-xs text-muted-foreground">
+          <T>No items yet</T>
+        </p>
+      );
+    }
+    const visibleItems = body.items.slice(0, 5);
+    const remainingCount = body.items.length - visibleItems.length;
+    const keyCounts = new Map<string, number>();
+    const keyedItems = visibleItems.map((item) => {
+      const base = `${item.label}:${item.value}`;
+      const count = (keyCounts.get(base) ?? 0) + 1;
+      keyCounts.set(base, count);
+      return { key: count === 1 ? base : `${base}#${count}`, item };
+    });
+    return (
+      <div className="space-y-1">
+        {keyedItems.map(({ key, item }) => (
+          <div
+            key={key}
+            className="flex items-baseline justify-between gap-3 border-b border-border/40 pb-1 text-xs last:border-b-0 last:pb-0"
+          >
+            <span className="min-w-0 truncate text-muted-foreground">{item.label}</span>
+            <span className="shrink-0 font-medium text-foreground tabular-nums">{item.value}</span>
+          </div>
+        ))}
+        {remainingCount > 0 ? (
+          <p className="text-xs text-muted-foreground">
+            <T>
+              +<Var>{remainingCount}</Var> more
+            </T>
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <p className="text-xs text-muted-foreground">
+      <T>Custom design widget</T>
+    </p>
+  );
 }
 
 export function OpenBotAgentExtrasSettings({
@@ -611,96 +764,107 @@ export function OpenBotAgentExtrasSettings({
               </span>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {widgetsSnapshot.widgets.map((widget) => {
                 const refresh = widget.refresh;
                 const isCommandRefresh = refresh?.source === "command";
                 const isBusy = widgetBusyId === widget.id;
+                const accentStyle = WIDGET_ACCENT_CLASSES[widget.accent];
                 return (
                   <div
                     key={widget.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5"
+                    className="space-y-2.5 rounded-lg border border-border/70 p-3"
                   >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-medium text-foreground">{widget.name}</span>
-                        <Badge size="sm" variant="secondary">
-                          <Var>{widgetLayoutLabel(widget.body.layout, gt)}</Var>
-                        </Badge>
-                        {refresh ? (
-                          <Badge size="sm" variant={refresh.on ? "success" : "outline"}>
-                            {refresh.source === "command" ? (
-                              <Var>{refreshCadenceLabel(refresh.everyMinutes, gt)}</Var>
-                            ) : (
-                              <T>Health sync</T>
-                            )}
-                          </Badge>
-                        ) : (
-                          <Badge size="sm" variant="outline">
-                            <T>Manual</T>
-                          </Badge>
-                        )}
-                        {refresh?.source === "command" && refresh.failure ? (
-                          <Badge size="sm" variant="destructive">
-                            <T>
-                              Refresh error: <Var>{refresh.failure}</Var>
-                            </T>
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {refresh ? (
-                          refresh.on ? (
-                            <T>Auto-refresh enabled</T>
-                          ) : (
-                            <T>Auto-refresh paused</T>
-                          )
-                        ) : (
-                          <T>Updated on demand by agent</T>
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {refresh ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-muted-foreground">
-                            <T>Auto-refresh</T>
-                          </span>
-                          <Switch
-                            checked={refresh.on}
-                            disabled={!canManageWidgets || isBusy}
-                            aria-label={gt`Auto-refresh ${{ widget: widget.name }}`}
-                            onCheckedChange={(checked) => {
-                              void handleToggleWidgetAutoRefresh(widget, checked);
-                            }}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            aria-hidden="true"
+                            className={`size-2 shrink-0 rounded-full ${accentStyle.dot}`}
                           />
+                          <span className="text-xs font-medium text-foreground">{widget.name}</span>
+                          <Badge size="sm" variant="secondary">
+                            <Var>{widgetLayoutLabel(widget.body.layout, gt)}</Var>
+                          </Badge>
+                          {refresh ? (
+                            <Badge size="sm" variant={refresh.on ? "success" : "outline"}>
+                              {refresh.source === "command" ? (
+                                <Var>{refreshCadenceLabel(refresh.everyMinutes, gt)}</Var>
+                              ) : (
+                                <T>Health sync</T>
+                              )}
+                            </Badge>
+                          ) : (
+                            <Badge size="sm" variant="outline">
+                              <T>Manual</T>
+                            </Badge>
+                          )}
+                          {refresh?.source === "command" && refresh.failure ? (
+                            <Badge size="sm" variant="destructive">
+                              <T>
+                                Refresh error: <Var>{refresh.failure}</Var>
+                              </T>
+                            </Badge>
+                          ) : null}
                         </div>
-                      ) : null}
-                      {isCommandRefresh ? (
+                        <p className="text-xs text-muted-foreground">
+                          {refresh ? (
+                            refresh.on ? (
+                              <T>Auto-refresh enabled</T>
+                            ) : (
+                              <T>Auto-refresh paused</T>
+                            )
+                          ) : (
+                            <T>Updated on demand by agent</T>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {refresh ? (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs text-muted-foreground">
+                              <T>Auto-refresh</T>
+                            </span>
+                            <Switch
+                              checked={refresh.on}
+                              disabled={!canManageWidgets || isBusy}
+                              aria-label={gt`Auto-refresh ${{ widget: widget.name }}`}
+                              onCheckedChange={(checked) => {
+                                void handleToggleWidgetAutoRefresh(widget, checked);
+                              }}
+                            />
+                          </div>
+                        ) : null}
+                        {isCommandRefresh ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canManageWidgets || isBusy}
+                            onClick={() => {
+                              void handleRefreshWidget(widget);
+                            }}
+                          >
+                            <RefreshCwIcon className="size-3.5" />
+                            <T>Refresh now</T>
+                          </Button>
+                        ) : null}
                         <Button
                           size="xs"
                           variant="outline"
                           disabled={!canManageWidgets || isBusy}
                           onClick={() => {
-                            void handleRefreshWidget(widget);
+                            void handleRemoveWidget(widget);
                           }}
                         >
-                          <RefreshCwIcon className="size-3.5" />
-                          <T>Refresh now</T>
+                          <Trash2Icon className="size-3.5" />
+                          <T>Remove</T>
                         </Button>
-                      ) : null}
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={!canManageWidgets || isBusy}
-                        onClick={() => {
-                          void handleRemoveWidget(widget);
-                        }}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                        <T>Remove</T>
-                      </Button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-md bg-muted/25 px-3 py-2.5">
+                      <WidgetBodyPreview body={widget.body} accent={widget.accent} />
                     </div>
                   </div>
                 );

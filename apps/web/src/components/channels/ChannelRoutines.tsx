@@ -73,6 +73,12 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { reportChannelFailure } from "./ChannelDialog";
+import {
+  RoutineDeliveryRow,
+  RoutineResultDestinationField,
+  RoutineResultDestinationSection,
+  useRoutineDeliveries,
+} from "./ChannelRoutineResults";
 
 const noWebhooks = Atom.make(AsyncResult.initial<OpenBotWebhooks>());
 type RoutineChange = OpenBotChannelRoutineInput["change"];
@@ -151,6 +157,7 @@ function RoutineRunsList(props: {
   readonly environmentId: EnvironmentId;
   readonly target: OpenBotRoutineTarget;
   readonly routineId: string;
+  readonly canManageResultDestinations: boolean;
 }) {
   const settings = useClientSettings();
   const statusLabel = useRunStatusLabel();
@@ -160,6 +167,12 @@ function RoutineRunsList(props: {
       input: { ...props.target, routineId: props.routineId, limit: 10 },
     }),
   );
+  const deliveries = useRoutineDeliveries({
+    enabled: props.canManageResultDestinations && "botId" in props.target,
+    environmentId: props.environmentId,
+    agentId: "botId" in props.target ? props.target.botId : null,
+    routineId: props.routineId,
+  });
 
   if (runsQuery.isPending && runsQuery.data === null) {
     return (
@@ -178,24 +191,37 @@ function RoutineRunsList(props: {
   }
   return (
     <ul className="grid gap-1.5 rounded-md bg-muted/40 p-2">
-      {runs.map((run) => (
-        <li key={run.id} className="grid gap-0.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <Badge size="sm" variant={runStatusVariant(run.status)}>
-              {statusLabel(run.status)}
-            </Badge>
-            <span className="text-muted-foreground">
-              {formatDateTimeTimestamp(run.createdAt, settings.timestampFormat)}
-            </span>
-          </div>
-          {run.error ? <p className="text-destructive">{run.error}</p> : null}
-        </li>
-      ))}
+      {runs.map((run) => {
+        const delivery = deliveries.byRunId.get(run.id);
+        return (
+          <li key={run.id} className="grid gap-0.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <Badge size="sm" variant={runStatusVariant(run.status)}>
+                {statusLabel(run.status)}
+              </Badge>
+              <span className="text-muted-foreground">
+                {formatDateTimeTimestamp(run.createdAt, settings.timestampFormat)}
+              </span>
+            </div>
+            {run.error ? <p className="text-destructive">{run.error}</p> : null}
+            {delivery ? (
+              <RoutineDeliveryRow
+                delivery={delivery}
+                resending={deliveries.resendingRunId === run.id}
+                onResend={(runId) => void deliveries.resend(runId)}
+              />
+            ) : null}
+          </li>
+        );
+      })}
     </ul>
   );
 }
 
 function RoutineEditor(props: {
+  readonly environmentId: EnvironmentId;
+  readonly target: OpenBotRoutineTarget;
+  readonly canManageResultDestinations: boolean;
   readonly slot?: CalendarSlot | undefined;
   readonly forBot: boolean;
   readonly onRemoveScript: (routineId: string) => Promise<boolean>;
@@ -560,6 +586,14 @@ function RoutineEditor(props: {
           <p className="text-xs text-muted-foreground">{m(botLabels.help)}</p>
         </div>
       ) : null}
+      {"botId" in props.target && props.initial && props.canManageResultDestinations ? (
+        <RoutineResultDestinationField
+          environmentId={props.environmentId}
+          agentId={props.target.botId}
+          routineId={props.initial.id}
+          disabled={props.saving}
+        />
+      ) : null}
       <div className="flex items-center justify-between gap-4">
         <Label htmlFor={activeId}>
           <T>Active</T>
@@ -625,6 +659,9 @@ export function ChannelRoutines(props: {
     : null;
   const canEdit = useAtomValue(
     serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(props.environmentId),
+  );
+  const canManageResultDestinations = useAtomValue(
+    serverEnvironment.openbotRoutineResultsAction.permissionAtom(props.environmentId),
   );
   const rows: readonly RoutineRow[] | null = data
     ? [...data.routines, ...(hooks?.routines ?? [])]
@@ -804,6 +841,9 @@ export function ChannelRoutines(props: {
       ) : null}
       {editing !== null ? (
         <RoutineEditor
+          environmentId={props.environmentId}
+          target={target}
+          canManageResultDestinations={canManageResultDestinations}
           allowWebhook={hooks?.enabled == true}
           forBot={forBot}
           onRemoveScript={removeScript}
@@ -823,7 +863,7 @@ export function ChannelRoutines(props: {
             return ok;
           }}
         />
-      ) : card ? null : (
+      ) : card || !canEdit ? null : (
         <div>
           <Button
             type="button"
@@ -889,27 +929,31 @@ export function ChannelRoutines(props: {
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <Switch
-                      aria-label={gt`Toggle ${{ routine: routine.name }}`}
-                      checked={routine.active}
-                      disabled={saving}
-                      onCheckedChange={(active) =>
-                        void run(
-                          { _tag: "update", routineId: routine.id, active },
-                          gt`Could not update the routine.`,
-                        )
-                      }
-                    />
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      disabled={saving}
-                      aria-label={gt`Run ${{ routine: routine.name }} now`}
-                      onClick={() => void testNow(routine)}
-                    >
-                      <PlayIcon aria-hidden />
-                    </Button>
+                    {canEdit ? (
+                      <>
+                        <Switch
+                          aria-label={gt`Toggle ${{ routine: routine.name }}`}
+                          checked={routine.active}
+                          disabled={saving}
+                          onCheckedChange={(active) =>
+                            void run(
+                              { _tag: "update", routineId: routine.id, active },
+                              gt`Could not update the routine.`,
+                            )
+                          }
+                        />
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={saving}
+                          aria-label={gt`Run ${{ routine: routine.name }} now`}
+                          onClick={() => void testNow(routine)}
+                        >
+                          <PlayIcon aria-hidden />
+                        </Button>
+                      </>
+                    ) : null}
                     <Button
                       type="button"
                       size="icon-xs"
@@ -919,26 +963,30 @@ export function ChannelRoutines(props: {
                     >
                       <HistoryIcon aria-hidden />
                     </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      disabled={saving}
-                      aria-label={gt`Edit ${{ routine: routine.name }}`}
-                      onClick={() => setEditing(routine.id)}
-                    >
-                      <PencilIcon aria-hidden />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      disabled={saving}
-                      aria-label={gt`Delete ${{ routine: routine.name }}`}
-                      onClick={() => void remove(routine)}
-                    >
-                      <Trash2Icon aria-hidden />
-                    </Button>
+                    {canEdit ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={saving}
+                          aria-label={gt`Edit ${{ routine: routine.name }}`}
+                          onClick={() => setEditing(routine.id)}
+                        >
+                          <PencilIcon aria-hidden />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={saving}
+                          aria-label={gt`Delete ${{ routine: routine.name }}`}
+                          onClick={() => void remove(routine)}
+                        >
+                          <Trash2Icon aria-hidden />
+                        </Button>
+                      </>
+                    ) : null}
                   </div>
                 </div>
                 {"url" in routine && hooks?.enabled ? (
@@ -971,11 +1019,20 @@ export function ChannelRoutines(props: {
                     </Button>
                   </div>
                 ) : null}
+                {"botId" in target && canManageResultDestinations ? (
+                  <RoutineResultDestinationSection
+                    environmentId={props.environmentId}
+                    agentId={target.botId}
+                    routineId={routine.id}
+                    disabled={saving}
+                  />
+                ) : null}
                 {runsOpen ? (
                   <RoutineRunsList
                     environmentId={props.environmentId}
                     target={target}
                     routineId={routine.id}
+                    canManageResultDestinations={canManageResultDestinations}
                   />
                 ) : null}
               </li>

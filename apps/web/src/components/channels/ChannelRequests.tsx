@@ -174,6 +174,7 @@ function ScheduledRetryCardList({
     reportFailure: false,
   });
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [pausingAll, setPausingAll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tick every second while scheduled retries are active so countdown badges stay live.
@@ -188,7 +189,7 @@ function ScheduledRetryCardList({
       : (members.find((member) => member.id === agentId)?.name ?? agentId);
 
   const runRetryAction = async (task: ScheduledRetryTask, action: "retry-now" | "pause-retry") => {
-    if (!canOperate || busyTaskId !== null) return;
+    if (!canOperate || busyTaskId !== null || pausingAll) return;
     setBusyTaskId(task.id);
     const result = await actOnTask({
       environmentId,
@@ -209,12 +210,53 @@ function ScheduledRetryCardList({
     );
   };
 
+  const pauseAllRetries = async () => {
+    if (!canOperate || busyTaskId !== null || pausingAll || tasks.length === 0) return;
+    setPausingAll(true);
+    for (const task of tasks) {
+      const result = await actOnTask({
+        environmentId,
+        input: {
+          channelId: task.channelId,
+          taskId: task.id,
+          action: "pause-retry",
+          recipientAgentId: null,
+          revision: task.revision,
+        },
+      });
+      if (result._tag !== "Success") {
+        reportChannelFailure(gt`Could not pause automatic retries.`, result);
+        break;
+      }
+    }
+    setPausingAll(false);
+  };
+
   return (
     <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 py-2">
+      {canOperate && tasks.length > 1 ? (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>
+            <T>
+              <Var>{tasks.length}</Var> scheduled retries
+            </T>
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={busyTaskId !== null || pausingAll}
+            onClick={() => void pauseAllRetries()}
+          >
+            <PauseIcon aria-hidden />
+            <T>Pause all retries</T>
+          </Button>
+        </div>
+      ) : null}
       {tasks.map((task) => {
         const { retry } = task;
         const ownerName = ownerNameOf(task.ownerAgentId);
-        const canControlRetry = canOperate && busyTaskId === null;
+        const canControlRetry = canOperate && busyTaskId === null && !pausingAll;
         return (
           <section
             key={task.id}

@@ -8,8 +8,9 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import { DownloadIcon, RefreshCwIcon, SendIcon, UploadIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { formatBytes } from "../../lib/formatBytes";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -48,13 +49,17 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
   const canTransfer = useAtomValue(serverEnvironment.openbotTransfer.permissionAtom(environmentId));
   const runTransfer = useAtomCommand(serverEnvironment.openbotTransfer);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const summarySeqRef = useRef(0);
 
   const [busy, setBusy] = useState(false);
-  const [summaryLoaded, setSummaryLoaded] = useState(false);
-  const [agents, setAgents] = useState<readonly OpenBotTransferAgentSummary[]>([]);
+  const [summaryState, setSummaryState] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly agents: readonly OpenBotTransferAgentSummary[];
+    readonly channelCount: number;
+    readonly workflowCount: number;
+  } | null>(null);
+  const [inspectSettledEnvId, setInspectSettledEnvId] = useState<EnvironmentId | null>(null);
   const [selectedAgentIds, setSelectedAgentIds] = useState<readonly string[]>([]);
-  const [channelCount, setChannelCount] = useState(0);
-  const [workflowCount, setWorkflowCount] = useState(0);
   const [includeFiles, setIncludeFiles] = useState(true);
   const [includeChannels, setIncludeChannels] = useState(true);
   const [includeChannelMessages, setIncludeChannelMessages] = useState(true);
@@ -76,16 +81,75 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
   const [remoteToken, setRemoteToken] = useState("");
   const [remoteResult, setRemoteResult] = useState<RemoteCopySummary | null>(null);
 
+  const summaryLoaded = summaryState?.environmentId === environmentId;
+  const agents = summaryLoaded ? summaryState.agents : [];
+  const channelCount = summaryLoaded ? summaryState.channelCount : 0;
+  const workflowCount = summaryLoaded ? summaryState.workflowCount : 0;
+  const inspecting = canTransfer && !summaryLoaded && inspectSettledEnvId !== environmentId;
+
   const loadSummary = async () => {
+    const seq = ++summarySeqRef.current;
     setBusy(true);
     const res = await runTransfer({ environmentId, input: { _tag: "summary" } });
+    if (summarySeqRef.current !== seq) return;
     setBusy(false);
+    setInspectSettledEnvId(environmentId);
     if (res._tag === "Success" && res.value._tag === "summary") {
-      setSummaryLoaded(true);
-      setAgents(res.value.agents);
+      setSummaryState({
+        environmentId,
+        agents: res.value.agents,
+        channelCount: res.value.channelCount,
+        workflowCount: res.value.workflowCount,
+      });
       setSelectedAgentIds(res.value.agents.map((a) => a.id));
-      setChannelCount(res.value.channelCount);
-      setWorkflowCount(res.value.workflowCount);
+    }
+  };
+
+  const fetchSummaryForEnvironment = useEffectEvent((targetEnvironmentId: EnvironmentId) => {
+    const seq = ++summarySeqRef.current;
+    void runTransfer({ environmentId: targetEnvironmentId, input: { _tag: "summary" } }).then(
+      (res) => {
+        if (summarySeqRef.current !== seq) return;
+        setInspectSettledEnvId(targetEnvironmentId);
+        if (res._tag === "Success" && res.value._tag === "summary") {
+          setSummaryState({
+            environmentId: targetEnvironmentId,
+            agents: res.value.agents,
+            channelCount: res.value.channelCount,
+            workflowCount: res.value.workflowCount,
+          });
+          setSelectedAgentIds(res.value.agents.map((a) => a.id));
+        }
+      },
+    );
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-inspect the instance summary when the panel mounts or the target environment changes.
+  useEffect(() => {
+    if (!canTransfer) return;
+    fetchSummaryForEnvironment(environmentId);
+  }, [environmentId, canTransfer]);
+
+  const applyTemplatesPreset = () => {
+    setIncludeFiles(false);
+    setIncludeChannels(true);
+    setIncludeChannelMessages(false);
+    setIncludeHistory(false);
+    setIncludeWorkflows(true);
+    setIncludeSettings(true);
+    setIncludeServerPreferences(false);
+  };
+
+  const applyEverythingPreset = () => {
+    setIncludeFiles(true);
+    setIncludeChannels(true);
+    setIncludeChannelMessages(true);
+    setIncludeHistory(true);
+    setIncludeWorkflows(true);
+    setIncludeSettings(true);
+    setIncludeServerPreferences(true);
+    if (selectedAgentIds.length === 0 && agents.length > 0) {
+      setSelectedAgentIds(agents.map((agent) => agent.id));
     }
   };
 
@@ -271,6 +335,34 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
 
   const previewChannelMessages = preview?.channelMessageCount ?? 0;
   const previewHistoryThreads = preview?.historyThreadCount ?? 0;
+  const previewSelectedBytes = preview
+    ? preview.agents
+        .filter((agent) => importAgentKeys.includes(agent.key))
+        .reduce((total, agent) => total + agent.fileBytes, 0)
+    : 0;
+
+  const allFileBytes = agents.reduce((total, agent) => total + agent.fileBytes, 0);
+  const estimatedExportBytes = includeFiles
+    ? agents
+        .filter((agent) => selectedAgentIds.includes(agent.id))
+        .reduce((total, agent) => total + agent.fileBytes, 0)
+    : 0;
+  const isTemplatesPreset =
+    !includeFiles &&
+    includeChannels &&
+    !includeChannelMessages &&
+    !includeHistory &&
+    includeWorkflows &&
+    includeSettings &&
+    !includeServerPreferences;
+  const isEverythingPreset =
+    includeFiles &&
+    includeChannels &&
+    includeChannelMessages &&
+    includeHistory &&
+    includeWorkflows &&
+    includeSettings &&
+    includeServerPreferences;
 
   return (
     <div className="space-y-4">
@@ -290,7 +382,7 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
             onClick={() => void loadSummary()}
           >
             <RefreshCwIcon className="size-3.5" />
-            <T>Inspect instance</T>
+            {summaryLoaded ? <T>Refresh</T> : <T>Inspect instance</T>}
           </Button>
           <Button
             size="xs"
@@ -315,6 +407,12 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
         </div>
       </div>
 
+      {!summaryLoaded && inspecting ? (
+        <p className="text-xs text-muted-foreground">
+          <T>Inspecting instance…</T>
+        </p>
+      ) : null}
+
       {summaryLoaded ? (
         <div className="space-y-3 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -334,6 +432,18 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
                   <Var>{workflowCount}</Var> workflows
                 </T>
               </Badge>
+              <Badge variant="outline">
+                {allFileBytes > 0 && estimatedExportBytes !== allFileBytes ? (
+                  <T>
+                    Est. size: <Var>{formatBytes(estimatedExportBytes)}</Var> of{" "}
+                    <Var>{formatBytes(allFileBytes)}</Var>
+                  </T>
+                ) : (
+                  <T>
+                    Est. size: <Var>{formatBytes(estimatedExportBytes)}</Var>
+                  </T>
+                )}
+              </Badge>
             </div>
             <Button
               size="xs"
@@ -347,6 +457,33 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
               <DownloadIcon className="size-3.5" />
               <T>Export instance ZIP</T>
             </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-muted-foreground">
+              <T>Scope preset:</T>
+            </span>
+            <Button
+              size="xs"
+              variant={isTemplatesPreset ? "secondary" : "outline"}
+              disabled={busy}
+              onClick={applyTemplatesPreset}
+            >
+              <T>Templates only</T>
+            </Button>
+            <Button
+              size="xs"
+              variant={isEverythingPreset ? "secondary" : "outline"}
+              disabled={busy}
+              onClick={applyEverythingPreset}
+            >
+              <T>Everything</T>
+            </Button>
+            {!isTemplatesPreset && !isEverythingPreset ? (
+              <Badge size="sm" variant="outline">
+                <T>Custom</T>
+              </Badge>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap gap-3 text-xs">
@@ -421,7 +558,8 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
                   <span className="text-muted-foreground">
                     <T>
                       <Var>{agent.memoryCount}</Var> memories · <Var>{agent.routineCount}</Var>{" "}
-                      routines · <Var>{agent.fileCount}</Var> files
+                      routines · <Var>{agent.fileCount}</Var> files (
+                      <Var>{formatBytes(agent.fileBytes)}</Var>)
                     </T>
                   </span>
                 </label>
@@ -441,6 +579,7 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
               <div className="text-xs text-muted-foreground">
                 {preview.appVersion}
                 {preview.exportedAt ? ` · ${preview.exportedAt}` : ""}
+                {previewSelectedBytes > 0 ? ` · ${formatBytes(previewSelectedBytes)}` : ""}
               </div>
             </div>
             <div className="flex items-center gap-1.5">
@@ -504,7 +643,8 @@ export function BotTransferPanel({ environmentId }: { readonly environmentId: En
                 <span className="text-muted-foreground">
                   <T>
                     <Var>{agent.memoryCount}</Var> memories · <Var>{agent.routineCount}</Var>{" "}
-                    routines · <Var>{agent.fileCount}</Var> files
+                    routines · <Var>{agent.fileCount}</Var> files (
+                    <Var>{formatBytes(agent.fileBytes)}</Var>)
                   </T>
                 </span>
               </label>

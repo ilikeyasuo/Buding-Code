@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import {
   type EnvironmentId,
   type OpenBotMacAutomationApp,
@@ -10,6 +11,7 @@ import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CameraIcon,
+  CircleCheckIcon,
   ClockIcon,
   CpuIcon,
   LockIcon,
@@ -21,11 +23,12 @@ import {
   ShieldCheckIcon,
   SunIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { MacAccessibilityIcon, MacScreenRecordingIcon } from "../Icons";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -42,6 +45,214 @@ function formatIdleDuration(seconds: number): string {
   const hrs = Math.floor(mins / 60);
   const remMins = mins % 60;
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+}
+
+type MacSystemPermissionKind = "screen-recording" | "accessibility";
+
+interface MacSystemPermissionState {
+  readonly screenRecording: boolean;
+  readonly accessibility: boolean;
+}
+
+function MacSystemPermissionsSection() {
+  const gt = useGT();
+  const bridge = window.desktopBridge;
+  const canQueryDesktopMac = bridge?.getClientPlatform() === "darwin";
+
+  const [permissions, setPermissions] = useState<MacSystemPermissionState | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [openingKind, setOpeningKind] = useState<MacSystemPermissionKind | null>(null);
+  const [attempted, setAttempted] = useState<ReadonlySet<MacSystemPermissionKind>>(() => new Set());
+  const [checkError, setCheckError] = useState<string | null>(null);
+
+  const refreshPermissions = async () => {
+    if (!canQueryDesktopMac || !bridge) return;
+    setChecking(true);
+    setCheckError(null);
+    const result = await settlePromise(() => bridge.getSnapShotState());
+    setChecking(false);
+    if (result._tag === "Success") {
+      setPermissions(result.value.macPermissions ?? null);
+    } else {
+      setCheckError(gt`Could not check macOS system permissions.`);
+    }
+  };
+
+  const refreshPermissionsOnMountOrFocus = useEffectEvent(() => {
+    if (!canQueryDesktopMac || !bridge) return;
+    void settlePromise(() => bridge.getSnapShotState()).then((result) => {
+      if (result._tag === "Success") {
+        setCheckError(null);
+        setPermissions(result.value.macPermissions ?? null);
+      } else {
+        setCheckError(gt`Could not check macOS system permissions.`);
+      }
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Poll macOS Screen Recording and Accessibility TCC status on mount and when returning from System Settings.
+  useEffect(() => {
+    if (!canQueryDesktopMac) return;
+    refreshPermissionsOnMountOrFocus();
+    const handleFocus = () => {
+      refreshPermissionsOnMountOrFocus();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [canQueryDesktopMac]);
+
+  const openPermissionPane = async (kind: MacSystemPermissionKind) => {
+    if (!canQueryDesktopMac || !bridge || openingKind !== null) return;
+    setAttempted((prev) => {
+      const next = new Set(prev);
+      next.add(kind);
+      return next;
+    });
+    setOpeningKind(kind);
+    setCheckError(null);
+    const action = kind === "screen-recording" ? "allow-screen-recording" : "allow-accessibility";
+    const result = await settlePromise(() => bridge.setupSnapShot(action));
+    setOpeningKind(null);
+    if (result._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open macOS System Settings`,
+        description:
+          kind === "screen-recording"
+            ? gt`Open System Settings → Privacy & Security → Screen Recording manually.`
+            : gt`Open System Settings → Privacy & Security → Accessibility manually.`,
+      });
+    }
+    await refreshPermissions();
+  };
+
+  const rows: ReadonlyArray<{
+    readonly kind: MacSystemPermissionKind;
+    readonly title: string;
+    readonly description: string;
+    readonly stillMissingHint: string;
+    readonly granted: boolean | null;
+  }> = [
+    {
+      kind: "screen-recording",
+      title: gt`Screen Recording`,
+      description: gt`Required so bots can capture screenshots and inspect open macOS windows.`,
+      stillMissingHint: gt`Still missing. Toggle this app on in System Settings → Privacy & Security → Screen Recording, then restart the app if macOS prompts you.`,
+      granted: permissions ? permissions.screenRecording : null,
+    },
+    {
+      kind: "accessibility",
+      title: gt`Accessibility`,
+      description: gt`Required so bots can control the mouse, keyboard, and read UI trees.`,
+      stillMissingHint: gt`Still missing. Toggle this app on in System Settings → Privacy & Security → Accessibility.`,
+      granted: permissions ? permissions.accessibility : null,
+    },
+  ];
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <ShieldCheckIcon className="size-3.5 text-muted-foreground" />
+          <span className="text-xs font-medium">
+            <T>macOS System Permissions</T>
+          </span>
+          {permissions && permissions.screenRecording && permissions.accessibility ? (
+            <Badge variant="success">
+              <CircleCheckIcon className="size-3" />
+              <T>Ready</T>
+            </Badge>
+          ) : null}
+        </div>
+        {canQueryDesktopMac ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={checking || openingKind !== null}
+            onClick={() => void refreshPermissions()}
+          >
+            <RefreshCwIcon className="size-3" />
+            <T>Check again</T>
+          </Button>
+        ) : null}
+      </div>
+
+      <p className="text-xs text-muted-foreground">
+        {canQueryDesktopMac ? (
+          <T>
+            macOS requires Screen Recording and Accessibility permissions for Computer Use. Status
+            updates automatically when you return from System Settings.
+          </T>
+        ) : (
+          <T>
+            On the macOS host, open System Settings → Privacy & Security and enable Screen Recording
+            and Accessibility for the host app (or manage them directly in the macOS desktop app).
+          </T>
+        )}
+      </p>
+
+      {checkError ? (
+        <p role="alert" className="text-xs text-destructive">
+          {checkError}
+        </p>
+      ) : null}
+
+      <div className="space-y-1.5">
+        {rows.map((row) => (
+          <div
+            key={row.kind}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 px-2.5 py-2 text-xs"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              {row.kind === "screen-recording" ? (
+                <MacScreenRecordingIcon className="mt-0.5 size-6 shrink-0" />
+              ) : (
+                <MacAccessibilityIcon className="mt-0.5 size-6 shrink-0" />
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-foreground">{row.title}</span>
+                  {row.granted === true ? (
+                    <Badge size="sm" variant="success">
+                      <T>Granted</T>
+                    </Badge>
+                  ) : row.granted === false ? (
+                    <Badge size="sm" variant="outline">
+                      <T>Not granted</T>
+                    </Badge>
+                  ) : canQueryDesktopMac && checking ? (
+                    <Badge size="sm" variant="outline">
+                      <T>Checking…</T>
+                    </Badge>
+                  ) : (
+                    <Badge size="sm" variant="outline">
+                      <T>Required on host</T>
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-muted-foreground">{row.description}</p>
+                {row.granted === false && attempted.has(row.kind) ? (
+                  <p className="text-warning-foreground">{row.stillMissingHint}</p>
+                ) : null}
+              </div>
+            </div>
+            {canQueryDesktopMac ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={openingKind !== null}
+                onClick={() => void openPermissionPane(row.kind)}
+              >
+                {row.granted ? <T>Manage</T> : <T>Open System Settings</T>}
+              </Button>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function BotComputerUsePanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
@@ -556,6 +767,8 @@ export function BotComputerUsePanel({ environmentId }: { readonly environmentId:
           </T>
         </p>
       )}
+
+      {isMac ? <MacSystemPermissionsSection /> : null}
     </div>
   );
 }

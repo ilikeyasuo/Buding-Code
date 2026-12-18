@@ -134,11 +134,13 @@ export function ChannelMembersField(props: {
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly members: ReadonlyArray<string>;
   readonly leadAgentId: string | null;
+  readonly disabled?: boolean | undefined;
   readonly onChange: (members: ReadonlyArray<string>, leadAgentId: string | null) => void;
 }) {
   const gt = useGT();
   const [query, setQuery] = useState("");
   const { bots, members, leadAgentId, onChange } = props;
+  const disabled = props.disabled === true;
   const needle = query.trim().toLowerCase();
   const shown = bots.filter(
     (bot) =>
@@ -186,6 +188,7 @@ export function ChannelMembersField(props: {
               <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
                 <Checkbox
                   checked={checked}
+                  disabled={disabled}
                   onCheckedChange={(next) => toggle(bot.id, next === true)}
                 />
                 <MemberAvatar
@@ -213,6 +216,7 @@ export function ChannelMembersField(props: {
                 <Button
                   size="xs"
                   variant="ghost-muted"
+                  disabled={disabled}
                   aria-label={gt`Make ${{ bot: bot.name }} the channel lead`}
                   onClick={() => onChange(members, bot.id)}
                 >
@@ -232,6 +236,7 @@ export function ChannelMembersField(props: {
             <Button
               size="icon-xs"
               variant="ghost"
+              disabled={disabled}
               aria-label={gt`Remove unavailable member ${{ id }}`}
               onClick={() => toggle(id, false)}
             >
@@ -284,7 +289,7 @@ function NewChannelDialog({ environmentId }: { readonly environmentId: Environme
   const [leadAgentId, setLeadAgentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const trimmedName = name.trim();
-  const canSubmit = !busy && trimmedName.length > 0;
+  const canSubmit = !busy && trimmedName.length > 0 && members.length > 0;
 
   const submit = async () => {
     if (!canSubmit) return;

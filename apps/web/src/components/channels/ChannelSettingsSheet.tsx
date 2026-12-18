@@ -126,6 +126,7 @@ function ChannelSettingsForm(props: {
   const { environmentId, channel, bots } = props;
   const settings = useEnvironmentSettings(environmentId);
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const canSave = useAtomValue(serverEnvironment.saveOpenBotChannel.permissionAtom(environmentId));
   const canSetRetry = useAtomValue(
     serverEnvironment.setOpenBotChannelRetry.permissionAtom(environmentId),
   );
@@ -150,6 +151,7 @@ function ChannelSettingsForm(props: {
   for (const patch of pending) Object.assign(draft, patch);
   const members = draft.members.map((member) => member.agentId);
   const memberBots = bots.filter((bot) => members.includes(bot.id));
+  const hasLead = draft.leadAgentId !== null;
   const retryRule: OpenBotChannelRetryRule = pendingRetryRule ?? current.retryRule ?? "wait";
   const decisionModel = settings.channelDecisionModel;
   const decisionGenerator = decisionModel
@@ -164,6 +166,7 @@ function ChannelSettingsForm(props: {
 
   const onRetryRuleChange = async (value: unknown) => {
     if (value !== "wait" && value !== "backup" && value !== "lead") return;
+    if (value === "lead" && !hasLead) return;
     if (value === retryRule || !canSetRetry) return;
     setPendingRetryRule(value);
     const result = await setRetry({
@@ -177,6 +180,7 @@ function ChannelSettingsForm(props: {
   // The RPC replaces the whole draft. Serialize blur, member and icon edits against the latest saved revision.
   const saving = useRef<Promise<OpenBotChannel> | null>(null);
   const commit = async (patch: Partial<OpenBotChannelDraft>) => {
+    if (!canSave) return false;
     setPending((previous) => [...previous, patch]);
     const previous = saving.current;
     let succeeded = false;
@@ -205,18 +209,34 @@ function ChannelSettingsForm(props: {
     return succeeded;
   };
 
+  const clearEditingField = (key: "name" | "title" | "instructions", expected?: string) => {
+    setEditing((currentEditing) => {
+      if (expected !== undefined && currentEditing[key] !== expected) return currentEditing;
+      if (!(key in currentEditing)) return currentEditing;
+      const rest = { ...currentEditing };
+      delete rest[key];
+      return rest;
+    });
+  };
+
   const textField = (key: "name" | "title" | "instructions") => ({
+    disabled: !canSave,
     value: editing[key] ?? draft[key],
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      setEditing({ ...editing, [key]: event.target.value });
+      const nextValue = event.target.value;
+      setEditing((currentEditing) => ({ ...currentEditing, [key]: nextValue }));
     },
     onBlur: () => {
       const text = editing[key];
-      if (text == undefined) return;
-      const value = key == "name" ? text.trim() : text;
-      setEditing({});
-      if (value == draft[key] || (key == "name" && !value)) return;
-      void commit({ [key]: value });
+      if (text === undefined) return;
+      const value = key === "name" ? text.trim() : text;
+      if (value === draft[key] || (key === "name" && !value)) {
+        clearEditingField(key, text);
+        return;
+      }
+      void commit({ [key]: value }).then((succeeded) => {
+        if (succeeded) clearEditingField(key, text);
+      });
     },
   });
 
@@ -226,6 +246,7 @@ function ChannelSettingsForm(props: {
         environmentId={environmentId}
         channel={current}
         bots={bots}
+        disabled={!canSave}
         onSelectIcon={(icon) => commit({ icon })}
       />
       <div className="grid gap-1.5">
@@ -254,6 +275,7 @@ function ChannelSettingsForm(props: {
           bots={bots}
           members={members}
           leadAgentId={draft.leadAgentId}
+          disabled={!canSave}
           onChange={(nextMembers, leadAgentId) =>
             void commit({
               members: nextMembers.map((agentId) => ({ agentId })),
@@ -315,6 +337,7 @@ function ChannelSettingsForm(props: {
         </div>
         <Switch
           id={decisionRoutingId}
+          disabled={!canSave}
           checked={decisionRoutingEnabled}
           onCheckedChange={(checked) => void commit({ decisionRoutingEnabled: checked })}
         />
@@ -333,6 +356,7 @@ function ChannelSettingsForm(props: {
         </div>
         <Select
           value={String(parallelLimit)}
+          disabled={!canSave}
           onValueChange={(value) => {
             const parsed = Number(value);
             if (
@@ -378,6 +402,7 @@ function ChannelSettingsForm(props: {
         </div>
         <Switch
           id={isolatedId}
+          disabled={!canSave}
           checked={draft.isolated === true}
           onCheckedChange={(isolated) => void commit({ isolated })}
         />
@@ -395,6 +420,7 @@ function ChannelSettingsForm(props: {
         </span>
         <Select
           value={channelBrowserKey(draft.browser)}
+          disabled={!canSave}
           onValueChange={(value) => {
             if (value && value != channelBrowserKey(draft.browser))
               void commit({ browser: channelBrowserOf(value) });
@@ -446,7 +472,7 @@ function ChannelSettingsForm(props: {
               key={option.value}
               className="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card/50 p-2.5 text-sm transition-colors hover:bg-accent/40 has-[data-disabled]:cursor-not-allowed has-[data-disabled]:opacity-64"
             >
-              <Radio value={option.value} />
+              <Radio value={option.value} disabled={option.value === "lead" && !hasLead} />
               <span className="grid gap-0.5">
                 <span className="font-medium leading-snug">{m(option.label)}</span>
                 <span className="text-xs text-muted-foreground">{m(option.description)}</span>
@@ -454,6 +480,11 @@ function ChannelSettingsForm(props: {
             </label>
           ))}
         </RadioGroup>
+        {retryRule !== "wait" ? (
+          <p className="text-xs text-muted-foreground">
+            <T>Up to 3 retries. Only 1 if the turn cost more than $0.25.</T>
+          </p>
+        ) : null}
       </div>
       {channel.archived ? null : (
         <ChannelContextActions environmentId={environmentId} channel={channel} />

@@ -8,10 +8,15 @@ import type {
   OpenBotWorkflowRunSource,
 } from "@t3tools/contracts";
 import {
+  isWorkflowStepKind,
   workflowGraph,
+  workflowLoopEdges,
+  workflowNodeLabels,
   workflowStatus,
   workflowStepName,
   type WorkflowGraph,
+  type WorkflowNode,
+  type WorkflowNodeKind,
 } from "@t3tools/shared/openbotWorkflows";
 import {
   latestWorkflowSteps,
@@ -22,9 +27,16 @@ import {
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
+  ArrowRightIcon,
+  BotIcon,
+  BracesIcon,
+  BrainCircuitIcon,
   CalendarClockIcon,
+  CircleCheckIcon,
   CirclePauseIcon,
+  FileImageIcon,
   GitBranchIcon,
+  HandIcon,
   HashIcon,
   HourglassIcon,
   MailIcon,
@@ -34,8 +46,12 @@ import {
   SendIcon,
   SettingsIcon,
   SquareIcon,
+  StickyNoteIcon,
+  TypeIcon,
+  WaypointsIcon,
   WebhookIcon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -604,6 +620,268 @@ export function WorkflowRuns({
   );
 }
 
+const PREVIEW_NODE_ICONS: Record<WorkflowNodeKind, typeof MailIcon> = {
+  trigger: ZapIcon,
+  agent: BotIcon,
+  llm: BrainCircuitIcon,
+  image: FileImageIcon,
+  asset: FileImageIcon,
+  prompt: BracesIcon,
+  condition: GitBranchIcon,
+  approval: HandIcon,
+  output: CircleCheckIcon,
+  note: StickyNoteIcon,
+  text: TypeIcon,
+  shape: WaypointsIcon,
+};
+
+const PREVIEW_FIELD_LABELS = new Map([
+  ["trigger", msg("Trigger")],
+  ["target", msg("Destination")],
+  ["event", msg("Event")],
+  ["action", msg("Action")],
+  ["repositories", msg("Repositories")],
+  ["repository", msg("Repository")],
+  ["connectionId", msg("Connection")],
+  ["channelId", msg("Channel")],
+  ["placeId", msg("Channel ID")],
+  ["path", msg("File path")],
+  ["folder", msg("Folder")],
+  ["from", msg("From")],
+  ["to", msg("To")],
+  ["title", msg("Title")],
+  ["mode", msg("Delivery")],
+  ["files", msg("Files")],
+  ["provider", msg("Provider")],
+  ["model", msg("Model")],
+  ["agentId", msg("Bot")],
+  ["rule", msg("Rule")],
+  ["check", msg("Check")],
+  ["question", msg("Question")],
+  ["task", msg("Task")],
+  ["prompt", msg("Prompt")],
+  ["message", msg("Message")],
+  ["text", msg("Text")],
+  ["timezone", msg("Time zone")],
+  ["file", msg("File")],
+]);
+
+function orderPreviewNodes(graph: WorkflowGraph): WorkflowNode[] {
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const incomingCount = new Map(graph.nodes.map((node) => [node.id, 0]));
+  const outgoing = new Map<string, string[]>(graph.nodes.map((node) => [node.id, []]));
+  for (const edge of graph.edges) {
+    if (!byId.has(edge.from) || !byId.has(edge.to)) continue;
+    incomingCount.set(edge.to, (incomingCount.get(edge.to) ?? 0) + 1);
+    outgoing.get(edge.from)?.push(edge.to);
+  }
+  const ordered: WorkflowNode[] = [];
+  const seen = new Set<string>();
+  const queue = graph.nodes
+    .filter((node) => isWorkflowStepKind(node.kind) && (incomingCount.get(node.id) ?? 0) == 0)
+    .sort((a, b) => (a.kind == "trigger" ? -1 : b.kind == "trigger" ? 1 : a.at.y - b.at.y));
+  for (let index = 0; index < queue.length; index++) {
+    const node = queue[index];
+    if (!node || seen.has(node.id)) continue;
+    seen.add(node.id);
+    ordered.push(node);
+    for (const nextId of outgoing.get(node.id) ?? []) {
+      const nextNode = byId.get(nextId);
+      if (nextNode && !seen.has(nextId)) queue.push(nextNode);
+    }
+  }
+  for (const node of graph.nodes) {
+    if (!seen.has(node.id)) ordered.push(node);
+  }
+  return ordered;
+}
+
+function previewBadgeTone(kind: WorkflowNodeKind): string {
+  if (kind == "trigger") return "bg-primary/10 text-primary";
+  if (kind == "output") return "bg-success/10 text-success";
+  if (kind == "condition" || kind == "approval") return "bg-warning/15 text-warning-foreground";
+  if (!isWorkflowStepKind(kind)) return "bg-muted text-muted-foreground";
+  return "bg-secondary text-secondary-foreground";
+}
+
+function previewKeyFields(
+  node: WorkflowNode,
+  m: ReturnType<typeof useMessages>,
+): { key: string; label: string; value: string }[] {
+  const entries: { key: string; label: string; value: string }[] = [];
+  const seen = new Set<string>();
+  const preferred = [
+    "trigger",
+    "target",
+    "event",
+    "action",
+    "repositories",
+    "repository",
+    "path",
+    "channelId",
+    "placeId",
+    "folder",
+    "from",
+    "to",
+    "title",
+    "mode",
+    "files",
+    "provider",
+    "model",
+    "agentId",
+    "rule",
+    "check",
+    "question",
+    "task",
+    "prompt",
+    "message",
+    "text",
+    "file",
+    "timezone",
+  ];
+  for (const key of preferred) {
+    const raw = node.fields[key];
+    if (raw == null || raw == "") continue;
+    const text = String(raw).replace(/\s+/gu, " ").trim();
+    if (!text) continue;
+    seen.add(key);
+    const labelMsg = PREVIEW_FIELD_LABELS.get(key);
+    entries.push({
+      key,
+      label: labelMsg ? m(labelMsg) : key,
+      value: text.length > 96 ? `${text.slice(0, 95)}…` : text,
+    });
+    if (entries.length >= 4) break;
+  }
+  if (entries.length == 0) {
+    for (const [key, raw] of Object.entries(node.fields)) {
+      if (key == "stepName" || seen.has(key) || raw == null || raw == "") continue;
+      const text = String(raw).replace(/\s+/gu, " ").trim();
+      if (!text) continue;
+      const labelMsg = PREVIEW_FIELD_LABELS.get(key);
+      entries.push({
+        key,
+        label: labelMsg ? m(labelMsg) : key,
+        value: text.length > 96 ? `${text.slice(0, 95)}…` : text,
+      });
+      if (entries.length >= 3) break;
+    }
+  }
+  return entries;
+}
+
+function VersionGraphPreview({ graph }: { graph: WorkflowGraph }) {
+  const gt = useGT();
+  const m = useMessages();
+  const ordered = orderPreviewNodes(graph);
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const loops = workflowLoopEdges(graph.nodes, graph.edges);
+  const stepCount = graph.nodes.filter((node) => isWorkflowStepKind(node.kind)).length;
+  return (
+    <div className="mt-1.5 grid gap-2 rounded-lg border bg-muted/25 p-2">
+      <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+        <span>
+          <T>
+            <Var>{stepCount}</Var> steps
+          </T>
+        </span>
+        <span>·</span>
+        <span>
+          <T>
+            <Var>{graph.edges.length}</Var> connections
+          </T>
+        </span>
+        {graph.strokes.length > 0 ? (
+          <>
+            <span>·</span>
+            <span>
+              <T>
+                <Var>{graph.strokes.length}</Var> drawings
+              </T>
+            </span>
+          </>
+        ) : null}
+      </div>
+      {ordered.length == 0 ? (
+        <p className="text-xs text-muted-foreground">
+          <T>Empty workflow</T>
+        </p>
+      ) : (
+        <div className="grid gap-1.5">
+          {ordered.map((node) => {
+            const Icon = PREVIEW_NODE_ICONS[node.kind];
+            const kindLabel = m(
+              workflowNodeLabels[
+                node.kind == "image" && node.fields.media == "video" ? "video" : node.kind
+              ],
+            );
+            const title = workflowStepName(node, m);
+            const keyFields = previewKeyFields(node, m);
+            const outgoing = graph.edges.filter((edge) => edge.from == node.id);
+            return (
+              <div
+                key={node.id}
+                className={cn(
+                  "grid gap-1 rounded-md border bg-card px-2 py-1.5",
+                  !isWorkflowStepKind(node.kind) && "border-dashed bg-muted/40",
+                )}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Icon className="size-3.5 shrink-0 text-primary" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium",
+                      previewBadgeTone(node.kind),
+                    )}
+                  >
+                    {kindLabel}
+                  </span>
+                </div>
+                {keyFields.length > 0 ? (
+                  <dl className="grid gap-0.5 text-2xs">
+                    {keyFields.map((entry) => (
+                      <div key={entry.key} className="flex min-w-0 items-baseline gap-1.5">
+                        <dt className="shrink-0 text-muted-foreground">{entry.label}:</dt>
+                        <dd className="min-w-0 truncate text-foreground/90">{entry.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+                {outgoing.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1 border-t pt-1 text-2xs text-muted-foreground">
+                    {outgoing.map((edge) => {
+                      const target = byId.get(edge.to);
+                      if (!target) return null;
+                      return (
+                        <span
+                          key={edge.id}
+                          className="inline-flex max-w-full items-center gap-1 rounded bg-muted px-1.5 py-0.5"
+                        >
+                          {edge.branch == "yes" ? (
+                            <span className="font-medium text-success">{gt`Yes`}</span>
+                          ) : edge.branch == "no" ? (
+                            <span className="font-medium text-warning-foreground">{gt`No`}</span>
+                          ) : null}
+                          <ArrowRightIcon className="size-2.5 shrink-0" aria-hidden />
+                          <span className="truncate">
+                            {loops.has(edge.id) ? "↺ " : ""}
+                            {workflowStepName(target, m)}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WorkflowVersions({
   detail,
   act,
@@ -615,7 +893,6 @@ export function WorkflowVersions({
 }) {
   const [preview, setPreview] = useState<{ id: string; graph: WorkflowGraph } | null>(null);
   const gt = useGT();
-  const m = useMessages();
   const workflowId = detail.summary.id;
   async function view(versionId: string) {
     if (preview?.id == versionId) return setPreview(null);
@@ -658,16 +935,7 @@ export function WorkflowVersions({
               <T>Restore</T>
             </Button>
           </div>
-          {preview?.id == version.id
-            ? preview.graph.nodes.map((n) => (
-                <div key={n.id} className="grid gap-0.5">
-                  <b>{workflowStepName(n, m)}</b>
-                  <span className="line-clamp-3 break-words text-muted-foreground">
-                    {Object.values(n.fields).join(" · ")}
-                  </span>
-                </div>
-              ))
-            : null}
+          {preview?.id == version.id ? <VersionGraphPreview graph={preview.graph} /> : null}
         </section>
       ))}
     </div>
