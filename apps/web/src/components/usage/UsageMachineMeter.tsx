@@ -170,16 +170,16 @@ function MachineMeterRows({ metrics }: { readonly metrics: UsageMachineMetrics }
   const openbotValue = formatBytes(metrics.openbotDataBytes, locale);
 
   const botSummary = gt`${plural(
-    { count: metrics.activeBots },
+    { bots: metrics.activeBots },
     {
-      one: part`${{ formatted: formatCount(metrics.activeBots, locale) }} bot`,
-      other: part`${{ formatted: formatCount(metrics.activeBots, locale) }} bots`,
+      one: part`${{ botsFormatted: formatCount(metrics.activeBots, locale) }} bot`,
+      other: part`${{ botsFormatted: formatCount(metrics.activeBots, locale) }} bots`,
     },
   )} · ${plural(
-    { count: metrics.activeChannels },
+    { channels: metrics.activeChannels },
     {
-      one: part`${{ formatted: formatCount(metrics.activeChannels, locale) }} channel`,
-      other: part`${{ formatted: formatCount(metrics.activeChannels, locale) }} channels`,
+      one: part`${{ channelsFormatted: formatCount(metrics.activeChannels, locale) }} channel`,
+      other: part`${{ channelsFormatted: formatCount(metrics.activeChannels, locale) }} channels`,
     },
   )}`;
 
@@ -369,16 +369,16 @@ export function UsageMachineMeter({
   const diskTone = meterTone(disk);
 
   const botSummary = gt`${plural(
-    { count: activeMetrics.activeBots },
+    { bots: activeMetrics.activeBots },
     {
-      one: part`${{ formatted: formatCount(activeMetrics.activeBots, locale) }} bot`,
-      other: part`${{ formatted: formatCount(activeMetrics.activeBots, locale) }} bots`,
+      one: part`${{ botsFormatted: formatCount(activeMetrics.activeBots, locale) }} bot`,
+      other: part`${{ botsFormatted: formatCount(activeMetrics.activeBots, locale) }} bots`,
     },
   )} · ${plural(
-    { count: activeMetrics.activeChannels },
+    { channels: activeMetrics.activeChannels },
     {
-      one: part`${{ formatted: formatCount(activeMetrics.activeChannels, locale) }} channel`,
-      other: part`${{ formatted: formatCount(activeMetrics.activeChannels, locale) }} channels`,
+      one: part`${{ channelsFormatted: formatCount(activeMetrics.activeChannels, locale) }} channel`,
+      other: part`${{ channelsFormatted: formatCount(activeMetrics.activeChannels, locale) }} channels`,
     },
   )}`;
 

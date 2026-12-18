@@ -23279,22 +23279,22 @@
   ],
   "375be926f4a4dd63": "Bud Code ne peut pas afficher les limites des connexions ChatGPT. Consultez votre utilisation dans ChatGPT ou utilisez une connexion par abonnement Codex CLI pour voir les limites ici.",
   "8bd6f07136317c8f": "Aucun fournisseur des environnements sélectionnés ne signale de limites d’abonnement.",
-  "e1562aa20b77eb59": [
+  "dae8fa1a7c09d930": [
     [
-      "count",
+      "bots",
       "plural",
       {
-        "one": [["formatted"], " bot"],
-        "other": [["formatted"], " bots"]
+        "one": [["botsFormatted"], " bot"],
+        "other": [["botsFormatted"], " bots"]
       }
     ],
     " · ",
     [
-      "count",
+      "channels",
       "plural",
       {
-        "one": [["formatted"], " channel"],
-        "other": [["formatted"], " channels"]
+        "one": [["channelsFormatted"], " channel"],
+        "other": [["channelsFormatted"], " channels"]
       }
     ]
   ],

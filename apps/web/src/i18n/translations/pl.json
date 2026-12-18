@@ -24843,22 +24843,22 @@
   ],
   "375be926f4a4dd63": "Bud Code nie może pokazać limitów dla połączeń ChatGPT. Sprawdź użycie w ChatGPT albo użyj logowania subskrypcją Codex CLI, aby zobaczyć limity tutaj.",
   "8bd6f07136317c8f": "Żaden dostawca w wybranych środowiskach nie raportuje limitów subskrypcji.",
-  "e1562aa20b77eb59": [
+  "dae8fa1a7c09d930": [
     [
-      "count",
+      "bots",
       "plural",
       {
-        "one": [["formatted"], " bot"],
-        "other": [["formatted"], " bots"]
+        "one": [["botsFormatted"], " bot"],
+        "other": [["botsFormatted"], " bots"]
       }
     ],
     " · ",
     [
-      "count",
+      "channels",
       "plural",
       {
-        "one": [["formatted"], " channel"],
-        "other": [["formatted"], " channels"]
+        "one": [["channelsFormatted"], " channel"],
+        "other": [["channelsFormatted"], " channels"]
       }
     ]
   ],

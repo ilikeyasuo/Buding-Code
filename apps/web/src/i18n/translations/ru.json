@@ -24652,22 +24652,22 @@
   ],
   "375be926f4a4dd63": "Bud Code не может показать лимиты для подключений ChatGPT. Смотрите использование в ChatGPT или используйте вход по подписке в Codex CLI, чтобы видеть лимиты здесь.",
   "8bd6f07136317c8f": "Ни один провайдер в выбранных окружениях не сообщает лимиты подписки.",
-  "e1562aa20b77eb59": [
+  "dae8fa1a7c09d930": [
     [
-      "count",
+      "bots",
       "plural",
       {
-        "one": [["formatted"], " bot"],
-        "other": [["formatted"], " bots"]
+        "one": [["botsFormatted"], " bot"],
+        "other": [["botsFormatted"], " bots"]
       }
     ],
     " · ",
     [
-      "count",
+      "channels",
       "plural",
       {
-        "one": [["formatted"], " channel"],
-        "other": [["formatted"], " channels"]
+        "one": [["channelsFormatted"], " channel"],
+        "other": [["channelsFormatted"], " channels"]
       }
     ]
   ],
