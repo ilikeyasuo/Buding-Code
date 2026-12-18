@@ -2,7 +2,7 @@ import type { ChannelMessage, ChannelTask } from "@openbot/contracts/ipc";
 import { type DynamicRecord, isString } from "@openbot/contracts/runtime-values";
 
 export const CHANNEL_REPLY_ID_PREFIX = "channel-reply-";
-export const CHANNEL_REPLY_LIMIT = 4;
+export const CHANNEL_REPLY_LIMIT = 2;
 export const CHANNEL_REPLY_CHARACTERS = 2_000;
 
 export function isReplyTask(task: ChannelTask): boolean {

@@ -1138,15 +1138,13 @@ describe("DeliveryRunner", () => {
             return [first.prompt, second.prompt, third.prompt] as const;
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
 
-          expect(prompts[0]).toContain("<openbot_channel_style>");
-          expect(prompts[0]).toContain("openbot.channel_reply");
-          expect(prompts[0]).toContain("A request allows 4 member replies.");
+          expect(prompts[0]).toContain("A request allows 2 member replies.");
           expect(prompts[1]).toContain("add a footer");
           expect(prompts[1]).not.toContain("draft the settings page");
-          expect(prompts[1]).not.toContain("<openbot_channel_style>");
+          expect(prompts[1]).not.toContain("A request allows 2 member replies.");
           expect(prompts[2]).toContain("and a header");
           expect(prompts[2]).toContain("draft the settings page");
-          expect(prompts[2]).toContain("<openbot_channel_style>");
+          expect(prompts[2]).toContain("A request allows 2 member replies.");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

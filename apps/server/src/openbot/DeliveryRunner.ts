@@ -58,13 +58,6 @@ const reasonOf = (failure: ChannelOperationError | ChannelThreadError) =>
 const selectionKeyOf = (selection: ModelSelection) =>
   `${selection.instanceId}\u0000${selection.model}`;
 const MAX_PRIOR_RUN_IDS = 256;
-const OPENBOT_CHANNEL_STYLE_BLOCK = [
-  "<openbot_channel_style>",
-  "Concise replies: answer simple questions or updates in 1-3 short lines. For deeper or completed work, lead with a 1-sentence takeaway (status, impact, or what needs the user), then at most 3-5 concise bullets with bold labels. Skip filler, raw logs, full file dumps, internal IDs, intermediate steps, and redundant acknowledgements unless asked.",
-  "Team discussion: never repeat what another member already said. For cross-role design, trade-offs, review, or disagreement, discuss directly with teammates instead of posting isolated monologues: use openbot.channel_assign for focused teammate input and openbot.channel_reply on a teammate's message to ask follow-ups, challenge assumptions, or align on details (up to 4 short 2-5 line exchanges). Once aligned, the owner gives the user one crisp unified conclusion.",
-  "Precedence: user AGENTS.md and channel instructions override this style whenever they ask for a specific format or full detail.",
-  "</openbot_channel_style>",
-].join("\n");
 const isNoUpdateText = (text: string): boolean => {
   const trimmed = text.trim();
   return trimmed === "[[no-update]]" || trimmed.toLowerCase() === "[silent]";
@@ -938,7 +931,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           context.delivery.id,
           before !== undefined && before.instanceId == selection.instanceId ? before.key : "",
         );
-      const text = sendsDelta ? delta.text : `${OPENBOT_CHANNEL_STYLE_BLOCK}\n\n${packet.text}`;
+      const text = sendsDelta ? delta.text : packet.text;
       const prefixParts = [hostPolicies, essentialMemories].filter(
         (part): part is string => part !== null,
       );
