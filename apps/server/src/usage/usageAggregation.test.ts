@@ -193,4 +193,54 @@ describe("UsageAggregator", () => {
     expect(result.buckets[0]?.costUsd).toBeCloseTo(0.00925, 9);
     expect(result.buckets[0]?.unpricedRecords).toBe(0);
   });
+
+  it("attributes deduplicated records to bots without double-counting merged copies", () => {
+    const bot = {
+      botId: "bot-1",
+      botName: "Scout",
+      avatarHue: 150,
+      projectId: "proj-1",
+      workspacePath: "/tmp/bots/bot-1",
+    };
+    const aggregator = new UsageAggregator({
+      timeZone: "UTC",
+      sinceDay: "2026-08-01",
+      untilDay: "2026-08-31",
+      rates,
+    });
+    aggregator.add(
+      record({
+        dedupeKey: "msg-dup",
+        sessionId: "sess-1",
+        timestampMs: Date.parse("2026-08-07T04:05:00.000Z"),
+        totals: { ...record().totals, outputTokens: 10 },
+      }),
+      "a.jsonl",
+      bot,
+    );
+    aggregator.add(
+      record({
+        dedupeKey: "msg-dup",
+        sessionId: "sess-1",
+        timestampMs: Date.parse("2026-08-07T04:06:00.000Z"),
+        totals: { ...record().totals, outputTokens: 50 },
+      }),
+      "a.jsonl",
+      bot,
+    );
+    const result = aggregator.finish();
+
+    expect(result.byBot).toHaveLength(1);
+    expect(result.byBot[0]).toMatchObject({
+      botId: "bot-1",
+      botName: "Scout",
+      avatarHue: 150,
+      records: 1,
+      sessions: 1,
+      providers: ["claude"],
+      models: ["claude-fable-5"],
+      totals: { outputTokens: 50 },
+      lastActiveAt: "2026-08-07T04:05:00.000Z",
+    });
+  });
 });

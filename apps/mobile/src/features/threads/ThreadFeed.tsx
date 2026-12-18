@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { openBotMarketLink } from "@t3tools/shared/openbotLinks";
-import { BotMessageActions, BotRoutineCards } from "../openbot/BotMessageActions";
+import {
+  BotMessageActions,
+  BotRoutineCards,
+  useDeletedBotMessageIds,
+} from "../openbot/BotMessageActions";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -2913,7 +2917,10 @@ function renderFeedEntry(
                   <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
                 </Pressable>
               ) : null}
-              <BotMessageActions id={message.id} />
+              <BotMessageActions
+                id={message.id}
+                canDelete={!(entry.pendingMessage && !entry.acknowledged)}
+              />
               {renderedText.trim().length > 0 ? (
                 <UserMessageCopyButton
                   text={renderedText}
@@ -4388,11 +4395,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // the jump unfolds a run hiding the message and stops following the end, so
   // the committed list holds the target row with end maintenance off.
   // Opening at the last user message rides the same path once, from the first rows the feed shows.
+  const deletedBotMessageIds = useDeletedBotMessageIds();
   const [openAnchorMessageId, setOpenAnchorMessageId] = useState<MessageId | null | undefined>();
   if (openAnchorMessageId === undefined && props.feed.length > 0) {
     const lastUserMessage =
       props.openAtLastUserMessage && !props.jumpToMessageId
-        ? props.feed.findLast((entry) => entry.type === "message" && entry.message.role === "user")
+        ? props.feed.findLast(
+            (entry) =>
+              entry.type === "message" &&
+              entry.message.role === "user" &&
+              !deletedBotMessageIds.has(entry.message.id),
+          )
         : undefined;
     setOpenAnchorMessageId(lastUserMessage?.type === "message" ? lastUserMessage.message.id : null);
   }
@@ -4405,7 +4418,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
   }
   const [appendPendingTurn] = useState(createPendingTurnAppender);
-  const presentedFeed = appendGuestPendingMessages(
+  const rawPresentedFeed = appendGuestPendingMessages(
     appendPendingTurn(
       useThreadFeedPresentation(props, expandedTurnIds, expandedWorkGroups, revealedMessageId),
       { zen: props.toolCallVisibility === "zen" },
@@ -4414,6 +4427,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     guestShare,
     m,
   );
+  const presentedFeed =
+    deletedBotMessageIds.size === 0
+      ? rawPresentedFeed
+      : rawPresentedFeed.filter(
+          (entry) => entry.type !== "message" || !deletedBotMessageIds.has(entry.message.id),
+        );
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
@@ -4755,7 +4774,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const terminalAssistantMessageIds = (() => {
     const terminalIdsByTurn = new Map<RunId, string>();
     for (const entry of props.feed) {
-      if (entry.type === "message" && entry.message.role === "assistant" && entry.message.runId) {
+      if (
+        entry.type === "message" &&
+        entry.message.role === "assistant" &&
+        entry.message.runId &&
+        !deletedBotMessageIds.has(entry.message.id)
+      ) {
         terminalIdsByTurn.set(entry.message.runId, entry.message.id);
       }
     }

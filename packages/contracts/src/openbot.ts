@@ -317,6 +317,7 @@ export const OpenBotMessageChange = Schema.Struct({
     Schema.TaggedStruct("reaction", {
       emoji: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
     }),
+    Schema.TaggedStruct("delete", {}),
   ]),
 });
 export type OpenBotMessageChange = typeof OpenBotMessageChange.Type;
@@ -375,6 +376,8 @@ export const OpenBotMessageState = Schema.Struct({
   reactions: Schema.Record(Schema.String, Schema.String),
   /** The bot's reaction is independent of the person's choice. */
   botReactions: Schema.Record(Schema.String, Schema.String),
+  /** Deleted message ids in this conversation, hidden from the timeline. */
+  deletedMessageIds: Schema.optional(Schema.Array(MessageId)),
 });
 export type OpenBotMessageState = typeof OpenBotMessageState.Type;
 

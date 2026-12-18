@@ -48,9 +48,19 @@ export function makeBotMessageActions(
   db.exec(`CREATE TABLE IF NOT EXISTS t3_bot_message_marks (
     bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, message_id TEXT NOT NULL,
     pinned_at TEXT, pinned_by TEXT, agent_pin INTEGER NOT NULL DEFAULT 0, emoji TEXT, agent_emoji TEXT,
+    deleted_at TEXT,
     PRIMARY KEY(bot_id, thread_id, message_id)
   );
   CREATE INDEX IF NOT EXISTS t3_bot_pins ON t3_bot_message_marks(bot_id, pinned_at DESC) WHERE pinned_at IS NOT NULL;`);
+  const hasDeletedAt = db
+    .prepare("SELECT 1 FROM pragma_table_info('t3_bot_message_marks') WHERE name='deleted_at'")
+    .get();
+  if (!hasDeletedAt) {
+    db.exec("ALTER TABLE t3_bot_message_marks ADD COLUMN deleted_at TEXT;");
+  }
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS t3_bot_deleted_messages ON t3_bot_message_marks(bot_id, thread_id) WHERE deleted_at IS NOT NULL;",
+  );
   const lock = Semaphore.makeUnsafe(1);
   const read = Effect.fn("BotMessageActions.read")(function* ({ botId, threadId }: OpenBotChatRef) {
     const isCode = botId === CODE_BOT_ID;
@@ -58,7 +68,7 @@ export function makeBotMessageActions(
     if (!isCode && !bot) return yield* unavailable();
     const pins = db
       .prepare(
-        "SELECT thread_id,message_id,pinned_at,pinned_by FROM t3_bot_message_marks WHERE bot_id=? AND pinned_at IS NOT NULL ORDER BY pinned_at DESC,rowid DESC LIMIT ?",
+        "SELECT thread_id,message_id,pinned_at,pinned_by FROM t3_bot_message_marks WHERE bot_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL ORDER BY pinned_at DESC,rowid DESC LIMIT ?",
       )
       .all(botId, MESSAGE_PINS_LIST_LIMIT);
     const groups = new Map<ThreadId, MessageId[]>([[threadId, []]]);
@@ -98,9 +108,15 @@ export function makeBotMessageActions(
     }
     const emojis = db
       .prepare(
-        "SELECT message_id,emoji,agent_emoji FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND (emoji IS NOT NULL OR agent_emoji IS NOT NULL)",
+        "SELECT message_id,emoji,agent_emoji FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND deleted_at IS NULL AND (emoji IS NOT NULL OR agent_emoji IS NOT NULL)",
       )
       .all(botId, threadId);
+    const deletedMessageIds = db
+      .prepare(
+        "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at ASC,rowid ASC",
+      )
+      .all(botId, threadId)
+      .map((item) => MessageId.make(String(item.message_id)));
     const waits = channels.agentRoutines.waits.list(botId).waits.map((wait) => {
       const status = wait.wakeDeliveryId
         ? channels.mailbox.getDelivery(wait.wakeDeliveryId)?.delivery.status
@@ -134,6 +150,7 @@ export function makeBotMessageActions(
           .filter((item) => item.agent_emoji != null)
           .map((item) => [String(item.message_id), String(item.agent_emoji)]),
       ),
+      ...(deletedMessageIds.length ? { deletedMessageIds } : {}),
     } satisfies OpenBotMessageState;
   });
   const change = Effect.fn("BotMessageActions.change")(function* (
@@ -155,9 +172,49 @@ export function makeBotMessageActions(
     const key = [botId, threadId, messageId] as const;
     const previous = db
       .prepare(
-        "SELECT pinned_at,agent_pin,emoji,agent_emoji FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND message_id=?",
+        "SELECT pinned_at,agent_pin,emoji,agent_emoji,deleted_at FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND message_id=?",
       )
       .get(...key);
+    if (change._tag == "delete") {
+      if (agent) return yield* refused("Only a person can delete a message.");
+      if (previous?.deleted_at != null) return;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      db.prepare(
+        `INSERT INTO t3_bot_message_marks (bot_id,thread_id,message_id,pinned_at,pinned_by,agent_pin,emoji,agent_emoji,deleted_at)
+        VALUES(?,?,?,NULL,NULL,0,NULL,NULL,?)
+        ON CONFLICT(bot_id,thread_id,message_id) DO UPDATE SET
+          pinned_at=NULL,
+          pinned_by=NULL,
+          agent_pin=0,
+          emoji=NULL,
+          agent_emoji=NULL,
+          deleted_at=excluded.deleted_at`,
+      ).run(...key, now);
+      const hasUnreadTable = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='t3_bot_unread'")
+        .get();
+      if (hasUnreadTable) {
+        const affectedMembers = db
+          .prepare(
+            "SELECT DISTINCT member_id FROM t3_bot_unread WHERE bot_id=? AND thread_id=? AND message_id=?",
+          )
+          .all(...key);
+        if (affectedMembers.length > 0) {
+          db.prepare(
+            "DELETE FROM t3_bot_unread WHERE bot_id=? AND thread_id=? AND message_id=?",
+          ).run(...key);
+          for (const row of affectedMembers) {
+            yield* PubSub.publish(channels.events, {
+              type: "botUnread",
+              key: String(row.member_id),
+            });
+          }
+        }
+      }
+      yield* PubSub.publish(channels.events, { type: "botMessages", botId });
+      return;
+    }
+    if (previous?.deleted_at != null) return yield* unavailable();
     if (change._tag == "pin") {
       if ((previous?.pinned_at != null) == change.pinned) return;
       if (agent && !change.pinned && !previous?.agent_pin)
@@ -165,7 +222,7 @@ export function makeBotMessageActions(
       if (change.pinned) {
         const row = db
           .prepare(
-            "SELECT count(*) AS total FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND pinned_at IS NOT NULL",
+            "SELECT count(*) AS total FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL",
           )
           .get(botId, threadId);
         if (Number(row?.total) >= MESSAGE_PINS_LIMIT)
@@ -210,7 +267,7 @@ export function makeBotMessageActions(
       );
     }
     db.prepare(
-      "DELETE FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND message_id=? AND emoji IS NULL AND agent_emoji IS NULL AND pinned_at IS NULL",
+      "DELETE FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND message_id=? AND emoji IS NULL AND agent_emoji IS NULL AND pinned_at IS NULL AND deleted_at IS NULL",
     ).run(...key);
     yield* PubSub.publish(channels.events, { type: "botMessages", botId });
   }, lock.withPermits(1));
@@ -234,11 +291,19 @@ export function makeBotMessageActions(
     const pins = () =>
       db
         .prepare(
-          "SELECT message_id,agent_pin FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND pinned_at IS NOT NULL ORDER BY pinned_at DESC,rowid DESC",
+          "SELECT message_id,agent_pin FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL ORDER BY pinned_at DESC,rowid DESC",
         )
         .all(ref.botId, ref.threadId);
+    const deletedIds = new Set(
+      db
+        .prepare(
+          "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND deleted_at IS NOT NULL",
+        )
+        .all(ref.botId, ref.threadId)
+        .map((row) => String(row.message_id)),
+    );
     const ids = quote && !pinned ? new Set(pins().map((row) => row.message_id)) : null;
-    const messageId = targets.find((id) => !ids || ids.has(id));
+    const messageId = targets.find((id) => !deletedIds.has(id) && (!ids || ids.has(id)));
     if (!messageId)
       return yield* refused(
         quote ? "No matching message in this chat." : "This turn has no user message.",

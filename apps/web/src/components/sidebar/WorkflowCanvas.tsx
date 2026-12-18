@@ -13,6 +13,7 @@ import {
 } from "@t3tools/shared/openbotWorkflows";
 import { msg, useGT, useMessages } from "gt-react";
 import {
+  AtSignIcon,
   BellIcon,
   BotIcon,
   BracesIcon,
@@ -20,6 +21,7 @@ import {
   CalendarClockIcon,
   CircleCheckIcon,
   CircleDotIcon,
+  CheckIcon,
   EraserIcon,
   FileImageIcon,
   FileTextIcon,
@@ -147,6 +149,7 @@ type Gesture = { start: WorkflowPoint; offset: Offset } & (
 export type Wire = { from: string; branch?: WorkflowBranch };
 type Props = {
   workflowId?: string;
+  fitVersion?: number;
   graph: WorkflowGraph;
   selected: string | null;
   setSelected: (id: string | null) => void;
@@ -158,6 +161,9 @@ type Props = {
   steps: OpenBotWorkflowRuns["soloSteps"];
   names: Map<string, string>;
   emailAccounts?: ReadonlyMap<string, string>;
+  highlightedNodeIds?: ReadonlySet<string>;
+  referencedNodeIds?: ReadonlySet<string>;
+  onReferenceNode?: (nodeId: string) => void;
 };
 
 function point(event: PointerEvent, offset: Offset, element: HTMLElement) {
@@ -493,6 +499,7 @@ function tidyWorkflowGraph(graph: WorkflowGraph): WorkflowGraph {
 
 export function WorkflowCanvas({
   workflowId,
+  fitVersion,
   graph,
   selected,
   setSelected,
@@ -504,6 +511,9 @@ export function WorkflowCanvas({
   steps,
   names,
   emailAccounts,
+  highlightedNodeIds,
+  referencedNodeIds,
+  onReferenceNode,
 }: Props) {
   const gt = useGT();
   const m = useMessages();
@@ -521,7 +531,7 @@ export function WorkflowCanvas({
   const nodes = new Map(shown.nodes.map((n) => [n.id, n]));
   const loops = workflowLoopEdges(graph.nodes, graph.edges);
   const statuses = new Map(steps.map((step) => [step.nodeId, step.status]));
-  const fitKey = workflowId ?? "__mounted__";
+  const fitKey = `${workflowId ?? "__mounted__"}:${fitVersion ?? 0}`;
   const framedKey = useRef<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the graph once per workflow to the canvas DOM bounds.
@@ -881,10 +891,13 @@ export function WorkflowCanvas({
             const summary = nodeSummary(node);
             const title = workflowStepName(node, m);
             const ports = WORKFLOW_PORTS[node.kind];
+            const highlighted = highlightedNodeIds?.has(node.id) ?? false;
+            const referenced = referencedNodeIds?.has(node.id) ?? false;
             return (
               <div
                 key={node.id}
                 data-node={node.id}
+                data-ai-highlighted={highlighted ? "" : undefined}
                 role="button"
                 tabIndex={0}
                 aria-label={title}
@@ -900,9 +913,16 @@ export function WorkflowCanvas({
                   if (e.detail == 0 && e.target == e.currentTarget) setSelected(node.id);
                 }}
                 className={cn(
-                  "absolute flex flex-col gap-1 rounded-xl border bg-card px-3 py-2.5 text-left shadow-xs outline-none ring-inset focus-visible:ring-2 focus-visible:ring-ring",
+                  "absolute flex flex-col gap-1 rounded-xl border bg-card px-3 py-2.5 text-left shadow-xs outline-none ring-inset transition-shadow duration-300 focus-visible:ring-2 focus-visible:ring-ring",
                   !node.locked && "cursor-move",
                   selected == node.id && "border-primary ring-2 ring-primary/20",
+                  highlighted &&
+                    selected != node.id &&
+                    "border-info bg-info/6 ring-2 ring-info/35 shadow-sm",
+                  referenced &&
+                    selected != node.id &&
+                    !highlighted &&
+                    "border-primary/60 ring-1 ring-primary/25",
                   state == "failed" && "border-destructive",
                   !isWorkflowStepKind(node.kind) &&
                     "border-dashed bg-warning-surface text-warning-foreground",
@@ -916,8 +936,35 @@ export function WorkflowCanvas({
               >
                 <div className="flex min-w-0 items-center gap-2 text-xs font-semibold">
                   <Icon aria-hidden className="size-4 shrink-0 text-primary" />
-                  <span className="truncate">{title}</span>
-                  {node.locked ? <LockIcon className="size-3" /> : null}
+                  <span className="min-w-0 flex-1 truncate">{title}</span>
+                  {node.locked ? <LockIcon className="size-3 shrink-0" /> : null}
+                  {onReferenceNode && !locked ? (
+                    <button
+                      type="button"
+                      aria-pressed={referenced}
+                      aria-label={
+                        referenced
+                          ? gt`Remove ${{ step: title }} from AI prompt`
+                          : gt`Reference ${{ step: title }} in AI prompt`
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onReferenceNode(node.id);
+                      }}
+                      className={cn(
+                        "flex size-5 shrink-0 items-center justify-center rounded-md border transition-colors",
+                        referenced
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground",
+                      )}
+                    >
+                      {referenced ? (
+                        <CheckIcon aria-hidden className="size-3" />
+                      ) : (
+                        <AtSignIcon aria-hidden className="size-3" />
+                      )}
+                    </button>
+                  ) : null}
                 </div>
                 <div className="flex-1 overflow-hidden text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere">
                   {summary}

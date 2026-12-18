@@ -35,18 +35,26 @@ import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
-import { showAlert } from "../../ui/uikit.ts";
+import { confirmAlert, showAlert } from "../../ui/uikit.ts";
 import { useTheme } from "../../ui/theme.ts";
 
 type Action = OpenBotMessageChange["change"];
 const BotActions = createContext<{
   state: OpenBotMessageState;
+  deletedMessageIds: ReadonlySet<MessageId>;
   botId: string;
   thread: ScopedThreadRef;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
+  deleteMessage: (messageId: MessageId) => Promise<void>;
   canOperate: boolean;
 } | null>(null);
+
+export function useIsBotMessageDeleted(id: string | null): boolean {
+  const chat = use(BotActions);
+  if (!chat || id === null) return false;
+  return chat.deletedMessageIds.has(MessageId.make(id));
+}
 type Props = {
   onUnread: (id: MessageId) => void;
   thread: ScopedThreadRef | null;
@@ -125,8 +133,41 @@ function BotSession({
     });
     reportOpenBotFailure(m(msg("Could not update the message.")), result, m);
   };
+  const deleteMessage = async (messageId: MessageId) => {
+    if (!canOperate) return;
+    const confirmed = await confirmAlert({
+      title: m(msg("Delete this message?")),
+      message: m(
+        msg("This removes the message for everyone in this chat. Bots can still remember it."),
+      ),
+      confirmTitle: m(msg("Delete message")),
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotMessage, {
+      environmentId,
+      input: { botId, threadId, messageId, change: { _tag: "delete" } },
+    });
+    reportOpenBotFailure(m(msg("Could not delete the message.")), result, m);
+  };
+  const deletedMessageIds = new Set<MessageId>(state?.deletedMessageIds ?? []);
   return (
-    <BotActions value={state ? { state, thread, botId, apply, canOperate, markUnread } : null}>
+    <BotActions
+      value={
+        state
+          ? {
+              state,
+              deletedMessageIds,
+              thread,
+              botId,
+              apply,
+              deleteMessage,
+              canOperate,
+              markUnread,
+            }
+          : null
+      }
+    >
       {children}
     </BotActions>
   );
@@ -339,9 +380,11 @@ export function BotRoutineCards({ id }: { id: string }) {
 export function BotMessageActions({
   id,
   canMarkUnread = false,
+  canDelete = true,
 }: {
   readonly id: string;
   readonly canMarkUnread?: boolean;
+  readonly canDelete?: boolean;
 }) {
   const chat = use(BotActions);
   const m = useMessages();
@@ -380,18 +423,35 @@ export function BotMessageActions({
       on: emoji == current,
       group: "emoji",
     })),
+    ...(canDelete
+      ? [
+          {
+            id: "delete",
+            title: m(msg("Delete message")),
+            systemImage: "trash",
+            destructive: true,
+            on: false,
+            group: "danger",
+          },
+        ]
+      : []),
   ];
-  const select = (key: string) =>
-    key == "unread"
-      ? canMarkUnread
-        ? chat.markUnread(messageId)
-        : undefined
-      : void chat.apply(
-          messageId,
-          key == "pin"
-            ? { _tag: "pin", pinned: !pinned }
-            : { _tag: "reaction", emoji: current == key ? null : key },
-        );
+  const select = (key: string) => {
+    if (key == "unread") {
+      if (canMarkUnread) void chat.markUnread(messageId);
+      return;
+    }
+    if (key == "delete") {
+      if (canDelete) void chat.deleteMessage(messageId);
+      return;
+    }
+    void chat.apply(
+      messageId,
+      key == "pin"
+        ? { _tag: "pin", pinned: !pinned }
+        : { _tag: "reaction", emoji: current == key ? null : key },
+    );
+  };
   return (
     <View layout={{ minWidth: 30, height: 30, alignItems: "center", justifyContent: "center" }}>
       <Text color={theme.secondary} fontSize={14}>

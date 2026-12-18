@@ -1,7 +1,9 @@
 import {
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
+  type UsageBotEntry,
   type UsageBucket,
+  type UsageMachineMetrics,
   type UsageProviderKind,
   type UsageSource,
   type UsageSourceFingerprint,
@@ -85,6 +87,30 @@ export interface SpeedCost {
   readonly premium: number;
 }
 
+export interface BotUsageTotals {
+  readonly botId: string;
+  readonly botName: string;
+  readonly avatarHue: number | null;
+  readonly environmentIds: readonly EnvironmentId[];
+  readonly totals: UsageTokenTotals;
+  readonly totalTokens: number;
+  readonly costUsd: number;
+  readonly cacheSavingsUsd: number;
+  readonly sessions: number;
+  readonly records: number;
+  readonly providers: readonly UsageProviderKind[];
+  readonly models: readonly string[];
+  readonly lastActiveAt: string | null;
+  readonly costShare: number;
+  readonly tokenShare: number;
+}
+
+export interface EnvironmentMachineMetrics {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly metrics: UsageMachineMetrics;
+}
+
 export interface UsageContractMismatch {
   readonly environmentId: EnvironmentId;
   readonly direction: "serverBehind" | "clientBehind";
@@ -105,6 +131,9 @@ export interface MergedUsage {
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
+  readonly byBot: readonly BotUsageTotals[];
+  readonly machine: UsageMachineMetrics | null;
+  readonly machines: readonly EnvironmentMachineMetrics[];
   readonly costQuality: CostQuality;
   readonly categoryCost: CategoryCost;
   readonly speedCost: SpeedCost;
@@ -257,6 +286,7 @@ function ownedContribution(
 ): {
   readonly buckets: readonly UsageBucket[];
   readonly sessionsByProvider: ReadonlyMap<UsageProviderKind, number>;
+  readonly ownedProviders: ReadonlySet<UsageProviderKind>;
 } {
   const ownedProviders = new Set<UsageProviderKind>();
   const ownedSources = new Set<string>();
@@ -287,17 +317,42 @@ function ownedContribution(
           : ownedSources.has(`${bucket.provider}\u0000${bucket.sourcePath}`)),
     ),
     sessionsByProvider,
+    ownedProviders,
   };
 }
 
-function bucketTokens(bucket: UsageBucket): number {
+function tokenTotalsSum(totals: UsageTokenTotals): number {
   // reasoningTokens is a subset of outputTokens and must not be added again.
   return (
-    bucket.totals.uncachedInputTokens +
-    bucket.totals.cachedInputTokens +
-    bucket.totals.cacheCreationTokens +
-    bucket.totals.outputTokens
+    totals.uncachedInputTokens +
+    totals.cachedInputTokens +
+    totals.cacheCreationTokens +
+    totals.outputTokens
   );
+}
+
+function bucketTokens(bucket: UsageBucket): number {
+  return tokenTotalsSum(bucket.totals);
+}
+
+function latestIsoTimestamp(a: string | null, b: string | null): string | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isNaN(aMs)) return b;
+  if (Number.isNaN(bMs)) return a;
+  return bMs > aMs ? b : a;
+}
+
+function shouldCountBotEntry(
+  entry: UsageBotEntry,
+  summary: UsageSummary,
+  ownedProviders: ReadonlySet<UsageProviderKind>,
+): boolean {
+  if (summary.sources.length === 0) return true;
+  if (entry.providers.length === 0) return ownedProviders.size > 0;
+  return entry.providers.some((provider) => ownedProviders.has(provider));
 }
 
 export function isCompatibleUsageContractVersion(version: number, expected: number): boolean {
@@ -318,6 +373,9 @@ const EMPTY_MERGED: MergedUsage = {
   models: [],
   daily: [],
   hourly: [],
+  byBot: [],
+  machine: null,
+  machines: [],
   costQuality: {
     providerReportedShare: 0,
     modelPricedShare: 0,
@@ -416,10 +474,42 @@ export function mergeUsage(
       byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
     }
   >();
+  const botAccumulator = new Map<
+    string,
+    {
+      botId: string;
+      botName: string;
+      avatarHue: number | null;
+      environmentIds: Set<EnvironmentId>;
+      totals: {
+        uncachedInputTokens: number;
+        cachedInputTokens: number;
+        cacheCreationTokens: number;
+        outputTokens: number;
+        reasoningTokens: number;
+      };
+      costUsd: number;
+      cacheSavingsUsd: number;
+      sessions: number;
+      records: number;
+      providers: Set<UsageProviderKind>;
+      models: Set<string>;
+      lastActiveAt: string | null;
+    }
+  >();
+  const machines: EnvironmentMachineMetrics[] = [];
   const contributingEnvironments: EnvironmentId[] = [];
 
   for (const environment of current) {
-    const { buckets, sessionsByProvider } = ownedContribution(
+    if (environment.summary.machine !== undefined) {
+      machines.push({
+        environmentId: environment.environmentId,
+        label: environment.label,
+        metrics: environment.summary.machine,
+      });
+    }
+
+    const { buckets, sessionsByProvider, ownedProviders } = ownedContribution(
       environment,
       ownerScanByFingerprint,
       supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
@@ -427,6 +517,50 @@ export function mergeUsage(
       sourceKey,
     );
     if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
+
+    for (const botEntry of environment.summary.byBot ?? []) {
+      if (!shouldCountBotEntry(botEntry, environment.summary, ownedProviders)) continue;
+      let bot = botAccumulator.get(botEntry.botId);
+      if (bot === undefined) {
+        bot = {
+          botId: botEntry.botId,
+          botName: botEntry.botName,
+          avatarHue: botEntry.avatarHue,
+          environmentIds: new Set<EnvironmentId>(),
+          totals: {
+            uncachedInputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 0,
+            reasoningTokens: 0,
+          },
+          costUsd: 0,
+          cacheSavingsUsd: 0,
+          sessions: 0,
+          records: 0,
+          providers: new Set<UsageProviderKind>(),
+          models: new Set<string>(),
+          lastActiveAt: null,
+        };
+        botAccumulator.set(botEntry.botId, bot);
+      }
+      if (bot.avatarHue === null && botEntry.avatarHue !== null) {
+        bot.avatarHue = botEntry.avatarHue;
+      }
+      bot.environmentIds.add(environment.environmentId);
+      bot.totals.uncachedInputTokens += botEntry.totals.uncachedInputTokens;
+      bot.totals.cachedInputTokens += botEntry.totals.cachedInputTokens;
+      bot.totals.cacheCreationTokens += botEntry.totals.cacheCreationTokens;
+      bot.totals.outputTokens += botEntry.totals.outputTokens;
+      bot.totals.reasoningTokens += botEntry.totals.reasoningTokens;
+      bot.costUsd += botEntry.costUsd;
+      bot.cacheSavingsUsd += botEntry.cacheSavingsUsd;
+      bot.sessions += botEntry.sessions;
+      bot.records += botEntry.records;
+      for (const provider of botEntry.providers) bot.providers.add(provider);
+      for (const model of botEntry.models) bot.models.add(model);
+      bot.lastActiveAt = latestIsoTimestamp(bot.lastActiveAt, botEntry.lastActiveAt);
+    }
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
       sessions += providerSessions;
@@ -586,6 +720,43 @@ export function mergeUsage(
     a.hourStart.localeCompare(b.hourStart),
   );
 
+  const byBot: BotUsageTotals[] = [...botAccumulator.values()]
+    .map((bot) => {
+      const botTokens = tokenTotalsSum(bot.totals);
+      return {
+        botId: bot.botId,
+        botName: bot.botName,
+        avatarHue: bot.avatarHue,
+        environmentIds: [...bot.environmentIds],
+        totals: { ...bot.totals },
+        totalTokens: botTokens,
+        costUsd: bot.costUsd,
+        cacheSavingsUsd: bot.cacheSavingsUsd,
+        sessions: bot.sessions,
+        records: bot.records,
+        providers: [...bot.providers].sort(),
+        models: [...bot.models].sort(),
+        lastActiveAt: bot.lastActiveAt,
+        costShare: costUsd === 0 ? 0 : Math.min(1, bot.costUsd / costUsd),
+        tokenShare: totalTokens === 0 ? 0 : Math.min(1, botTokens / totalTokens),
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.costUsd - a.costUsd ||
+        b.totalTokens - a.totalTokens ||
+        a.botName.localeCompare(b.botName),
+    );
+
+  const machine: UsageMachineMetrics | null =
+    machines.length === 0
+      ? null
+      : machines.reduce((freshest, candidate) => {
+          const freshestMs = Date.parse(freshest.metrics.capturedAt) || 0;
+          const candidateMs = Date.parse(candidate.metrics.capturedAt) || 0;
+          return candidateMs > freshestMs ? candidate : freshest;
+        }).metrics;
+
   return {
     costUsd,
     uncachedInputTokens,
@@ -600,6 +771,9 @@ export function mergeUsage(
     models,
     daily,
     hourly,
+    byBot,
+    machine,
+    machines,
     costQuality: {
       providerReportedShare: records === 0 ? 0 : providerReportedRecords / records,
       unpricedShare: records === 0 ? 0 : unpricedRecords / records,

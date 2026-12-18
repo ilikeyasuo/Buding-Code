@@ -69,7 +69,7 @@ export default function BotWorkflows({
         if (!value) void leave(true);
       }}
     >
-      <DialogPopup className="sm:max-w-6xl">
+      <DialogPopup className={open ? "sm:max-w-7xl" : "sm:max-w-6xl"}>
         <DialogHeader>
           <DialogTitle>
             <span className="flex items-center gap-2">
@@ -158,7 +158,13 @@ function Host(props: HostProps) {
   return (
     <fieldset className="min-w-0" disabled={busy} aria-busy={busy}>
       {workflowId ? (
-        <EditorData key={workflowId} {...props} workflowId={workflowId} act={act} />
+        <EditorData
+          key={workflowId}
+          {...props}
+          workflowId={workflowId}
+          act={act}
+          canEdit={allowed}
+        />
       ) : (
         <Catalog environmentId={environmentId} act={act} select={props.select} />
       )}
@@ -169,11 +175,12 @@ function EditorData({
   environment,
   workflowId,
   act,
+  canEdit,
   local,
   update,
   select,
   busy,
-}: HostProps & { workflowId: string; act: WorkflowCommand }) {
+}: HostProps & { workflowId: string; act: WorkflowCommand; canEdit: boolean }) {
   const m = useMessages();
   const params = { environmentId: environment.environmentId, input: { workflowId } };
   const detail = useAtomValue(serverEnvironment.openbotWorkflowDetail(params));
@@ -199,6 +206,7 @@ function EditorData({
       onCreated={select}
       act={act}
       busy={busy}
+      canEdit={canEdit}
     />
   );
 }

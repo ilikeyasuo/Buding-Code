@@ -19,7 +19,15 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
-import { ClockIcon, HashIcon, MailIcon, PinIcon, PinOffIcon, SmilePlusIcon } from "lucide-react";
+import {
+  ClockIcon,
+  HashIcon,
+  MailIcon,
+  PinIcon,
+  PinOffIcon,
+  SmilePlusIcon,
+  Trash2Icon,
+} from "lucide-react";
 import {
   createContext,
   lazy,
@@ -32,6 +40,7 @@ import {
 } from "react";
 
 import { cn } from "~/lib/utils";
+import { requestConfirmDialog } from "../../confirmDialog";
 import { useOpenBotEnvironments, useProjectBot } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -57,6 +66,7 @@ type Action = OpenBotMessageChange["change"];
 
 const BotActions = createContext<{
   state: OpenBotMessageState;
+  deletedMessageIds: ReadonlySet<MessageId>;
   thread: ScopedThreadRef;
   botId: string;
   hasBot: boolean;
@@ -65,8 +75,15 @@ const BotActions = createContext<{
   channels: ReadonlyArray<OpenBotChannelSummary>;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, threadId?: ThreadId) => Promise<void>;
+  deleteMessage: (messageId: MessageId) => Promise<void>;
   openSendToChannel: (text: string) => void;
 } | null>(null);
+
+export function useIsBotMessageDeleted(id: string): boolean {
+  const chat = use(BotActions);
+  if (!chat) return false;
+  return chat.deletedMessageIds.has(MessageId.make(id));
+}
 
 export function BotMessageProvider(props: {
   thread: ScopedThreadRef | null;
@@ -181,10 +198,26 @@ function BotSession({
     reportChannelFailure(gt`Could not update the message.`, result);
   };
 
+  const deleteMessage = async (messageId: MessageId) => {
+    if (!canOperate) return;
+    const message = `${gt`Delete this message?`}\n${gt`This removes the message for everyone in this chat. Bots can still remember it.`}`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive", initialFocus: "cancel" })) ??
+      window.confirm(message);
+    if (!confirmed) return;
+    const result = await update({
+      environmentId,
+      input: { botId, threadId, messageId, change: { _tag: "delete" } },
+    });
+    reportChannelFailure(gt`Could not delete the message.`, result);
+  };
+
   const openSendToChannel = (text: string) => {
     if (!canSendToChannel || channels.length === 0) return;
     setForwardText(text);
   };
+
+  const deletedMessageIds = new Set<MessageId>(state?.deletedMessageIds ?? []);
 
   return (
     <BotActions
@@ -192,6 +225,7 @@ function BotSession({
         state
           ? {
               state,
+              deletedMessageIds,
               thread,
               botId,
               hasBot,
@@ -199,6 +233,7 @@ function BotSession({
               canSendToChannel,
               channels,
               apply,
+              deleteMessage,
               markUnread,
               openSendToChannel,
             }
@@ -790,10 +825,12 @@ export function BotMessageActions({
   id,
   text,
   canMarkUnread = false,
+  canDelete = true,
 }: {
   readonly id: string;
   readonly text?: string;
   readonly canMarkUnread?: boolean;
+  readonly canDelete?: boolean;
 }) {
   const gt = useGT();
   const chat = use(BotActions);
@@ -881,6 +918,17 @@ export function BotMessageActions({
           </div>
         </PopoverPopup>
       </Popover>
+      {canDelete ? (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Delete message`}
+          title={gt`Delete message`}
+          onClick={() => void chat.deleteMessage(messageId)}
+        >
+          <Trash2Icon aria-hidden />
+        </Button>
+      ) : null}
     </div>
   );
 }

@@ -363,4 +363,135 @@ describe("mergeUsage", () => {
       }
     });
   });
+
+  it("merges byBot across distinct environments and avoids double-counting duplicate sources", () => {
+    const sharedSource = {
+      provider: "claude" as const,
+      hostId: "mac",
+      homePath: "/Users/dev/.claude",
+    };
+    const remoteSource = {
+      provider: "codex" as const,
+      hostId: "linux",
+      homePath: "/home/dev/.codex",
+    };
+
+    const botEntryA = {
+      botId: "bot-alpha",
+      botName: "Alpha",
+      avatarHue: 215,
+      totals: {
+        uncachedInputTokens: 100,
+        cachedInputTokens: 500,
+        cacheCreationTokens: 20,
+        outputTokens: 80,
+        reasoningTokens: 10,
+      },
+      costUsd: 4,
+      cacheSavingsUsd: 1.5,
+      sessions: 2,
+      records: 4,
+      providers: ["claude" as const],
+      models: ["claude-fable-5"],
+      lastActiveAt: "2026-08-07T08:00:00.000Z",
+    };
+    const botEntryRemote = {
+      botId: "bot-alpha",
+      botName: "Alpha",
+      avatarHue: null,
+      totals: {
+        uncachedInputTokens: 50,
+        cachedInputTokens: 200,
+        cacheCreationTokens: 0,
+        outputTokens: 40,
+        reasoningTokens: 0,
+      },
+      costUsd: 2,
+      cacheSavingsUsd: 0.5,
+      sessions: 1,
+      records: 2,
+      providers: ["codex" as const],
+      models: ["gpt-5.6-sol"],
+      lastActiveAt: "2026-08-07T12:00:00.000Z",
+    };
+
+    const merged = mergeUsage(
+      [
+        environment("env-a", {
+          ...summary([bucket({ costUsd: 10 })], [sharedSource]),
+          byBot: [botEntryA],
+          machine: {
+            hostname: "macbook",
+            platform: "darwin/arm64",
+            cpuCount: 10,
+            cpuLoad1m: 2.5,
+            memoryTotalBytes: 32_000_000_000,
+            memoryUsedBytes: 16_000_000_000,
+            uptimeSeconds: 3600,
+            diskUsedBytes: 100_000_000_000,
+            diskTotalBytes: 500_000_000_000,
+            openbotDataBytes: 4_096_000,
+            activeBots: 2,
+            activeChannels: 3,
+            capturedAt: "2026-08-07T10:00:00.000Z",
+          },
+        }),
+        environment("env-dup", {
+          ...summary([bucket({ costUsd: 10 })], [sharedSource]),
+          readAt: "2026-08-06T23:00:00.000Z",
+          byBot: [botEntryA],
+        }),
+        environment("env-b", {
+          ...summary(
+            [bucket({ provider: "codex", model: "gpt-5.6-sol", costUsd: 5 })],
+            [remoteSource],
+          ),
+          byBot: [botEntryRemote],
+          machine: {
+            hostname: "linux-box",
+            platform: "linux/x64",
+            cpuCount: 8,
+            cpuLoad1m: 1.2,
+            memoryTotalBytes: 16_000_000_000,
+            memoryUsedBytes: 8_000_000_000,
+            uptimeSeconds: 7200,
+            diskUsedBytes: 50_000_000_000,
+            diskTotalBytes: 250_000_000_000,
+            openbotDataBytes: 1_024_000,
+            activeBots: 1,
+            activeChannels: 1,
+            capturedAt: "2026-08-07T12:30:00.000Z",
+          },
+        }),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    expect(merged.byBot).toHaveLength(1);
+    expect(merged.byBot[0]).toEqual({
+      botId: "bot-alpha",
+      botName: "Alpha",
+      avatarHue: 215,
+      environmentIds: ["env-a", "env-b"],
+      totals: {
+        uncachedInputTokens: 150,
+        cachedInputTokens: 700,
+        cacheCreationTokens: 20,
+        outputTokens: 120,
+        reasoningTokens: 10,
+      },
+      totalTokens: 990,
+      costUsd: 6,
+      cacheSavingsUsd: 2,
+      sessions: 3,
+      records: 6,
+      providers: ["claude", "codex"],
+      models: ["claude-fable-5", "gpt-5.6-sol"],
+      lastActiveAt: "2026-08-07T12:00:00.000Z",
+      costShare: 6 / 15,
+      tokenShare: 990 / (1160 * 2),
+    });
+    expect(merged.machines).toHaveLength(2);
+    expect(merged.machine?.hostname).toBe("linux-box");
+  });
 });

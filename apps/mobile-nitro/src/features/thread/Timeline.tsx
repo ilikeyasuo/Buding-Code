@@ -1,4 +1,8 @@
-import { BotMessageActions, BotRoutineCards } from "../openbot/BotMessageActions.tsx";
+import {
+  BotMessageActions,
+  BotRoutineCards,
+  useIsBotMessageDeleted,
+} from "../openbot/BotMessageActions.tsx";
 import { ReadAloudButton } from "../voice/ReadAloud.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -692,6 +696,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
             <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
               {formatMessageTime(message.createdAt)}
             </Text>
+            <BotMessageActions id={message.id} />
             {text.length > 0 ? <CopyButton text={shown} /> : null}
           </View>
         ) : null}
@@ -1939,6 +1944,10 @@ const UNDIMMED_STYLE = { opacity: 1 } as const;
 
 /** One timeline cell, as apps/mobile's renderFeedEntry draws each entry kind. */
 export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: TimelineRow }) {
+  const deleted = useIsBotMessageDeleted(
+    props.row.entry.type === "message" ? props.row.entry.message.id : null,
+  );
+  if (deleted) return null;
   // Always wrapped, so a sync that starts or ends does not rebuild the cell.
   return (
     <View style={props.row.dimmed ? SYNC_DIMMED_STYLE : UNDIMMED_STYLE}>

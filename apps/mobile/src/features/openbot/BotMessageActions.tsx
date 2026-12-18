@@ -33,6 +33,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { msg, useMessages } from "gt-react-native";
 import { Alert, View } from "react-native";
 import { Menu } from "../../components/ui/Menu";
+import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useEnvironmentScope } from "../../state/session";
@@ -43,12 +44,20 @@ import { useOpenLinkedThread } from "../threads/useOpenLinkedThread";
 type Action = OpenBotMessageChange["change"];
 const BotActions = createContext<{
   state: OpenBotMessageState;
+  deletedMessageIds: ReadonlySet<MessageId>;
   botId: string;
   thread: ScopedThreadRef;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
+  deleteMessage: (messageId: MessageId) => void;
   canOperate: boolean;
 } | null>(null);
+
+const EMPTY_DELETED_IDS: ReadonlySet<MessageId> = new Set();
+
+export function useDeletedBotMessageIds(): ReadonlySet<MessageId> {
+  return use(BotActions)?.deletedMessageIds ?? EMPTY_DELETED_IDS;
+}
 type Props = { thread: ScopedThreadRef | null; projectId: ProjectId | null; children: ReactNode };
 
 export function BotMessageProvider({ thread, projectId, children }: Props) {
@@ -117,8 +126,42 @@ function BotSession({
     });
     reportOpenBotFailure(m(msg("Could not update the message.")), result);
   };
+  const deleteMessage = (messageId: MessageId) => {
+    if (!canOperate) return;
+    void Dialog.confirm({
+      title: m(msg("Delete this message?")),
+      message: m(
+        msg("This removes the message for everyone in this chat. Bots can still remember it."),
+      ),
+      confirmText: m(msg("Delete message")),
+      destructive: true,
+      onConfirm: async () => {
+        const result = await update({
+          environmentId,
+          input: { botId, threadId, messageId, change: { _tag: "delete" } },
+        });
+        reportOpenBotFailure(m(msg("Could not delete the message.")), result);
+      },
+    });
+  };
+  const deletedMessageIds = new Set<MessageId>(state?.deletedMessageIds ?? []);
   return (
-    <BotActions value={state ? { state, thread, botId, apply, canOperate, markUnread } : null}>
+    <BotActions
+      value={
+        state
+          ? {
+              state,
+              deletedMessageIds,
+              thread,
+              botId,
+              apply,
+              deleteMessage,
+              canOperate,
+              markUnread,
+            }
+          : null
+      }
+    >
       {children}
     </BotActions>
   );
@@ -309,9 +352,11 @@ export function BotRoutineCards({ id }: { id: string }) {
 export function BotMessageActions({
   id,
   canMarkUnread = false,
+  canDelete = true,
 }: {
   readonly id: string;
   readonly canMarkUnread?: boolean;
+  readonly canDelete?: boolean;
 }) {
   const chat = use(BotActions);
   const m = useMessages();
@@ -333,18 +378,33 @@ export function BotMessageActions({
       title: emoji,
       state: emoji == current ? ("on" as const) : ("off" as const),
     })),
+    ...(canDelete
+      ? [
+          {
+            id: "delete",
+            title: m(msg("Delete message")),
+            image: "trash",
+            attributes: { destructive: true },
+          },
+        ]
+      : []),
   ];
-  const select = (key: string) =>
-    key == "unread"
-      ? canMarkUnread
-        ? chat.markUnread(messageId)
-        : undefined
-      : void chat.apply(
-          messageId,
-          key == "pin"
-            ? { _tag: "pin", pinned: !pinned }
-            : { _tag: "reaction", emoji: current == key ? null : key },
-        );
+  const select = (key: string) => {
+    if (key == "unread") {
+      if (canMarkUnread) chat.markUnread(messageId);
+      return;
+    }
+    if (key == "delete") {
+      if (canDelete) chat.deleteMessage(messageId);
+      return;
+    }
+    void chat.apply(
+      messageId,
+      key == "pin"
+        ? { _tag: "pin", pinned: !pinned }
+        : { _tag: "reaction", emoji: current == key ? null : key },
+    );
+  };
   const icon = (
     <View className="h-8 min-w-8 flex-row items-center justify-center">
       {pinned ? (

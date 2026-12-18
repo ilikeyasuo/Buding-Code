@@ -19427,12 +19427,50 @@
   "713e33d88af6afe3": "Updated on demand by agent",
   "a353fa63329261b6": "Auto-refresh",
   "9b6f3a31bd56f8dd": "Refresh now",
+  "9eda4415cd4f96d9": "Share this computer",
+  "fcd860ec8e20fd62": "My computer",
+  "c03d5e567cfb225e": "Client computer access mode",
+  "66d9bf0851e0f272": "Target environment for computer sharing",
+  "0958221ed51f6168": ["Automatic (", ["environment"], ")"],
+  "523c8a6266beda6a": "Automatic (primary environment)",
   "4fefe7bc2d56f606": "Client Computers",
   "5b62b73f2df4950e": "Could not load client computer status.",
+  "69b228d0a3187bca": "Ask every time",
+  "f1539d625b5843c0": "Share This Computer",
+  "26ebf66d1cef18d6": "Idle",
+  "c5e19e2d69c5207f": "Connecting",
+  "b2643672b0d6134a": "Register this device as a client computer so bots on the target environment can run approved local actions.",
+  "c80e8b40848095d6": "This connection does not have permission to register a client computer.",
+  "aa2ce9df34ac4c58": "Device name",
+  "3bad75c34171a569": "Access mode",
+  "6b7f8cb4ccc23864": "Ask every time",
+  "5574c20e473ddb5b": "Full access",
+  "c16cc1d3d3ccf594": "Bots run local actions automatically without prompting.",
+  "7f2f2299a9608853": "Prompts you to approve or deny each incoming action.",
+  "5d14201538652277": "Target environment",
+  "ec68fae6c43ea564": [
+    "Automatic (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "ee3624319d189690": "Automatic (primary environment)",
+  "cecfb8e2ddf8c7d6": [
+    "Last heartbeat at ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52864e1447666408": "Registering device presence…",
+  "77d1bf38ac87e293": "Not sharing right now.",
+  "1c71d82c1b08e5d6": "Recent Local Commands",
+  "9b2f20b559c51668": "No local commands executed in this session yet.",
+  "2835f84b17965250": "Share this computer with your environment, inspect connected companion devices, and stop active remote computer-use sessions.",
   "3bb4f4408389726f": ["Disconnected ", ["device"]],
   "2549de468d9c314c": ["Stopped session for ", ["agent"]],
-  "759825413c9e3931": "Ask before running",
-  "6d8b55078d8f0bf1": "Inspect connected companion devices shared with this environment and stop active remote computer-use sessions.",
   "2d1255697284450c": "Loading connected client computers...",
   "bc04795df149deed": [
     {
@@ -24497,6 +24535,9 @@
     " снова с помощью кнопки обновления."
   ],
   "9e415f0ae5ad30e1": "Обновление провайдера прервано",
+  "5ffe0ba31f2cfdcd": "Step type",
+  "f5105d1a5f97af5e": "Answer fields",
+  "7bfe6d72241ff293": "Filters",
   "aed147971ae54e39": "Не удалось скопировать",
   "6f1987ad33d55517": ["Насыщенность и яркость ", ["label"]],
   "7370efcc114209eb": ["Насыщенность ", ["label"]],
@@ -24521,6 +24562,9 @@
   "4e3651869ea68676": "Прогресс настройки",
   "e7bc1ae8c3cc7ad1": [["step"], ", шаг ", ["number"], ", ", ["summary"]],
   "714f828e9d55616b": [["step"], ", шаг ", ["number"]],
+  "4c18143fb0643be5": "Usage breakdown by bot",
+  "d71dfd39c4894827": [["input"], " in · ", ["cached"], " cached · ", ["output"], " out"],
+  "dedb54fed1258966": ["Open chat with ", ["name"]],
   "8d802467f2a7f93b": "Показывать использование агентов?",
   "6d5f3b2a31488b88": "Bud Code читает это у каждого агента по всей системе. Выберите, каким агентам это разрешить.",
   "d0eb90f0a42166b7": "Не разрешать",
@@ -24608,6 +24652,56 @@
   ],
   "375be926f4a4dd63": "Bud Code не может показать лимиты для подключений ChatGPT. Смотрите использование в ChatGPT или используйте вход по подписке в Codex CLI, чтобы видеть лимиты здесь.",
   "8bd6f07136317c8f": "Ни один провайдер в выбранных окружениях не сообщает лимиты подписки.",
+  "e1562aa20b77eb59": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " bot"],
+        "other": [["formatted"], " bots"]
+      }
+    ],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " channel"],
+        "other": [["formatted"], " channels"]
+      }
+    ]
+  ],
+  "545f9328a60d8af9": "CPU load",
+  "b93f64aeebf37fee": [
+    "Load ",
+    ["load"],
+    " · ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " core"],
+        "other": [["count"], " cores"]
+      }
+    ]
+  ],
+  "ab455246add845d4": "Memory usage",
+  "be848af7cc508e04": [["used"], " / ", ["total"]],
+  "1689ed435e319330": "Disk usage",
+  "9dbd31fe6bec0616": "Disk metrics unavailable",
+  "67e7aa35d88ec2a7": "OpenBot storage share",
+  "8da11304443ea285": ["Host machine: CPU ", ["cpu"], ", Memory ", ["memory"]],
+  "bc9f4633e0fdc36c": "Host machine",
+  "6e423d46c0871815": "Disk",
+  "eda6a856f00e06a8": "OpenBot storage",
+  "d627d6101c6abd1f": [
+    "up ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ae47996f6598ad63": "Host machine",
   "d57eef71f53204b9": "Стоимость",
   "794c799ae95f95cd": "Без цены",
   "f22f04439026c7a9": "Токены",
@@ -24616,6 +24710,14 @@
   "b8edb943bfbbf168": [["share"], " стоимости"],
   "3a736de489f995bd": "Стоимость по типу",
   "9be2f7b6831b596e": "Токены по типу",
+  "5bd344f755a254cb": [
+    "Filtered to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "49a90743983cff08": "Show all bots",
   "c29302a15d3678f6": "Стоимость по скорости",
   "aba7794d3615402e": [
     [
@@ -24694,6 +24796,16 @@
   "75c9bfc379dc7215": "Некешированный ввод",
   "4d2f2a8680252882": "Вывод",
   "3871b65032981a52": "Экономия на кеше",
+  "1dc82901f8d39dc8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["formatted"], " active bot"],
+        "other": [["formatted"], " active bots"]
+      }
+    ]
+  ],
   "d31a081b889a9bd7": "Разбивка использования",
   "867635f7b1a0258b": "Час",
   "1a0bf0162853daed": "День",
@@ -24742,10 +24854,13 @@
   ],
   "6753deea17e91bf5": "Общее использование ChatGPT",
   "b3481abb98960bd9": "Итоги",
+  "e4211c49de3c0ee8": "By bot",
   "8a86175b5560c0b4": "Разбивка",
   "f144193ca84271f5": "Стоимость",
+  "2f21ba12720c6755": "Cache savings",
   "fc41173bcd7495a4": "Доля",
   "b4ae29a86f8a6ade": "Токены",
+  "cc179544336c9988": "Sessions",
   "49c4cd88ca4d260a": "Нет активности в этом окне.",
   "0a492183a4c7bb3d": "Без цены",
   "7853bd9e23f25bb6": "Всего",
@@ -28138,6 +28253,12 @@
   "5e06a7900d90677f": "Plans",
   "94493230e3966179": "Updated",
   "8fd76fb760f07d7b": "Actions",
+  "d053a2a439a11834": "No bot activity in this window.",
+  "2d001aa4ef60ca27": "Cache hit rate",
+  "dfbd8be653062783": "Records",
+  "a75691e26c466bd2": "Last active",
+  "a72ce29bf02f9771": "Open bot chat",
+  "76ad7789499ae759": "Models:",
   "05c188a7e1d23e17": "Pending bot proposal",
   "231ed71cfabfd3df": "Acme Corp",
   "f27262fb2b5a1759": "Jane Doe",
@@ -29433,6 +29554,107 @@
   "2c0d725bdf1939b7": "Top level",
   "37e8aca9f358a91f": "Recent",
   "46d8080d0925daca": "Images",
+  "241937759962e490": [
+    "+",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " step"],
+        "other": [["count"], " steps"]
+      }
+    ]
+  ],
+  "bde13c54862dc496": [
+    "~",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " step edited"],
+        "other": [["count"], " steps edited"]
+      }
+    ]
+  ],
+  "679e144946215da2": [
+    "-",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " step removed"],
+        "other": [["count"], " steps removed"]
+      }
+    ]
+  ],
+  "f5716e82e314a1d3": [
+    "+",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " connection"],
+        "other": [["count"], " connections"]
+      }
+    ]
+  ],
+  "2f34ffaf874cd837": [
+    "-",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " connection removed"],
+        "other": [["count"], " connections removed"]
+      }
+    ]
+  ],
+  "4f2eea92d1368cf3": "Edited",
+  "956adcc722552806": "Removed",
+  "c1204652530701d4": "Workflow updated",
+  "adfe9b74bd45fb14": "Workflow changes",
+  "782b638626445cb2": "No workflow update was returned. Try rephrasing your request.",
+  "c2ba8c6d60ca3906": "Could not apply the generated workflow update because its structure was invalid. Your canvas was left unchanged.",
+  "b3ffa3d8331e57b8": "No changes were needed.",
+  "41439e3fc87b827e": "Updated the workflow on the canvas.",
+  "d1dd8c800beadb2f": "Workflow Builder",
+  "a58048237ef83f38": "Could not reach the bot to update this workflow.",
+  "79d3e6ccbcd1095c": "Stopped.",
+  "093c1581afbbe082": "Daily summary routine",
+  "d1fd62b02422acba": "Create a daily 9am scheduled workflow where a bot summarizes today's key updates and sends a notification.",
+  "7f3d7c8286510770": "PR review with approval",
+  "12ada2733f3f4475": "When a GitHub pull request is opened, have a bot review it, pause for my approval, and then comment on the PR.",
+  "742ee60b06796e34": "Email triage branch",
+  "86f11aa8a82d607b": "When a new email arrives, check if it is urgent. If yes, notify me right away; otherwise draft a polite reply.",
+  "6d12ef9a582ce482": "Add approval gate",
+  "d5f1caa253ad62f3": "Add a human approval step right before the final output step.",
+  "85d0c84947a8e36c": "Add condition branch",
+  "36fa22c3afba2545": "Add a condition step to check the result before sending output, with a notification on the no branch.",
+  "342787a6e193e757": "Polish step names & prompts",
+  "d55a46360c077cf5": "Improve the step names and make each step's instructions clearer and more specific.",
+  "216dd4a78eb3c730": "AI Workflow Builder",
+  "9ba35cb4d1b1a37b": "Start new builder chat",
+  "4677744520e45b53": "Close AI Builder",
+  "f6e917b8c62fe11f": "Builder bot",
+  "1a22d1b14911448c": ["Remove ", ["step"]],
+  "c4390fc330e96a94": "Ask AI to edit this workflow",
+  "e63fa76b6b8a78b3": "Describe a workflow to create…",
+  "980dd926cc52e385": "Describe changes to this workflow…",
+  "0879b7514efbe385": "Stop AI Builder",
+  "8dd73a99f09fa1de": "Send to AI Builder",
+  "eb2762ced90b31fa": "Undone",
+  "6f905e32a9678afe": "Redo changes",
+  "b4ff7fd6347771b9": "Undo these changes",
+  "9c65125748341438": "AI Builder",
+  "e8654fe1bd048ccf": "No bots available",
+  "fa8b3df02d22c837": "Create a bot on this environment to use the AI Workflow Builder.",
+  "ce1678f10e9fde28": "You need permission to run bot turns on this environment.",
+  "7d51d4e9ab7bb435": "Configure a ready model provider on this environment to use the AI Builder.",
+  "74f54264bcc34469": "Describe the workflow you want to build.",
+  "4517cba15abf242d": "Ask the AI to add, edit, or connect steps.",
+  "c8c6469360b0ac75": "Click a step on the canvas or use Reference step below to focus edits on specific steps.",
+  "20edb34923a513ab": "Updating workflow…",
+  "9a0cdc7e9c392b81": "Reference step",
   "8ad6f8570be411d9": "Slate",
   "74a0be10c11e3bb7": "Amber",
   "5f4606866cf58b5f": "Purple",
@@ -29441,6 +29663,8 @@
   "9a64a16a019cbf63": "Thick",
   "58a56cb3f0905132": "Show more",
   "64472bea824f0f8e": "Workflow canvas",
+  "0214dde5313db25e": ["Remove ", ["step"], " from AI prompt"],
+  "991207e0c01f3e02": ["Reference ", ["step"], " in AI prompt"],
   "905d79db56d73c41": "New email",
   "c02007f6d0e0e637": "Only with files",
   "13287269f4881edd": "Connect yes branch",
@@ -29790,6 +30014,53 @@
   "41c05bb6526d8619": "Teaching",
   "d0336569c0f2b480": "Takeover",
   "b34dbaf6dcca8cba": "Hand back",
+  "5ef4970d3b7e1f6d": "Could not register this computer.",
+  "834f6141f1ab1c3a": "Denied by user",
+  "142e2135963e0286": "Approval timed out",
+  "eda6ec35bd30fc48": "Lost connection while polling commands.",
+  "1913f71c52b92be6": "No connected environment is available to share this computer with.",
+  "e228b0f3143e92da": "This connection does not have permission to share a client computer.",
+  "c85df1591bcbde5d": "Connected environment",
+  "edbadcca4a0c9770": "Screenshot",
+  "c081cdd318c0523f": "Rename computer",
+  "a1bf6d612ebc74ab": "Run command",
+  "d8d92ad29791695a": "Append file",
+  "b902075d5c27825b": "Write file",
+  "1635665daf496377": "List directory",
+  "8870a254171396c3": "Inspect tools",
+  "ceb1427f019ed230": "Computer Use",
+  "c78a68710c497e31": "Capture a screenshot of this display.",
+  "14c0196f0b95358a": ["New computer name: ", ["name"]],
+  "e335925568c7b2fc": ["Target: ", ["target"]],
+  "13a5cfc37b1873c1": ["Path: ", ["path"], " (append)\n\n", ["text"]],
+  "623415037dae943d": ["Path: ", ["path"], "\n\n", ["text"]],
+  "ea28a2e1fff0a8fa": ["Directory: ", ["path"]],
+  "7187440d4a149c90": ["Inspect tool: ", ["tool"]],
+  "e7803d494a751cb1": "List available Computer Use tools",
+  "0f70aa411defd5a0": "Approve computer action?",
+  "c78c4d6461866eaa": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " requested an action on this computer."
+  ],
+  "6f07990607805bd4": [
+    "1 of ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pending"
+  ],
+  "5c166499b234e273": "Choosing “Allow all” switches this device to Full access and automatically approves future requests until you change it back in Settings.",
+  "2a9a577d3bbf9803": "Allow all (switch to Full)",
+  "65947ad9a6cae20d": "Allow once",
   "aba31fc53c6720b5": "Choose a model for this bot in Settings.",
   "5a450f273cf5a9ec": "Open in a new window",
   "e860214a6999bf41": "Unpin Dock",

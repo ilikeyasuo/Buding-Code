@@ -24,14 +24,15 @@ import {
 } from "@t3tools/shared/openbotWorkflows";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
-import { PauseIcon, PlayIcon, PlusIcon, RedoIcon, UndoIcon } from "lucide-react";
+import { BotIcon, PauseIcon, PlayIcon, PlusIcon, RedoIcon, UndoIcon } from "lucide-react";
 import { useState } from "react";
-import { randomUUID } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import type { LocalWorkflow } from "./BotWorkflows";
+import { WorkflowBuilderPanel } from "./WorkflowBuilderPanel";
 import { WorkflowCanvas, type Wire } from "./WorkflowCanvas";
 import { WorkflowFileMenu } from "./WorkflowFiles";
 import { WorkflowInspector } from "./WorkflowInspector";
@@ -47,6 +48,7 @@ type Props = {
   busy: boolean;
   onCreated: (id: string) => void;
   act: WorkflowCommand;
+  canEdit?: boolean;
 };
 const kinds = ["trigger", ...ADD_KEYS, "note", "text", "shape"] as const;
 export function WorkflowEditor({
@@ -58,6 +60,7 @@ export function WorkflowEditor({
   busy,
   onCreated,
   act,
+  canEdit = true,
 }: Props) {
   const gt = useGT();
   const m = useMessages();
@@ -69,6 +72,11 @@ export function WorkflowEditor({
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<number | null>(null);
   const [panel, setPanel] = useState<Panel>("runs");
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [builderMounted, setBuilderMounted] = useState(false);
+  const [referencedStepIds, setReferencedStepIds] = useState<string[]>([]);
+  const [highlightedNodeIds, setHighlightedNodeIds] = useState<readonly string[]>([]);
+  const [fitVersion, setFitVersion] = useState(0);
   const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
   const channels =
     AsyncResult.getOrElse(environment.channels, () => null)?.channels.filter((c) => !c.archived) ??
@@ -89,6 +97,11 @@ export function WorkflowEditor({
   const newer = dirty && (detail.revision > draft.baseRevision || conflict != null);
   const current = page.runs[0];
   const node = graph.nodes.find((n) => n.id == selected);
+  const nodeIds = new Set(graph.nodes.map((n) => n.id));
+  const activeReferencedStepIds = referencedStepIds.filter((id) => nodeIds.has(id));
+  const activeHighlightedNodeIds = new Set(highlightedNodeIds.filter((id) => nodeIds.has(id)));
+  const activeReferencedSet = new Set(activeReferencedStepIds);
+
   function select(id: string | null) {
     setWire(null);
     setSelected(id);
@@ -99,7 +112,33 @@ export function WorkflowEditor({
     update({ draft: next, dirty: true });
   }
   function change(next: WorkflowGraph) {
-    if (next != graph) commit(editWorkflow(draft, next));
+    if (next != graph) {
+      setHighlightedNodeIds([]);
+      commit(editWorkflow(draft, next));
+    }
+  }
+  function applyBuilderGraph(next: WorkflowGraph, touchedIds: readonly string[]) {
+    const wasEmpty = graph.nodes.length === 0 && next.nodes.length > 0;
+    setHighlightedNodeIds(touchedIds);
+    commit(editWorkflow(draft, next));
+    if (wasEmpty) {
+      setFitVersion((value) => value + 1);
+    }
+  }
+  function toggleBuilder() {
+    setBuilderMounted(true);
+    setBuilderOpen((open) => !open);
+  }
+  function addReferencedStep(nodeId: string) {
+    setReferencedStepIds((current) => (current.includes(nodeId) ? current : [...current, nodeId]));
+  }
+  function removeReferencedStep(nodeId: string) {
+    setReferencedStepIds((current) => current.filter((id) => id !== nodeId));
+  }
+  function toggleReferencedStep(nodeId: string) {
+    setReferencedStepIds((current) =>
+      current.includes(nodeId) ? current.filter((id) => id !== nodeId) : [...current, nodeId],
+    );
   }
   async function save(revision?: number) {
     if (!dirty) return true;
@@ -243,6 +282,17 @@ export function WorkflowEditor({
             ))}
           </MenuPopup>
         </Menu>
+        {canEdit ? (
+          <Button
+            size="sm"
+            variant={builderOpen ? "secondary" : "outline"}
+            aria-pressed={builderOpen}
+            onClick={toggleBuilder}
+          >
+            <BotIcon />
+            <T>AI Builder</T>
+          </Button>
+        ) : null}
         {!dirty ? (
           <WorkflowFileMenu
             environmentId={environmentId}
@@ -309,8 +359,17 @@ export function WorkflowEditor({
           {error}
         </p>
       ) : null}
-      <div className="grid min-w-0 gap-3 md:h-[min(62vh,44rem)] md:grid-cols-[minmax(0,1fr)_18rem] md:grid-rows-1">
+      <div
+        className={cn(
+          "grid min-w-0 gap-3 md:h-[min(62vh,44rem)] md:grid-rows-1",
+          builderOpen
+            ? "md:grid-cols-[minmax(0,1fr)_21rem] xl:grid-cols-[minmax(0,1fr)_18rem_21rem]"
+            : "md:grid-cols-[minmax(0,1fr)_18rem]",
+        )}
+      >
         <WorkflowCanvas
+          workflowId={workflowId}
+          fitVersion={fitVersion}
           graph={graph}
           selected={selected}
           setSelected={select}
@@ -322,8 +381,11 @@ export function WorkflowEditor({
           steps={current?.steps ?? page.soloSteps}
           names={new Map(bots.map((b) => [b.id, b.name]))}
           emailAccounts={emailAccountNames}
+          highlightedNodeIds={activeHighlightedNodeIds}
+          referencedNodeIds={activeReferencedSet}
+          {...(builderOpen && canEdit ? { onReferenceNode: toggleReferencedStep } : {})}
         />
-        <div className="flex min-h-0 min-w-0 flex-col gap-3">
+        <div className={cn("flex min-h-0 min-w-0 flex-col gap-3", builderOpen && "hidden xl:flex")}>
           <div className="flex items-center gap-1 border-b pb-2">
             {(["step", "runs", "versions"] as const).map((key) => (
               <Button
@@ -384,6 +446,29 @@ export function WorkflowEditor({
             )}
           </div>
         </div>
+        {canEdit && builderMounted ? (
+          <div className={cn("flex min-h-0 min-w-0 flex-col", !builderOpen && "hidden")}>
+            <WorkflowBuilderPanel
+              environmentId={environmentId}
+              workflowTitle={summary.title}
+              graph={graph}
+              bots={bots}
+              channels={channels}
+              emailAccounts={emailAccounts}
+              referencedStepIds={activeReferencedStepIds}
+              onAddReferencedStep={addReferencedStep}
+              onRemoveReferencedStep={removeReferencedStep}
+              onClearReferencedSteps={() => setReferencedStepIds([])}
+              onApplyGraph={applyBuilderGraph}
+              onSelectNode={(id) => {
+                select(id);
+                setHighlightedNodeIds([id]);
+              }}
+              onClose={() => setBuilderOpen(false)}
+              disabled={busy || newer}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );

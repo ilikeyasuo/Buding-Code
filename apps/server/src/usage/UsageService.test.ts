@@ -3510,4 +3510,164 @@ describe("UsageService", () => {
         );
       }),
   );
+
+  it.effect(
+    "attributes transcript usage to OpenBot bots via statev2 session IDs and workspace paths and reports live machine metrics",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home, transcript, settings } = yield* setup;
+
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const botAlphaWorkspace = NodePath.join(config.stateDir, "bots", "bot-alpha");
+          const botBetaWorkspace = NodePath.join(config.stateDir, "bots", "bot-beta");
+          yield* Effect.promise(() =>
+            Promise.all([
+              NodeFSP.mkdir(botAlphaWorkspace, { recursive: true }),
+              NodeFSP.mkdir(botBetaWorkspace, { recursive: true }),
+            ]),
+          );
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(NodePath.join(botAlphaWorkspace, "AGENTS.md"), "# Alpha\n"),
+          );
+
+          // Seed openbot.db with 2 active bots, 1 removed bot, and 2 active channels.
+          const openbotDb = new NodeSqlite.DatabaseSync(
+            NodePath.join(config.stateDir, "openbot.db"),
+          );
+          try {
+            openbotDb.exec(`
+              CREATE TABLE t3_bots (id TEXT PRIMARY KEY, bot_json TEXT NOT NULL);
+              CREATE TABLE projection_channels (channel_id TEXT PRIMARY KEY, channel_json TEXT NOT NULL);
+            `);
+            openbotDb.prepare("INSERT INTO t3_bots (id, bot_json) VALUES (?, ?)").run(
+              "bot-alpha",
+              JSON.stringify({
+                id: "bot-alpha",
+                name: "Alpha",
+                avatarHue: 215,
+                projectId: "proj-alpha",
+                workspacePath: botAlphaWorkspace,
+              }),
+            );
+            openbotDb.prepare("INSERT INTO t3_bots (id, bot_json) VALUES (?, ?)").run(
+              "bot-beta",
+              JSON.stringify({
+                id: "bot-beta",
+                name: "Beta",
+                avatarHue: 150,
+                projectId: "proj-beta",
+                workspacePath: botBetaWorkspace,
+              }),
+            );
+            openbotDb.prepare("INSERT INTO t3_bots (id, bot_json) VALUES (?, ?)").run(
+              "bot-removed",
+              JSON.stringify({
+                id: "bot-removed",
+                name: "Old",
+                avatarHue: null,
+                projectId: "proj-old",
+                removedAt: "2026-08-01T00:00:00Z",
+              }),
+            );
+            openbotDb
+              .prepare("INSERT INTO projection_channels (channel_id, channel_json) VALUES (?, ?)")
+              .run("ch-1", JSON.stringify({ id: "ch-1", name: "general" }));
+            openbotDb
+              .prepare("INSERT INTO projection_channels (channel_id, channel_json) VALUES (?, ?)")
+              .run("ch-2", JSON.stringify({ id: "ch-2", name: "ops" }));
+            openbotDb
+              .prepare("INSERT INTO projection_channels (channel_id, channel_json) VALUES (?, ?)")
+              .run(
+                "ch-archived",
+                JSON.stringify({
+                  id: "ch-archived",
+                  name: "old",
+                  archivedAt: "2026-08-01T00:00:00Z",
+                }),
+              );
+          } finally {
+            openbotDb.close();
+          }
+
+          // Seed statev2.sqlite correlating session "alpha-session" to bot-alpha.
+          const stateDb = new NodeSqlite.DatabaseSync(config.dbPath);
+          try {
+            stateDb.exec(`
+              CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+              CREATE TABLE orchestration_v2_projection_provider_threads (
+                provider_thread_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                provider_session_id TEXT,
+                payload_json TEXT NOT NULL
+              );
+            `);
+            stateDb
+              .prepare(
+                "INSERT INTO orchestration_v2_projection_threads (thread_id, project_id) VALUES (?, ?)",
+              )
+              .run("thread-alpha-1", "proj-alpha");
+            stateDb
+              .prepare(
+                "INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, thread_id, provider_session_id, payload_json) VALUES (?, ?, ?, ?)",
+              )
+              .run(
+                "pt-1",
+                "thread-alpha-1",
+                "ps-1",
+                JSON.stringify({ nativeThreadRef: { nativeId: "alpha-session" } }),
+              );
+          } finally {
+            stateDb.close();
+          }
+
+          // Transcript 1: correlated by sessionId -> bot-alpha.
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(transcript, claudeLine(1, 100, "claude-fable-5", "alpha-session")),
+          );
+
+          // Transcript 2: correlated by Claude workspace directory slug -> bot-beta.
+          const betaSlug = botBetaWorkspace.replace(/[^A-Za-z0-9]/g, "-");
+          const betaTranscriptDir = NodePath.join(home, "claude", "projects", betaSlug);
+          yield* Effect.promise(() => NodeFSP.mkdir(betaTranscriptDir, { recursive: true }));
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(
+              NodePath.join(betaTranscriptDir, "beta-session.jsonl"),
+              claudeLine(2, 40, "claude-fable-5", "beta-session"),
+            ),
+          );
+
+          const service = yield* UsageService.make;
+          const summary = yield* service.readSummary(WINDOW);
+
+          assert.isDefined(summary.byBot);
+          assert.strictEqual(summary.byBot?.length, 2);
+          const alpha = summary.byBot?.find((entry) => entry.botId === "bot-alpha");
+          const beta = summary.byBot?.find((entry) => entry.botId === "bot-beta");
+          assert.isDefined(alpha);
+          assert.isDefined(beta);
+          assert.strictEqual(alpha?.botName, "Alpha");
+          assert.strictEqual(alpha?.avatarHue, 215);
+          assert.strictEqual(alpha?.totals.outputTokens, 100);
+          assert.strictEqual(alpha?.sessions, 1);
+          assert.strictEqual(alpha?.records, 1);
+          assert.deepStrictEqual(alpha?.providers, ["claude"]);
+          assert.deepStrictEqual(alpha?.models, ["claude-fable-5"]);
+          assert.strictEqual(beta?.botName, "Beta");
+          assert.strictEqual(beta?.avatarHue, 150);
+          assert.strictEqual(beta?.totals.outputTokens, 40);
+
+          assert.isDefined(summary.machine);
+          assert.isAbove(summary.machine?.cpuCount ?? 0, 0);
+          assert.isAbove(summary.machine?.memoryTotalBytes ?? 0, 0);
+          assert.strictEqual(summary.machine?.activeBots, 2);
+          assert.strictEqual(summary.machine?.activeChannels, 2);
+          assert.isAbove(summary.machine?.openbotDataBytes ?? 0, 0);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(layerService({ prefix: "usage-service-bot-attribution", home, settings })),
+        );
+      }),
+  );
 });

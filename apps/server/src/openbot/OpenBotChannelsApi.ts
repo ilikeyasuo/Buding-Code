@@ -684,9 +684,20 @@ const make = Effect.gen(function* () {
           .chatMessages(projectId, threadId, ref ? [ref] : "latest")
           .pipe(Effect.mapError((error) => failure("failed", error.reason)));
         if (!chat) return yield* failure("not-found", "This conversation is no longer available.");
+        const deletedIds = new Set(
+          (yield* attempt(() =>
+            db
+              .prepare(
+                "SELECT message_id FROM t3_bot_message_marks WHERE bot_id=? AND thread_id=? AND deleted_at IS NOT NULL",
+              )
+              .all(botId, threadId),
+          )).map((row) => String(row.message_id)),
+        );
         const first = ref
-          ? chat.messages.find((item) => item.id == ref)
-          : chat.messages.findLast((item) => item.author == "assistant");
+          ? chat.messages.find((item) => item.id == ref && !deletedIds.has(item.id))
+          : chat.messages.findLast(
+              (item) => item.author == "assistant" && !deletedIds.has(item.id),
+            );
         if (!first) {
           if (!ref) return;
           return yield* failure("not-found", "This message is no longer available.");

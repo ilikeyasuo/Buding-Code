@@ -85,7 +85,9 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
+import { AgentUsageReport } from "./AgentUsageReport";
 import { UsageLimitsSection } from "./UsageLimits";
+import { UsageMachineMeter, UsageMachineMeterTrigger } from "./UsageMachineMeter";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
@@ -427,6 +429,7 @@ export function UsagePage() {
         </span>
       ) : null}
       <div className="ms-auto hidden shrink-0 items-center justify-end gap-2 @4xl/usage-header:flex">
+        <UsageMachineMeterTrigger machine={merged.machine} machines={merged.machines} />
         {/* Limits are always current, so they have no period. The period sits before the metric
             tabs so dropping it never moves them. */}
         {showingLimits ? null : (
@@ -913,6 +916,35 @@ function UsageOverview({
         </section>
       ) : null}
 
+      {merged.byBot.length > 0 || (merged.machine?.activeBots ?? 0) > 0 ? (
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-medium text-foreground">
+              <T>By bot</T>
+            </h2>
+            {merged.byBot.length > 0 ? (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {gt`${plural(
+                  { count: merged.byBot.length },
+                  {
+                    one: part`${{ formatted: formatCount(merged.byBot.length, locale) }} active bot`,
+                    other: part`${{ formatted: formatCount(merged.byBot.length, locale) }} active bots`,
+                  },
+                )}`}
+              </span>
+            ) : null}
+          </div>
+          <AgentUsageReport
+            bots={merged.byBot}
+            metric={metric}
+            loading={loadingPartial}
+            timeZone={shownWindow.timeZone}
+            hour12={hour12}
+            hiddenProviders={hiddenProviders}
+          />
+        </section>
+      ) : null}
+
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-sm font-medium text-foreground">
@@ -1113,6 +1145,8 @@ function UsageOverview({
           </div>
         )}
       </section>
+
+      <UsageMachineMeter machine={merged.machine} machines={merged.machines} />
     </div>
   );
 }

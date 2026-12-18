@@ -168,6 +168,38 @@ export const UsageAccessRequest = Schema.Struct({
 });
 export type UsageAccessRequest = typeof UsageAccessRequest.Type;
 
+export const UsageBotEntry = Schema.Struct({
+  botId: TrimmedNonEmptyString,
+  botName: TrimmedNonEmptyString,
+  avatarHue: Schema.NullOr(Schema.Number),
+  totals: UsageTokenTotals,
+  costUsd: Schema.Number,
+  cacheSavingsUsd: Schema.Number,
+  sessions: NonNegativeInt,
+  records: NonNegativeInt,
+  providers: Schema.Array(UsageProviderKind),
+  models: Schema.Array(TrimmedNonEmptyString),
+  lastActiveAt: Schema.NullOr(Schema.String),
+});
+export type UsageBotEntry = typeof UsageBotEntry.Type;
+
+export const UsageMachineMetrics = Schema.Struct({
+  hostname: TrimmedNonEmptyString,
+  platform: TrimmedNonEmptyString,
+  cpuCount: NonNegativeInt,
+  cpuLoad1m: Schema.Number,
+  memoryTotalBytes: NonNegativeInt,
+  memoryUsedBytes: NonNegativeInt,
+  uptimeSeconds: NonNegativeInt,
+  diskUsedBytes: Schema.NullOr(NonNegativeInt),
+  diskTotalBytes: Schema.NullOr(NonNegativeInt),
+  openbotDataBytes: NonNegativeInt,
+  activeBots: NonNegativeInt,
+  activeChannels: NonNegativeInt,
+  capturedAt: Schema.String,
+});
+export type UsageMachineMetrics = typeof UsageMachineMetrics.Type;
+
 export const UsageSummary = Schema.Struct({
   contractVersion: Schema.Number,
   readAt: Schema.String,
@@ -186,6 +218,10 @@ export const UsageSummary = Schema.Struct({
   revision: Schema.optional(TrimmedNonEmptyString),
   /** True when `ifRevision` matched `revision`; `buckets` is empty and the caller reuses cached buckets. */
   notModified: Schema.optional(Schema.Literal(true)),
+  /** Per-bot usage breakdown attributed from OpenBot sessions and bot workspaces. */
+  byBot: Schema.optionalKey(Schema.Array(UsageBotEntry)),
+  /** Live host machine resource snapshot and OpenBot counts captured on the server. */
+  machine: Schema.optionalKey(UsageMachineMetrics),
 });
 export type UsageSummary = typeof UsageSummary.Type;
 

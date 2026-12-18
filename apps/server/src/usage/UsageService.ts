@@ -57,6 +57,8 @@ import {
   UsageAggregator,
   type PreAggregatedFileRollup,
 } from "./usageAggregation.ts";
+import { readBotAttributionSnapshot, type BotAttributionInfo } from "./usageBotAttribution.ts";
+import { makeUsageMachineMetricsSampler } from "./usageMachineMetrics.ts";
 import {
   createOverrideRateTable,
   isUnlistedModel,
@@ -351,6 +353,13 @@ export const make = Effect.gen(function* () {
       return id;
     });
   const hostname = yield* HostProcess.Hostname;
+  const hostArch = yield* HostProcess.Architecture;
+  const machineMetricsSampler = makeUsageMachineMetricsSampler(
+    config.stateDir,
+    hostname,
+    hostPlatform,
+    hostArch,
+  );
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
 
   const fileCache: ScanCache = new Map();
@@ -1783,6 +1792,13 @@ export const make = Effect.gen(function* () {
             yield* Effect.all([ensureScanCacheLoaded, loadSavedRates], { concurrency: 2 }).pipe(
               Effect.forkIn(serviceScope),
             );
+            const botSnapshot = yield* Effect.sync(() =>
+              readBotAttributionSnapshot(config.stateDir, config.dbPath),
+            );
+            const machine = yield* machineMetricsSampler.sample({
+              activeBots: botSnapshot.bots.length,
+              activeChannels: botSnapshot.activeChannels,
+            });
             const finishedAtMs = yield* Clock.currentTimeMillis;
             // readAt stays the scan time: clients let the newest read win when two servers share a directory.
             return {
@@ -1790,7 +1806,9 @@ export const make = Effect.gen(function* () {
                 ...saved,
                 sources: markedSources,
                 scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
-                revision: saved.revision ?? computeUsageSummaryRevision(input, saved.buckets),
+                revision:
+                  saved.revision ?? computeUsageSummaryRevision(input, saved.buckets, saved.byBot),
+                machine,
               },
               fromMemory: true,
             };
@@ -1807,8 +1825,15 @@ export const make = Effect.gen(function* () {
         summaryCacheKey(input, settings, ratesVersion, fileCacheVersion),
       );
       if (cachedSummary !== undefined && startedAtMs - cachedSummary.scannedAtMs <= maxStaleMs) {
+        const botSnapshot = yield* Effect.sync(() =>
+          readBotAttributionSnapshot(config.stateDir, config.dbPath),
+        );
+        const machine = yield* machineMetricsSampler.sample({
+          activeBots: botSnapshot.bots.length,
+          activeChannels: botSnapshot.activeChannels,
+        });
         return {
-          summary: { ...cachedSummary.summary, scanDurationMs: 0 },
+          summary: { ...cachedSummary.summary, scanDurationMs: 0, machine },
           fromMemory: false,
         };
       }
@@ -2185,6 +2210,11 @@ export const make = Effect.gen(function* () {
       return rollup;
     };
 
+    const botAttribution = yield* Effect.sync(() =>
+      readBotAttributionSnapshot(config.stateDir, config.dbPath),
+    );
+    const hasBots = botAttribution.bots.length > 0;
+
     for (const [
       index,
       {
@@ -2209,7 +2239,9 @@ export const make = Effect.gen(function* () {
 
       for (const file of filesByDir[index] ?? []) {
         const cached = activeCachedFiles.get(file);
-        const canUseRollup =
+        let rollupBot: BotAttributionInfo | undefined;
+        let mixedFileBots = false;
+        const baseCanUseRollup =
           isDaily &&
           cached !== undefined &&
           isIsolatedCachedFile(cached) &&
@@ -2220,6 +2252,29 @@ export const make = Effect.gen(function* () {
             sharedSessionProviders.has(provider) &&
             getFileMeta(cached).sessionIds.some((id) => crossFileSessions.has(id))
           );
+
+        if (baseCanUseRollup && hasBots) {
+          const metaSessions = getFileMeta(cached).sessionIds;
+          if (metaSessions.length === 0) {
+            rollupBot = botAttribution.resolveBot("", file.path);
+          } else {
+            const matchedBotIds = new Set<string>();
+            let hasUnattributed = false;
+            for (const sid of metaSessions) {
+              const candidate = botAttribution.resolveBot(sid, file.path);
+              if (candidate === undefined) hasUnattributed = true;
+              else {
+                matchedBotIds.add(candidate.botId);
+                rollupBot = candidate;
+              }
+            }
+            if (matchedBotIds.size > 1 || (matchedBotIds.size === 1 && hasUnattributed)) {
+              mixedFileBots = true;
+            }
+          }
+        }
+
+        const canUseRollup = baseCanUseRollup && !mixedFileBots;
 
         if (canUseRollup) {
           const rollup = getOrBuildRollup(cached);
@@ -2239,7 +2294,7 @@ export const make = Effect.gen(function* () {
           }
           scannedFiles += 1;
           for (const bucket of rollup.buckets) {
-            if (aggregator.addPreAggregated(bucket, dir)) {
+            if (aggregator.addPreAggregated(bucket, dir, rollupBot)) {
               counted = true;
               for (const sessionId of bucket.sessionIds) sessionIds.add(sessionId);
             }
@@ -2285,7 +2340,8 @@ export const make = Effect.gen(function* () {
             eventOccurrences.set(key, occurrence);
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
-          if (aggregator.add(usageRecord, dir)) {
+          const bot = hasBots ? botAttribution.resolveBot(record.sessionId, file.path) : undefined;
+          if (aggregator.add(usageRecord, dir, bot)) {
             counted = true;
             if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
           }
@@ -2371,11 +2427,18 @@ export const make = Effect.gen(function* () {
       effectiveScannedAtMs < startedAtMs
         ? DateTime.makeUnsafe(effectiveScannedAtMs)
         : yield* DateTime.now;
-    const finishedAtMs = yield* Clock.currentTimeMillis;
-    const pendingAccessRequests = yield* accessRequests(settings).pipe(
-      Effect.provideContext(readerContext),
+    const [pendingAccessRequests, machine] = yield* Effect.all(
+      [
+        accessRequests(settings).pipe(Effect.provideContext(readerContext)),
+        machineMetricsSampler.sample({
+          activeBots: botAttribution.bots.length,
+          activeChannels: botAttribution.activeChannels,
+        }),
+      ],
+      { concurrency: 2 },
     );
-    const revision = computeUsageSummaryRevision(input, aggregated.buckets);
+    const finishedAtMs = yield* Clock.currentTimeMillis;
+    const revision = computeUsageSummaryRevision(input, aggregated.buckets, aggregated.byBot);
 
     const summary = {
       contractVersion: USAGE_CONTRACT_VERSION,
@@ -2390,6 +2453,8 @@ export const make = Effect.gen(function* () {
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       accessRequests: pendingAccessRequests,
       revision,
+      ...(aggregated.byBot.length > 0 ? { byBot: aggregated.byBot } : {}),
+      machine,
     } satisfies UsageSummary;
 
     const isSettledSummary =
@@ -2500,22 +2565,24 @@ export const make = Effect.gen(function* () {
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown): string {
-  return NodeCrypto.createHash("sha256")
-    .update(
-      encodeRevisionPayload([
-        USAGE_CONTRACT_VERSION,
-        input.timeZone,
-        input.sinceDay,
-        input.untilDay,
-        input.resolution ?? "day",
-        input.sinceTime ?? null,
-        input.untilTime ?? null,
-        input.modelFilter ?? null,
-        buckets,
-      ]),
-    )
-    .digest("base64url");
+function computeUsageSummaryRevision(
+  input: UsageSummaryInput,
+  buckets: unknown,
+  byBot?: readonly unknown[],
+): string {
+  const payload = [
+    USAGE_CONTRACT_VERSION,
+    input.timeZone,
+    input.sinceDay,
+    input.untilDay,
+    input.resolution ?? "day",
+    input.sinceTime ?? null,
+    input.untilTime ?? null,
+    input.modelFilter ?? null,
+    buckets,
+    ...(byBot !== undefined && byBot.length > 0 ? [byBot] : []),
+  ];
+  return NodeCrypto.createHash("sha256").update(encodeRevisionPayload(payload)).digest("base64url");
 }
 
 export const layer = Layer.effect(UsageService, make);

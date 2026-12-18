@@ -977,6 +977,157 @@ describe("OpenBotChannelsApi", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "deletes a bot DM message, clears pins/reactions/unread, persists tombstones, and streams live updates",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-delete-msg-" });
+        const threads = fakeThreads();
+        const ref = { botId: designBot.id, threadId: ThreadId.make("direct") };
+        const question = MessageId.make("question");
+        const reply = MessageId.make("reply");
+        const source = {
+          ...threads,
+          service: {
+            ...threads.service,
+            chatTargets: (_project: string, _thread: ThreadId, _run: string, quote?: string) =>
+              Effect.succeed(quote == "Design" ? [reply] : [question]),
+            chatMessages: (project: string, id: ThreadId) =>
+              Effect.succeed(
+                project == designBot.projectId && id == ref.threadId
+                  ? {
+                      title: "Review",
+                      messages: [
+                        {
+                          id: question,
+                          author: "user" as const,
+                          text: "What next?",
+                          createdAt: "2026-12-11T00:00:00.000Z",
+                          completed: false,
+                        },
+                        {
+                          id: reply,
+                          author: "assistant" as const,
+                          text: "Design",
+                          createdAt: "2026-12-12T00:00:00.000Z",
+                          completed: true,
+                        },
+                      ],
+                    }
+                  : null,
+              ),
+          },
+        };
+        yield* Effect.gen(function* () {
+          const api = yield* OpenBotChannelsApi;
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+
+          yield* api.changeMessage({
+            ...ref,
+            messageId: question,
+            change: { _tag: "pin", pinned: true },
+          });
+          yield* api.changeMessage({
+            ...ref,
+            messageId: question,
+            change: { _tag: "reaction", emoji: "👏" },
+          });
+          yield* api.agentMark(ref, "run", { emoji: "🎉" });
+          yield* api.changeUnread({ ...ref, _tag: "unread", messageId: question });
+
+          const updates = yield* api
+            .messageState(ref)
+            .pipe(Stream.toQueue({ capacity: "unbounded" }));
+          const initial = yield* Queue.take(updates);
+          expect(initial).toMatchObject({
+            pins: [{ messageId: question, text: "What next?", threadTitle: "Review" }],
+            reactions: { [question]: "👏" },
+            botReactions: { [question]: "🎉" },
+          });
+          expect(initial.deletedMessageIds).toBeUndefined();
+
+          yield* api.changeMessage({
+            ...ref,
+            messageId: question,
+            change: { _tag: "delete" },
+          });
+
+          const afterDelete = yield* Queue.take(updates);
+          expect(afterDelete.pins).toEqual([]);
+          expect(afterDelete.reactions).toEqual({});
+          expect(afterDelete.botReactions).toEqual({});
+          expect(afterDelete.deletedMessageIds).toEqual([question]);
+
+          const unread = yield* api.unread.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          expect(unread).toEqual([]);
+
+          // Deleting again is idempotent and does not duplicate tombstones.
+          yield* api.changeMessage({
+            ...ref,
+            messageId: question,
+            change: { _tag: "delete" },
+          });
+          const snapshot = yield* api
+            .messageState(ref)
+            .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          expect(snapshot.deletedMessageIds).toEqual([question]);
+
+          // Deleted messages cannot be pinned, reacted to, marked unread, or targeted by agentMark.
+          expect(
+            (yield* api
+              .changeMessage({
+                ...ref,
+                messageId: question,
+                change: { _tag: "pin", pinned: true },
+              })
+              .pipe(Effect.flip)).reason,
+          ).toBe("not-found");
+          expect(
+            (yield* api
+              .changeMessage({
+                ...ref,
+                messageId: question,
+                change: { _tag: "reaction", emoji: "👍" },
+              })
+              .pipe(Effect.flip)).reason,
+          ).toBe("not-found");
+          expect(
+            (yield* api
+              .changeUnread({ ...ref, _tag: "unread", messageId: question })
+              .pipe(Effect.flip)).reason,
+          ).toBe("not-found");
+          expect((yield* api.agentMark(ref, "run", { emoji: "👍" }).pipe(Effect.flip)).reason).toBe(
+            "refused",
+          );
+
+          // Deleting the assistant reply prevents "latest" unread from pointing at it.
+          yield* api.changeMessage({
+            ...ref,
+            messageId: reply,
+            change: { _tag: "delete" },
+          });
+          yield* api.changeUnread({ ...ref, _tag: "unread" });
+          expect(yield* api.unread.pipe(Stream.runHead, Effect.map(Option.getOrThrow))).toEqual([]);
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, source)));
+
+        // Reopen against the same database and verify tombstones persisted.
+        yield* Effect.gen(function* () {
+          const api = yield* OpenBotChannelsApi;
+          const channels = yield* OpenBotChannels;
+          channels.bots.upsert(designBot);
+          const restored = yield* api
+            .messageState(ref)
+            .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+          expect(restored.deletedMessageIds).toEqual([question, reply]);
+          expect(restored.pins).toEqual([]);
+          expect(restored.reactions).toEqual({});
+          expect(restored.botReactions).toEqual({});
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, source)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps mixed chat order and promotes children when deleting a synced folder", () =>
     Effect.gen(function* () {
       const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({

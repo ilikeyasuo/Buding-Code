@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- pure aggregation that formats record timestamps with Date and Intl; it never reads the current time
 import type {
+  UsageBotEntry,
   UsageBucket,
   UsageCategoryCost,
   UsageDay,
@@ -9,7 +10,8 @@ import type {
   UsageTokenTotals,
 } from "@t3tools/contracts";
 
-import { EMPTY_TOTALS, type UsageRecord } from "@t3tools/provider-core/server/usage";
+import { EMPTY_TOTALS, totalTokens, type UsageRecord } from "@t3tools/provider-core/server/usage";
+import type { BotAttributionInfo } from "./usageBotAttribution.ts";
 import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "./usagePricing.ts";
 
 // en-CA gives ISO-ordered parts in the requested zone; Date getters are host-local.
@@ -172,6 +174,7 @@ export interface PreAggregatedDayBucket {
   readonly unpricedTokens: number;
   readonly providerReportedRecords: number;
   readonly sessionIds: readonly string[];
+  readonly maxTimestampMs: number;
 }
 
 export interface PreAggregatedFileRollup {
@@ -201,6 +204,7 @@ export function preAggregateFileRecords(
       readonly provider: UsageRecord["provider"];
       readonly model: string;
       readonly bucket: MutableBucket;
+      maxTimestampMs: number;
     }
   >();
   const rawDays = new Set<string>();
@@ -243,14 +247,16 @@ export function preAggregateFileRecords(
           providerReportedRecords: 0,
           sessions: new Set<string>(),
         },
+        maxTimestampMs: Number.NEGATIVE_INFINITY,
       };
       buckets.set(key, entry);
     }
     accumulateRecord(entry.bucket, record, options.rates, options.priceOverrides);
+    if (record.timestampMs > entry.maxTimestampMs) entry.maxTimestampMs = record.timestampMs;
     if (record.sessionId.length > 0) entry.bucket.sessions.add(record.sessionId);
   }
   const result: PreAggregatedDayBucket[] = [];
-  for (const { day, provider, model, bucket } of buckets.values()) {
+  for (const { day, provider, model, bucket, maxTimestampMs } of buckets.values()) {
     result.push({
       day,
       provider,
@@ -267,6 +273,7 @@ export function preAggregateFileRecords(
       unpricedTokens: bucket.unpricedTokens,
       providerReportedRecords: bucket.providerReportedRecords,
       sessionIds: [...bucket.sessions],
+      maxTimestampMs,
     });
   }
   return { buckets: result, rawDays: [...rawDays] };
@@ -281,7 +288,7 @@ function accumulateRecord(
   record: UsageRecord,
   rates: RateTable,
   priceOverrides?: RateTable,
-): void {
+): { readonly costUsd: number; readonly cacheSavingsUsd: number } {
   const priced = priceUsageWithCacheSavings(rates, record, priceOverrides);
 
   const totals = bucket.totals;
@@ -318,10 +325,12 @@ function accumulateRecord(
       record.totals.outputTokens;
   }
   if (priced.costSource === "providerReported") bucket.providerReportedRecords += 1;
+  return { costUsd: priced.costUsd, cacheSavingsUsd: priced.cacheSavingsUsd };
 }
 
 export interface AggregateResult {
   readonly buckets: readonly UsageBucket[];
+  readonly byBot: readonly UsageBotEntry[];
   readonly duplicatesDropped: number;
   readonly outOfWindow: number;
 }
@@ -400,15 +409,31 @@ function smallestGrokCopy(held: UsageRecord, copy: UsageRecord): UsageRecord {
   };
 }
 
+interface MutableBotBucket {
+  readonly botId: string;
+  readonly botName: string;
+  readonly avatarHue: number | null;
+  totals: { -readonly [K in keyof UsageTokenTotals]: number };
+  costUsd: number;
+  cacheSavingsUsd: number;
+  sessions: Set<string>;
+  records: number;
+  providers: Set<UsageRecord["provider"]>;
+  models: Set<string>;
+  lastActiveAtMs: number | null;
+}
+
 interface Contribution {
   record: UsageRecord;
   /** Null when the first copy fell outside the window. */
   readonly bucket: MutableBucket | null;
+  bot: BotAttributionInfo | undefined;
 }
 
 /** Deduplicates across the whole scan; Claude copies records into resumed/forked transcripts. */
 export class UsageAggregator {
   readonly #buckets = new Map<string, MutableBucket>();
+  readonly #bots = new Map<string, MutableBotBucket>();
   readonly #seen = new Map<string, Contribution>();
   readonly #toDay: (timestampMs: number) => string | null;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
@@ -440,13 +465,14 @@ export class UsageAggregator {
     }
   }
 
-  add(input: UsageRecord, sourcePath?: string): boolean {
+  add(input: UsageRecord, sourcePath?: string, bot?: BotAttributionInfo): boolean {
     if (!keepsUsageRecord(this.#options.modelFilter, input)) return false;
     const record = this.#mapModel(input);
     if (record.dedupeKey !== null) {
       const held = this.#seen.get(record.dedupeKey);
       if (held !== undefined) {
         this.#duplicatesDropped += 1;
+        if (held.bot === undefined && bot !== undefined) held.bot = bot;
         if (held.bucket !== null) {
           held.record =
             record.provider === "grok"
@@ -458,18 +484,22 @@ export class UsageAggregator {
     }
 
     const bucket = this.#placeInWindow(record, sourcePath ?? "");
-    if (record.dedupeKey !== null) this.#seen.set(record.dedupeKey, { record, bucket });
+    if (record.dedupeKey !== null) this.#seen.set(record.dedupeKey, { record, bucket, bot });
     if (bucket === null) {
       this.#outOfWindow += 1;
       return false;
     }
     // Keyed usage is counted in finish(), once all its copies are merged.
-    if (record.dedupeKey === null) this.#accumulate(bucket, record);
+    if (record.dedupeKey === null) this.#accumulate(bucket, record, bot);
     if (record.sessionId.length > 0) bucket.sessions.add(record.sessionId);
     return true;
   }
 
-  addPreAggregated(entry: PreAggregatedDayBucket, sourcePath?: string): boolean {
+  addPreAggregated(
+    entry: PreAggregatedDayBucket,
+    sourcePath?: string,
+    bot?: BotAttributionInfo,
+  ): boolean {
     if (
       this.#hourlyWindow !== null ||
       entry.day < this.#options.sinceDay ||
@@ -507,6 +537,28 @@ export class UsageAggregator {
     bucket.unpricedTokens += entry.unpricedTokens;
     bucket.providerReportedRecords += entry.providerReportedRecords;
     for (const sessionId of entry.sessionIds) bucket.sessions.add(sessionId);
+    if (bot !== undefined) {
+      const botBucket = this.#botBucketFor(bot);
+      botBucket.totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
+      botBucket.totals.cachedInputTokens += entry.totals.cachedInputTokens;
+      botBucket.totals.cacheCreationTokens += entry.totals.cacheCreationTokens;
+      botBucket.totals.outputTokens += entry.totals.outputTokens;
+      botBucket.totals.reasoningTokens += entry.totals.reasoningTokens;
+      botBucket.costUsd += entry.costUsd;
+      botBucket.cacheSavingsUsd += entry.cacheSavingsUsd;
+      botBucket.records += entry.records;
+      botBucket.providers.add(entry.provider);
+      botBucket.models.add(entry.model);
+      for (const sessionId of entry.sessionIds) {
+        if (sessionId.length > 0) botBucket.sessions.add(sessionId);
+      }
+      if (
+        Number.isFinite(entry.maxTimestampMs) &&
+        (botBucket.lastActiveAtMs === null || entry.maxTimestampMs > botBucket.lastActiveAtMs)
+      ) {
+        botBucket.lastActiveAtMs = entry.maxTimestampMs;
+      }
+    }
     return true;
   }
 
@@ -535,8 +587,53 @@ export class UsageAggregator {
     return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
   }
 
-  #accumulate(bucket: MutableBucket, record: UsageRecord): void {
-    accumulateRecord(bucket, record, this.#options.rates, this.#options.priceOverrides);
+  #botBucketFor(bot: BotAttributionInfo): MutableBotBucket {
+    let bucket = this.#bots.get(bot.botId);
+    if (bucket === undefined) {
+      bucket = {
+        botId: bot.botId,
+        botName: bot.botName,
+        avatarHue: bot.avatarHue,
+        totals: { ...EMPTY_TOTALS },
+        costUsd: 0,
+        cacheSavingsUsd: 0,
+        sessions: new Set<string>(),
+        records: 0,
+        providers: new Set<UsageRecord["provider"]>(),
+        models: new Set<string>(),
+        lastActiveAtMs: null,
+      };
+      this.#bots.set(bot.botId, bucket);
+    }
+    return bucket;
+  }
+
+  #accumulate(bucket: MutableBucket, record: UsageRecord, bot?: BotAttributionInfo): void {
+    const priced = accumulateRecord(
+      bucket,
+      record,
+      this.#options.rates,
+      this.#options.priceOverrides,
+    );
+    if (bot === undefined) return;
+    const botBucket = this.#botBucketFor(bot);
+    botBucket.totals.uncachedInputTokens += record.totals.uncachedInputTokens;
+    botBucket.totals.cachedInputTokens += record.totals.cachedInputTokens;
+    botBucket.totals.cacheCreationTokens += record.totals.cacheCreationTokens;
+    botBucket.totals.outputTokens += record.totals.outputTokens;
+    botBucket.totals.reasoningTokens += record.totals.reasoningTokens;
+    botBucket.costUsd += priced.costUsd;
+    botBucket.cacheSavingsUsd += priced.cacheSavingsUsd;
+    botBucket.records += 1;
+    botBucket.providers.add(record.provider);
+    botBucket.models.add(record.model);
+    if (record.sessionId.length > 0) botBucket.sessions.add(record.sessionId);
+    if (
+      Number.isFinite(record.timestampMs) &&
+      (botBucket.lastActiveAtMs === null || record.timestampMs > botBucket.lastActiveAtMs)
+    ) {
+      botBucket.lastActiveAtMs = record.timestampMs;
+    }
   }
 
   // Aliases use the target's rate. Only an unpriced target goes through the provider's own rate naming.
@@ -597,8 +694,8 @@ export class UsageAggregator {
   }
 
   finish(): AggregateResult {
-    for (const { record, bucket } of this.#seen.values()) {
-      if (bucket !== null) this.#accumulate(bucket, record);
+    for (const { record, bucket, bot } of this.#seen.values()) {
+      if (bucket !== null) this.#accumulate(bucket, record, bot);
     }
     this.#seen.clear();
     const buckets: UsageBucket[] = [];
@@ -649,8 +746,34 @@ export class UsageAggregator {
         a.model.localeCompare(b.model),
     );
 
+    const byBot: UsageBotEntry[] = [...this.#bots.values()]
+      .filter((bot) => bot.records > 0)
+      .map((bot) => ({
+        botId: bot.botId,
+        botName: bot.botName,
+        avatarHue: bot.avatarHue,
+        totals: { ...bot.totals },
+        costUsd: bot.costUsd,
+        cacheSavingsUsd: bot.cacheSavingsUsd,
+        sessions: bot.sessions.size,
+        records: bot.records,
+        providers: [...bot.providers].sort(),
+        models: [...bot.models].sort(),
+        lastActiveAt:
+          bot.lastActiveAtMs !== null && Number.isFinite(bot.lastActiveAtMs)
+            ? new Date(bot.lastActiveAtMs).toISOString()
+            : null,
+      }))
+      .sort(
+        (a, b) =>
+          b.costUsd - a.costUsd ||
+          totalTokens(b.totals) - totalTokens(a.totals) ||
+          a.botName.localeCompare(b.botName),
+      );
+
     return {
       buckets,
+      byBot,
       duplicatesDropped: this.#duplicatesDropped,
       outOfWindow: this.#outOfWindow,
     };
