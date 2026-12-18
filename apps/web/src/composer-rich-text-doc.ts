@@ -44,6 +44,7 @@ import {
 import { ReplaceStep } from "@tiptap/pm/transform";
 
 import { splitPromptIntoComposerSegments } from "~/composer-editor-mentions";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { contentColumn, indentWidth, nextOrderedMarkerText } from "~/composer-list-continuation";
 import {
   MARKDOWN_SOURCE_MARK,
@@ -927,6 +928,7 @@ export function buildTiptapContent(
     styling?: boolean;
     blocks?: boolean;
     literalText?: boolean;
+    inlineChips?: boolean | "citations-only";
     literalLength?: number;
     isKnownModel?: IsKnownModel;
   },
@@ -970,6 +972,30 @@ export function buildTiptapContent(
         atoms.push(textJsonForSpan(chunk.source, []));
         atomSources.push(chunk.source);
         return sentinel;
+      }
+      if (options?.inlineChips === false) return chunk.text;
+      if (options?.inlineChips === "citations-only") {
+        const citations = collectAssistantCitations(chunk.text);
+        if (citations.length === 0) return chunk.text;
+        let out = "";
+        let pos = 0;
+        for (const match of citations) {
+          if (match.start < pos) continue;
+          out += chunk.text.slice(pos, match.start);
+          const atom = atomJsonForSegment(
+            { type: "citation", citation: match.citation, source: match.source },
+            chips,
+          );
+          if (!atom) {
+            out += match.source;
+          } else {
+            atoms.push(atom);
+            atomSources.push(match.source);
+            out += sentinel;
+          }
+          pos = match.end;
+        }
+        return out + chunk.text.slice(pos);
       }
       return splitPromptIntoComposerSegments(chunk.text)
         .map((segment) => {
@@ -1203,7 +1229,12 @@ export function buildTiptapContent(
 export function buildDocJson(
   value: string,
   skillLabelFor: (name: string) => SkillMeta | null,
-  options?: { styling?: boolean; literalText?: boolean; isKnownModel?: IsKnownModel },
+  options?: {
+    styling?: boolean;
+    literalText?: boolean;
+    inlineChips?: boolean | "citations-only";
+    isKnownModel?: IsKnownModel;
+  },
 ) {
   const content = buildTiptapContent(value, skillLabelFor, options);
   if (content.at(-1)?.type === "horizontalRule") content.push({ type: "paragraph" });

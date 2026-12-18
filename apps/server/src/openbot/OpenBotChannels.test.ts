@@ -24,15 +24,21 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as TestClock from "effect/testing/TestClock";
 
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ChannelTurnState } from "./ChannelTurnState.ts";
+import { OpenBotBots } from "./OpenBotBots.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 import * as Queue from "effect/Queue";
 import {
+  actor,
+  botsAt,
   channelsAt,
   designBot,
+  fakeProjects,
   startRunner,
   fakeThreads,
   listen,
@@ -919,5 +925,189 @@ describe("OpenBotChannels", () => {
     expect(capTurns.channelSteps("ch-cap").every((step) => step.turnId === "turn-b")).toBe(true);
     capTurns.finish("turn-b", "completed");
     expect(capTurns.channelSteps("ch-cap")).toEqual([]);
+
+    // Post-restart safety: unknown turns do not trigger empty-reply retries.
+    const restartTurns = new ChannelTurnState();
+    expect(restartTurns.gaveNoReplyBeforeAction("unknown-post-restart-turn")).toBe(false);
+    expect(restartTurns.shouldRetryEmptyTurn("unknown-post-restart-turn", "completed", [])).toBe(
+      false,
+    );
+
+    // Fresh turn with no action/answer is retryable, whereas spawning a subagent counts as acted.
+    restartTurns.begin("fresh-empty");
+    restartTurns.finish("fresh-empty", "completed");
+    expect(restartTurns.gaveNoReplyBeforeAction("fresh-empty")).toBe(true);
+    expect(restartTurns.shouldRetryEmptyTurn("fresh-empty", "completed", [])).toBe(true);
+
+    restartTurns.begin("fresh-subagent");
+    restartTurns.observe(
+      "fresh-subagent",
+      {
+        ...base,
+        id: TurnItemId.make("sub-1"),
+        ordinal: 1,
+        status: "running",
+        type: "subagent",
+        prompt: "Inspect files",
+      } as OrchestrationV2TurnItem,
+      meta,
+    );
+    restartTurns.finish("fresh-subagent", "completed");
+    expect(restartTurns.gaveNoReplyBeforeAction("fresh-subagent")).toBe(false);
+    expect(restartTurns.shouldRetryEmptyTurn("fresh-subagent", "completed", [])).toBe(false);
   });
+
+  it.effect(
+    "ChannelHooks.generate times out at 120s with OpenBot's timeout message and records usage limits",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-gen-hooks-" });
+        let mode: "timeout" | "limit" = "timeout";
+        yield* Effect.gen(function* () {
+          const { service, bots, limits } = yield* OpenBotChannels;
+          bots.upsert(designBot);
+          const agent = service.hooks.agents()[0]!;
+
+          const timedOut = yield* service.hooks
+            .generate(agent, "Route this", [], false)
+            .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
+          yield* TestClock.adjust("121 seconds");
+          const timeoutFailure = yield* Fiber.join(timedOut);
+          expect(timeoutFailure.cause).toBeInstanceOf(Error);
+          expect((timeoutFailure.cause as Error).message).toBe(
+            "Profile generation timed out. Try again.",
+          );
+
+          mode = "limit";
+          const limitFailure = yield* service.hooks
+            .generate(agent, "Route again", [], false)
+            .pipe(Effect.flip);
+          expect(String(limitFailure.cause)).toContain("429");
+          expect(limits.isLimited(bots.profile(designBot.id)!.modelSelection!)).toBe(true);
+        }).pipe(
+          Effect.provide(
+            channelsAt(baseDir, undefined, [], {
+              generateTranscriptionPostProcessing: () =>
+                mode === "timeout"
+                  ? Effect.never
+                  : Effect.fail(new Error("HTTP 429 rate_limit exceeded") as never),
+            }),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("BotUsageLimits.limited respects automatic backup models for routines", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-backup-limit-" });
+      yield* Effect.gen(function* () {
+        const { bots, limits } = yield* OpenBotChannels;
+        const backup = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.1-sol",
+        };
+        bots.upsert({
+          ...designBot,
+          backupModels: { automatic: true, order: [backup] },
+        });
+        const profile = bots.profile(designBot.id)!;
+        limits.limit(profile.modelSelection!, 60_000);
+        // Healthy automatic backup is configured, so the bot is NOT usage-limited.
+        expect(limits.limited(profile)).toBe(false);
+        // Once the backup is also limited, the bot IS usage-limited.
+        limits.limit(backup, 60_000);
+        expect(limits.limited(profile)).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "MailboxStore preserves sourcePaths in commitChannelAttachments and resolves draftIds in enqueue",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-attach-" });
+        const workspace = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-ws-" });
+        const reportPath = path.join(workspace, "report.txt");
+        yield* fs.writeFileString(reportPath, "Quarterly numbers");
+
+        yield* Effect.gen(function* () {
+          const { bots, mailbox } = yield* OpenBotChannels;
+          bots.upsert({ ...designBot, workspacePath: workspace });
+
+          const committed = yield* mailbox.commitChannelAttachments({
+            channelId: "channel-1",
+            messageId: "msg-1",
+            text: "See attached report",
+            draftIds: [],
+            sourcePaths: ["report.txt"],
+            sender: { kind: "agent", agentId: designBot.id },
+          });
+          expect(committed.attachments).toHaveLength(1);
+          const summary = committed.attachments[0]!;
+          expect(summary.name).toBe("report.txt");
+
+          // Enqueueing with draftIds resolves the committed attachment even after claimed map is cleared.
+          const receipt = yield* mailbox.enqueue({
+            sender: { kind: "user" },
+            recipientAgentIds: [designBot.id],
+            text: "Follow up on attachment",
+            draftIds: [summary.id],
+            channelId: "channel-1",
+          });
+          const deliveryId = receipt.deliveries[0]!.id;
+          expect(mailbox.deliveryAttachments(deliveryId).map((item) => item.id)).toEqual([
+            summary.id,
+          ]);
+        }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("permanently deleting a bot removes it from channels and reassigns leadAgentId", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-delete-bot-" });
+      const projects = fakeProjects();
+
+      yield* Effect.gen(function* () {
+        yield* OpenBotBots;
+        const channels = yield* OpenBotChannels;
+        const { until } = yield* listen("channel-1");
+        const backupBot = {
+          ...designBot,
+          id: "bot-backup",
+          name: "Ben",
+          projectId: "project-ben",
+        };
+        channels.bots.upsert(designBot);
+        channels.bots.upsert(backupBot);
+        yield* channels.service.command(
+          {
+            type: "save",
+            operationId: "save-ch",
+            channelId: "channel-1",
+            draft: {
+              name: "channel-1",
+              title: "channel-1",
+              instructions: "",
+              members: [{ agentId: designBot.id }, { agentId: backupBot.id }],
+              leadAgentId: designBot.id,
+            },
+          },
+          actor,
+        );
+        yield* projects.emit({
+          type: "deleted",
+          projectId: ProjectId.make(designBot.projectId),
+        });
+        yield* until(() => channels.service.store.get("channel-1").leadAgentId === backupBot.id);
+        const updated = channels.service.store.get("channel-1");
+        expect(updated.members.map((m) => m.agentId)).toEqual([backupBot.id]);
+        expect(updated.leadAgentId).toBe(backupBot.id);
+      }).pipe(Effect.scoped, Effect.provide(botsAt(baseDir, projects)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

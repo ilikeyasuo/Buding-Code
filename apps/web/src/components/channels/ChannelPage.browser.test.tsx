@@ -18,8 +18,12 @@ import { render } from "../../../test/render";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { previewEnvironment } from "../../state/preview";
 import { ChannelPage } from "./ChannelPage";
+import { channelCitationThreadId } from "./channelCitations";
 import { clearChannelDraft } from "./channelDraftStore";
 import { closeChannelSettings } from "./channelSettingsStore";
+import { resolveAssistantCitationRange } from "../../lib/assistantTextSelection";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { MessageId } from "@t3tools/contracts";
 
 const laptop = EnvironmentId.make("laptop");
 const bot = (id: string, name: string): OpenBotBot => ({
@@ -381,6 +385,13 @@ describe("ChannelPage", () => {
     expect(quote.element().querySelector("strong")?.textContent).toBe("23:40:35");
     await userEvent.click(quote);
     expect(document.activeElement).toBe(answer);
+    await expect
+      .element(browserPage.elementLocator(answer!))
+      .toHaveAttribute("data-citation-highlighted", "true");
+    expect(answer?.hasAttribute("data-jump-highlighted")).toBe(false);
+    expect(
+      answer?.getAnimations().some((animation) => animation.id === "t3-assistant-citation-pulse"),
+    ).toBe(true);
     await userEvent.click(
       browserPage.elementLocator(answer!).getByRole("button", { name: "Reply" }),
     );
@@ -402,7 +413,7 @@ describe("ChannelPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Mention a member" }));
     await userEvent.click(browserPage.getByRole("menuitem", { name: /Otto/ }).last());
     await userEvent.type(
-      screen.getByRole("combobox", { name: "Message the channel" }),
+      screen.getByRole("textbox", { name: "Message the channel" }),
       "check the dates{Enter}",
     );
 
@@ -425,11 +436,29 @@ describe("ChannelPage", () => {
   it("opens a working bot's thread and continues a task stopped to avoid a loop", async () => {
     mockEnvironment(0);
     state.act.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    const live = state.live;
+    state.live = pageAtom({
+      ...channelPage,
+      tasks: [
+        task("task-dana", dana.id, "running"),
+        {
+          ...task("task-otto", otto.id, "paused", OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR),
+          instruction: "@[Otto](agent:otto) Check the launch checklist",
+        },
+      ],
+    });
+    onTestFinished(() => {
+      state.live = live;
+    });
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
 
     await expect
       .element(screen.getByRole("link", { name: "Dana" }))
       .toHaveAttribute("href", "/laptop/t3-dana");
+    const stoppedSection = screen.getByRole("region", { name: "Otto's task stopped" });
+    await expect.element(stoppedSection.getByText(/Check the launch checklist/)).toBeVisible();
+    expect(stoppedSection.element().textContent).toContain("Otto Check the launch checklist");
+    expect(stoppedSection.element().textContent).not.toContain("@Otto");
     await expect.element(screen.getByText(/handed this task to each other/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     await vi.waitFor(() =>
@@ -479,12 +508,12 @@ describe("ChannelPage", () => {
     state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
     await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
 
-    const input = screen.getByRole("combobox", { name: "Message the channel" });
+    const input = screen.getByRole("textbox", { name: "Message the channel" });
     await userEvent.type(input, "@ot");
     await expect.element(screen.getByRole("option", { name: /Otto/ })).toBeVisible();
     expect(screen.getByRole("option", { name: /Dana/ }).query()).toBeNull();
     await userEvent.keyboard("{Enter}");
-    await expect.element(input).toHaveValue("@Otto ");
+    await expect.element(input).toHaveTextContent("@Otto");
     await userEvent.type(input, "ship it{Enter}");
 
     await vi.waitFor(() =>
@@ -522,7 +551,7 @@ describe("ChannelPage", () => {
       .element(screen.getByRole("list", { name: "Attached files" }).getByText("notes.txt"))
       .toBeVisible();
     await userEvent.type(
-      screen.getByRole("combobox", { name: "Message the channel" }),
+      screen.getByRole("textbox", { name: "Message the channel" }),
       "read this{Enter}",
     );
 
@@ -570,21 +599,59 @@ describe("ChannelPage", () => {
       new File(["png-bytes"], "diagram.png", { type: "image/png" }),
     );
     await expect
-      .element(screen.getByRole("list", { name: "Attached files" }).getByAltText("diagram.png"))
+      .element(
+        screen
+          .getByRole("list", { name: "Attached files" })
+          .getByRole("button", { name: "Preview diagram.png" }),
+      )
       .toBeVisible();
     await userEvent.type(
-      screen.getByRole("combobox", { name: "Message the channel" }),
+      screen.getByRole("textbox", { name: "Message the channel" }),
       "check this image{Enter}",
     );
 
     await vi.waitFor(() => expect(state.send).toHaveBeenCalledOnce());
     await expect
-      .element(screen.getByRole("list", { name: "Attached files" }).getByAltText("diagram.png"))
+      .element(
+        screen
+          .getByRole("list", { name: "Attached files" })
+          .getByRole("button", { name: "Preview diagram.png" }),
+      )
       .toBeVisible();
     await expect
-      .element(screen.getByRole("combobox", { name: "Message the channel" }))
-      .toHaveValue("check this image");
+      .element(screen.getByRole("textbox", { name: "Message the channel" }))
+      .toHaveTextContent("check this image");
     expect(state.released).not.toHaveBeenCalled();
+  });
+
+  it("renders rich Markdown in the channel composer and previews staged images and files", async () => {
+    mockEnvironment(0);
+    onTestFinished(() => {
+      clearChannelDraft(laptop, "launch");
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const input = screen.getByRole("textbox", { name: "Message the channel" });
+    await userEvent.type(input, "**bold**");
+    await vi.waitFor(() =>
+      expect(input.element().querySelector("strong")?.textContent).toBe("bold"),
+    );
+
+    await userEvent.upload(screen.getByLabelText("Files to attach"), [
+      new File(["png-bytes"], "shot.png", { type: "image/png" }),
+      new File(["hello preview world"], "spec.txt", { type: "text/plain" }),
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Preview shot.png" }));
+    await expect.element(browserPage.getByRole("dialog")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(browserPage.getByRole("dialog")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Preview spec.txt" }));
+    await expect.element(browserPage.getByRole("dialog")).toBeVisible();
+    await expect.element(browserPage.getByText("hello preview world")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(browserPage.getByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows live working steps inline and expands failed error details", async () => {
@@ -803,5 +870,312 @@ describe("ChannelPage", () => {
         },
       }),
     );
+  });
+
+  it("auto-mentions bot members on reply without duplicating and skips user messages", async () => {
+    mockEnvironment(0);
+    state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    const live = state.live;
+    const ottoMsg = entry(
+      "m-otto",
+      { kind: "agent", id: otto.id, name: otto.name },
+      { text: "Otto update" },
+    );
+    state.live = pageAtom({
+      ...channelPage,
+      messages: [...channelPage.messages, ottoMsg],
+      throughSequence: sequence,
+    });
+    onTestFinished(() => {
+      state.live = live;
+      clearChannelDraft(laptop, "launch");
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const input = screen.getByRole("textbox", { name: "Message the channel" });
+    const danaRow = document.getElementById("channel-row-entry-m-2")!;
+    const ottoRow = document.getElementById(`channel-row-${ottoMsg.id}`)!;
+    const userRow = document.getElementById("channel-row-entry-m-1")!;
+
+    // Replying to a user message does not insert any @mention.
+    await userEvent.click(
+      browserPage.elementLocator(userRow).getByRole("button", { name: "Reply" }),
+    );
+    expect(input.element().textContent?.trim() ?? "").toBe("");
+
+    // Replying to Dana auto-inserts @Dana; clicking again does not duplicate it.
+    await userEvent.click(
+      browserPage.elementLocator(danaRow).getByRole("button", { name: "Reply" }),
+    );
+    await expect.element(input).toHaveTextContent("@Dana");
+    await userEvent.click(
+      browserPage.elementLocator(danaRow).getByRole("button", { name: "Reply" }),
+    );
+    expect(input.element().textContent?.match(/@Dana/g)?.length).toBe(1);
+
+    // Switching reply target to Otto replaces the untouched auto-inserted @Dana with @Otto.
+    await userEvent.click(
+      browserPage.elementLocator(ottoRow).getByRole("button", { name: "Reply" }),
+    );
+    await expect.element(input).toHaveTextContent("@Otto");
+    expect(input.element().textContent).not.toContain("@Dana");
+
+    await userEvent.type(input, "looks good{Enter}");
+    await vi.waitFor(() =>
+      expect(state.send).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId: laptop,
+        input: {
+          channelId: "launch",
+          text: "@[Otto](agent:otto) looks good",
+          recipientAgentId: otto.id,
+          replyToMessageId: ottoMsg.id,
+          attachments: [],
+        },
+      }),
+    );
+
+    // Does not duplicate when @everyone is already leading the draft.
+    await userEvent.type(input, "@everyone ");
+    await userEvent.click(
+      browserPage.elementLocator(danaRow).getByRole("button", { name: "Reply" }),
+    );
+    expect(input.element().textContent).toContain("@everyone");
+    expect(input.element().textContent).not.toContain("@Dana");
+  });
+
+  it("cites selected message text with auto-@mention and jumps with Code-chat pulse highlight", async () => {
+    mockEnvironment(0);
+    state.send.mockReset().mockReturnValue(Effect.succeed({ channelId: "launch" }));
+    const live = state.live;
+    const channelCitation = {
+      version: 1 as const,
+      environmentId: laptop,
+      threadId: channelCitationThreadId("launch"),
+      messageId: MessageId.make("entry-m-2"),
+      text: "Here is the plan.",
+      start: 0,
+      end: 17,
+      prefix: "",
+      suffix: "",
+    };
+    const citedMessage = entry("m-cited", you, {
+      text: `[Here is the plan.](${serializeAssistantCitation(channelCitation).slice("[Assistant quote](".length, -1)}) Please double-check`,
+    });
+    state.live = pageAtom({
+      ...channelPage,
+      messages: [...channelPage.messages, citedMessage],
+      throughSequence: sequence,
+    });
+    onTestFinished(() => {
+      state.live = live;
+      clearChannelDraft(laptop, "launch");
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const viewport = document.querySelector<HTMLElement>("[data-assistant-citation-viewport]")!;
+    const danaRow = document.getElementById("channel-row-entry-m-2")!;
+    const danaSource = danaRow.querySelector<HTMLElement>("[data-assistant-citation-source]")!;
+    const scrollToSpy = vi.spyOn(viewport, "scrollTo");
+    const scrollIntoViewSpy = vi.spyOn(danaRow, "scrollIntoView");
+    onTestFinished(() => {
+      scrollToSpy.mockRestore();
+      scrollIntoViewSpy.mockRestore();
+    });
+
+    // Clicking the rendered citation card scrolls the viewport with the Code-chat top breathing inset
+    // and runs the shared Code-chat citation highlight pulse on the cited passage.
+    const citationCard = screen.getByRole("link", { name: /Go to quoted response/ });
+    const citationRange = resolveAssistantCitationRange(danaSource, channelCitation)!;
+    const expectedTopInset = Math.min(120, viewport.clientHeight / 3);
+    const expectedTop =
+      viewport.scrollTop +
+      citationRange.getBoundingClientRect().top -
+      viewport.getBoundingClientRect().top -
+      expectedTopInset;
+    await userEvent.click(citationCard);
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    expect(scrollToSpy).toHaveBeenCalledOnce();
+    const scrollArg = scrollToSpy.mock.calls[0]?.[0] as ScrollToOptions;
+    expect(scrollArg.top).toBeCloseTo(expectedTop, 1);
+    await expect
+      .element(browserPage.elementLocator(danaSource))
+      .toHaveAttribute("data-citation-highlighted", "true");
+    expect(danaRow.hasAttribute("data-jump-highlighted")).toBe(false);
+    expect(
+      danaSource
+        .getAnimations()
+        .some((animation) => animation.id === "t3-assistant-citation-pulse"),
+    ).toBe(true);
+
+    // Selecting partial text in Dana's message shows the floating Cite toolbar.
+    const sourceTextNode = Array.from(
+      danaRow.querySelectorAll("[data-assistant-citation-source] p"),
+    )[0]?.firstChild;
+    expect(sourceTextNode).toBeTruthy();
+    const range = document.createRange();
+    range.setStart(sourceTextNode!, 0);
+    range.setEnd(sourceTextNode!, 16);
+    const nativeSelection = window.getSelection()!;
+    nativeSelection.removeAllRanges();
+    nativeSelection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+
+    const citeButton = browserPage.getByRole("button", { name: "Cite selection in composer" });
+    await expect.element(citeButton).toBeVisible();
+    await userEvent.click(citeButton);
+
+    const input = screen.getByRole("textbox", { name: "Message the channel" });
+    await expect.element(input).toHaveTextContent("@Dana Here is the plan");
+    const commentBox = browserPage.getByLabelText("Comment on selected text");
+    await expect.element(commentBox).toBeVisible();
+    await userEvent.type(commentBox, "check step 2{Enter}");
+    await userEvent.type(input, "please verify{Enter}");
+
+    await vi.waitFor(() => expect(state.send).toHaveBeenCalledTimes(1));
+    const sentInput = state.send.mock.calls[0]?.[1]?.input as {
+      text: string;
+      recipientAgentId: string | null;
+    };
+    expect(sentInput.recipientAgentId).toBe(dana.id);
+    expect(sentInput.text).toContain("@[Dana](agent:dana)");
+    expect(sentInput.text).toContain("[Here is the plan](t3-citation://v1/");
+    expect(sentInput.text).toContain("check step 2");
+    expect(sentInput.text).toContain("please verify");
+  });
+
+  it("folds agent handoff messages to one line by default and renders Markdown when expanded", async () => {
+    mockEnvironment(0);
+    const live = state.live;
+    const handoff = entry(
+      "m-handoff",
+      { kind: "agent", id: dana.id, name: dana.name },
+      {
+        author: "system",
+        text: "Otto: ### Deployment Plan\nCheck `ChannelTimeline.tsx` and **verify**.",
+      },
+    );
+    state.live = pageAtom({
+      ...channelPage,
+      messages: [...channelPage.messages, handoff],
+      throughSequence: sequence,
+    });
+    onTestFinished(() => {
+      state.live = live;
+    });
+    await using _screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const handoffRow = document.getElementById(`channel-row-${handoff.id}`)!;
+    const toggle = browserPage.elementLocator(handoffRow).getByRole("button");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(handoffRow.querySelector("h3")).toBeNull();
+    expect(handoffRow.textContent).toContain("Otto: Deployment Plan");
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await vi.waitFor(() => {
+      expect(handoffRow.querySelector("h3")?.textContent).toBe("Deployment Plan");
+      expect(handoffRow.querySelector("code")?.textContent).toBe("ChannelTimeline.tsx");
+      expect(handoffRow.querySelector("strong")?.textContent).toBe("verify");
+    });
+  });
+
+  it("folds long completed bot messages and auto-expands them when jumping to a citation", async () => {
+    mockEnvironment(0);
+    const live = state.live;
+    const sections = Array.from(
+      { length: 24 },
+      (_, index) => `Section ${index + 1}: detailed launch verification notes.`,
+    );
+    const citedPassage = "Final rollback verification checkpoint.";
+    const longMarkdown = [...sections, citedPassage].join("\n\n");
+    const renderedText = [...sections, citedPassage].join("\n");
+    const citedStart = renderedText.indexOf(citedPassage);
+    const longMessage = entry(
+      "m-long-bot",
+      { kind: "agent", id: dana.id, name: dana.name },
+      { text: longMarkdown },
+    );
+    const streamingLongMessage = entry(
+      "m-streaming-bot",
+      { kind: "agent", id: otto.id, name: otto.name },
+      { text: longMarkdown, status: "streaming" },
+    );
+    const citation = {
+      version: 1 as const,
+      environmentId: laptop,
+      threadId: channelCitationThreadId("launch"),
+      messageId: MessageId.make(longMessage.id),
+      text: citedPassage,
+      start: citedStart,
+      end: citedStart + citedPassage.length,
+      prefix: renderedText.slice(Math.max(0, citedStart - 32), citedStart),
+      suffix: "",
+    };
+    const citingMessage = entry("m-cite-long", you, {
+      text: `[${citedPassage}](${serializeAssistantCitation(citation).slice("[Assistant quote](".length, -1)}) check this`,
+    });
+    state.live = pageAtom({
+      ...channelPage,
+      messages: [...channelPage.messages, longMessage, streamingLongMessage, citingMessage],
+      throughSequence: sequence,
+    });
+    onTestFinished(() => {
+      state.live = live;
+    });
+    await using screen = await render(<ChannelPage environmentId={laptop} channelId="launch" />);
+
+    const longRow = document.getElementById(`channel-row-${longMessage.id}`)!;
+    const streamingRow = document.getElementById(`channel-row-${streamingLongMessage.id}`)!;
+    const shortRow = document.getElementById("channel-row-entry-m-2")!;
+    const longSource = longRow.querySelector<HTMLElement>("[data-assistant-citation-source]")!;
+    const clipBox = longSource.parentElement!;
+
+    // Short and streaming messages do not render a fold toggle.
+    expect(shortRow.querySelector("button[aria-expanded]")).toBeNull();
+    expect(streamingRow.querySelector("button[aria-expanded]")).toBeNull();
+
+    // Long completed bot message starts collapsed with "Show more" and a clipped body.
+    const showMore = browserPage.elementLocator(longRow).getByRole("button", { name: "Show more" });
+    await expect.element(showMore).toBeVisible();
+    await expect.element(showMore).toHaveAttribute("aria-expanded", "false");
+    expect(clipBox.className).toContain("overflow-hidden");
+
+    // Clicking "Show more" expands it; clicking "Show less" collapses it again.
+    await userEvent.click(showMore);
+    const showLess = browserPage.elementLocator(longRow).getByRole("button", { name: "Show less" });
+    await expect.element(showLess).toBeVisible();
+    await expect.element(showLess).toHaveAttribute("aria-expanded", "true");
+    expect(clipBox.className).not.toContain("overflow-hidden");
+
+    await userEvent.click(showLess);
+    await expect
+      .element(browserPage.elementLocator(longRow).getByRole("button", { name: "Show more" }))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(clipBox.className).toContain("overflow-hidden");
+
+    // Clicking a citation targeting text near the bottom auto-expands the message and highlights it.
+    const citationCard = screen.getByRole("link", { name: /Go to quoted response/ });
+    await userEvent.click(citationCard);
+
+    await expect
+      .element(browserPage.elementLocator(longRow).getByRole("button", { name: "Show less" }))
+      .toHaveAttribute("aria-expanded", "true");
+    expect(clipBox.className).not.toContain("overflow-hidden");
+    await expect
+      .element(browserPage.elementLocator(longSource))
+      .toHaveAttribute("data-citation-highlighted", "true");
+    expect(
+      longSource
+        .getAnimations()
+        .some((animation) => animation.id === "t3-assistant-citation-pulse"),
+    ).toBe(true);
+
+    // Users can still collapse a message after citation auto-expansion.
+    await userEvent.click(
+      browserPage.elementLocator(longRow).getByRole("button", { name: "Show less" }),
+    );
+    await expect
+      .element(browserPage.elementLocator(longRow).getByRole("button", { name: "Show more" }))
+      .toHaveAttribute("aria-expanded", "false");
   });
 });

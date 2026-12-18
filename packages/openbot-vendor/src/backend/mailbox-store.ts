@@ -166,6 +166,49 @@ export class MailboxStore {
         if (recipients.length === 0) throw new Error(sourceText("error.backend.recipientRequired"));
         const messageId = randomUUID();
         const createdAt = new Date().toISOString();
+        const draftIds = input.draftIds ?? [];
+        const resolvedDraftUploads: ChannelUpload[] = [];
+        const claimedDrafts = draftIds.length > 0 ? this.channelUploads(draftIds) : [];
+        const draftById = new Map<string, ChannelUpload>();
+        if (claimedDrafts.length > 0) {
+          const insert = this.#db().prepare(
+            "INSERT OR REPLACE INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)",
+          );
+          for (const upload of claimedDrafts) {
+            const { path, ...summary } = upload;
+            insert.run(summary.id, path, JSON.stringify(summary));
+            draftById.set(upload.id, upload);
+            resolvedDraftUploads.push(upload);
+          }
+        }
+        for (const draftId of draftIds) {
+          if (draftById.has(draftId)) continue;
+          const existing = this.#upload("attachment_id", draftId);
+          if (existing) {
+            draftById.set(existing.id, existing);
+            resolvedDraftUploads.push(existing);
+          }
+        }
+        const sourcePaths = [
+          ...new Set([
+            ...resolvedDraftUploads.map((upload) => upload.path),
+            ...(input.sourcePaths ?? []),
+          ]),
+        ];
+        const managedAttachments: Array<AttachmentSummary & { path: string }> = [];
+        const seenAttachmentIds = new Set<string>();
+        for (const upload of [...(input.managedAttachments ?? []), ...resolvedDraftUploads]) {
+          if (seenAttachmentIds.has(upload.id)) continue;
+          seenAttachmentIds.add(upload.id);
+          managedAttachments.push(upload);
+        }
+        for (const sourcePath of input.sourcePaths ?? []) {
+          const existing = this.#upload("path", sourcePath);
+          if (existing && !seenAttachmentIds.has(existing.id)) {
+            seenAttachmentIds.add(existing.id);
+            managedAttachments.push(existing);
+          }
+        }
         const stored = recipients.map((recipientAgentId): StoredDelivery => {
           const delivery: QueueDelivery = {
             id: randomUUID(),
@@ -173,7 +216,7 @@ export class MailboxStore {
             recipientAgentId,
             sender: input.sender,
             text: input.text,
-            attachments: (input.managedAttachments ?? []).map(({ path: _path, ...summary }) => summary),
+            attachments: managedAttachments.map(({ path: _path, ...summary }) => summary),
             replyToMessageId: input.replyToMessageId ?? null,
             status: "queued",
             position: null,
@@ -185,7 +228,7 @@ export class MailboxStore {
           return {
             context: {
               delivery,
-              managedAttachments: input.managedAttachments ?? [],
+              managedAttachments,
               ...(input.channelId ? { channelId: input.channelId } : {}),
               ...(input.taskId ? { taskId: input.taskId } : {}),
               ...(input.localScript ? { localScript: true as const } : {}),
@@ -194,7 +237,7 @@ export class MailboxStore {
               ...(input.senderChannelId ? { senderChannelId: input.senderChannelId } : {}),
             },
             idempotencyKey: input.idempotencyKey ?? null,
-            sourcePaths: input.sourcePaths ?? [],
+            sourcePaths,
           };
         });
         for (const delivery of stored) this.#write(delivery);
@@ -412,6 +455,16 @@ export class MailboxStore {
   /** The host claims a message's uploads before the send runs; this hands them to the message. */
   channelUploads: (draftIds: readonly string[]) => ChannelUpload[] = () => [];
 
+  /** The host validates and copies agent source file paths into T3's attachment store. */
+  channelSourceUploads: (
+    sourcePaths: readonly string[],
+    context: {
+      readonly channelId: string;
+      readonly messageId: string;
+      readonly sender?: QueueDelivery["sender"];
+    },
+  ) => Effect.Effect<ChannelUpload[], StoredStateFailure> = () => Effect.succeed([]);
+
   commitChannelAttachments = Effect.fn("MailboxStore.commitChannelAttachments")(function* (
     this: MailboxStore,
     input: {
@@ -424,26 +477,76 @@ export class MailboxStore {
       assertOpen?: () => void;
     },
   ): Effect.fn.Return<CommittedChannelAttachments, StoredStateFailure> {
-    const uploads = yield* Effect.try({
+    yield* Effect.try({
       try: () => {
         input.assertOpen?.();
+      },
+      catch: failure,
+    });
+    const resolvedDrafts = yield* Effect.try({
+      try: () => {
         const claimed = this.channelUploads(input.draftIds);
+        const byId = new Map<string, ChannelUpload>();
+        const newlyInserted: ChannelUpload[] = [];
+        for (const upload of claimed) {
+          byId.set(upload.id, upload);
+          newlyInserted.push(upload);
+        }
+        for (const id of input.draftIds) {
+          if (byId.has(id)) continue;
+          const existing = this.#upload("attachment_id", id);
+          if (existing) byId.set(existing.id, existing);
+        }
+        return { uploads: [...byId.values()], newlyInserted };
+      },
+      catch: failure,
+    });
+    const sourceUploads: ChannelUpload[] = [];
+    const missingPaths: string[] = [];
+    yield* Effect.try({
+      try: () => {
+        for (const sourcePath of input.sourcePaths ?? []) {
+          const existing = this.#upload("path", sourcePath);
+          if (existing) sourceUploads.push(existing);
+          else missingPaths.push(sourcePath);
+        }
+      },
+      catch: failure,
+    });
+    const imported =
+      missingPaths.length > 0
+        ? yield* this.channelSourceUploads(missingPaths, {
+            channelId: input.channelId,
+            messageId: input.messageId,
+            ...(input.sender !== undefined ? { sender: input.sender } : {}),
+          })
+        : [];
+    const allUploads: ChannelUpload[] = [];
+    const seen = new Set<string>();
+    for (const upload of [...resolvedDrafts.uploads, ...sourceUploads, ...imported]) {
+      if (seen.has(upload.id)) continue;
+      seen.add(upload.id);
+      allUploads.push(upload);
+    }
+    const inserted = [...resolvedDrafts.newlyInserted, ...imported];
+    yield* Effect.try({
+      try: () => {
+        input.assertOpen?.();
         const insert = this.#db().prepare(
           "INSERT OR REPLACE INTO t3_channel_attachments (attachment_id, path, summary_json) VALUES (?, ?, ?)",
         );
-        for (const { path, ...summary } of claimed) insert.run(summary.id, path, JSON.stringify(summary));
-        return claimed;
+        for (const { path, ...summary } of inserted) insert.run(summary.id, path, JSON.stringify(summary));
       },
       catch: failure,
     });
     return {
       text: input.text,
-      attachments: uploads.map(({ path: _path, ...summary }) => summary),
+      attachments: allUploads.map(({ path: _path, ...summary }) => summary),
       accept: Effect.void,
       revert: Effect.try({
         try: () => {
           const remove = this.#db().prepare("DELETE FROM t3_channel_attachments WHERE attachment_id = ?");
-          for (const upload of uploads) remove.run(upload.id);
+          for (const upload of inserted) remove.run(upload.id);
         },
         catch: failure,
       }),

@@ -1,4 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
+import {
+  fileAttachmentTooLargeMessage,
+  formatAttachmentSize,
+} from "@t3tools/client-runtime/state/attachments";
 import {
   type ChatAttachment,
   type EnvironmentId,
@@ -6,8 +11,11 @@ import {
   type OpenBotBot,
   type OpenBotChannelMessage,
   openBotChannelWorkerIds,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ServerProviderSkill,
 } from "@t3tools/contracts";
-import { ChannelQuote } from "./ChannelQuote";
 import {
   appendOpenBotMention,
   editOpenBotMentionDraft,
@@ -15,30 +23,32 @@ import {
   insertOpenBotMention,
   serializeOpenBotMentionDraft,
 } from "@t3tools/shared/openbotMentionDraft";
-import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { AsyncResult } from "effect/reactivity";
 import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   AtSignIcon,
   CircleAlertIcon,
+  ImageIcon,
   PaperclipIcon,
+  PlayIcon,
   RouteIcon,
   UsersIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
+import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import {
-  readChannelDraft,
-  stageAttachment,
-  type StagedAttachment,
-  useChannelDraft,
-  updateChannelDraft,
-} from "./channelDraftStore";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
-import { readAloudController } from "../../speech/readAloud";
-import { TextFieldSpeechControls, useTextFieldSpeech } from "../../speech/useTextFieldSpeech";
+  type ComposerListEdit,
+  listContinuationForEnter,
+  listIndentForTab,
+  listOutdentForTab,
+} from "../../composer-list-continuation";
+import { useAttachmentUploadProgress } from "../../hooks/useAttachmentUploadProgress";
+import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useTheme } from "../../hooks/useTheme";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import {
@@ -46,20 +56,71 @@ import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
   releaseDraftAttachment,
+  retryAttachmentUpload,
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
-import { cn } from "../../lib/utils";
-import { serverEnvironment } from "../../state/server";
+import {
+  attachmentUploadFailureText,
+  type AttachmentUploadState,
+} from "../../lib/attachmentUploadState";
+import { isHeicImageFile, prepareImageForAttachment } from "../../lib/imageCompression";
+import { cn, isMacPlatform } from "../../lib/utils";
+import { prepareVideoFirstFrame } from "../../lib/videoFirstFrame";
+import { readAloudController } from "../../speech/readAloud";
+import { useDictationShortcut } from "../../speech/useDictationShortcut";
+import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { textDirection } from "../../textDirection";
+import { isVideoAttachment } from "../../types";
+import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../composerContextPresentation";
+import type { PastedComposerClipboard } from "../composerInlineTokenPaste";
+import {
+  type ComposerPromptEditorHandle,
+  ComposerPromptEditorTiptap as ComposerPromptEditor,
+} from "../ComposerPromptEditorTiptap";
+import { ComposerFilePreviewDialog } from "../chat/ComposerAttachmentStrip";
 import { ComposerBanner } from "../chat/ComposerBanner";
+import { ComposerImageThumbnail } from "../chat/ComposerImageThumbnail";
+import { ComposerDictationLevelPill, ComposerSpeechControls } from "../chat/ComposerSpeechButton";
+import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
+import {
+  attachVideoThumbnail,
+  buildExpandedImagePreview,
+  type ExpandedImagePreview,
+} from "../chat/ExpandedImagePreview";
+import type { EditedImage } from "../chat/ImageAnnotationOverlay";
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { ReadAloudBar } from "../chat/ReadAloudBar";
+import { VoiceInputSetup } from "../chat/VoiceInputSetup";
+import {
+  classifyComposerAttachmentFile,
+  clipboardHtmlImageContent,
+  clipboardImageNotReady,
+  imagesToAttachBesidePastedText,
+  shouldHandleComposerAttachmentPaste,
+} from "../chat/composerAttachmentFiles";
+import { splitTransferredFiles } from "../chat/workspaceFileDrop";
+import { AttachmentImage } from "../media/AttachmentImage";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { RefreshIcon } from "../ui/refresh-icon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { MemberAvatar } from "./ChannelAvatar";
+import { serializeChannelCitations } from "./channelCitations";
+import { ChannelQuote } from "./ChannelQuote";
+import {
+  leadingAutoMentionReplaceEnd,
+  readChannelDraft,
+  stageAttachment,
+  type StagedAttachment,
+  updateChannelDraft,
+  useChannelDraft,
+} from "./channelDraftStore";
+
+const EMPTY_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
 
 /** The `@name` being typed right before the caret, if any. */
 function typedMention(text: string, caret: number) {
@@ -91,7 +152,7 @@ function channelIdFromDraftKey(draftKey: string, environmentId: EnvironmentId): 
 export function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly draftKey: string;
-  readonly inputRef: React.RefObject<HTMLTextAreaElement | null>;
+  readonly inputRef: React.RefObject<ComposerPromptEditorHandle | null>;
   readonly members: ReadonlyArray<OpenBotBot>;
   readonly lead: OpenBotBot | undefined;
   readonly directTo?: string;
@@ -105,27 +166,64 @@ export function ChannelComposer(props: {
   ) => Promise<boolean>;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const { inputRef, draftKey } = props;
+  const composerRichTextEnabled = useClientSettings((settings) => settings.composerRichTextEnabled);
+  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const label = props.directTo ? gt`Message ${{ name: props.directTo }}` : gt`Message the channel`;
+  const composerBoxRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const pasteAsTextUntilRef = useRef(0);
   const { body, files: staged } = useChannelDraft(draftKey);
   const { text } = body;
   const [sending, setSending] = useState(false);
-  const [caret, setCaret] = useState(0);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [caret, setCaret] = useState(text.length);
   const [active, setActive] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const listId = useId();
-  const speech = useTextFieldSpeech({
+  const speechOwnerKey = JSON.stringify(["openbot-channel", draftKey]);
+  const speech = useEnvironmentSpeechInput({
     environmentId: props.environmentId,
-    ownerKey: JSON.stringify(["openbot-channel", draftKey]),
-    text,
-    textareaRef: inputRef,
-    onTextChange: (value) =>
-      updateChannelDraft(draftKey, (current) => ({
-        body: editOpenBotMentionDraft(current.body, value),
-        dictated: true,
-      })),
+    ownerKey: speechOwnerKey,
     disabled: sending,
+    offerSetup: false,
+    readsActivity: false,
+    readDraft: () => {
+      const snapshot = inputRef.current?.readSnapshot();
+      const selection = inputRef.current?.readSelectionRange();
+      const currentText = snapshot?.value ?? readChannelDraft(draftKey).body.text;
+      return {
+        text: currentText,
+        selection: selection ?? { start: currentText.length, end: currentText.length },
+      };
+    },
+    commitDraft: (nextText, selection) => {
+      const clamped =
+        nextText.length > OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH
+          ? nextText.slice(0, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH)
+          : nextText;
+      updateChannelDraft(draftKey, (current) => ({
+        body: editOpenBotMentionDraft(current.body, clamped),
+        dictated: true,
+      }));
+      const nextCursor = Math.min(selection.end, clamped.length);
+      setCaret(nextCursor);
+      inputRef.current?.requestSelectionRange(clamped, {
+        start: Math.min(selection.start, clamped.length),
+        end: nextCursor,
+      });
+    },
+  });
+  const dictationShortcutLabel = useDictationShortcut({
+    keybindings,
+    speech,
+    disabled: sending,
+    terminalOpen: false,
+    modelPickerOpen: false,
+    targetRef: composerBoxRef,
   });
   const recording = speech.state.phase === "recording";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- OpenBot stops a reply being read aloud when the user dictates again
@@ -146,6 +244,7 @@ export function ChannelComposer(props: {
           ...(props.members.length > 1 && EVERYONE.startsWith(needle) ? [null] : []),
         ];
   const highlighted = Math.min(active, options.length - 1);
+
   const choose = (member: OpenBotBot | null) => {
     if (typed === null) return;
     const next = insertOpenBotMention(body, member, typed.start, caret);
@@ -153,20 +252,118 @@ export function ChannelComposer(props: {
     updateChannelDraft(draftKey, () => ({ body: next }));
     setCaret(at);
     setActive(0);
-    requestAnimationFrame(() => inputRef.current?.setSelectionRange(at, at));
+    inputRef.current?.requestSelectionRange(next.text, { start: at, end: at });
+    requestAnimationFrame(() => inputRef.current?.focusAt(at));
   };
 
-  const attach = (picked: ReadonlyArray<File>) => {
-    const added = picked.map(stageAttachment);
-    for (const image of added) startAttachmentUpload({ environmentId: props.environmentId, image });
-    updateChannelDraft(draftKey, (current) => ({ files: [...current.files, ...added] }));
+  const attach = async (picked: ReadonlyArray<File>) => {
+    if (picked.length === 0) return;
+    const currentCount = readChannelDraft(draftKey).files.length;
+    const remainingSlots = Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - currentCount);
+    if (remainingSlots === 0) {
+      toastManager.add({ type: "error", title: gt`The attachment limit has been reached.` });
+      return;
+    }
+    const candidates = picked.slice(0, remainingSlots);
+    if (picked.length > remainingSlots) {
+      toastManager.add({ type: "error", title: gt`The attachment limit has been reached.` });
+    }
+    const shouldResize = readResizeImageAttachments();
+    const added: StagedAttachment[] = [];
+    for (const rawFile of candidates) {
+      const kind = classifyComposerAttachmentFile(rawFile);
+      let fileToStage = rawFile;
+      if (kind === "image") {
+        if (
+          shouldResize ||
+          isHeicImageFile(rawFile) ||
+          rawFile.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+        ) {
+          const prepared = await prepareImageForAttachment(
+            rawFile,
+            PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+            { resize: shouldResize },
+          );
+          if (prepared.ok) {
+            fileToStage = prepared.file;
+          } else if (rawFile.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+            toastManager.add({
+              type: "error",
+              title: fileAttachmentTooLargeMessage(
+                rawFile.name,
+                PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+                messages,
+              ),
+            });
+            continue;
+          }
+        }
+      } else if (rawFile.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
+        toastManager.add({
+          type: "error",
+          title: fileAttachmentTooLargeMessage(
+            rawFile.name,
+            PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+            messages,
+          ),
+        });
+        continue;
+      }
+      const stagedItem = stageAttachment(fileToStage);
+      startAttachmentUpload({ environmentId: props.environmentId, image: stagedItem });
+      added.push(stagedItem);
+    }
+    if (added.length > 0) {
+      updateChannelDraft(draftKey, (current) => ({ files: [...current.files, ...added] }));
+    }
   };
+
   const detach = (attachment: StagedAttachment) => {
     releaseDraftAttachment(attachment);
     if (attachment.type === "image") URL.revokeObjectURL(attachment.previewUrl);
     updateChannelDraft(draftKey, (current) => ({
       files: current.files.filter((candidate) => candidate !== attachment),
     }));
+  };
+
+  const replaceImage = async (imageId: string, editedFile: File): Promise<EditedImage | null> => {
+    const existing = readChannelDraft(draftKey).files.find(
+      (candidate): candidate is ComposerImageAttachment =>
+        candidate.type === "image" && candidate.id === imageId,
+    );
+    if (!existing) return null;
+    const prepared = await prepareImageForAttachment(
+      editedFile,
+      PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+      { resize: false },
+    );
+    const nextFile = prepared.ok ? prepared.file : editedFile;
+    if (nextFile.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+      toastManager.add({
+        type: "error",
+        title: fileAttachmentTooLargeMessage(
+          nextFile.name,
+          PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+          messages,
+        ),
+      });
+      return null;
+    }
+    releaseDraftAttachment(existing);
+    URL.revokeObjectURL(existing.previewUrl);
+    const nextPreviewUrl = URL.createObjectURL(nextFile);
+    const replacement: ComposerImageAttachment = {
+      ...existing,
+      file: nextFile,
+      mimeType: nextFile.type || existing.mimeType,
+      sizeBytes: nextFile.size,
+      previewUrl: nextPreviewUrl,
+    };
+    startAttachmentUpload({ environmentId: props.environmentId, image: replacement });
+    updateChannelDraft(draftKey, (current) => ({
+      files: current.files.map((candidate) => (candidate.id === imageId ? replacement : candidate)),
+    }));
+    return { file: nextFile, src: nextPreviewUrl };
   };
 
   const send = async () => {
@@ -194,7 +391,9 @@ export function ChannelComposer(props: {
       });
       return;
     }
-    const serializedText = serializeOpenBotMentionDraft(draft.body).trim();
+    const serializedText = serializeChannelCitations(
+      serializeOpenBotMentionDraft(draft.body),
+    ).trim();
     const dictated = draft.dictated === true;
     const outgoingIds = new Set(outgoing.map((attachment) => attachment.id));
     // Clear the composer immediately so optimistic messages feel instant while the server routes.
@@ -202,8 +401,10 @@ export function ChannelComposer(props: {
     updateChannelDraft(draftKey, (current) => ({
       body: current.body == draft.body ? emptyOpenBotMentionDraft : current.body,
       replyId: current.replyId == draft.replyId ? null : current.replyId,
+      autoMentionAgentId: current.body == draft.body ? null : current.autoMentionAgentId,
       files: current.files.filter((candidate) => !outgoingIds.has(candidate.id)),
     }));
+    setCaret(0);
     inputRef.current?.focus();
 
     const sent = await props.onSend(serializedText, attachments, dictated);
@@ -217,36 +418,220 @@ export function ChannelComposer(props: {
       updateChannelDraft(draftKey, (current) => ({
         body: current.body.text.length === 0 ? draft.body : current.body,
         replyId: current.replyId === null ? draft.replyId : current.replyId,
+        autoMentionAgentId:
+          current.body.text.length === 0
+            ? (draft.autoMentionAgentId ?? null)
+            : current.autoMentionAgentId,
         files: [
           ...outgoing,
           ...current.files.filter((candidate) => !outgoingIds.has(candidate.id)),
         ],
       }));
+      setCaret(draft.body.text.length);
     }
     inputRef.current?.focus();
   };
-  const mention = (member: OpenBotBot | null) => {
-    const first = body.mentions[0];
-    if (member ? first?.start == 0 && first.id == member.id : /^@everyone(?:\s|$)/iu.test(text))
-      return;
-    updateChannelDraft(draftKey, () => ({
-      body: insertOpenBotMention(body, member, 0, text.length - text.trimStart().length),
-    }));
-    inputRef.current?.focus();
+
+  const applyListEdit = (
+    listEdit: (value: string, start: number, end: number) => ComposerListEdit | null,
+  ): boolean => {
+    if (!composerRichTextEnabled) return false;
+    const selection = inputRef.current?.readSelectionRange();
+    const snapshot = inputRef.current?.readSnapshot();
+    if (!selection || !snapshot || snapshot.value !== text) return false;
+    const edit = listEdit(snapshot.value, selection.start, selection.end);
+    if (!edit) return false;
+    const nextText =
+      snapshot.value.slice(0, edit.start) + edit.replacement + snapshot.value.slice(edit.end);
+    const clamped =
+      nextText.length > OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH
+        ? nextText.slice(0, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH)
+        : nextText;
+    const nextCursor = Math.min(edit.cursorAfter, clamped.length);
+    updateChannelDraft(draftKey, () => ({ body: editOpenBotMentionDraft(body, clamped) }));
+    setCaret(nextCursor);
+    inputRef.current?.requestSelectionRange(clamped, { start: nextCursor, end: nextCursor });
+    return true;
   };
+
+  const onEditorChange = useStableCallback(
+    (
+      nextValue: string,
+      nextCursor: number,
+      _expandedCursor: number,
+      _cursorAdjacentToMention: boolean,
+      _contextIds: string[],
+      textChanged: boolean,
+    ) => {
+      if (textChanged) {
+        const clamped =
+          nextValue.length > OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH
+            ? nextValue.slice(0, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH)
+            : nextValue;
+        updateChannelDraft(draftKey, () => ({
+          body: editOpenBotMentionDraft(body, clamped),
+          autoMentionAgentId: null,
+        }));
+        setDismissedAt(null);
+        setActive(0);
+        setCaret(Math.min(nextCursor, clamped.length));
+        return;
+      }
+      setCaret(nextCursor);
+    },
+  );
+
+  const onEditorCommandKeyDown = useStableCallback(
+    (key: string, event: KeyboardEvent, isTaskItem = false): boolean => {
+      if (event.isComposing || event.keyCode === 229) return false;
+      if (options.length > 0) {
+        if (
+          (key === "ArrowDown" || key === "ArrowUp") &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          !event.ctrlKey
+        ) {
+          const step = key === "ArrowDown" ? 1 : -1;
+          setActive((highlighted + step + options.length) % options.length);
+          return true;
+        }
+        if (
+          (key === "Enter" || key === "Tab") &&
+          !event.shiftKey &&
+          !event.metaKey &&
+          !event.ctrlKey
+        ) {
+          choose(options[highlighted] ?? null);
+          return true;
+        }
+        if (key === "Escape") {
+          setDismissedAt(typed?.start ?? null);
+          return true;
+        }
+      }
+      if (key === "Tab" && event.shiftKey) {
+        return applyListEdit(listOutdentForTab);
+      }
+      const wantsSend =
+        key === "Enter" &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (sendShortcut === "mod-enter"
+          ? event.metaKey || event.ctrlKey
+          : !event.metaKey && !event.ctrlKey);
+      if (wantsSend) {
+        if (!event.repeat) speech.submitAfterDictation(() => void send());
+        return true;
+      }
+      if (key === "Enter" && isTaskItem) return false;
+      if (key === "Enter" || (key === "Tab" && !event.shiftKey)) {
+        return applyListEdit(
+          key === "Enter"
+            ? (value, start, end) => (start === end ? listContinuationForEnter(value, start) : null)
+            : listIndentForTab,
+        );
+      }
+      return false;
+    },
+  );
+
+  const onEditorPaste = useStableCallback(
+    (
+      event: React.ClipboardEvent<HTMLElement>,
+      _readClipboard: (plainTextOnly: boolean) => PastedComposerClipboard,
+    ) => {
+      if (speech.freezesEditor) {
+        event.preventDefault();
+        return;
+      }
+      const { files, folders, unreadyImages } = splitTransferredFiles(event.clipboardData);
+      const bypassAutoAttachment = Date.now() <= pasteAsTextUntilRef.current;
+      pasteAsTextUntilRef.current = 0;
+      if (
+        clipboardImageNotReady({
+          types: event.clipboardData.types,
+          files,
+          folders,
+          unreadyImages,
+        })
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        toastManager.add({
+          type: "error",
+          title: gt`The pasted image has not finished copying. Paste again in a moment.`,
+        });
+        return;
+      }
+      const plainText = event.clipboardData.getData("text/plain");
+      const htmlImageContent =
+        files.length > 0 && plainText.length > 0
+          ? clipboardHtmlImageContent(event.clipboardData.getData("text/html"))
+          : "none";
+      if (
+        files.length > 0 &&
+        shouldHandleComposerAttachmentPaste({
+          files,
+          plainText,
+          bypassAutoAttachment,
+          htmlIsOnlyImage: htmlImageContent === "only-image",
+        })
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        void attach(files);
+        return;
+      }
+      const imagesBesideText = imagesToAttachBesidePastedText({
+        files,
+        plainText,
+        bypassAutoAttachment,
+        htmlHasImageAndText: htmlImageContent === "image-and-text",
+      });
+      if (imagesBesideText.length > 0) {
+        void attach(imagesBesideText);
+      }
+    },
+  );
+
+  const mention = (member: OpenBotBot | null) => {
+    const current = readChannelDraft(draftKey);
+    const first = current.body.mentions[0];
+    if (
+      member
+        ? first?.start == 0 && first.id == member.id
+        : /^@everyone(?:\s|$)/iu.test(current.body.text)
+    ) {
+      updateChannelDraft(draftKey, () => ({ autoMentionAgentId: null }));
+      return;
+    }
+    const replaceEnd =
+      leadingAutoMentionReplaceEnd(current) ??
+      current.body.text.length - current.body.text.trimStart().length;
+    const next = insertOpenBotMention(current.body, member, 0, replaceEnd);
+    updateChannelDraft(draftKey, () => ({ body: next, autoMentionAgentId: null }));
+    setCaret(next.text.length);
+    inputRef.current?.requestSelectionRange(next.text, {
+      start: next.text.length,
+      end: next.text.length,
+    });
+    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+  };
+
   const quickMention = (member: OpenBotBot | null) => {
     const next = appendOpenBotMention(body, member);
     if (next !== body) {
       updateChannelDraft(draftKey, () => ({ body: next }));
       setCaret(next.text.length);
+      inputRef.current?.requestSelectionRange(next.text, {
+        start: next.text.length,
+        end: next.text.length,
+      });
     }
-    requestAnimationFrame(() => {
-      const textarea = inputRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(next.text.length, next.text.length);
-    });
+    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
   };
+
   const showQuickMentionBar = !props.directTo && props.members.length > 0;
   const channelId = props.directTo ? null : channelIdFromDraftKey(draftKey, props.environmentId);
 
@@ -301,14 +686,35 @@ export function ChannelComposer(props: {
         </div>
       ) : null}
       <div
-        className="relative rounded-2xl border bg-card shadow-xs/5 focus-within:border-ring"
+        ref={composerBoxRef}
+        className={cn(
+          "relative rounded-2xl border bg-card shadow-xs/5 focus-within:border-ring",
+          isDragOver && "border-primary/70 ring-2 ring-primary/25",
+        )}
+        onKeyDownCapture={(event) => {
+          if (isPasteAsTextShortcut(event.nativeEvent, isMacPlatform(navigator.platform))) {
+            pasteAsTextUntilRef.current = Date.now() + 750;
+          }
+        }}
+        onDragEnter={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          dragDepthRef.current += 1;
+          setIsDragOver(true);
+        }}
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes("Files")) event.preventDefault();
         }}
+        onDragLeave={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setIsDragOver(false);
+        }}
         onDrop={(event) => {
+          dragDepthRef.current = 0;
+          setIsDragOver(false);
           if (event.dataTransfer.files.length === 0) return;
           event.preventDefault();
-          attach(Array.from(event.dataTransfer.files));
+          void attach(Array.from(event.dataTransfer.files));
         }}
       >
         {options.length > 0 ? (
@@ -379,70 +785,72 @@ export function ChannelComposer(props: {
               size="icon-xs"
               variant="ghost"
               aria-label={gt`Cancel reply`}
-              onClick={() => updateChannelDraft(draftKey, () => ({ replyId: null }))}
+              onClick={() =>
+                updateChannelDraft(draftKey, (current) => {
+                  const autoEnd = leadingAutoMentionReplaceEnd(current);
+                  const stripUntouchedMention =
+                    autoEnd !== null && current.body.text.slice(autoEnd).trim().length === 0;
+                  return {
+                    replyId: null,
+                    ...(stripUntouchedMention
+                      ? { body: emptyOpenBotMentionDraft, autoMentionAgentId: null }
+                      : {}),
+                  };
+                })
+              }
             >
               <XIcon aria-hidden />
             </Button>
           </div>
         ) : null}
         <StagedAttachmentList
+          environmentId={props.environmentId}
           attachments={staged}
           disabled={sending}
           onRemove={detach}
+          onReplaceImage={replaceImage}
           className="px-3 pt-3"
         />
-        <textarea
-          ref={inputRef}
-          aria-label={label}
-          placeholder={props.lead ? gt`Message ${{ name: props.lead.name }}, or @ a member` : label}
-          role="combobox"
-          aria-expanded={options.length > 0}
-          aria-controls={options.length > 0 ? listId : undefined}
-          aria-activedescendant={options.length > 0 ? `${listId}-${highlighted}` : undefined}
-          aria-autocomplete="list"
-          className="field-sizing-content max-h-60 min-h-11 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm outline-none placeholder:text-muted-foreground/72"
-          rows={1}
-          readOnly={speech.freezesEditor}
-          value={text}
-          maxLength={OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH}
-          onChange={(event) => {
-            const value = event.target.value;
-            updateChannelDraft(draftKey, () => ({ body: editOpenBotMentionDraft(body, value) }));
-            setDismissedAt(null);
-            setCaret(event.target.selectionStart);
-            setActive(0);
-          }}
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-          onPaste={(event) => {
-            const pasted = Array.from(event.clipboardData.files);
-            const hasImage = pasted.some((file) => file.type.startsWith("image/"));
-            if (pasted.length === 0) return;
-            if (!hasImage && event.clipboardData.getData("text/plain") !== "") return;
-            event.preventDefault();
-            attach(pasted);
-          }}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
-            if (options.length > 0) {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                const step = event.key === "ArrowDown" ? 1 : -1;
-                return setActive((highlighted + step + options.length) % options.length);
-              }
-              if (event.key === "Enter" || event.key === "Tab") {
-                event.preventDefault();
-                return choose(options[highlighted] ?? null);
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                return setDismissedAt(typed?.start ?? null);
-              }
+        <div className="relative px-3.5 pt-3 pb-1 text-sm">
+          {speech.state.phase === "recording" || speech.state.phase === "transcribing" ? (
+            <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-1 flex justify-center">
+              <ComposerDictationLevelPill ownerKey={speechOwnerKey} live={recording} />
+            </div>
+          ) : null}
+          <ComposerPromptEditor
+            draftKey={draftKey}
+            editorRef={inputRef}
+            ariaLabel={label}
+            placeholder={
+              props.lead ? gt`Message ${{ name: props.lead.name }}, or @ a member` : label
             }
-            if (event.key !== "Enter" || event.shiftKey) return;
-            event.preventDefault();
-            if (!event.repeat) speech.submitAfterDictation(() => void send());
-          }}
-        />
+            suggestionListId={options.length > 0 ? listId : undefined}
+            activeSuggestionId={options.length > 0 ? `${listId}-${highlighted}` : undefined}
+            richTextEnabled={composerRichTextEnabled}
+            inlineChips="citations-only"
+            value={text}
+            cursor={caret}
+            contextRecords={EMPTY_COMPOSER_CONTEXT_RECORDS}
+            skills={EMPTY_SKILLS}
+            onCitationDraftSave={(replacedValue, savedValue) => {
+              updateChannelDraft(draftKey, (current) =>
+                current.body.text === replacedValue
+                  ? { body: editOpenBotMentionDraft(current.body, savedValue) }
+                  : {},
+              );
+            }}
+            onCitationSubmitAndSend={() => {
+              if (!canSend) return false;
+              speech.submitAfterDictation(() => void send());
+              return true;
+            }}
+            disabled={sending || speech.freezesEditor}
+            className="max-h-60 min-h-11"
+            onChange={onEditorChange}
+            onCommandKeyDown={onEditorCommandKeyDown}
+            onPaste={onEditorPaste}
+          />
+        </div>
         <div className="flex items-center gap-1 px-2 pb-2">
           <input
             ref={fileInputRef}
@@ -451,7 +859,7 @@ export function ChannelComposer(props: {
             hidden
             aria-label={gt`Files to attach`}
             onChange={(event) => {
-              attach(Array.from(event.target.files ?? []));
+              void attach(Array.from(event.target.files ?? []));
               // The same file can be picked again after it is removed.
               event.target.value = "";
             }}
@@ -505,7 +913,34 @@ export function ChannelComposer(props: {
             </Menu>
           )}
           <span className="min-w-0 flex-1" />
-          <TextFieldSpeechControls speech={speech} disabled={sending} />
+          {speech.available || speech.state.phase !== "idle" ? (
+            <ComposerSpeechControls
+              size="compact"
+              state={speech.state}
+              shortcutLabel={dictationShortcutLabel}
+              disabled={sending}
+              onStart={() => void speech.start()}
+              onPrewarm={speech.prewarm}
+              onStop={() => void speech.stop()}
+              onCancel={speech.cancel}
+              onSkipPostProcessing={speech.skipPostProcessing}
+            />
+          ) : null}
+          <VoiceInputSetup
+            environmentId={speech.transcriptionEnvironmentId}
+            open={speech.setup.open}
+            step={speech.setup.step}
+            status={speech.status}
+            model={speech.setup.model}
+            language={speech.setup.language}
+            downloading={speech.setup.downloading}
+            error={speech.setup.error}
+            onOpenChange={speech.setup.setOpen}
+            onRetryCatalog={speech.setup.retryCatalog}
+            onDownload={() => void speech.setup.download()}
+            onCancelDownload={() => void speech.setup.cancelDownload()}
+            onStartRecording={() => void speech.setup.startRecording()}
+          />
           <Button
             size="icon-sm"
             aria-label={sending ? gt`Sending` : gt`Send`}
@@ -659,11 +1094,45 @@ function ChannelComposerStatusLine(props: {
   );
 }
 
-/** Picked files waiting to send, each with its upload state and a remove button. */
+function StagedUploadProgressLabel({
+  id,
+  upload,
+  fallback,
+}: {
+  readonly id: string;
+  readonly upload: AttachmentUploadState | undefined;
+  readonly fallback?: string;
+}) {
+  return useAttachmentUploadProgress(id, upload) ?? fallback ?? null;
+}
+
+function StagedVideoThumb({ file }: { readonly file: File }) {
+  const setVideo = (video: HTMLVideoElement | null) => {
+    if (!video) return;
+    return attachVideoThumbnail(video, file);
+  };
+  return (
+    <video
+      ref={setVideo}
+      muted
+      playsInline
+      preload="metadata"
+      aria-hidden="true"
+      onLoadedMetadata={(event) => prepareVideoFirstFrame(event.currentTarget)}
+      className="pointer-events-none absolute inset-0 size-full object-cover"
+    />
+  );
+}
+
+/** Picked files waiting to send, each with preview, upload progress/retry, and a remove button. */
 export function StagedAttachmentList(props: {
+  readonly environmentId?: EnvironmentId | undefined;
   readonly attachments: ReadonlyArray<StagedAttachment>;
   readonly disabled: boolean;
   readonly onRemove: (attachment: StagedAttachment) => void;
+  readonly onReplaceImage?:
+    | ((imageId: string, file: File) => Promise<EditedImage | null>)
+    | undefined;
   readonly className?: string;
 }) {
   const gt = useGT();
@@ -671,56 +1140,289 @@ export function StagedAttachmentList(props: {
   const locale = useFormattingLocale();
   const { resolvedTheme } = useTheme();
   const uploads = useAttachmentUploadStore((store) => store.uploadsByImageId);
+  const [expandedMedia, setExpandedMedia] = useState<ExpandedImagePreview | null>(null);
+  const [previewFileId, setPreviewFileId] = useState<string | null>(null);
+
   if (props.attachments.length === 0) return null;
+
+  const images = props.attachments.filter(
+    (attachment): attachment is ComposerImageAttachment => attachment.type === "image",
+  );
+  const videos = props.attachments.filter(
+    (attachment): attachment is ComposerFileAttachment =>
+      attachment.type === "file" && attachment.file !== undefined && isVideoAttachment(attachment),
+  );
+  const otherFiles = props.attachments.filter(
+    (attachment): attachment is ComposerFileAttachment =>
+      attachment.type === "file" &&
+      !(attachment.file !== undefined && isVideoAttachment(attachment)),
+  );
+  const previewFile =
+    previewFileId === null ? null : (otherFiles.find((file) => file.id === previewFileId) ?? null);
+
   return (
-    <ul className={cn("flex flex-wrap gap-2", props.className)} aria-label={gt`Attached files`}>
-      {props.attachments.map((attachment) => {
-        const upload = uploads[attachment.id];
-        return (
-          <li
-            key={attachment.id}
-            className={cn(
-              "relative flex h-12 min-w-0 items-center gap-2 overflow-hidden rounded-lg border bg-background/70 pe-1",
-              upload?.status === "failed" && "border-destructive",
-            )}
-          >
-            {attachment.type === "image" ? (
-              <img
-                alt={attachment.name}
-                src={attachment.previewUrl}
-                className="size-12 shrink-0 object-cover"
-              />
-            ) : (
-              <span className="flex min-w-0 items-center gap-2 ps-2 text-sm">
-                <PierreEntryIcon pathValue={attachment.name} kind="file" theme={resolvedTheme} />
-                <span className="max-w-40 truncate">{attachment.name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {formatAttachmentSize(attachment.sizeBytes, m, locale)}
-                </span>
-              </span>
-            )}
-            {upload?.status === "uploading" ? (
-              <Spinner aria-hidden className="size-3.5 shrink-0" />
-            ) : upload?.status === "failed" ? (
-              <SharedTooltipTrigger
-                render={<span className="flex shrink-0 text-destructive" />}
-                label={upload.reason}
-              >
-                <CircleAlertIcon aria-label={upload.reason} className="size-3.5" />
-              </SharedTooltipTrigger>
-            ) : null}
-            <Button
-              disabled={props.disabled}
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Remove ${{ name: attachment.name }}`}
-              onClick={() => props.onRemove(attachment)}
-            >
-              <XIcon aria-hidden />
-            </Button>
+    <>
+      <ul className={cn("flex flex-col gap-2", props.className)} aria-label={gt`Attached files`}>
+        {images.length > 0 || videos.length > 0 ? (
+          <li className="flex flex-wrap gap-2">
+            {images.map((attachment) => {
+              const upload = uploads[attachment.id];
+              return (
+                <div
+                  key={attachment.id}
+                  className={cn(
+                    "group/attachment relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border bg-background",
+                    upload?.status === "failed" ? "border-destructive" : "border-border/80",
+                  )}
+                >
+                  <button
+                    type="button"
+                    className="block size-full cursor-zoom-in"
+                    aria-label={gt`Preview ${{ name: attachment.name }}`}
+                    onClick={() => {
+                      const preview = buildExpandedImagePreview(
+                        images,
+                        attachment.id,
+                        undefined,
+                        props.onReplaceImage,
+                      );
+                      if (preview) setExpandedMedia(preview);
+                    }}
+                  >
+                    <ComposerImageThumbnail
+                      file={attachment.file}
+                      alt={attachment.name}
+                      className="size-full object-cover"
+                      fallback={
+                        isHeicImageFile({ name: attachment.name, type: attachment.mimeType }) ? (
+                          <AttachmentImage
+                            name={attachment.name}
+                            mimeType={attachment.mimeType}
+                            src={attachment.previewUrl}
+                            alt={attachment.name}
+                            className="size-full object-cover"
+                          />
+                        ) : (
+                          <span
+                            role="img"
+                            aria-label={gt`Image attachment`}
+                            className="flex size-full items-center justify-center p-3 text-muted-foreground"
+                          >
+                            <ImageIcon aria-hidden="true" className="size-4" />
+                          </span>
+                        )
+                      }
+                    />
+                  </button>
+                  {upload?.status === "uploading" ? (
+                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/60 px-1 py-0.5 text-center text-3xs font-medium text-white tabular-nums">
+                      <StagedUploadProgressLabel id={attachment.id} upload={upload} />
+                    </span>
+                  ) : null}
+                  {upload?.status === "failed" ? (
+                    props.environmentId ? (
+                      <SharedTooltipTrigger
+                        render={
+                          <Button
+                            variant="overlay"
+                            size="icon-xs"
+                            className="absolute bottom-1 left-1"
+                            disabled={props.disabled}
+                            aria-label={gt`Retry upload for ${{ name: attachment.name }}`}
+                            onClick={() => {
+                              if (!props.environmentId) return;
+                              retryAttachmentUpload({
+                                environmentId: props.environmentId,
+                                image: attachment,
+                              });
+                            }}
+                          />
+                        }
+                        label={attachmentUploadFailureText(upload, m)}
+                      >
+                        <RefreshIcon />
+                      </SharedTooltipTrigger>
+                    ) : (
+                      <SharedTooltipTrigger
+                        render={
+                          <span className="absolute bottom-1 left-1 flex rounded bg-black/65 p-0.5 text-destructive" />
+                        }
+                        label={attachmentUploadFailureText(upload, m)}
+                      >
+                        <CircleAlertIcon aria-label={upload.reason} className="size-3.5" />
+                      </SharedTooltipTrigger>
+                    )
+                  ) : null}
+                  <Button
+                    disabled={props.disabled}
+                    variant="media-close"
+                    size="icon-xs"
+                    className="absolute top-1 right-1"
+                    aria-label={gt`Remove ${{ name: attachment.name }}`}
+                    onClick={() => props.onRemove(attachment)}
+                  >
+                    <XIcon aria-hidden />
+                  </Button>
+                </div>
+              );
+            })}
+            {videos.map((attachment) => {
+              const upload = uploads[attachment.id];
+              return (
+                <div
+                  key={attachment.id}
+                  className={cn(
+                    "group/attachment relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border bg-background",
+                    upload?.status === "failed" ? "border-destructive" : "border-border/80",
+                  )}
+                >
+                  <button
+                    type="button"
+                    className="relative block size-full cursor-zoom-in"
+                    aria-label={gt`Preview ${{ name: attachment.name }}`}
+                    onClick={() => {
+                      const preview = buildExpandedImagePreview([attachment], attachment.id);
+                      if (preview) setExpandedMedia(preview);
+                    }}
+                  >
+                    {attachment.file ? <StagedVideoThumb file={attachment.file} /> : null}
+                    <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
+                      <PlayIcon aria-hidden="true" className="size-4 fill-current" />
+                    </span>
+                  </button>
+                  {upload?.status === "uploading" ? (
+                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/60 px-1 py-0.5 text-center text-3xs font-medium text-white tabular-nums">
+                      <StagedUploadProgressLabel id={attachment.id} upload={upload} />
+                    </span>
+                  ) : null}
+                  {upload?.status === "failed" && props.environmentId ? (
+                    <SharedTooltipTrigger
+                      render={
+                        <Button
+                          variant="overlay"
+                          size="icon-xs"
+                          className="absolute bottom-1 left-1"
+                          disabled={props.disabled}
+                          aria-label={gt`Retry upload for ${{ name: attachment.name }}`}
+                          onClick={() => {
+                            if (!props.environmentId) return;
+                            retryAttachmentUpload({
+                              environmentId: props.environmentId,
+                              image: attachment,
+                            });
+                          }}
+                        />
+                      }
+                      label={attachmentUploadFailureText(upload, m)}
+                    >
+                      <RefreshIcon />
+                    </SharedTooltipTrigger>
+                  ) : null}
+                  <Button
+                    disabled={props.disabled}
+                    variant="media-close"
+                    size="icon-xs"
+                    className="absolute top-1 right-1"
+                    aria-label={gt`Remove ${{ name: attachment.name }}`}
+                    onClick={() => props.onRemove(attachment)}
+                  >
+                    <XIcon aria-hidden />
+                  </Button>
+                </div>
+              );
+            })}
           </li>
-        );
-      })}
-    </ul>
+        ) : null}
+        {otherFiles.map((attachment) => {
+          const upload = uploads[attachment.id];
+          return (
+            <li
+              key={attachment.id}
+              className={cn(
+                "flex min-w-0 items-center gap-2 rounded-lg border bg-background/70 px-2.5 py-1.5 text-sm",
+                upload?.status === "failed" ? "border-destructive" : "border-border/80",
+              )}
+            >
+              <PierreEntryIcon pathValue={attachment.name} kind="file" theme={resolvedTheme} />
+              <button
+                type="button"
+                dir={textDirection(attachment.name)}
+                aria-label={gt`Preview ${{ name: attachment.name }}`}
+                onClick={() => setPreviewFileId(attachment.id)}
+                className="min-w-0 flex-1 cursor-pointer truncate text-left hover:underline focus-visible:outline-2"
+              >
+                {attachment.name}
+              </button>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {upload?.status === "uploading" ? (
+                  <StagedUploadProgressLabel
+                    id={attachment.id}
+                    upload={upload}
+                    fallback={formatAttachmentSize(attachment.sizeBytes, m, locale)}
+                  />
+                ) : (
+                  formatAttachmentSize(attachment.sizeBytes, m, locale)
+                )}
+              </span>
+              {upload?.status === "uploading" ? (
+                <Spinner aria-hidden className="size-3.5 shrink-0" />
+              ) : upload?.status === "failed" ? (
+                props.environmentId ? (
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        disabled={props.disabled}
+                        aria-label={gt`Retry upload for ${{ name: attachment.name }}`}
+                        onClick={() => {
+                          if (!props.environmentId) return;
+                          retryAttachmentUpload({
+                            environmentId: props.environmentId,
+                            image: attachment,
+                          });
+                        }}
+                      />
+                    }
+                    label={attachmentUploadFailureText(upload, m)}
+                  >
+                    <RefreshIcon />
+                  </SharedTooltipTrigger>
+                ) : (
+                  <SharedTooltipTrigger
+                    render={<span className="flex shrink-0 text-destructive" />}
+                    label={attachmentUploadFailureText(upload, m)}
+                  >
+                    <CircleAlertIcon aria-label={upload.reason} className="size-3.5" />
+                  </SharedTooltipTrigger>
+                )
+              ) : null}
+              <Button
+                disabled={props.disabled}
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Remove ${{ name: attachment.name }}`}
+                onClick={() => props.onRemove(attachment)}
+              >
+                <XIcon aria-hidden />
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {expandedMedia ? (
+        <ExpandedImageDialog preview={expandedMedia} onClose={() => setExpandedMedia(null)} />
+      ) : null}
+      {previewFile ? (
+        <ComposerFilePreviewDialog
+          file={previewFile}
+          onRemove={(fileId) => {
+            const target = props.attachments.find((candidate) => candidate.id === fileId);
+            if (target) props.onRemove(target);
+          }}
+          onPreviewFileIdChange={setPreviewFileId}
+        />
+      ) : null}
+    </>
   );
 }

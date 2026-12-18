@@ -1,6 +1,7 @@
 import {
   CommandId,
   IDLE_COMPACTION_TEXT,
+  isOpenBotWorkThreadId,
   MessageId,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -175,7 +176,9 @@ export const make = Effect.gen(function* () {
     const timers = yield* FiberMap.make<ThreadId>();
     yield* forkParked(
       Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        event.type === "run.updated" && event.payload.status === "completed"
+        event.type === "run.updated" &&
+        event.payload.status === "completed" &&
+        !isOpenBotWorkThreadId(event.threadId)
           ? FiberMap.run(timers, event.threadId, compactWhenDue(event.threadId, event.payload))
           : Effect.void,
       ),

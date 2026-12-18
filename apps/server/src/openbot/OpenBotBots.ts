@@ -414,7 +414,16 @@ const make = Effect.gen(function* () {
       if (bot === undefined) return Effect.void;
       if (change.type == "deleted") {
         bots.forget(bot.id);
-        return channels.webhooks.forget(bot.id).pipe(
+        return Effect.sync(() => {
+          for (const deliveryId of channels.mailbox.queuedDeliveryIds(bot.id)) {
+            channels.mailbox.cancelNow(bot.id, deliveryId);
+          }
+          channels.service.removeDeletedMembers(
+            new Set([...bots.all(), ...bots.removed()].map((candidate) => candidate.id)),
+          );
+        }).pipe(
+          Effect.andThen(channels.service.settleAgentDeliveries(bot.id).pipe(Effect.ignore)),
+          Effect.andThen(channels.webhooks.forget(bot.id)),
           Effect.andThen(channels.sidebar.removeAgent(bot.id)),
           Effect.catch((error) =>
             Effect.logWarning("Could not forget the deleted bot’s folder.", error),
@@ -803,6 +812,13 @@ const make = Effect.gen(function* () {
     yield* projects.remove(ProjectId.make(bot.projectId));
     channels.botMemories.actions.clear(id);
     bots.forget(id);
+    for (const deliveryId of channels.mailbox.queuedDeliveryIds(id)) {
+      channels.mailbox.cancelNow(id, deliveryId);
+    }
+    channels.service.removeDeletedMembers(
+      new Set([...bots.all(), ...bots.removed()].map((candidate) => candidate.id)),
+    );
+    yield* channels.service.settleAgentDeliveries(id).pipe(Effect.ignore);
     yield* channels.webhooks.forget(id);
     yield* channels.dashboardPages.removeAgent(id).pipe(Effect.ignore);
     yield* channels.widgets.removeAgent(id).pipe(Effect.ignore);

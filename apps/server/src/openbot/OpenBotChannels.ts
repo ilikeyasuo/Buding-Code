@@ -3,11 +3,13 @@ import {
   ChannelRequestReturns,
   ChannelService,
   DASHBOARD_FILE,
+  folderInside,
   MailboxStore,
   OpenBotDatabase,
   readAgentInstructionsFile,
   saveAgentInstructionsFile,
   SidebarLayoutStore,
+  StoredStateFailure,
   runRoutineCheckScript,
   userSendKey,
   workflowScheduleDueAt,
@@ -23,6 +25,8 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Mime from "effect/http/Mime";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -31,15 +35,20 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 
+import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import {
+  ChatAttachmentId,
+  isOpenBotWorkThreadId,
   McpServerName,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
   OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
   OpenBotChannelError,
   ProjectId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ServerSettingsError,
   type ModelSelection,
   type RuntimeMode,
@@ -135,6 +144,7 @@ export class OpenBotChannels extends Context.Service<
     readonly bots: BotRegistry;
     readonly links: ThreadLinks;
     readonly clearThreadHistory: (threadId: string) => ReturnType<DeliveryPort["forgetThread"]>;
+    readonly retireThread: (threadId: string) => void;
     readonly limits: BotUsageLimits;
     readonly turns: ChannelTurnState;
     /** Reads settings now, for a caller that just changed them and reads its bots next. */
@@ -209,6 +219,7 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const textGeneration = yield* TextGeneration;
   const serverSettings = yield* ServerSettingsService;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
@@ -362,9 +373,40 @@ const make = Effect.gen(function* () {
   const sidebarChatIds = () =>
     new Set([...service.store.ids(), ...bots.all().map((bot) => bot.id)]);
   sidebar.on("changed", () => runSync(PubSub.publish(events, { type: "sidebarLayout" })));
+  const openThreads = new Map<string, boolean>();
+  const refreshReturnTaskStates = Effect.fn("OpenBotChannels.refreshReturnTaskStates")(function* (
+    channelId: string,
+  ) {
+    if (!service.store.exists(channelId)) return;
+    const taskIds = new Set<string>();
+    for (const task of service.store.tasks(channelId)) {
+      if (task.parentTaskId !== null) continue;
+      for (const messageId of new Set([task.requestMessageId, ...task.sourceMessageIds])) {
+        const message = service.store.message(channelId, messageId);
+        const senderTaskId =
+          message && "senderTaskId" in message && typeof message.senderTaskId === "string"
+            ? message.senderTaskId
+            : "";
+        if (senderTaskId.length > 0) taskIds.add(senderTaskId);
+      }
+    }
+    for (const taskId of taskIds) {
+      const open = yield* delivery.threadOpen(taskId);
+      openThreads.set(taskId, open);
+      if (openThreads.size > 512) {
+        const oldest = openThreads.keys().next().value;
+        if (oldest !== undefined) openThreads.delete(oldest);
+      }
+    }
+  });
   const returns = new ChannelRequestReturns(service, mailbox, {
     agentExists: (agentId) => bots.has(agentId),
-    taskOpen: (taskId) => taskId.length > 0,
+    taskOpen: (taskId) => {
+      if (taskId.length === 0) return false;
+      const known = openThreads.get(taskId);
+      if (known !== undefined) return known;
+      return !isOpenBotWorkThreadId(taskId) || links.byT3Thread(taskId) !== undefined;
+    },
     delivered: (recipientAgentId) => Effect.sync(() => delivery.schedule(recipientAgentId)),
     error: (error) => logError("Channel request return failed.", error),
   });
@@ -372,6 +414,116 @@ const make = Effect.gen(function* () {
 
   const folders = yield* makeBotFolders(config.stateDir, bots, (id) =>
     service.store.memberFolders(id),
+  );
+  mailbox.channelSourceUploads = Effect.fn("OpenBotChannels.channelSourceUploads")(
+    function* (sourcePaths, ctx) {
+      const allowedRoots: string[] = [];
+      let baseDir: string | null = null;
+      if (ctx.sender?.kind === "agent") {
+        const senderBot = bots.get(ctx.sender.agentId);
+        if (senderBot?.workspacePath) {
+          const workspaceReal = yield* fs
+            .realPath(senderBot.workspacePath)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (workspaceReal !== null) {
+            baseDir = workspaceReal;
+            allowedRoots.push(workspaceReal);
+          }
+        }
+        if (senderBot) {
+          const grants = yield* folders
+            .forProject(senderBot.projectId)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          for (const grant of grants ?? []) allowedRoots.push(grant.path);
+        }
+      }
+      const attachmentsReal = yield* fs
+        .realPath(config.attachmentsDir)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (attachmentsReal !== null) allowedRoots.push(attachmentsReal);
+      if (folders.sharedRoot) allowedRoots.push(folders.sharedRoot);
+      const copied: Array<AttachmentSummary & { path: string }> = [];
+      return yield* Effect.gen(function* () {
+        for (const source of sourcePaths) {
+          const candidate = baseDir !== null ? path.resolve(baseDir, source) : path.resolve(source);
+          const file = yield* fs
+            .realPath(candidate)
+            .pipe(Effect.mapError((cause) => new StoredStateFailure({ cause })));
+          if (!allowedRoots.some((root) => folderInside(root, file))) {
+            return yield* new StoredStateFailure({
+              cause: new Error("Share files inside your workspace."),
+            });
+          }
+          const info = yield* fs
+            .stat(file)
+            .pipe(Effect.mapError((cause) => new StoredStateFailure({ cause })));
+          const mimeType = Option.getOrElse(Mime.getType(file), () => "application/octet-stream");
+          const image = mimeType.startsWith("image/");
+          if (
+            info.type !== "File" ||
+            info.size >
+              (image ? PROVIDER_SEND_TURN_MAX_IMAGE_BYTES : PROVIDER_SEND_TURN_MAX_FILE_BYTES)
+          ) {
+            return yield* new StoredStateFailure({
+              cause: new Error("Only regular files within the attachment size limit can be sent."),
+            });
+          }
+          const id = createAttachmentId(ctx.channelId);
+          if (!id) {
+            return yield* new StoredStateFailure({
+              cause: new Error("Invalid channel identifier."),
+            });
+          }
+          const attachment = {
+            type: image ? ("image" as const) : ("file" as const),
+            id: ChatAttachmentId.make(id),
+            name: path.basename(file),
+            mimeType,
+            sizeBytes: Number(info.size),
+          };
+          const target = resolveAttachmentPath({
+            attachmentsDir: config.attachmentsDir,
+            attachment,
+          });
+          if (!target) {
+            return yield* new StoredStateFailure({ cause: new Error("Invalid attachment name.") });
+          }
+          yield* fs
+            .makeDirectory(config.attachmentsDir, { recursive: true })
+            .pipe(Effect.mapError((cause) => new StoredStateFailure({ cause })));
+          yield* fs
+            .copyFile(file, target)
+            .pipe(Effect.mapError((cause) => new StoredStateFailure({ cause })));
+          copied.push({
+            id,
+            name: attachment.name,
+            size: attachment.sizeBytes,
+            mimeType,
+            path: target,
+            kind: attachment.type,
+            previewKind: image
+              ? "image"
+              : mimeType === "application/pdf"
+                ? "pdf"
+                : mimeType.startsWith("text/")
+                  ? "text"
+                  : "none",
+            previewUrl: null,
+          });
+        }
+        return copied;
+      }).pipe(
+        Effect.onError(() =>
+          Effect.forEach(
+            copied,
+            (item) => fs.remove(item.path, { force: true }).pipe(Effect.ignore),
+            {
+              discard: true,
+            },
+          ),
+        ),
+      );
+    },
   );
   const scope = yield* Scope.Scope;
   const canCheck = (id: string) => {
@@ -1324,6 +1476,7 @@ const make = Effect.gen(function* () {
     Stream.runForEach((event) =>
       event.type == "changed"
         ? Effect.sync(() => routines.reconcile(event.channelId)).pipe(
+            Effect.andThen(refreshReturnTaskStates(event.channelId)),
             Effect.andThen(returns.reconcile(event.channelId)),
           )
         : event.type == "bots"
@@ -1443,6 +1596,11 @@ const make = Effect.gen(function* () {
     clearThreadHistory: Effect.fn("OpenBotChannels.clearThreadHistory")((threadId) =>
       delivery.forgetThread(threadId, true),
     ),
+    retireThread: (threadId) => {
+      const current = links.get(threadId);
+      delivery.retireThread(threadId, current?.t3ThreadId);
+      links.retire(threadId);
+    },
     limits,
     turns,
     placeProject,

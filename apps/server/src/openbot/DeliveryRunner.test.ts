@@ -1135,13 +1135,18 @@ describe("DeliveryRunner", () => {
             });
             yield* send("send-header", "@Dana and a header");
             const third = yield* Queue.take(threads.startedTurns);
-            return [second.prompt, third.prompt];
+            return [first.prompt, second.prompt, third.prompt] as const;
           }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
 
-          expect(prompts[0]).toContain("add a footer");
-          expect(prompts[0]).not.toContain("draft the settings page");
-          expect(prompts[1]).toContain("and a header");
-          expect(prompts[1]).toContain("draft the settings page");
+          expect(prompts[0]).toContain("<openbot_channel_style>");
+          expect(prompts[0]).toContain("openbot.channel_reply");
+          expect(prompts[0]).toContain("A request allows 4 member replies.");
+          expect(prompts[1]).toContain("add a footer");
+          expect(prompts[1]).not.toContain("draft the settings page");
+          expect(prompts[1]).not.toContain("<openbot_channel_style>");
+          expect(prompts[2]).toContain("and a header");
+          expect(prompts[2]).toContain("draft the settings page");
+          expect(prompts[2]).toContain("<openbot_channel_style>");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -1259,7 +1264,7 @@ describe("DeliveryRunner", () => {
   );
 
   it.effect(
-    "fails cleanly without infinite retry when all accounts in the pool are exhausted",
+    "holds cleanly without infinite retry when all accounts in the pool are exhausted on non-structured 429",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1270,7 +1275,7 @@ describe("DeliveryRunner", () => {
 
         const result = yield* Effect.gen(function* () {
           const { channels } = yield* startRunner(threads);
-          const { taskFailed } = yield* listen();
+          const { until, replyLanded } = yield* listen();
           yield* openChannel();
           const first = yield* Queue.take(threads.startedTurns);
           expect([...threads.turns.values()][0]?.modelSelection?.instanceId).toBe(
@@ -1282,9 +1287,15 @@ describe("DeliveryRunner", () => {
             accountB.instanceId,
           );
           threads.lose(second.turnId, "HTTP 429 usage_limit reached");
-          yield* taskFailed;
+          yield* until(
+            () =>
+              channels.mailbox.unfinished().length === 0 &&
+              channels.service.store
+                .assignments("channel-1")
+                .every((a) => a.state === "interrupted"),
+          );
           const bot = channels.bots.profile(designBot.id)!;
-          return {
+          const heldSnapshot = {
             unfinished: channels.mailbox.unfinished(),
             tasks: channels.service.store.tasks("channel-1").map((task) => task.state),
             nextChoice: channels.limits.choose(bot)._tag,
@@ -1292,7 +1303,14 @@ describe("DeliveryRunner", () => {
               instanceId: accountB.instanceId,
               model: "claude-haiku-5-5",
             }),
+            startsWhileHeld: threads.startCalls(),
           };
+          // Once cooldown expires, the held task resumes automatically and completes.
+          yield* TestClock.adjust("16 minutes");
+          const resumed = yield* Queue.take(threads.startedTurns);
+          threads.finish(resumed.turnId, "Completed after cooldown.");
+          const replies = yield* replyLanded;
+          return { ...heldSnapshot, resumedReplies: replies.map((r) => r.message.text) };
         }).pipe(
           Effect.scoped,
           Effect.provide(
@@ -1300,11 +1318,12 @@ describe("DeliveryRunner", () => {
           ),
         );
 
-        expect(result.tasks).toEqual(["failed"]);
+        expect(result.tasks).toEqual(["queued"]);
         expect(result.unfinished).toEqual([]);
         expect(result.nextChoice).toBe("held");
         expect(result.furtherFailover).toBeNull();
-        expect(threads.startCalls()).toBe(2);
+        expect(result.startsWhileHeld).toBe(2);
+        expect(result.resumedReplies).toContain("Completed after cooldown.");
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -1409,7 +1428,7 @@ describe("DeliveryRunner", () => {
             designBot.id,
             openbotThreadId,
           );
-          expect(budgetBeforeTurn2).toBe(80_000 - (afterTurn1 + second.prompt.length));
+          expect(budgetBeforeTurn2).toBe(80_000);
 
           const reply2 = "Footer added cleanly.";
           threads.finish(second.turnId, reply2);
@@ -1418,8 +1437,11 @@ describe("DeliveryRunner", () => {
           const afterTurn2 = channels.limits.contextCharacters(openbotThreadId);
           expect(afterTurn2).toBe(afterTurn1 + second.prompt.length + reply2.length);
           expect(afterTurn2).toBeGreaterThan(afterTurn1);
+          // Even after heavy cumulative turn traffic, packet budget stays at the model window cap
+          // (matching OpenBot's contextInputCharacters) so long channels never deadlock.
+          channels.limits.recordContextCharacters(openbotThreadId, 200_000);
           expect(channels.service.hooks.contextCharacters!(designBot.id, openbotThreadId)).toBe(
-            80_000 - afterTurn2,
+            80_000,
           );
 
           threads.sessions.set(first.threadId, {
@@ -1436,9 +1458,464 @@ describe("DeliveryRunner", () => {
           const afterCompaction = channels.limits.contextCharacters(openbotThreadId);
           expect(afterCompaction).toBe(third.prompt.length + reply3.length);
           expect(channels.service.hooks.contextCharacters!(designBot.id, openbotThreadId)).toBe(
-            80_000 - afterCompaction,
+            80_000,
           );
         }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "streams background wake run updates under the active channel turn and syncs the final wake reply",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-bg-wake-" });
+          const threads = fakeThreads();
+
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { until } = yield* listen();
+            yield* openChannel();
+            const turn = yield* Deferred.await(threads.started);
+
+            // Initial run emits an interim reply before background work completes.
+            yield* Queue.offer(threads.updates, {
+              id: "item-1",
+              type: "assistant_message",
+              threadId: turn.threadId,
+              runId: turn.turnId,
+              messageId: `${turn.turnId}:interim`,
+              text: "Packaging DMG, will sync once done.",
+              streaming: false,
+              ordinal: 1,
+              startedAt: null,
+              updatedAt: DateTime.makeUnsafe("2026-12-10T00:00:00Z"),
+            } as OrchestrationV2TurnItem);
+
+            // Background task finishes and triggers a wake run with a different runId.
+            const wakeRunId = "t3-run-wake-2";
+            yield* Queue.offer(threads.updates, {
+              id: "item-wake-cmd",
+              type: "command_execution",
+              threadId: turn.threadId,
+              runId: wakeRunId,
+              title: "Verify DMG bundle",
+              input: "ls -lh release/",
+              status: "running",
+              ordinal: 2,
+              startedAt: DateTime.makeUnsafe("2026-12-10T00:01:00Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-10T00:01:00Z"),
+            } as OrchestrationV2TurnItem);
+            yield* Queue.offer(threads.updates, {
+              id: "item-wake-msg",
+              type: "assistant_message",
+              threadId: turn.threadId,
+              runId: wakeRunId,
+              messageId: `${wakeRunId}:reply`,
+              text: "DMG build succeeded: release/Bud-Code.dmg",
+              streaming: true,
+              ordinal: 3,
+              startedAt: null,
+              updatedAt: DateTime.makeUnsafe("2026-12-10T00:01:05Z"),
+            } as OrchestrationV2TurnItem);
+
+            yield* until(() =>
+              channels.service.store
+                .messages("channel-1")
+                .some(
+                  (entry) => entry.message.text === "DMG build succeeded: release/Bud-Code.dmg",
+                ),
+            );
+            expect(channels.turns.channelSteps("channel-1")).toEqual([
+              expect.objectContaining({ label: "Verify DMG bundle", status: "running" }),
+            ]);
+
+            threads.finishWithMessages(turn.turnId, [
+              {
+                id: `${turn.turnId}:interim`,
+                turnId: turn.turnId,
+                text: "Packaging DMG, will sync once done.",
+                createdAt: "2026-12-10T00:00:00.000Z",
+                streaming: false,
+              },
+              {
+                id: `${wakeRunId}:reply`,
+                turnId: turn.turnId,
+                text: "DMG build succeeded: release/Bud-Code.dmg",
+                createdAt: "2026-12-10T00:01:05.000Z",
+                streaming: false,
+              },
+            ]);
+            yield* until(() =>
+              channels.service.store.tasks("channel-1").every((task) => task.state === "completed"),
+            );
+
+            const agentReplies = channels.service.store
+              .messages("channel-1")
+              .filter((entry) => entry.author.kind === "agent")
+              .map((entry) => entry.message.text);
+            expect(agentReplies).toEqual([
+              "Packaging DMG, will sync once done.",
+              "DMG build succeeded: release/Bud-Code.dmg",
+            ]);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "syncs a late background wake reply into the channel when it completes after delivery settlement",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-late-wake-" });
+          const threads = fakeThreads();
+
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { until } = yield* listen();
+            yield* openChannel();
+            const turn = yield* Deferred.await(threads.started);
+            threads.finish(turn.turnId, "Started background job.");
+            yield* until(() =>
+              channels.service.store.tasks("channel-1").every((task) => task.state === "completed"),
+            );
+
+            // Simulate a late wake run finishing on the channel work thread after settlement.
+            const lateRunId = "t3-run-late-wake";
+            threads.replies.set(lateRunId, [
+              {
+                id: `${lateRunId}:reply`,
+                turnId: lateRunId,
+                text: "Late wake result: all checks passed.",
+                createdAt: "2026-12-10T00:10:00.000Z",
+                streaming: false,
+              },
+            ]);
+            yield* Queue.offer(threads.finishedRuns, {
+              id: lateRunId,
+              status: "completed",
+              threadId: ThreadId.make(turn.threadId),
+            });
+
+            yield* until(() =>
+              channels.service.store
+                .messages("channel-1")
+                .some((entry) => entry.message.text === "Late wake result: all checks passed."),
+            );
+
+            // Offering the same completed run again must not duplicate the message.
+            yield* Queue.offer(threads.finishedRuns, {
+              id: lateRunId,
+              status: "completed",
+              threadId: ThreadId.make(turn.threadId),
+            });
+            yield* TestClock.adjust("50 millis");
+            const agentReplies = channels.service.store
+              .messages("channel-1")
+              .filter((entry) => entry.author.kind === "agent")
+              .map((entry) => entry.message.text);
+            expect(agentReplies).toEqual([
+              "Started background job.",
+              "Late wake result: all checks passed.",
+            ]);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "empty-reply retry starts a fresh run key and stops after one retry without hot-looping",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-empty-retry-" });
+          const threads = fakeThreads();
+
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { until } = yield* listen();
+            yield* openChannel();
+            const first = yield* Queue.take(threads.startedTurns);
+            // Complete the first turn with zero messages (empty reply before any tool action).
+            threads.finishWithMessages(first.turnId, []);
+
+            // Must start a NEW run (fresh key, distinct turnId), not replay `first.turnId`.
+            const second = yield* Queue.take(threads.startedTurns);
+            expect(second.turnId).not.toBe(first.turnId);
+            // Even if the retry ALSO finishes empty, it must settle without looping forever.
+            threads.finishWithMessages(second.turnId, []);
+            yield* until(
+              () =>
+                channels.mailbox.unfinished().length === 0 &&
+                channels.mailbox.queued().length === 0 &&
+                channels.service.store.tasks("channel-1").every((t) => t.state === "completed"),
+            );
+            expect(threads.startCalls()).toBe(2);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "releasing a channel lane emits queue-changed so another channel parked on busy wakes and completes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-busy-wake-" });
+          const threads = fakeThreads();
+
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { until: untilB } = yield* listen("channel-2");
+            // Limit bot concurrency to 1 so channel-2 parks on `hooks.busy() === true`.
+            channels.bots.upsert({ ...designBot, taskLimit: 1 });
+            yield* channels.service.command(
+              {
+                type: "save",
+                operationId: "save-ch1",
+                channelId: "channel-1",
+                draft: {
+                  name: "channel-1",
+                  title: "channel-1",
+                  instructions: "",
+                  members: [{ agentId: designBot.id }],
+                  leadAgentId: designBot.id,
+                },
+              },
+              actor,
+            );
+            yield* channels.service.command(
+              {
+                type: "save",
+                operationId: "save-ch2",
+                channelId: "channel-2",
+                draft: {
+                  name: "channel-2",
+                  title: "channel-2",
+                  instructions: "",
+                  members: [{ agentId: designBot.id }],
+                  leadAgentId: designBot.id,
+                },
+              },
+              actor,
+            );
+            yield* channels.service.command(
+              {
+                type: "send",
+                operationId: "send-ch1",
+                channelId: "channel-1",
+                text: "@Dana work on channel 1",
+                recipientAgentId: null,
+                replyToMessageId: null,
+                attachmentDraftIds: [],
+              },
+              actor,
+            );
+            const first = yield* Queue.take(threads.startedTurns);
+
+            // Send to channel-2 while Dana's single lane is occupied by channel-1.
+            yield* channels.service.command(
+              {
+                type: "send",
+                operationId: "send-ch2",
+                channelId: "channel-2",
+                text: "@Dana work on channel 2",
+                recipientAgentId: null,
+                replyToMessageId: null,
+                attachmentDraftIds: [],
+              },
+              actor,
+            );
+            yield* TestClock.adjust("50 millis");
+            expect(yield* Queue.size(threads.startedTurns)).toBe(0);
+
+            // Finishing channel-1 releases its lane and must wake channel-2 via queue-changed.
+            threads.finish(first.turnId, "Done in channel 1.");
+            const second = yield* Queue.take(threads.startedTurns);
+            threads.finish(second.turnId, "Done in channel 2.");
+            yield* untilB(() =>
+              channels.service.store
+                .messages("channel-2")
+                .some((entry) => entry.message.text === "Done in channel 2."),
+            );
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "replaces progress entry in place when an assistant message flips from streaming to commentary",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-phase-flip-" });
+          const threads = fakeThreads();
+
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { until } = yield* listen();
+            yield* openChannel();
+            const turn = yield* Deferred.await(threads.started);
+            const openbotThreadId = channels.service.store.context(
+              "channel-1",
+              designBot.id,
+            ).threadId;
+
+            yield* Queue.offer(threads.updates, {
+              id: "item-1",
+              type: "assistant_message",
+              threadId: turn.threadId,
+              runId: turn.turnId,
+              messageId: "msg-flip-1",
+              text: "Checking the logs...",
+              streaming: true,
+              ordinal: 1,
+              startedAt: DateTime.makeUnsafe("2026-12-10T00:00:00Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-10T00:00:00Z"),
+            } as OrchestrationV2TurnItem);
+            yield* until(
+              () => channels.service.hooks.loadedSnapshot?.(openbotThreadId)?.messages.length === 1,
+            );
+
+            // Same messageId transitions to phase: "commentary" (id changes to `${baseId}:narration:0`).
+            yield* Queue.offer(threads.updates, {
+              id: "item-1",
+              type: "assistant_message",
+              threadId: turn.threadId,
+              runId: turn.turnId,
+              messageId: "msg-flip-1",
+              phase: "commentary",
+              text: "Checking the logs...",
+              streaming: false,
+              ordinal: 1,
+              startedAt: DateTime.makeUnsafe("2026-12-10T00:00:00Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-10T00:00:01Z"),
+            } as OrchestrationV2TurnItem);
+            yield* until(
+              () =>
+                channels.service.hooks
+                  .loadedSnapshot?.(openbotThreadId)
+                  ?.messages.some((m) => m.itemType === "commentary") === true,
+            );
+            const snapshot = channels.service.hooks.loadedSnapshot?.(openbotThreadId);
+            expect(snapshot?.messages).toHaveLength(1);
+            expect(snapshot?.messages[0]?.id).toBe("msg-flip-1:narration:0");
+
+            threads.finish(turn.turnId, "Done.");
+            yield* until(() =>
+              channels.service.store.tasks("channel-1").every((t) => t.state === "completed"),
+            );
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "syncLateChannelRun ignores idle-compact runs, NO_UPDATE replies, archived channels, and paused tasks",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-late-guard-" });
+          const threads = fakeThreads();
+
+          yield* Effect.gen(function* () {
+            const { channels } = yield* startRunner(threads);
+            const { until } = yield* listen();
+            yield* openChannel();
+            const turn = yield* Deferred.await(threads.started);
+            threads.finish(turn.turnId, "Initial reply.");
+            yield* until(() =>
+              channels.service.store.tasks("channel-1").every((task) => task.state === "completed"),
+            );
+
+            // 1. idle-compact run must be ignored.
+            threads.replies.set("run-compact", [
+              {
+                id: "run-compact:reply",
+                turnId: "run-compact",
+                text: "Compacted conversation.",
+                createdAt: "2026-12-10T00:05:00.000Z",
+                streaming: false,
+              },
+            ]);
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "run-compact",
+              status: "completed",
+              threadId: ThreadId.make(turn.threadId),
+              userMessageId: `idle-compact:${turn.threadId}:${turn.turnId}`,
+            });
+
+            // 2. [[no-update]] late wake must be ignored.
+            threads.replies.set("run-noupdate", [
+              {
+                id: "run-noupdate:reply",
+                turnId: "run-noupdate",
+                text: "[[no-update]]",
+                createdAt: "2026-12-10T00:06:00.000Z",
+                streaming: false,
+              },
+            ]);
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "run-noupdate",
+              status: "completed",
+              threadId: ThreadId.make(turn.threadId),
+            });
+
+            // 3. Paused task must block late sync.
+            const task = channels.service.store.tasks("channel-1")[0]!;
+            channels.service.store.update(channels.service.store.get("channel-1"), {
+              tasks: [{ ...task, state: "paused", revision: task.revision + 1 }],
+            });
+            threads.replies.set("run-while-paused", [
+              {
+                id: "run-while-paused:reply",
+                turnId: "run-while-paused",
+                text: "Should not appear while paused.",
+                createdAt: "2026-12-10T00:07:00.000Z",
+                streaming: false,
+              },
+            ]);
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "run-while-paused",
+              status: "completed",
+              threadId: ThreadId.make(turn.threadId),
+            });
+
+            // 4. Archived channel must block late sync even if task is completed.
+            channels.service.store.update(
+              { ...channels.service.store.get("channel-1"), archived: true },
+              { tasks: [{ ...task, state: "completed", revision: task.revision + 2 }] },
+            );
+            threads.replies.set("run-while-archived", [
+              {
+                id: "run-while-archived:reply",
+                turnId: "run-while-archived",
+                text: "Should not appear while archived.",
+                createdAt: "2026-12-10T00:08:00.000Z",
+                streaming: false,
+              },
+            ]);
+            yield* Queue.offer(threads.finishedRuns, {
+              id: "run-while-archived",
+              status: "completed",
+              threadId: ThreadId.make(turn.threadId),
+            });
+
+            yield* TestClock.adjust("50 millis");
+            const agentReplies = channels.service.store
+              .messages("channel-1")
+              .filter((entry) => entry.author.kind === "agent")
+              .map((entry) => entry.message.text);
+            expect(agentReplies).toEqual(["Initial reply."]);
+          }).pipe(Effect.scoped, Effect.provide(channelsAt(baseDir)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

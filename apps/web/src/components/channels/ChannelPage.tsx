@@ -3,9 +3,11 @@ import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type AssistantCitation,
   type ChatAttachment,
   type EnvironmentId,
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
+  OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
   OPENBOT_LOCAL_MEMBER_ID,
   isOwnOpenBotMessage,
   type OpenBotChannelTaskWait,
@@ -17,15 +19,17 @@ import {
   openBotChannelWorkerIds,
   openBotDictatedReply,
 } from "@t3tools/contracts";
-import { leadingAddress, expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { Settings2Icon, UsersRoundIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
 import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -35,21 +39,35 @@ import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import type { ComposerPromptEditorHandle } from "../ComposerPromptEditorTiptap";
+import { AssistantCitationClickContext } from "../chat/AssistantCitationChip";
+import { revealCitationTarget } from "../chat/AssistantCitationSource";
+import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ChannelActivityBar } from "./ChannelActivityBar";
 import { ChannelAvatar } from "./ChannelAvatar";
+import { channelCitationThreadId, isChannelCitation } from "./channelCitations";
 import { ChannelRequests } from "./ChannelRequests";
 import { ChannelComposer } from "./ChannelComposer";
 import { reportChannelFailure, useChannelLifecycle, useEnvironmentBots } from "./ChannelDialog";
 import { ChannelSettingsSheet } from "./ChannelSettingsSheet";
 import { ChannelTimeline } from "./ChannelTimeline";
-import { useChannelReplyId, updateChannelDraft } from "./channelDraftStore";
+import {
+  applyAutoMentionForMember,
+  applyChannelCitationToDraft,
+  readChannelDraft,
+  useChannelReplyId,
+  updateChannelDraft,
+} from "./channelDraftStore";
 import {
   awaitingChannelReplies,
   channelReadAloudId,
   channelRows,
+  channelTaskInstructionPreview,
+  isLongChannelMessage,
   stoppedChannelTasks,
 } from "@t3tools/shared/openbotChannelPresentation";
 import {
@@ -192,6 +210,7 @@ function ChannelView(props: {
   readonly embedded?: boolean;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const { environmentId, page } = props;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const channel = page.channel;
@@ -219,8 +238,25 @@ function ChannelView(props: {
   const environmentSettings = useEnvironmentSettings(environmentId);
   const draftKey = JSON.stringify([environmentId, channel.id]);
   const replyId = useChannelReplyId(draftKey);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = useRef<ComposerPromptEditorHandle>(null);
+  const [timelineViewport, setTimelineViewport] = useState<HTMLDivElement | null>(null);
+  const [expandedMessageIds, setExpandedMessageIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const highlightCleanupRef = useRef<(() => void) | null>(null);
+  const jumpFrameRef = useRef<number | null>(null);
   const locale = useLocale();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels any active citation pulse, pending expand jump frame, and CSS range highlight on unmount
+  useEffect(
+    () => () => {
+      if (jumpFrameRef.current !== null) {
+        cancelAnimationFrame(jumpFrameRef.current);
+        jumpFrameRef.current = null;
+      }
+      highlightCleanupRef.current?.();
+    },
+    [],
+  );
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
   const readAloud = useClientSettings((settings) => settings.readAloud);
@@ -422,6 +458,139 @@ function ChannelView(props: {
     if (replyId == entry.id) updateChannelDraft(draftKey, () => ({ replyId: null }));
   };
 
+  const handleCollapseMessage = (messageId: string) => {
+    setExpandedMessageIds((current) => {
+      if (!current.has(messageId)) return current;
+      const next = new Set(current);
+      next.delete(messageId);
+      return next;
+    });
+  };
+
+  const jumpToMessage = (messageId: string, citation?: AssistantCitation) => {
+    const target = document.getElementById(`channel-row-${messageId}`);
+    if (!target) {
+      toastManager.add({
+        type: "warning",
+        title:
+          olderCursor !== null
+            ? gt`Could not load the cited response`
+            : gt`The cited response is unavailable`,
+        ...(olderCursor !== null ? { description: gt`Click the citation to try again.` } : {}),
+      });
+      return;
+    }
+
+    const reveal = () => {
+      const liveTarget = document.getElementById(`channel-row-${messageId}`);
+      if (!liveTarget) return;
+      highlightCleanupRef.current?.();
+      const source = citation
+        ? Array.from(
+            liveTarget.querySelectorAll<HTMLElement>("[data-assistant-citation-source]"),
+          ).find((element) => element.dataset.assistantCitationSource === messageId)
+        : undefined;
+      const dispose = revealCitationTarget({
+        target: liveTarget,
+        source,
+        citation,
+        scrollContainer: timelineViewport,
+        m: messages,
+      });
+      const cleanup = () => {
+        dispose();
+        if (highlightCleanupRef.current === cleanup) highlightCleanupRef.current = null;
+      };
+      highlightCleanupRef.current = cleanup;
+    };
+
+    if (jumpFrameRef.current !== null) {
+      cancelAnimationFrame(jumpFrameRef.current);
+      jumpFrameRef.current = null;
+    }
+
+    const targetEntry = allMessages.find((entry) => entry.id === messageId);
+    const mayBeCollapsed =
+      targetEntry !== undefined &&
+      targetEntry.author.kind === "agent" &&
+      targetEntry.message.status !== "streaming" &&
+      isLongChannelMessage(expandChatTagReferences(targetEntry.message.text)) &&
+      !expandedMessageIds.has(messageId);
+
+    if (mayBeCollapsed) {
+      setExpandedMessageIds((current) => {
+        if (current.has(messageId)) return current;
+        const next = new Set(current);
+        next.add(messageId);
+        return next;
+      });
+      jumpFrameRef.current = requestAnimationFrame(() => {
+        jumpFrameRef.current = null;
+        reveal();
+      });
+      return;
+    }
+
+    reveal();
+  };
+
+  const handleOpenChannelCitation = (citation: AssistantCitation): boolean => {
+    if (!isChannelCitation(citation, environmentId, channel.id)) return false;
+    jumpToMessage(citation.messageId, citation);
+    return true;
+  };
+
+  const handleReply = (entry: OpenBotChannelMessage) => {
+    const targetMember =
+      entry.author.kind === "agent"
+        ? members.find((member) => member.id === entry.author.id)
+        : undefined;
+    updateChannelDraft(draftKey, (current) => ({
+      replyId: entry.id,
+      ...(targetMember ? applyAutoMentionForMember(current, targetMember) : {}),
+    }));
+    const nextText = readChannelDraft(draftKey).body.text;
+    inputRef.current?.requestSelectionRange(nextText, {
+      start: nextText.length,
+      end: nextText.length,
+    });
+    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+  };
+
+  const handleCiteChannelText = (
+    citation: AssistantCitation,
+    sourceAnchor: AssistantCitationSourceAnchor,
+  ): boolean => {
+    if (channel.archived) return false;
+    const sourceEntry = allMessages.find((entry) => entry.id === citation.messageId);
+    const targetMember =
+      sourceEntry?.author.kind === "agent"
+        ? members.find((member) => member.id === sourceEntry.author.id)
+        : undefined;
+    const current = readChannelDraft(draftKey);
+    const insertAt = inputRef.current?.readSelectionRange().start ?? current.body.text.length;
+    const applied = applyChannelCitationToDraft(current, {
+      citationText: formatAssistantCitationForComposer(citation, citation.comment),
+      insertAt,
+      targetMember,
+      maxLength: OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH,
+    });
+    if (!applied) return false;
+    updateChannelDraft(draftKey, () => applied.patch);
+    inputRef.current?.requestSelectionRange(applied.nextText, {
+      start: applied.nextCursor,
+      end: applied.nextCursor,
+    });
+    inputRef.current?.requestCitationComment({
+      previousValue: current.body.text,
+      value: applied.nextText,
+      citationStart: applied.citationStart,
+      sourceAnchor,
+      insertedSpaces: applied.insertedSpaces,
+    });
+    return true;
+  };
+
   const stopped = channel.archived ? [] : stoppedChannelTasks(page.tasks);
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
@@ -456,291 +625,313 @@ function ChannelView(props: {
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
-      <WorkspacePageHeader
-        electron={isElectron && !props.embedded}
-        className="border-b border-border"
-      >
-        <button
-          type="button"
-          disabled={channel.archived}
-          onClick={() => openChannelSettings(environmentId, channel.id)}
-          className="flex min-w-0 items-center gap-2.5 rounded-md text-start outline-none [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    <AssistantCitationClickContext value={handleOpenChannelCitation}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+        <WorkspacePageHeader
+          electron={isElectron && !props.embedded}
+          className="border-b border-border"
         >
-          <ChannelAvatar
-            environmentId={environmentId}
-            channel={channel}
-            bots={bots}
-            className="size-7"
-          />
-          <span className="flex min-w-0 flex-col">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <h1 dir="auto" className="truncate text-sm font-semibold">
-                {channel.name}
-              </h1>
-              {channel.title.length > 0 ? (
-                <span className="min-w-0 truncate rounded-md bg-muted px-1.5 py-px text-xs text-muted-foreground">
-                  {channel.title}
-                </span>
-              ) : null}
-            </span>
-            <span className="flex items-center gap-1 text-xs text-muted-foreground">
-              <UsersRoundIcon aria-hidden className="size-3" />
-              {gt`${{ count: memberIds.length }} members`}
-            </span>
-          </span>
-        </button>
-        <div className="min-w-0 flex-1" />
-        <div
-          className="flex items-center gap-1 [-webkit-app-region:no-drag]"
-          data-workspace-titlebar-controls
-        >
-          {!channel.archived ? <RemoteDesktopHeaderButton environmentId={environmentId} /> : null}
-          {!channel.archived && memberIds.length > 0 ? (
-            <BotVoiceButton
-              disabled={false}
-              target={{
-                environmentId,
-                channelId: channel.id,
-                afterSequence: page.messages.at(-1)?.sequence ?? 0,
-                send: (text) => onSend(text, [], false),
-              }}
-            />
-          ) : null}
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={gt`Channel settings`}
+          <button
+            type="button"
             disabled={channel.archived}
             onClick={() => openChannelSettings(environmentId, channel.id)}
+            className="flex min-w-0 items-center gap-2.5 rounded-md text-start outline-none [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            <Settings2Icon aria-hidden />
-          </Button>
-        </div>
-      </WorkspacePageHeader>
-
-      <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto">
-        <div>
-          {olderCursor !== null ? (
-            <div className="flex justify-center pt-4">
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={loadingOlder}
-                onClick={() => void loadOlder()}
-              >
-                {olderCount != undefined ? (
-                  <T>
-                    Load <Var>{olderCount}</Var> older messages
-                  </T>
-                ) : (
-                  <T>Load older messages</T>
-                )}
-              </Button>
-            </div>
-          ) : null}
-          {rows.length === 0 ? (
-            <Empty className="my-16">
-              <EmptyHeader>
-                <EmptyMedia>
-                  <ChannelAvatar
-                    environmentId={environmentId}
-                    channel={channel}
-                    bots={bots}
-                    className="size-14"
-                  />
-                </EmptyMedia>
-                <EmptyTitle>{channel.name}</EmptyTitle>
-                {channel.title ? <EmptyDescription>{channel.title}</EmptyDescription> : null}
-                {channel.instructions ? (
-                  <EmptyDescription>{channel.instructions}</EmptyDescription>
-                ) : null}
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            <ChannelTimeline
+            <ChannelAvatar
               environmentId={environmentId}
-              rows={rows}
-              messages={allMessages}
+              channel={channel}
               bots={bots}
-              unreadFromId={unreadFromId}
-              archived={channel.archived}
-              waits={waits}
-              decisionRoutes={page.decisionRoutes}
-              pendingDecisionIds={pendingDecisionIds}
-              pendingSendingIds={pendingSendingIds}
-              actions={{
-                onReply: (entry) => {
-                  updateChannelDraft(draftKey, () => ({ replyId: entry.id }));
-                  inputRef.current?.focus();
-                },
-                onDelete: (entry) => void onDelete(entry),
-              }}
+              className="size-7"
             />
-          )}
-        </div>
-      </div>
-
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 empty:hidden">
-        {!channel.archived && memberIds.length == 0 ? (
-          <p className="text-xs text-muted-foreground">
-            <T>Add bots in the channel settings to start working.</T>
-          </p>
-        ) : null}
-        {awaiting.length > 0 ? (
-          <details open className="max-h-40 overflow-auto rounded-xl border px-3 py-2 text-xs">
-            <summary className="cursor-pointer font-medium">
-              <T>Waiting for replies</T> · {awaiting.filter((item) => item.finished).length}/
-              {awaiting.length}
-            </summary>
-            {awaiting.map(({ task, parent, finished }) => (
-              <div key={task.id} className="mt-1 flex items-center gap-2">
-                <span className="font-medium">{nameOf(task.ownerAgentId)}</span>
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                  {expandChatTagReferences(task.instruction).slice(0, 160)}
-                </span>
-                {task.state == "queued" ? (
-                  <T>Asked</T>
-                ) : task.state == "completed" ? (
-                  <T>Replied</T>
-                ) : finished ? (
-                  <T>Failed</T>
-                ) : (
-                  <T>Working</T>
-                )}
-                {task.state == "completed" && parent.ownerAgentId ? (
-                  <span>
-                    <T>
-                      <Var>{nameOf(parent.ownerAgentId)}</Var> reads it next
-                    </T>
+            <span className="flex min-w-0 flex-col">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <h1 dir="auto" className="truncate text-sm font-semibold">
+                  {channel.name}
+                </h1>
+                {channel.title.length > 0 ? (
+                  <span className="min-w-0 truncate rounded-md bg-muted px-1.5 py-px text-xs text-muted-foreground">
+                    {channel.title}
                   </span>
                 ) : null}
-                {!finished ? (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={stopping}
-                    onClick={() => void stop([task.id])}
-                  >
-                    <T>Stop</T>
-                  </Button>
-                ) : null}
-              </div>
-            ))}
-          </details>
-        ) : null}
-        <ChannelActivityBar
-          environmentId={environmentId}
-          working={working}
-          workingSteps={channel.archived ? [] : (page.workingSteps ?? [])}
-          activeRuns={activeRuns}
-          bots={bots}
-          threads={summary?.threads}
-          stopping={stopping}
-          onStop={() => void stop(activeRuns)}
-        />
-        {[...notes].map((note) => (
-          <p key={note} role="status" className="text-xs text-muted-foreground">
-            {note}
-          </p>
-        ))}
-        {stopped.map((task) => {
-          const owners = new Set(
-            page.tasks.flatMap((item) =>
-              item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
-            ),
-          );
-          return (
-            <section
-              key={task.id}
-              aria-label={gt`${{ name: nameOf(task.ownerAgentId) }}'s task stopped`}
-              className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2"
+              </span>
+              <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                <UsersRoundIcon aria-hidden className="size-3" />
+                {gt`${{ count: memberIds.length }} members`}
+              </span>
+            </span>
+          </button>
+          <div className="min-w-0 flex-1" />
+          <div
+            className="flex items-center gap-1 [-webkit-app-region:no-drag]"
+            data-workspace-titlebar-controls
+          >
+            {!channel.archived ? <RemoteDesktopHeaderButton environmentId={environmentId} /> : null}
+            {!channel.archived && memberIds.length > 0 ? (
+              <BotVoiceButton
+                disabled={false}
+                target={{
+                  environmentId,
+                  channelId: channel.id,
+                  afterSequence: page.messages.at(-1)?.sequence ?? 0,
+                  send: (text) => onSend(text, [], false),
+                }}
+              />
+            ) : null}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`Channel settings`}
+              disabled={channel.archived}
+              onClick={() => openChannelSettings(environmentId, channel.id)}
             >
-              <div className="min-w-0 flex-1 text-xs">
-                <p className="truncate">
-                  <span className="font-semibold">{nameOf(task.ownerAgentId)}</span>{" "}
-                  {expandChatTagReferences(task.instruction)}
-                </p>
-                {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
-                  <p className="text-muted-foreground">
-                    {owners.size > 1 ? (
+              <Settings2Icon aria-hidden />
+            </Button>
+          </div>
+        </WorkspacePageHeader>
+
+        <div
+          ref={setTimelineViewport}
+          data-assistant-citation-viewport="true"
+          className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto"
+        >
+          <div>
+            {olderCursor !== null ? (
+              <div className="flex justify-center pt-4">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={loadingOlder}
+                  onClick={() => void loadOlder()}
+                >
+                  {olderCount != undefined ? (
+                    <T>
+                      Load <Var>{olderCount}</Var> older messages
+                    </T>
+                  ) : (
+                    <T>Load older messages</T>
+                  )}
+                </Button>
+              </div>
+            ) : null}
+            {rows.length === 0 ? (
+              <Empty className="my-16">
+                <EmptyHeader>
+                  <EmptyMedia>
+                    <ChannelAvatar
+                      environmentId={environmentId}
+                      channel={channel}
+                      bots={bots}
+                      className="size-14"
+                    />
+                  </EmptyMedia>
+                  <EmptyTitle>{channel.name}</EmptyTitle>
+                  {channel.title ? <EmptyDescription>{channel.title}</EmptyDescription> : null}
+                  {channel.instructions ? (
+                    <EmptyDescription>{channel.instructions}</EmptyDescription>
+                  ) : null}
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <ChannelTimeline
+                environmentId={environmentId}
+                rows={rows}
+                messages={allMessages}
+                bots={bots}
+                unreadFromId={unreadFromId}
+                archived={channel.archived}
+                waits={waits}
+                decisionRoutes={page.decisionRoutes}
+                pendingDecisionIds={pendingDecisionIds}
+                pendingSendingIds={pendingSendingIds}
+                expandedMessageIds={expandedMessageIds}
+                onCollapseMessage={handleCollapseMessage}
+                actions={{
+                  onReply: handleReply,
+                  onDelete: (entry) => void onDelete(entry),
+                  onJumpToMessage: (messageId) => jumpToMessage(messageId),
+                }}
+              />
+            )}
+          </div>
+        </div>
+        {!channel.archived ? (
+          <AssistantSelectionToolbar
+            viewport={timelineViewport}
+            isWorking={working.length > 0}
+            threadRef={{ environmentId, threadId: channelCitationThreadId(channel.id) }}
+            onCite={handleCiteChannelText}
+          />
+        ) : null}
+
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 empty:hidden">
+          {!channel.archived && memberIds.length == 0 ? (
+            <p className="text-xs text-muted-foreground">
+              <T>Add bots in the channel settings to start working.</T>
+            </p>
+          ) : null}
+          {awaiting.length > 0 ? (
+            <details open className="max-h-40 overflow-auto rounded-xl border px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium">
+                <T>Waiting for replies</T> · {awaiting.filter((item) => item.finished).length}/
+                {awaiting.length}
+              </summary>
+              {awaiting.map(({ task, parent, finished }) => (
+                <div key={task.id} className="mt-1 flex items-center gap-2">
+                  <span className="font-medium">{nameOf(task.ownerAgentId)}</span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    {channelTaskInstructionPreview(
+                      task.instruction,
+                      task.ownerAgentId,
+                      nameOf(task.ownerAgentId),
+                    ).slice(0, 160)}
+                  </span>
+                  {task.state == "queued" ? (
+                    <T>Asked</T>
+                  ) : task.state == "completed" ? (
+                    <T>Replied</T>
+                  ) : finished ? (
+                    <T>Failed</T>
+                  ) : (
+                    <T>Working</T>
+                  )}
+                  {task.state == "completed" && parent.ownerAgentId ? (
+                    <span>
                       <T>
-                        <Var>{new Intl.ListFormat(locale).format([...owners].map(nameOf))}</Var>{" "}
-                        handed this task to each other too many times. It stopped so it does not
-                        loop.
+                        <Var>{nameOf(parent.ownerAgentId)}</Var> reads it next
                       </T>
-                    ) : (
-                      <T>
-                        Members handed this task to each other too many times. It stopped so it does
-                        not loop.
-                      </T>
+                    </span>
+                  ) : null}
+                  {!finished ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={stopping}
+                      onClick={() => void stop([task.id])}
+                    >
+                      <T>Stop</T>
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </details>
+          ) : null}
+          <ChannelActivityBar
+            environmentId={environmentId}
+            working={working}
+            workingSteps={channel.archived ? [] : (page.workingSteps ?? [])}
+            activeRuns={activeRuns}
+            bots={bots}
+            threads={summary?.threads}
+            stopping={stopping}
+            onStop={() => void stop(activeRuns)}
+          />
+          {[...notes].map((note) => (
+            <p key={note} role="status" className="text-xs text-muted-foreground">
+              {note}
+            </p>
+          ))}
+          {stopped.map((task) => {
+            const owners = new Set(
+              page.tasks.flatMap((item) =>
+                item.rootTaskId == task.rootTaskId && item.ownerAgentId ? [item.ownerAgentId] : [],
+              ),
+            );
+            return (
+              <section
+                key={task.id}
+                aria-label={gt`${{ name: nameOf(task.ownerAgentId) }}'s task stopped`}
+                className="flex items-center gap-3 rounded-xl border bg-card px-3 py-2"
+              >
+                <div className="min-w-0 flex-1 text-xs">
+                  <p className="truncate">
+                    <span className="font-semibold">{nameOf(task.ownerAgentId)}</span>{" "}
+                    {channelTaskInstructionPreview(
+                      task.instruction,
+                      task.ownerAgentId,
+                      nameOf(task.ownerAgentId),
                     )}
                   </p>
-                ) : task.error ? (
-                  <p className="truncate text-muted-foreground">{task.error}</p>
-                ) : null}
-              </div>
-              <>
-                {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
-                  <Button size="xs" onClick={() => void onTask(task.id, "resume")}>
-                    <T>Continue</T>
+                  {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
+                    <p className="text-muted-foreground">
+                      {owners.size > 1 ? (
+                        <T>
+                          <Var>{new Intl.ListFormat(locale).format([...owners].map(nameOf))}</Var>{" "}
+                          handed this task to each other too many times. It stopped so it does not
+                          loop.
+                        </T>
+                      ) : (
+                        <T>
+                          Members handed this task to each other too many times. It stopped so it
+                          does not loop.
+                        </T>
+                      )}
+                    </p>
+                  ) : task.error ? (
+                    <p className="truncate text-muted-foreground">{task.error}</p>
+                  ) : null}
+                </div>
+                <>
+                  {task.ownerAgentId === null || memberIds.includes(task.ownerAgentId) ? (
+                    <Button size="xs" onClick={() => void onTask(task.id, "resume")}>
+                      <T>Continue</T>
+                    </Button>
+                  ) : null}
+                  <ReassignMenu
+                    members={members.filter((member) => member.id !== task.ownerAgentId)}
+                    onPick={(agentId) => void onTask(task.id, "reassign", agentId)}
+                  />
+                  <Button size="xs" variant="ghost" onClick={() => void onTask(task.id, "cancel")}>
+                    <T>Cancel task</T>
                   </Button>
-                ) : null}
-                <ReassignMenu
-                  members={members.filter((member) => member.id !== task.ownerAgentId)}
-                  onPick={(agentId) => void onTask(task.id, "reassign", agentId)}
-                />
-                <Button size="xs" variant="ghost" onClick={() => void onTask(task.id, "cancel")}>
-                  <T>Cancel task</T>
-                </Button>
-              </>
-            </section>
-          );
-        })}
-      </div>
-
-      {!channel.archived && summary?.threads?.length ? (
-        <ChannelRequests
-          environmentId={environmentId}
-          threads={summary.threads}
-          members={members}
-        />
-      ) : null}
-      {channel.archived ? (
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-4">
-          <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-            <T>This channel was deleted. You can read it, but not post in it.</T>
-          </p>
-          {canAdmin ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void lifecycle.restore(environmentId, channel)}
-            >
-              <T>Restore channel</T>
-            </Button>
-          ) : null}
+                </>
+              </section>
+            );
+          })}
         </div>
-      ) : (
-        <ChannelComposer
-          environmentId={environmentId}
-          members={members}
-          lead={lead}
-          decisionRoutingEnabled={channel.decisionRoutingEnabled}
-          reply={reply}
-          draftKey={draftKey}
-          inputRef={inputRef}
-          onSend={onSend}
-        />
-      )}
 
-      <ChannelSettingsSheet
-        open={!channel.archived && settingsOpen}
-        environmentId={environmentId}
-        channel={channel}
-        bots={bots}
-      />
-    </div>
+        {!channel.archived && summary?.threads?.length ? (
+          <ChannelRequests
+            environmentId={environmentId}
+            threads={summary.threads}
+            members={members}
+          />
+        ) : null}
+        {channel.archived ? (
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-4">
+            <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+              <T>This channel was deleted. You can read it, but not post in it.</T>
+            </p>
+            {canAdmin ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void lifecycle.restore(environmentId, channel)}
+              >
+                <T>Restore channel</T>
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <ChannelComposer
+            environmentId={environmentId}
+            members={members}
+            lead={lead}
+            decisionRoutingEnabled={channel.decisionRoutingEnabled}
+            reply={reply}
+            draftKey={draftKey}
+            inputRef={inputRef}
+            onSend={onSend}
+          />
+        )}
+
+        <ChannelSettingsSheet
+          open={!channel.archived && settingsOpen}
+          environmentId={environmentId}
+          channel={channel}
+          bots={bots}
+        />
+      </div>
+    </AssistantCitationClickContext>
   );
 }
 

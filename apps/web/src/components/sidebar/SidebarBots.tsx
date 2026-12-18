@@ -417,7 +417,7 @@ export function BotsSidebar() {
   const [crm, setCrm] = useState(false);
   const [integrations, setIntegrations] = useState(false);
   const [email, setEmail] = useState(false);
-  const [botsExpanded, setBotsExpanded] = useState(true);
+  const [botsExpanded, setBotsExpanded] = useState(false);
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const [folderDialog, setFolderDialog] = useState<SidebarFolderDialogRequest | null>(null);
 
@@ -921,6 +921,7 @@ export function BotsSidebar() {
     );
   });
   const noFilterMatches = isFiltered && visibleBots.length === 0 && visibleChannels.length === 0;
+  const showBots = isFiltered || botsExpanded;
 
   return (
     <>
@@ -1381,7 +1382,7 @@ export function BotsSidebar() {
                 <button
                   type="button"
                   {...drag({ kind: "root", chatType: "bot" })}
-                  aria-expanded={botsExpanded}
+                  aria-expanded={showBots}
                   onClick={() => setBotsExpanded((value) => !value)}
                   className="data-[bot-drop=into]:bg-accent flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
@@ -1389,7 +1390,7 @@ export function BotsSidebar() {
                     aria-hidden
                     className={cn(
                       "size-3.5 shrink-0 transition-transform",
-                      !botsExpanded && "-rotate-90",
+                      !showBots && "-rotate-90",
                     )}
                   />
                   <BotIcon aria-hidden className="size-3.5 shrink-0" />
@@ -1398,7 +1399,7 @@ export function BotsSidebar() {
                   </span>
                   <span className="text-xs tabular-nums">{unassignedBots.length}</span>
                 </button>
-                {botsExpanded ? (
+                {showBots ? (
                   <>
                     {botFailures.map(({ environment, message }) => (
                       <p

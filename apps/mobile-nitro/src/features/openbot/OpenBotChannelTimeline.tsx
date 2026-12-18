@@ -12,7 +12,11 @@ import {
 } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
-import type { ChannelRow } from "@t3tools/shared/openbotChannelPresentation";
+import {
+  formatHandoffMarkdown,
+  isLongChannelMessage,
+  type ChannelRow,
+} from "@t3tools/shared/openbotChannelPresentation";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { msg } from "gt-i18n";
 import { Fragment, useState, type ReactNode } from "react";
@@ -146,6 +150,12 @@ export function ChannelTimeline(props: {
             >
               {row.entry.message.text}
             </Text>
+          ) : row.kind === "handoff" ? (
+            <Handoff
+              threadRef={props.threadRef}
+              entry={row.entry}
+              hue={lookOf(bots, row.entry.author.id).hue}
+            />
           ) : row.kind === "commentary" ? (
             <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
           ) : (
@@ -297,6 +307,46 @@ function Commentary({
   );
 }
 
+/** A bot's task assignment or handoff note, folded to one line and rendered as Markdown when opened. */
+function Handoff({
+  threadRef,
+  entry,
+  hue,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly entry: OpenBotChannelMessage;
+  readonly hue: number;
+}) {
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  const text = formatHandoffMarkdown(expandChatTagReferences(entry.message.text));
+  return (
+    <View layout={{ gap: 4, paddingTop: 2, paddingBottom: 2, paddingLeft: 40 }}>
+      <Pressable onPress={() => setOpen((value) => !value)}>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Icon name={open ? "chevron.down" : "chevron.right"} size={10} color={theme.secondary} />
+          <Text fontSize={12} fontWeight="medium" color={hueName(hue)}>
+            {entry.author.name}
+          </Text>
+          {open ? null : (
+            <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
+              {openBotQuoteText(text)}
+            </Text>
+          )}
+        </View>
+      </Pressable>
+      {open ? (
+        <View layout={{ flexDirection: "row", gap: 8, paddingLeft: 6 }}>
+          <View layout={{ width: 2 }} style={{ background: theme.border }} />
+          <View layout={{ flex: 1, minWidth: 0 }}>
+            <MessageMarkdown threadRef={threadRef} text={text} />
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function MessageRow(props: {
   readonly canAdmin: boolean;
   readonly threadRef: ScopedThreadRef;
@@ -309,6 +359,7 @@ function MessageRow(props: {
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const [expanded, setExpanded] = useState(false);
   const { entry, continued } = props;
   const environmentId: EnvironmentId = props.threadRef.environmentId;
   const message = entry.message;
@@ -321,6 +372,8 @@ function MessageRow(props: {
       ? props.messages.find((candidate) => candidate.id == message.replyToMessageId)
       : undefined;
   const streaming = message.status === "streaming";
+  const collapsible = entry.author.kind === "agent" && !streaming && isLongChannelMessage(text);
+  const collapsed = collapsible && !expanded;
   const menu = [
     ...(props.archived
       ? []
@@ -455,7 +508,25 @@ function MessageRow(props: {
           )}
           {quote}
           {text.length > 0 ? (
-            <MessageMarkdown threadRef={props.threadRef} text={text} streaming={streaming} />
+            <View
+              layout={
+                collapsed
+                  ? { maxHeight: 260, overflow: "hidden" }
+                  : { maxHeight: undefined, overflow: "visible" }
+              }
+            >
+              <MessageMarkdown threadRef={props.threadRef} text={text} streaming={streaming} />
+            </View>
+          ) : null}
+          {collapsible ? (
+            <Pressable
+              onPress={() => setExpanded((value) => !value)}
+              layout={{ alignSelf: "flex-start", paddingTop: 4, paddingBottom: 4 }}
+            >
+              <Text fontSize={12} fontWeight="medium" color={theme.primaryText}>
+                {expanded ? m(msg("Show less")) : m(msg("Show more"))}
+              </Text>
+            </Pressable>
           ) : null}
           {attachmentViews}
           {entry.author.kind == "agent" && !streaming && message.text.trim() ? (

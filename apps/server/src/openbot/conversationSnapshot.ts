@@ -8,7 +8,7 @@ import type { TurnMessage } from "./ChannelThreads.ts";
 const MAX_BASE_MESSAGE_ID_LENGTH = 110;
 
 // OpenBot's channel store rejects stored message ids over 128 chars (including `:narration:0`).
-const normalizeChannelMessageId = (id: string): string =>
+export const normalizeChannelMessageId = (id: string): string =>
   id.length <= MAX_BASE_MESSAGE_ID_LENGTH
     ? id
     : `msg-${NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 48)}`;

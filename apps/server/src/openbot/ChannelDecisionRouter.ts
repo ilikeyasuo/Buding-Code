@@ -16,6 +16,8 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 const DEFAULT_DECISION_TIMEOUT_MS = 5_000;
 export const DEFAULT_DECISION_RECENT_MESSAGES = 6;
 const MEMBER_ROUTE_THRESHOLD = 0.55;
+const MULTI_REPLY_THRESHOLD = 0.7;
+const MULTI_MEMBER_THRESHOLD = 0.7;
 const REDIRECT_ROUTE_THRESHOLD = 0.6;
 const REDIRECT_STRONG_MEMBER_THRESHOLD = 0.65;
 
@@ -269,6 +271,9 @@ function buildDecisionsRequest(
   const questions: Record<string, unknown> = {};
   const primaryCriteria: Record<string, string> = {};
   const repliedMember = findRepliedMember(input);
+  const leadMember = input.leadAgentId
+    ? input.members.find((member) => member.id === input.leadAgentId)
+    : undefined;
 
   for (const [index, member] of input.members.entries()) {
     const key = `member_${index}`;
@@ -278,9 +283,9 @@ function buildDecisionsRequest(
     if (repliedMember && member.id === repliedMember.id) {
       instructions = `The user directly replied to ${identity}. Should ${member.name} directly reply to the latest user message? Answer yes if the user is talking to ${member.name} or needs ${member.name} involved; answer no only if the user is merely quoting ${member.name} as context while addressing a different member.`;
     } else if (repliedMember) {
-      instructions = `The user replied to ${repliedMember.name}, not ${member.name}. Should ${identity} directly reply to the latest user message? Answer yes only if the user explicitly addresses ${member.name}, asks for ${member.name} by role, or clearly needs ${member.name}'s expertise instead of (or in addition to) ${repliedMember.name}.`;
+      instructions = `The user replied to ${repliedMember.name}, not ${member.name}. Should ${identity} directly reply to the latest user message? Answer yes only if the user explicitly addresses ${member.name}, asks for ${member.name} by role, or clearly needs ${member.name}'s expertise instead of (or in addition to) ${repliedMember.name}. Never answer yes just because a channel lead oversees the channel when a single specialist owns the task.`;
     } else {
-      instructions = `Should member ${identity} directly reply to the latest user message? Answer yes only if the message addresses them, greets them or everyone, or requires their role or expertise.`;
+      instructions = `Should member ${identity} directly reply to the latest user message? Answer yes only if the message directly addresses them, explicitly asks everyone or multiple named members for parallel views, or specifically requires their role. Never answer yes just because a channel lead oversees everything when a single specialist owns the task.`;
     }
     questions[key] = {
       type: "noul",
@@ -294,13 +299,21 @@ function buildDecisionsRequest(
       type: "noul",
       instructions: `Even though the user replied to ${repliedMember.name}'s message, is the user actually redirecting the request to a DIFFERENT member (using ${repliedMember.name}'s message only as a quote/reference)?`,
     };
+  } else {
+    questions.multi_reply = {
+      type: "noul",
+      instructions:
+        "Is the user explicitly asking multiple members to independently share separate opinions, feedback, or brainstorm in parallel (such as asking everyone, greeting multiple named members, or asking for each role's perspective)? Answer no for any normal bug report, feature request, implementation task, question, or multi-role project work: those should go to ONE single owner (a specialist or the channel lead, who coordinates teammates).",
+    };
   }
 
   questions.primary = {
     type: "choice",
     instructions: repliedMember
       ? `Which single member is the primary intended recipient of the latest user message? Remember the user directly replied to ${repliedMember.name}, so prefer ${repliedMember.name} unless the message clearly addresses another member or role.`
-      : "If only one member should handle the latest user message, which member is the single best match?",
+      : leadMember
+        ? `Which single member should own the latest user message? If one specialist clearly owns the area, pick that specialist. If the request spans multiple roles, needs coordination or team discussion, or is ambiguous, pick the channel lead (${leadMember.name}) so they can coordinate teammates via channel_assign or channel_reply instead of parallel duplicate replies.`
+        : "Which single member should own the latest user message? If one specialist clearly owns the area, pick that specialist. If the request spans multiple roles, needs coordination or discussion, or is ambiguous, pick the single best owner to coordinate teammates instead of parallel duplicate replies.",
     criteria: primaryCriteria,
   };
 
@@ -502,17 +515,18 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
     const redirectAnswer = decodeNoulAnswer(answers.redirect);
     const redirectedAway =
       Option.isSome(redirectAnswer) && redirectAnswer.value.noul >= REDIRECT_ROUTE_THRESHOLD;
+    const multiReplyAnswer = decodeNoulAnswer(answers.multi_reply);
+    const allowsMultiReply =
+      Option.isSome(multiReplyAnswer) && multiReplyAnswer.value.noul >= MULTI_REPLY_THRESHOLD;
     const repliedMember = findRepliedMember(input);
 
-    const scoredMembers = input.members.flatMap((member, index) => {
-      const key = `member_${index}`;
-      const answer = decodeNoulAnswer(answers[key]);
-      if (Option.isNone(answer)) return [];
-      return [{ member, key, probability: answer.value.noul }];
-    });
-
-    const selectedByNoul = scoredMembers
-      .filter((entry) => entry.probability >= MEMBER_ROUTE_THRESHOLD)
+    const scoredMembers = input.members
+      .flatMap((member, index) => {
+        const key = `member_${index}`;
+        const answer = decodeNoulAnswer(answers[key]);
+        if (Option.isNone(answer)) return [];
+        return [{ member, key, probability: answer.value.noul }];
+      })
       .toSorted((left, right) => {
         const diff = right.probability - left.probability;
         if (Math.abs(diff) > 0.005) return diff;
@@ -521,36 +535,96 @@ export const decideChannelRoute = Effect.fn("ChannelDecisionRouter.decideChannel
         return diff;
       });
 
-    let chosen: ReadonlyArray<{ readonly member: DecisionMemberBot; readonly score: number }> =
-      selectedByNoul.map((entry) => ({ member: entry.member, score: entry.probability }));
-
-    // When directly replying to a bot without clearly redirecting elsewhere, keep that bot as default.
-    if (repliedMember && !redirectedAway) {
-      const repliedInChosen = chosen.some((entry) => entry.member.id === repliedMember.id);
-      const hasStrongOther = chosen.some(
-        (entry) =>
-          entry.member.id !== repliedMember.id && entry.score >= REDIRECT_STRONG_MEMBER_THRESHOLD,
-      );
-      if (!repliedInChosen && !hasStrongOther) {
-        const repliedScore =
-          scoredMembers.find((entry) => entry.member.id === repliedMember.id)?.probability ??
-          (Option.isSome(primaryAnswer) ? primaryAnswer.value.confidence : undefined) ??
-          0.7;
-        chosen = [{ member: repliedMember, score: Math.max(repliedScore, 0.5) }];
-      }
-    }
-
-    if (chosen.length === 0 && Option.isSome(primaryAnswer)) {
+    const primaryEntry = (() => {
+      if (Option.isNone(primaryAnswer)) return undefined;
       const match = /^member_(\d+)$/.exec(primaryAnswer.value.choice);
       const idx = match ? Number(match[1]) : -1;
       const primaryMember = idx >= 0 && idx < input.members.length ? input.members[idx] : undefined;
-      if (primaryMember) {
-        const prob =
-          primaryAnswer.value.probabilities?.[primaryAnswer.value.choice] ??
-          primaryAnswer.value.confidence ??
-          0.5;
-        chosen = [{ member: primaryMember, score: prob }];
+      if (!primaryMember) return undefined;
+      const key = primaryAnswer.value.choice;
+      const primaryProb =
+        primaryAnswer.value.probabilities?.[key] ?? primaryAnswer.value.confidence ?? 0.5;
+      const noulProb = scoredMembers.find((entry) => entry.key === key)?.probability;
+      const score =
+        noulProb !== undefined && noulProb >= MEMBER_ROUTE_THRESHOLD ? noulProb : primaryProb;
+      return { member: primaryMember, key, primaryProb, noulProb, score };
+    })();
+
+    const multiSelected = allowsMultiReply
+      ? scoredMembers
+          .filter((entry) => entry.probability >= MULTI_MEMBER_THRESHOLD)
+          .map((entry) => ({ member: entry.member, score: entry.probability }))
+      : [];
+
+    const pickSingleOwner = (
+      candidates: ReadonlyArray<(typeof scoredMembers)[number]>,
+      preferredPrimary: typeof primaryEntry,
+    ): ReadonlyArray<{ readonly member: DecisionMemberBot; readonly score: number }> => {
+      const topScored = candidates[0];
+      if (preferredPrimary) {
+        const primarySupport = Math.max(
+          preferredPrimary.noulProb ?? 0,
+          preferredPrimary.primaryProb,
+        );
+        const topDominatesPrimary =
+          topScored !== undefined &&
+          topScored.member.id !== preferredPrimary.member.id &&
+          topScored.probability >= MEMBER_ROUTE_THRESHOLD &&
+          (primarySupport < MEMBER_ROUTE_THRESHOLD ||
+            (preferredPrimary.primaryProb < 0.65 &&
+              topScored.probability - (preferredPrimary.noulProb ?? preferredPrimary.primaryProb) >=
+                0.25));
+        if (topDominatesPrimary) {
+          return [{ member: topScored.member, score: topScored.probability }];
+        }
+        return [{ member: preferredPrimary.member, score: preferredPrimary.score }];
       }
+      if (topScored && topScored.probability >= MEMBER_ROUTE_THRESHOLD) {
+        return [{ member: topScored.member, score: topScored.probability }];
+      }
+      return [];
+    };
+
+    let chosen: ReadonlyArray<{ readonly member: DecisionMemberBot; readonly score: number }> = [];
+
+    if (repliedMember) {
+      if (multiSelected.length >= 2) {
+        chosen = multiSelected;
+      } else if (redirectedAway) {
+        const otherMembers = scoredMembers.filter((entry) => entry.member.id !== repliedMember.id);
+        const otherPrimary =
+          primaryEntry && primaryEntry.member.id !== repliedMember.id ? primaryEntry : undefined;
+        chosen = pickSingleOwner(otherMembers, otherPrimary);
+        if (chosen.length === 0) {
+          chosen = pickSingleOwner(scoredMembers, primaryEntry);
+        }
+      } else {
+        const repliedScored = scoredMembers.find((entry) => entry.member.id === repliedMember.id);
+        const repliedAboveThreshold =
+          repliedScored !== undefined && repliedScored.probability >= MEMBER_ROUTE_THRESHOLD;
+        const strongOthers = scoredMembers.filter(
+          (entry) =>
+            entry.member.id !== repliedMember.id &&
+            entry.probability >= REDIRECT_STRONG_MEMBER_THRESHOLD,
+        );
+        if (!repliedAboveThreshold && strongOthers.length > 0) {
+          const strongPrimary =
+            primaryEntry && strongOthers.some((entry) => entry.member.id === primaryEntry.member.id)
+              ? primaryEntry
+              : undefined;
+          chosen = pickSingleOwner(strongOthers, strongPrimary);
+        } else {
+          const repliedScore =
+            repliedScored?.probability ??
+            (Option.isSome(primaryAnswer) ? primaryAnswer.value.confidence : undefined) ??
+            0.7;
+          chosen = [{ member: repliedMember, score: Math.max(repliedScore, 0.5) }];
+        }
+      }
+    } else if (multiSelected.length >= 2) {
+      chosen = multiSelected;
+    } else {
+      chosen = pickSingleOwner(scoredMembers, primaryEntry);
     }
 
     if (chosen.length === 0) {

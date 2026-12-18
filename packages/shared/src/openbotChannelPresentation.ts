@@ -18,6 +18,7 @@ import type {
   OpenBotChannelRoutineRunStatus,
   OpenBotConversationMessage,
 } from "@t3tools/contracts";
+import { expandChatTagReferences, leadingAddress } from "./chat-tag-references.ts";
 
 export const channelBrowserKey = (browser: OpenBotChannelBrowser | undefined) =>
   browser === undefined || browser.kind === "members"
@@ -76,6 +77,7 @@ export type ChannelRow =
       readonly status: OpenBotChannelRoutineRunStatus;
     }
   | { readonly kind: "notice"; readonly key: string; readonly entry: OpenBotChannelMessage }
+  | { readonly kind: "handoff"; readonly key: string; readonly entry: OpenBotChannelMessage }
   | { readonly kind: "reset"; readonly key: string; readonly entry: OpenBotChannelMessage }
   | { readonly kind: "commentary"; readonly key: string; readonly entry: OpenBotChannelMessage }
   | {
@@ -170,6 +172,11 @@ export function channelRows(
       rows.push(commentaryRow);
       continue;
     }
+    if (entry.author.kind === "agent" && message.author === "system") {
+      previousAuthor = null;
+      rows.push({ kind: "handoff", key: entry.id, entry });
+      continue;
+    }
     if (message.author === "system" || entry.author.kind === "coordinator") {
       previousAuthor = null;
       rows.push({ kind: "notice", key: entry.id, entry });
@@ -248,6 +255,61 @@ export function sortChannels(channels: ReadonlyArray<OpenBotChannelSummary>) {
     live: sorted.filter((channel) => !channel.archived),
     archived: sorted.filter((channel) => channel.archived),
   };
+}
+
+const LONG_CHANNEL_MESSAGE_CHARS = 1200;
+const LONG_CHANNEL_MESSAGE_LINES = 18;
+
+export function isLongChannelMessage(text: string): boolean {
+  const trimmed = text.trim();
+  return (
+    trimmed.length > LONG_CHANNEL_MESSAGE_CHARS ||
+    trimmed.split(/\r?\n/u).length > LONG_CHANNEL_MESSAGE_LINES
+  );
+}
+
+/**
+ * `channel_assign` / `channel_transfer` prefixes `<recipient>: ` onto Markdown instructions,
+ * which prevents leading headings/lists/fences on line 1 from parsing as Markdown blocks.
+ */
+export function formatHandoffMarkdown(text: string): string {
+  return text.replace(/^([^:\n]{1,40}:)[ \t]+(?=(?:#{1,6}\s|[-*+]\s|\d+\.\s|```|>))/u, "$1\n\n");
+}
+
+const escapeTaskMentionRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+/**
+ * Formats a task instruction shown right after its owner's name, stripping a redundant leading
+ * mention of that owner while keeping the expanded mention if the instruction had nothing else.
+ */
+export function channelTaskInstructionPreview(
+  instruction: string,
+  ownerAgentId: string | null,
+  ownerName: string,
+): string {
+  const expandedFull = expandChatTagReferences(instruction).trim();
+  if (ownerAgentId === null) return expandedFull;
+  const trimmedStart = instruction.trimStart();
+  const firstMention = leadingAddress(trimmedStart).mentions[0];
+  if (firstMention?.start === 0) {
+    if (firstMention.id !== ownerAgentId) return expandedFull;
+    const rest = expandChatTagReferences(
+      trimmedStart.slice(firstMention.end).replace(/^[\s,，:：]+/u, ""),
+    ).trim();
+    return rest.length > 0 ? rest : expandedFull;
+  }
+  const trimmedOwner = ownerName.trim();
+  if (trimmedOwner.length > 0) {
+    const plainMatch = new RegExp(
+      `^@${escapeTaskMentionRegExp(trimmedOwner)}(?:[\\s,，:：]+|$)`,
+      "iu",
+    ).exec(trimmedStart);
+    if (plainMatch) {
+      const rest = expandChatTagReferences(trimmedStart.slice(plainMatch[0].length)).trim();
+      return rest.length > 0 ? rest : expandedFull;
+    }
+  }
+  return expandedFull;
 }
 
 /** One id per channel message for read-aloud, shared by its button and a reply read on its own. */

@@ -141,6 +141,7 @@ describe("ChannelDecisionRouter", () => {
       expect(parsedBody.questions.member_0?.type).toBe("noul");
       expect(parsedBody.questions.member_1?.type).toBe("noul");
       expect(parsedBody.questions.member_2?.type).toBe("noul");
+      expect(parsedBody.questions.multi_reply?.type).toBe("noul");
       expect(parsedBody.questions.primary?.type).toBe("choice");
       expect(Object.keys(parsedBody.questions.primary?.criteria ?? {})).toEqual([
         "member_0",
@@ -150,34 +151,110 @@ describe("ChannelDecisionRouter", () => {
     }),
   );
 
-  it.effect("routes multi-bot questions to every member above the noul threshold", () =>
-    Effect.gen(function* () {
-      const fetcher: DecisionFetcher = () =>
-        jsonResponse({
-          answers: {
-            member_0: { type: "noul", noul: 0.975, confidence: 0.975 },
-            member_1: { type: "noul", noul: 0.974, confidence: 0.974 },
-            member_2: { type: "noul", noul: 0.15, confidence: 0.85 },
-            primary: {
-              type: "choice",
-              choice: "member_0",
-              confidence: 0.54,
-              probabilities: { member_0: 0.54, member_1: 0.44, member_2: 0.02 },
+  it.effect(
+    "routes ordinary bug or feature requests to a single owner even when lead and specialist both score above 0.55",
+    () =>
+      Effect.gen(function* () {
+        const fetcher: DecisionFetcher = () =>
+          jsonResponse({
+            answers: {
+              member_0: { type: "noul", noul: 0.81, confidence: 0.81 },
+              member_1: { type: "noul", noul: 0.14, confidence: 0.86 },
+              member_2: { type: "noul", noul: 0.76, confidence: 0.76 },
+              multi_reply: { type: "noul", noul: 0.18, confidence: 0.82 },
+              primary: {
+                type: "choice",
+                choice: "member_0",
+                confidence: 0.79,
+                probabilities: { member_0: 0.79, member_1: 0.04, member_2: 0.17 },
+              },
             },
-          },
-        });
+          });
 
-      const outcome = yield* decideChannelRoute(makeInput({ userMessage: "前端后端你们好" }), {
-        fetcher,
-      });
+        const outcome = yield* decideChannelRoute(
+          makeInput({ userMessage: "The settings modal overlaps the sidebar on narrow screens." }),
+          { fetcher },
+        );
 
-      expect(outcome.kind).toBe("decision");
-      if (outcome.kind === "decision") {
-        expect(outcome.targetBotIds).toEqual(["bot-frontend", "bot-backend"]);
-        expect(outcome.targetBotNames).toEqual(["Frontend", "Backend"]);
-        expect(outcome.confidence).toBe(97);
-      }
-    }),
+        expect(outcome.kind).toBe("decision");
+        if (outcome.kind === "decision") {
+          expect(outcome.targetBotIds).toEqual(["bot-frontend"]);
+          expect(outcome.targetBotNames).toEqual(["Frontend"]);
+          expect(outcome.confidence).toBe(81);
+        }
+      }),
+  );
+
+  it.effect(
+    "routes cross-role coordination tasks to the channel lead alone when lead is primary",
+    () =>
+      Effect.gen(function* () {
+        const fetcher: DecisionFetcher = () =>
+          jsonResponse({
+            answers: {
+              member_0: { type: "noul", noul: 0.78, confidence: 0.78 },
+              member_1: { type: "noul", noul: 0.74, confidence: 0.74 },
+              member_2: { type: "noul", noul: 0.72, confidence: 0.72 },
+              multi_reply: { type: "noul", noul: 0.22, confidence: 0.78 },
+              primary: {
+                type: "choice",
+                choice: "member_2",
+                confidence: 0.68,
+                probabilities: { member_0: 0.18, member_1: 0.14, member_2: 0.68 },
+              },
+            },
+          });
+
+        const outcome = yield* decideChannelRoute(
+          makeInput({
+            userMessage: "Design and build the new billing settings UI together with its API.",
+          }),
+          { fetcher },
+        );
+
+        expect(outcome.kind).toBe("decision");
+        if (outcome.kind === "decision") {
+          expect(outcome.targetBotIds).toEqual(["bot-admin"]);
+          expect(outcome.targetBotNames).toEqual(["Lead"]);
+          expect(outcome.confidence).toBe(72);
+        }
+      }),
+  );
+
+  it.effect(
+    "fans out to multiple members only when multi_reply >= 0.7 and 2+ members score >= 0.7",
+    () =>
+      Effect.gen(function* () {
+        const fetcher: DecisionFetcher = () =>
+          jsonResponse({
+            answers: {
+              member_0: { type: "noul", noul: 0.92, confidence: 0.92 },
+              member_1: { type: "noul", noul: 0.86, confidence: 0.86 },
+              member_2: { type: "noul", noul: 0.62, confidence: 0.62 },
+              multi_reply: { type: "noul", noul: 0.88, confidence: 0.88 },
+              primary: {
+                type: "choice",
+                choice: "member_0",
+                confidence: 0.54,
+                probabilities: { member_0: 0.54, member_1: 0.44, member_2: 0.02 },
+              },
+            },
+          });
+
+        const outcome = yield* decideChannelRoute(
+          makeInput({
+            userMessage: "What does each role think about our new caching plan? Share your views.",
+          }),
+          { fetcher },
+        );
+
+        expect(outcome.kind).toBe("decision");
+        if (outcome.kind === "decision") {
+          expect(outcome.targetBotIds).toEqual(["bot-frontend", "bot-backend"]);
+          expect(outcome.targetBotNames).toEqual(["Frontend", "Backend"]);
+          expect(outcome.confidence).toBe(89);
+        }
+      }),
   );
 
   it.effect("uses the primary choice when no individual noul score clears the threshold", () =>
@@ -400,8 +477,33 @@ describe("ChannelDecisionRouter", () => {
         };
         expect(parsedDirect.input).toContain("Replying to message from [agent] Frontend");
         expect(parsedDirect.questions.redirect?.type).toBe("noul");
+        expect(parsedDirect.questions.multi_reply).toBeUndefined();
 
-        // 2. Quote-reply redirecting to Backend routes to Backend.
+        // 1b. Direct reply stays single-owner even when both replied bot and lead score > 0.55.
+        const directNoFanout = yield* decideChannelRoute(
+          makeInput({
+            replyToMessage: replyToFrontend,
+            userMessage: "Can you tighten the spacing in that card too?",
+          }),
+          {
+            fetcher: () =>
+              jsonResponse({
+                answers: {
+                  member_0: { type: "noul", noul: 0.88 },
+                  member_1: { type: "noul", noul: 0.12 },
+                  member_2: { type: "noul", noul: 0.72 },
+                  redirect: { type: "noul", noul: 0.05 },
+                  primary: { type: "choice", choice: "member_0", confidence: 0.85 },
+                },
+              }),
+          },
+        );
+        expect(directNoFanout.kind).toBe("decision");
+        if (directNoFanout.kind === "decision") {
+          expect(directNoFanout.targetBotIds).toEqual(["bot-frontend"]);
+        }
+
+        // 2. Quote-reply redirecting to Backend routes solely to Backend (single owner).
         const redirected = yield* decideChannelRoute(
           makeInput({
             replyToMessage: replyToFrontend,
@@ -413,7 +515,7 @@ describe("ChannelDecisionRouter", () => {
                 answers: {
                   member_0: { type: "noul", noul: 0.04 },
                   member_1: { type: "noul", noul: 0.97 },
-                  member_2: { type: "noul", noul: 0.03 },
+                  member_2: { type: "noul", noul: 0.65 },
                   redirect: { type: "noul", noul: 0.98 },
                   primary: { type: "choice", choice: "member_1", confidence: 0.98 },
                 },

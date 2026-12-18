@@ -8,6 +8,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { PencilIcon, QuoteIcon } from "lucide-react";
 import {
+  createContext,
+  use,
   useEffect,
   useEffectEvent,
   useRef,
@@ -38,8 +40,14 @@ import { observeAssistantCitationCommentSource } from "./AssistantCitationSource
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { textDirection } from "~/textDirection";
 
+/** Optional handler for surfaces (such as OpenBot channels) that reveal citations in-place. */
+export const AssistantCitationClickContext = createContext<
+  ((citation: AssistantCitation) => boolean) | null
+>(null);
+
 function useCitationSourceLinkProps(citation: AssistantCitation) {
   const navigate = useNavigate();
+  const onCustomOpen = use(AssistantCitationClickContext);
   const parentThreadId = useSideChatParentId(
     scopeThreadRef(citation.environmentId, citation.threadId),
   );
@@ -51,6 +59,7 @@ function useCitationSourceLinkProps(citation: AssistantCitation) {
         return;
       }
       event.preventDefault();
+      if (onCustomOpen?.(citation)) return;
       openAssistantCitation(navigate, citation, parentThreadId);
     },
   };

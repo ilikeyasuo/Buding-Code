@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { isOwnOpenBotMessage } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { T, useGT, useLocale, Var } from "gt-react";
 import { ChevronRightIcon, CornerUpLeftIcon, RouteIcon, Trash2Icon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
@@ -16,6 +17,10 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatShortTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
+import {
+  focusCitationTargetIfIdle,
+  scrollCitationTargetIntoView,
+} from "../chat/AssistantCitationSource";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
 import { ReadAloudButton } from "../chat/ReadAloudButton";
 import { Badge } from "../ui/badge";
@@ -25,16 +30,20 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { ChannelAttachments } from "./ChannelAttachments";
 import { botLook, MemberAvatar } from "./ChannelAvatar";
+import { channelCitationThreadId, channelMessageCopyText } from "./channelCitations";
 import { ChannelQuote } from "./ChannelQuote";
 import {
   type ChannelRow,
   channelReadAloudId,
+  formatHandoffMarkdown,
+  isLongChannelMessage,
   memberHue,
 } from "@t3tools/shared/openbotChannelPresentation";
 
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
+  readonly onJumpToMessage?: (messageId: string) => void;
 }
 
 const nameTint = (id: string, hue?: number | null) => ({
@@ -52,6 +61,8 @@ export function ChannelTimeline(props: {
   readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
   readonly pendingDecisionIds?: ReadonlySet<string> | undefined;
   readonly pendingSendingIds?: ReadonlySet<string> | undefined;
+  readonly expandedMessageIds?: ReadonlySet<string> | undefined;
+  readonly onCollapseMessage?: ((messageId: string) => void) | undefined;
   readonly actions: ChannelTimelineActions;
 }) {
   const { rows, bots } = props;
@@ -61,7 +72,12 @@ export function ChannelTimeline(props: {
   return (
     <ol className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-4 py-4">
       {rows.map((row) => (
-        <li key={row.key} id={`channel-row-${row.key}`} tabIndex={-1}>
+        <li
+          key={row.key}
+          id={`channel-row-${row.key}`}
+          tabIndex={-1}
+          className="-mx-2 rounded-xl px-2 outline-none"
+        >
           {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
           {row.kind === "day" ? (
             <DaySeparator at={row.at} />
@@ -109,6 +125,12 @@ export function ChannelTimeline(props: {
             >
               {row.entry.message.text}
             </p>
+          ) : row.kind === "handoff" ? (
+            <Handoff
+              environmentId={props.environmentId}
+              entry={row.entry}
+              bot={bots.find((bot) => bot.id === row.entry.author.id)}
+            />
           ) : row.kind === "commentary" ? (
             <Commentary
               entry={row.entry}
@@ -126,6 +148,10 @@ export function ChannelTimeline(props: {
               decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
               pendingDecision={props.pendingDecisionIds?.has(row.entry.id) === true}
               pendingSending={props.pendingSendingIds?.has(row.entry.id) === true}
+              forceExpanded={props.expandedMessageIds?.has(row.entry.id) === true}
+              onCollapseForced={
+                props.onCollapseMessage ? () => props.onCollapseMessage?.(row.entry.id) : undefined
+              }
               actions={props.actions}
             />
           )}
@@ -197,6 +223,55 @@ function Commentary({
   );
 }
 
+/** A bot's task assignment or handoff note, folded to one line and rendered as Markdown when opened. */
+function Handoff({
+  environmentId,
+  entry,
+  bot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly entry: OpenBotChannelMessage;
+  readonly bot: OpenBotBot | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const markdown = formatHandoffMarkdown(expandChatTagReferences(entry.message.text));
+  const summary = openBotQuoteText(markdown);
+  return (
+    <div className="py-0.5 ps-6" data-channel-handoff="true">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex max-w-full items-center gap-1 rounded-md py-0.5 text-start text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <ChevronRightIcon
+          aria-hidden
+          className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
+        />
+        <span className="shrink-0 font-medium" style={nameTint(entry.author.id, bot?.avatarHue)}>
+          {entry.author.name}
+        </span>
+        {open ? null : <span className="min-w-0 truncate">{summary}</span>}
+      </button>
+      {open ? (
+        <div
+          className="mt-1 ms-2 border-s-2 border-border/60 ps-3 text-xs text-muted-foreground"
+          data-assistant-citation-source={entry.id}
+          data-assistant-citation-environment={environmentId}
+          data-assistant-citation-thread={channelCitationThreadId(entry.channelId)}
+        >
+          <ChatMarkdown
+            text={markdown}
+            cwd={bot?.workspacePath}
+            environmentId={environmentId}
+            className="text-xs"
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function DecisionRoutePill({
   route,
   bots,
@@ -248,15 +323,19 @@ function MessageRow(props: {
   readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
   readonly pendingDecision: boolean;
   readonly pendingSending: boolean;
+  readonly forceExpanded?: boolean | undefined;
+  readonly onCollapseForced?: (() => void) | undefined;
   readonly actions: ChannelTimelineActions;
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const [expanded, setExpanded] = useState(false);
   const { entry, continued } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
   const isPending = props.pendingDecision || props.pendingSending;
   const text = expandChatTagReferences(message.text);
+  const copyText = channelMessageCopyText(message.text);
   const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
   const quoted =
     message.replyToMessageId != null
@@ -264,6 +343,9 @@ function MessageRow(props: {
       : undefined;
   const time = formatShortTimestamp(message.createdAt, timestampFormat);
   const streaming = message.status === "streaming";
+  const collapsible = entry.author.kind === "agent" && !streaming && isLongChannelMessage(text);
+  const isExpanded = expanded || props.forceExpanded === true;
+  const collapsed = collapsible && !isExpanded;
   const tools = isPending ? null : (
     <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
       {props.archived ? null : (
@@ -279,7 +361,9 @@ function MessageRow(props: {
       {entry.author.kind == "agent" && !streaming && message.text.trim().length > 0 ? (
         <ReadAloudButton id={channelReadAloudId(entry)} text={message.text} />
       ) : null}
-      {text.length > 0 ? <MessageCopyButton text={text} size="icon-xs" variant="ghost" /> : null}
+      {copyText.length > 0 ? (
+        <MessageCopyButton text={copyText} size="icon-xs" variant="ghost" />
+      ) : null}
       {props.archived || streaming || (!own && !props.canAdmin) ? null : (
         <Button
           size="icon-xs"
@@ -307,9 +391,15 @@ function MessageRow(props: {
       type="button"
       className="mb-1 max-w-full border-s-2 border-border ps-2 text-start text-xs text-muted-foreground hover:border-primary"
       onClick={() => {
+        if (props.actions.onJumpToMessage) {
+          props.actions.onJumpToMessage(quoted.id);
+          return;
+        }
         const target = document.getElementById(`channel-row-${quoted.id}`);
-        target?.scrollIntoView({ block: "center" });
-        target?.focus({ preventScroll: true });
+        if (!target) return;
+        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        scrollCitationTargetIntoView({ target, reducedMotion });
+        focusCitationTargetIfIdle(target);
       }}
     >
       <span className="font-medium">{quoted.author.name}</span>{" "}
@@ -329,10 +419,16 @@ function MessageRow(props: {
         {quote}
         {attachments}
         {message.text.trim().length > 0 ? (
-          <div className="max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
+          <div
+            className="max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground"
+            data-assistant-citation-source={entry.id}
+            data-assistant-citation-environment={props.environmentId}
+            data-assistant-citation-thread={channelCitationThreadId(entry.channelId)}
+          >
             <ChatMarkdown
               text={text}
               cwd={undefined}
+              environmentId={props.environmentId}
               className="text-message-foreground user-message-markdown"
               lineBreaks
               parseRawHtml={false}
@@ -406,12 +502,47 @@ function MessageRow(props: {
             <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
           </div>
         ) : null}
-        <ChatMarkdown
-          text={text}
-          cwd={bot?.workspacePath}
-          isStreaming={streaming}
-          streamingId={message.id}
-        />
+        <div className={cn(collapsed && "relative max-h-72 overflow-hidden")}>
+          <div
+            data-assistant-citation-source={entry.id}
+            data-assistant-citation-environment={props.environmentId}
+            data-assistant-citation-thread={channelCitationThreadId(entry.channelId)}
+          >
+            <ChatMarkdown
+              text={text}
+              cwd={bot?.workspacePath}
+              environmentId={props.environmentId}
+              isStreaming={streaming}
+              streamingId={message.id}
+            />
+          </div>
+          {collapsed ? (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-background to-transparent"
+            />
+          ) : null}
+        </div>
+        {collapsible ? (
+          <div className="mt-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-expanded={isExpanded}
+              onClick={() => {
+                if (isExpanded) {
+                  setExpanded(false);
+                  if (props.forceExpanded) props.onCollapseForced?.();
+                } else {
+                  setExpanded(true);
+                }
+              }}
+            >
+              {isExpanded ? <T>Show less</T> : <T>Show more</T>}
+            </Button>
+          </div>
+        ) : null}
         {attachments ? <div className="mt-1.5 w-fit">{attachments}</div> : null}
         <div className="flex min-h-6 items-center gap-2">
           {status}

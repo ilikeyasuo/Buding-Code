@@ -1609,7 +1609,7 @@ const make = Effect.gen(function* () {
               busy: () => busy,
               end: (threadIds) =>
                 Effect.sync(() => {
-                  for (const threadId of threadIds) channels.links.retire(threadId);
+                  for (const threadId of threadIds) channels.retireThread(threadId);
                 }),
             },
           )

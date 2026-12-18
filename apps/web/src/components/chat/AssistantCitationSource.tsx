@@ -9,16 +9,233 @@ import {
 import { toastManager } from "../ui/toast";
 import { observeResize } from "~/lib/observeResize";
 
-const CITATION_PULSE_DURATION_MS = 650;
-const CITATION_HIGHLIGHT_HOLD_MS = 1575;
-const CITATION_HIGHLIGHT_FADE_MS = 450;
-const CITATION_HIGHLIGHT_TOTAL_MS =
+export const CITATION_PULSE_DURATION_MS = 650;
+export const CITATION_HIGHLIGHT_HOLD_MS = 1575;
+export const CITATION_HIGHLIGHT_FADE_MS = 450;
+export const CITATION_HIGHLIGHT_TOTAL_MS =
   1.5 * CITATION_PULSE_DURATION_MS + CITATION_HIGHLIGHT_HOLD_MS + CITATION_HIGHLIGHT_FADE_MS;
-const CITATION_HIGHLIGHT_OPACITY = "--assistant-citation-highlight-opacity";
-const CITATION_HIGHLIGHT_PEAK = 0.45;
+export const CITATION_HIGHLIGHT_OPACITY = "--assistant-citation-highlight-opacity";
+export const CITATION_HIGHLIGHT_PEAK = 0.45;
+export const CITATION_WHOLE_MESSAGE_HIGHLIGHT_PEAK = 0.16;
+const CITATION_HIGHLIGHT_NAME = "t3-assistant-citation";
+const CITATION_PULSE_ANIMATION_ID = "t3-assistant-citation-pulse";
 const COMMENT_HIGHLIGHT_NAME = "t3-assistant-citation-comment";
 /** The body belongs to this window. A pop-out mirrors the main window's root attributes. */
 const COMMENT_HIGHLIGHT_MARKER = "data-citation-comment-highlights";
+
+export function citationTopInset(viewportHeight: number): number {
+  return Math.min(120, viewportHeight / 3);
+}
+
+export function focusCitationTargetIfIdle(element: HTMLElement): void {
+  // Screen readers follow focus, not scroll; leave someone already typing alone.
+  const active = element.ownerDocument.activeElement;
+  if (
+    !(active instanceof HTMLElement) ||
+    !(active.isContentEditable || active.matches("input, textarea, select"))
+  ) {
+    element.focus({ preventScroll: true });
+  }
+}
+
+export function startCitationHighlightPulse(
+  element: HTMLElement,
+  {
+    reducedMotion,
+    peak = CITATION_HIGHLIGHT_PEAK,
+    startedAt = performance.now(),
+    onFinish,
+  }: {
+    reducedMotion: boolean;
+    peak?: number;
+    startedAt?: number;
+    onFinish?: () => void;
+  },
+): Animation | null {
+  if (typeof element.animate !== "function") return null;
+  const at = (milliseconds: number) => milliseconds / CITATION_HIGHLIGHT_TOTAL_MS;
+  const holdEnd = at(CITATION_HIGHLIGHT_TOTAL_MS - CITATION_HIGHLIGHT_FADE_MS);
+  const animation = element.animate(
+    reducedMotion
+      ? [
+          { offset: 0, [CITATION_HIGHLIGHT_OPACITY]: peak },
+          { offset: holdEnd, [CITATION_HIGHLIGHT_OPACITY]: peak },
+          { offset: 1, [CITATION_HIGHLIGHT_OPACITY]: 0 },
+        ]
+      : [
+          { offset: 0, [CITATION_HIGHLIGHT_OPACITY]: 0 },
+          {
+            offset: at(CITATION_PULSE_DURATION_MS * 0.5),
+            [CITATION_HIGHLIGHT_OPACITY]: peak,
+          },
+          { offset: at(CITATION_PULSE_DURATION_MS), [CITATION_HIGHLIGHT_OPACITY]: 0 },
+          {
+            offset: at(CITATION_PULSE_DURATION_MS * 1.5),
+            [CITATION_HIGHLIGHT_OPACITY]: peak,
+          },
+          { offset: holdEnd, [CITATION_HIGHLIGHT_OPACITY]: peak },
+          { offset: 1, [CITATION_HIGHLIGHT_OPACITY]: 0 },
+        ],
+    { duration: CITATION_HIGHLIGHT_TOTAL_MS, easing: "ease-in-out" },
+  );
+  animation.id = CITATION_PULSE_ANIMATION_ID;
+  animation.currentTime = Math.max(0, performance.now() - startedAt);
+  if (onFinish) {
+    void animation.finished.then(onFinish, () => {});
+  }
+  return animation;
+}
+
+function findScrollContainer(element: HTMLElement): HTMLElement | null {
+  const view = element.ownerDocument.defaultView;
+  let parent = element.parentElement;
+  while (parent) {
+    const overflowY = view?.getComputedStyle(parent).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return parent;
+    }
+    parent = parent.parentElement;
+  }
+  return null;
+}
+
+export function scrollCitationTargetIntoView({
+  target,
+  range,
+  scrollContainer,
+  reducedMotion,
+}: {
+  target: HTMLElement;
+  range?: Range | null | undefined;
+  scrollContainer?: HTMLElement | null | undefined;
+  reducedMotion: boolean;
+}): void {
+  const behavior: ScrollBehavior = reducedMotion ? "auto" : "smooth";
+  const scrollNode = scrollContainer ?? findScrollContainer(target);
+  const rect = (range ?? target).getBoundingClientRect();
+  if (scrollNode && scrollNode.clientHeight > 0 && rect.height > 0) {
+    const scrollRect = scrollNode.getBoundingClientRect();
+    const delta = rect.top - scrollRect.top - citationTopInset(scrollNode.clientHeight);
+    if (Math.abs(delta) > 1) {
+      scrollNode.scrollTo({
+        top: scrollNode.scrollTop + delta,
+        behavior,
+      });
+    }
+    return;
+  }
+  target.scrollIntoView({ block: "nearest", behavior });
+}
+
+/**
+ * Scrolls to a cited passage or replied message in a standard scrollable timeline and plays the
+ * same highlight pulse as Code chat citations.
+ */
+export function revealCitationTarget({
+  target,
+  source,
+  citation,
+  scrollContainer,
+  m,
+}: {
+  target: HTMLElement;
+  source?: HTMLElement | null | undefined;
+  citation?: AssistantCitation | undefined;
+  scrollContainer?: HTMLElement | null | undefined;
+  m: M;
+}): () => void {
+  const view = target.ownerDocument.defaultView ?? window;
+  const reducedMotion = view.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const range = citation && source ? resolveAssistantCitationRange(source, citation) : null;
+
+  scrollCitationTargetIntoView({
+    target,
+    range,
+    scrollContainer,
+    reducedMotion,
+  });
+  focusCitationTargetIfIdle(target);
+
+  if (citation && !range) {
+    toastManager.add({
+      type: "warning",
+      title: m(msg("The quoted text has changed")),
+      description: m(msg("Showing the source response. The saved quote is unchanged.")),
+    });
+    return () => {};
+  }
+
+  const registry = view.CSS?.highlights;
+  let highlighted: Highlight | null = null;
+  let selected: { range: Range; snapshot: Range } | null = null;
+  let pulseAnimation: Animation | null = null;
+  let fallbackTimer: number | null = null;
+  let disposed = false;
+
+  const ownsSelection = (selection: Selection | null) =>
+    selected !== null &&
+    selection?.rangeCount === 1 &&
+    selection.getRangeAt(0) === selected.range &&
+    selected.range.startContainer === selected.snapshot.startContainer &&
+    selected.range.startOffset === selected.snapshot.startOffset &&
+    selected.range.endContainer === selected.snapshot.endContainer &&
+    selected.range.endOffset === selected.snapshot.endOffset;
+
+  const highlightRoot = range && source ? source : target;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    if (fallbackTimer !== null) {
+      view.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    pulseAnimation?.cancel();
+    pulseAnimation = null;
+    if (highlighted && registry?.get(CITATION_HIGHLIGHT_NAME) === highlighted) {
+      registry.delete(CITATION_HIGHLIGHT_NAME);
+    }
+    highlighted = null;
+    const selection = selected ? target.ownerDocument.getSelection() : null;
+    if (selected && ownsSelection(selection)) selection?.removeRange(selected.range);
+    selected = null;
+    delete highlightRoot.dataset.citationHighlighted;
+    highlightRoot.style.removeProperty(CITATION_HIGHLIGHT_OPACITY);
+    if (!range) highlightRoot.style.removeProperty("background-color");
+  };
+
+  if (range) {
+    if (view.Highlight && registry) {
+      highlighted = new view.Highlight(range);
+      registry.set(CITATION_HIGHLIGHT_NAME, highlighted);
+      highlightRoot.dataset.citationHighlighted = "true";
+    } else {
+      const selection = target.ownerDocument.getSelection();
+      if (selection) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+        selected = { range: selection.getRangeAt(0), snapshot: range.cloneRange() };
+        highlightRoot.dataset.citationHighlighted = "true";
+      } else {
+        return dispose;
+      }
+    }
+  } else {
+    highlightRoot.dataset.citationHighlighted = "true";
+    highlightRoot.style.backgroundColor = `color-mix(in oklab, var(--primary) calc(var(${CITATION_HIGHLIGHT_OPACITY}) * 100%), transparent)`;
+  }
+
+  const peak = range ? CITATION_HIGHLIGHT_PEAK : CITATION_WHOLE_MESSAGE_HIGHLIGHT_PEAK;
+  pulseAnimation = startCitationHighlightPulse(highlightRoot, {
+    reducedMotion,
+    peak,
+    onFinish: dispose,
+  });
+  if (!pulseAnimation) {
+    highlightRoot.style.setProperty(CITATION_HIGHLIGHT_OPACITY, String(peak));
+    fallbackTimer = view.setTimeout(dispose, CITATION_HIGHLIGHT_TOTAL_MS);
+  }
+  return dispose;
+}
 
 export function observeAssistantCitationCommentSource({
   anchor,
@@ -147,8 +364,8 @@ function observeAssistantCitationSource(
     selected.range.endContainer === selected.snapshot.endContainer &&
     selected.range.endOffset === selected.snapshot.endOffset;
   const clear = () => {
-    if (highlighted && registry?.get("t3-assistant-citation") === highlighted) {
-      registry.delete("t3-assistant-citation");
+    if (highlighted && registry?.get(CITATION_HIGHLIGHT_NAME) === highlighted) {
+      registry.delete(CITATION_HIGHLIGHT_NAME);
     }
     highlighted = null;
     ownedRange = null;
@@ -191,7 +408,7 @@ function observeAssistantCitationSource(
         0,
         Math.min(
           scrollNode.scrollHeight - scrollNode.clientHeight,
-          state.scroll + rect.top - scrollRect.top - Math.min(120, scrollNode.clientHeight / 3),
+          state.scroll + rect.top - scrollRect.top - citationTopInset(scrollNode.clientHeight),
         ),
       );
       if (Math.abs(offset - state.scroll) > 1) {
@@ -219,14 +436,7 @@ function observeAssistantCitationSource(
       if (rect.bottom <= scrollRect.top || rect.top >= scrollRect.bottom) return;
       activation.scrolled = true;
       request.onComplete();
-      // Screen readers follow focus, not scroll; leave someone already typing alone.
-      const active = root.ownerDocument.activeElement;
-      if (
-        !(active instanceof HTMLElement) ||
-        !(active.isContentEditable || active.matches("input, textarea, select"))
-      ) {
-        root.focus({ preventScroll: true });
-      }
+      focusCitationTargetIfIdle(root);
       if (!range) {
         toastManager.add({
           type: "warning",
@@ -241,7 +451,7 @@ function observeAssistantCitationSource(
     }
     if (view?.Highlight && registry) {
       highlighted = new view.Highlight(range);
-      registry.set("t3-assistant-citation", highlighted);
+      registry.set(CITATION_HIGHLIGHT_NAME, highlighted);
       ownedRange = range;
       root.dataset.citationHighlighted = "true";
     } else {
@@ -263,34 +473,11 @@ function observeAssistantCitationSource(
         startedAt: performance.now(),
         reducedMotion,
       });
-      const at = (milliseconds: number) => milliseconds / CITATION_HIGHLIGHT_TOTAL_MS;
-      const holdEnd = at(CITATION_HIGHLIGHT_TOTAL_MS - CITATION_HIGHLIGHT_FADE_MS);
-      pulseAnimation = root.animate(
-        pulse.reducedMotion
-          ? [
-              { offset: 0, [CITATION_HIGHLIGHT_OPACITY]: CITATION_HIGHLIGHT_PEAK },
-              { offset: holdEnd, [CITATION_HIGHLIGHT_OPACITY]: CITATION_HIGHLIGHT_PEAK },
-              { offset: 1, [CITATION_HIGHLIGHT_OPACITY]: 0 },
-            ]
-          : [
-              { offset: 0, [CITATION_HIGHLIGHT_OPACITY]: 0 },
-              {
-                offset: at(CITATION_PULSE_DURATION_MS * 0.5),
-                [CITATION_HIGHLIGHT_OPACITY]: CITATION_HIGHLIGHT_PEAK,
-              },
-              { offset: at(CITATION_PULSE_DURATION_MS), [CITATION_HIGHLIGHT_OPACITY]: 0 },
-              {
-                offset: at(CITATION_PULSE_DURATION_MS * 1.5),
-                [CITATION_HIGHLIGHT_OPACITY]: CITATION_HIGHLIGHT_PEAK,
-              },
-              { offset: holdEnd, [CITATION_HIGHLIGHT_OPACITY]: CITATION_HIGHLIGHT_PEAK },
-              { offset: 1, [CITATION_HIGHLIGHT_OPACITY]: 0 },
-            ],
-        { duration: CITATION_HIGHLIGHT_TOTAL_MS, easing: "ease-in-out" },
-      );
-      pulseAnimation.id = "t3-assistant-citation-pulse";
-      pulseAnimation.currentTime = Math.max(0, performance.now() - pulse.startedAt);
-      void pulseAnimation.finished.then(finishHighlight, () => {});
+      pulseAnimation = startCitationHighlightPulse(root, {
+        reducedMotion: pulse.reducedMotion,
+        startedAt: pulse.startedAt,
+        onFinish: finishHighlight,
+      });
     }
   };
   const schedule = () => {

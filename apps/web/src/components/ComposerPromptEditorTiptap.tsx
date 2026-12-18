@@ -44,6 +44,7 @@ import {
   type ServerProviderSkill,
 } from "@t3tools/contracts";
 import {
+  collectAssistantCitations,
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
@@ -213,6 +214,8 @@ export interface ComposerPromptEditorProps {
   cursor: number;
   richTextEnabled?: boolean;
   literalText?: boolean;
+  /** Parse inline chips (`true` = all, `"citations-only"` = citation chips only, `false` = none). */
+  inlineChips?: boolean | "citations-only";
   contextRecords: ComposerDraftContextRecords;
   buildContextClipboardFragment?:
     | ((contextIds: ReadonlyArray<string>) => string | null)
@@ -1141,12 +1144,13 @@ function replaceSkillChips(
 
 export function ComposerPromptEditorTiptap(props: ComposerPromptEditorProps) {
   const restoreFocusRef = useRef(false);
-  const { onChange: onPromptChange, literalText = false } = props;
+  const { onChange: onPromptChange, literalText = false, inlineChips = true } = props;
+  const plainOffsets = literalText || inlineChips !== true;
   const [selection, setSelection] = useState<{
     value: string;
     cursor: number;
     expandedCursor: number;
-    literalText: boolean;
+    plainOffsets: boolean;
   } | null>(null);
   const onChange: ComposerPromptEditorProps["onChange"] = (
     value,
@@ -1154,13 +1158,13 @@ export function ComposerPromptEditorTiptap(props: ComposerPromptEditorProps) {
     expandedCursor,
     ...rest
   ) => {
-    setSelection({ value, cursor, expandedCursor, literalText });
+    setSelection({ value, cursor, expandedCursor, plainOffsets });
     onPromptChange(value, cursor, expandedCursor, ...rest);
   };
   const echoedSelection =
     selection?.value === props.value &&
     selection.cursor === props.cursor &&
-    selection.literalText === literalText
+    selection.plainOffsets === plainOffsets
       ? selection
       : null;
   // Changing text mode remounts the editor; switching drafts reuses it (see the controlled-value
@@ -1168,18 +1172,18 @@ export function ComposerPromptEditorTiptap(props: ComposerPromptEditorProps) {
   // the exact Markdown offset here.
   return (
     <ComposerPromptEditorTiptapInner
-      key={literalText ? "literal" : props.richTextEnabled ? "rich" : "plain"}
+      key={`${literalText ? "literal" : props.richTextEnabled ? "rich" : "plain"}-${String(inlineChips)}`}
       {...props}
       restoreFocusRef={restoreFocusRef}
       cursor={
         echoedSelection
           ? echoedSelection.cursor
-          : clampCollapsedComposerCursor(props.value, props.cursor, literalText)
+          : clampCollapsedComposerCursor(props.value, props.cursor, plainOffsets)
       }
       initialExpandedCursor={
         echoedSelection
           ? echoedSelection.expandedCursor
-          : expandCollapsedComposerCursor(props.value, props.cursor, literalText)
+          : expandCollapsedComposerCursor(props.value, props.cursor, plainOffsets)
       }
       onChange={onChange}
     />
@@ -1331,6 +1335,7 @@ function ComposerPromptEditorTiptapInner(
     cursor,
     richTextEnabled,
     literalText = false,
+    inlineChips = true,
     contextRecords,
     buildContextClipboardFragment,
     importContextFragment,
@@ -1360,9 +1365,10 @@ function ComposerPromptEditorTiptapInner(
     restoreFocusRef,
   } = props;
   const richText = !literalText && (richTextEnabled ?? false);
+  const plainOffsets = literalText || inlineChips !== true;
   const editorMode: ComposerEditorMode = literalText ? "literal" : richText ? "rich" : "plain";
   const expandEditorCursor = (text: string, position: number) =>
-    literalText ? position : expandCollapsedComposerCursor(text, position);
+    plainOffsets ? position : expandCollapsedComposerCursor(text, position);
 
   const latestValueRef = useRef(value);
   // The editor config is built once, so its handlers reach the current callbacks through here.
@@ -1390,7 +1396,7 @@ function ComposerPromptEditorTiptapInner(
     value,
     cursor,
     expandedCursor: initialExpandedCursor,
-    contextIds: literalText ? [] : collectInlineContextIds(value),
+    contextIds: plainOffsets ? [] : collectInlineContextIds(value),
   });
   const selectionRangeRef = useRef({ start: initialExpandedCursor, end: initialExpandedCursor });
   const isApplyingControlledUpdateRef = useRef(false);
@@ -1440,7 +1446,7 @@ function ComposerPromptEditorTiptapInner(
 
   const handleEditorChange = (updated: TiptapEditor, transaction: Transaction) => {
     const map = serializeEditorDoc(updated.state.doc);
-    const contextIds = literalText ? [] : [...map.contextIds];
+    const contextIds = plainOffsets ? [] : [...map.contextIds];
     const { from, to } = updated.state.selection;
     const fromFlat = pmToFlat(map, from);
     const toFlat = pmToFlat(map, to);
@@ -1476,7 +1482,7 @@ function ComposerPromptEditorTiptapInner(
       return;
     }
     // Tiptap fires both onUpdate and onSelectionUpdate for one edit; collapse after deduping.
-    const nextCursor = collapseExpandedComposerCursor(nextValue, nextExpandedCursor, literalText);
+    const nextCursor = collapseExpandedComposerCursor(nextValue, nextExpandedCursor, plainOffsets);
     snapshotRef.current = {
       value: nextValue,
       cursor: nextCursor,
@@ -1559,7 +1565,11 @@ function ComposerPromptEditorTiptapInner(
       sourceType?.isInSet($pasteFrom.marks()) &&
       !paste.context?.records.length &&
       !pastedText.includes("\n") &&
-      collectComposerPromptInlineTokens(`${pastedText}\n`).length === 0
+      (inlineChips === false ||
+        literalText ||
+        (inlineChips === "citations-only"
+          ? collectAssistantCitations(pastedText).length === 0
+          : collectComposerPromptInlineTokens(`${pastedText}\n`).length === 0))
     ) {
       view.dispatch(
         markAsClipboardEdit(
@@ -1570,7 +1580,7 @@ function ComposerPromptEditorTiptapInner(
       return true;
     }
     let text = importPastedComposerText(paste, readCallbacks().importContextFragment);
-    const tokens = literalText ? [] : collectComposerPromptInlineTokens(`${text}\n`);
+    const tokens = plainOffsets ? [] : collectComposerPromptInlineTokens(`${text}\n`);
     const isChip = (token: (typeof tokens)[number] | undefined) =>
       token?.type === "mention" ||
       (token?.type === "skill" && skillLabelFor(token.value) !== null) ||
@@ -1588,7 +1598,7 @@ function ComposerPromptEditorTiptapInner(
     const lineBefore = onNewLine
       ? ""
       : $from.parent.textBetween(0, $from.parentOffset, undefined, "\uFFFC");
-    const literalLength = literalText
+    const literalLength = plainOffsets
       ? 0
       : pastedPathQueryLength(lineBefore, text, readCallbacks().isPathQueryActive?.());
     const editorInstance = (view.dom as TiptapEditorHTMLElement).editor;
@@ -1597,7 +1607,7 @@ function ComposerPromptEditorTiptapInner(
       const nested = ["listItem", "taskItem", "blockquote"].some((name) =>
         hasAncestor($paste, name),
       );
-      const options = { styling: richText, literalText, literalLength, isKnownModel };
+      const options = { styling: richText, literalText, inlineChips, literalLength, isKnownModel };
       const pastedList =
         !onNewLine &&
         $paste.parentOffset === 0 &&
@@ -1612,7 +1622,14 @@ function ComposerPromptEditorTiptapInner(
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        {
+          styling: richText,
+          blocks: !nested,
+          literalText,
+          inlineChips,
+          literalLength,
+          isKnownModel,
+        },
         (content) => {
           editorInstance
             .chain()
@@ -2087,7 +2104,7 @@ function ComposerPromptEditorTiptapInner(
       },
       onUpdate: ({ editor: updated, transaction }) => {
         // Undo can restore a chip for a skill or model the environment no longer offers.
-        if (!literalText && isHistoryTransaction(transaction)) {
+        if (!plainOffsets && isHistoryTransaction(transaction)) {
           const stale = skillChipReplacements(
             updated.state.doc,
             skillLabelFor,
@@ -2169,9 +2186,9 @@ function ComposerPromptEditorTiptapInner(
     const expandedCursor = Math.max(0, Math.min(map.value.length, flatToMarkdown(map, fromFlat)));
     const next: typeof snapshot = {
       value: map.value,
-      cursor: collapseExpandedComposerCursor(map.value, expandedCursor, literalText),
+      cursor: collapseExpandedComposerCursor(map.value, expandedCursor, plainOffsets),
       expandedCursor,
-      contextIds: literalText ? [] : [...map.contextIds],
+      contextIds: plainOffsets ? [] : [...map.contextIds],
     };
     const toFlat = pmToFlat(map, to);
     selectionRangeRef.current = {
@@ -2287,8 +2304,10 @@ function ComposerPromptEditorTiptapInner(
       editor.view.updateState(restoredState);
       // Edits from another draft or answer were grouped last, so the next edit starts its own step.
       editor.view.dispatch(closeHistory(editor.state.tr));
-      const replacements = skillChipReplacements(editor.state.doc, skillLabelFor, isKnownModel);
-      if (replacements.length > 0) replaceSkillChips(editor, replacements);
+      if (!plainOffsets) {
+        const replacements = skillChipReplacements(editor.state.doc, skillLabelFor, isKnownModel);
+        if (replacements.length > 0) replaceSkillChips(editor, replacements);
+      }
     };
 
     isApplyingControlledUpdateRef.current = true;
@@ -2323,6 +2342,7 @@ function ComposerPromptEditorTiptapInner(
               buildDocJson(value, skillLabelFor, {
                 styling: richText,
                 literalText,
+                inlineChips,
                 isKnownModel,
               }),
             ),
@@ -2342,6 +2362,7 @@ function ComposerPromptEditorTiptapInner(
               buildDocJson(value, skillLabelFor, {
                 styling: richText,
                 literalText,
+                inlineChips,
                 isKnownModel,
               }),
             ),
@@ -2352,7 +2373,12 @@ function ComposerPromptEditorTiptapInner(
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value, draftKey);
       editor.commands.setContent(
-        buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+        buildDocJson(value, skillLabelFor, {
+          styling: richText,
+          literalText,
+          inlineChips,
+          isKnownModel,
+        }),
         {
           emitUpdate: false,
         },
@@ -2399,7 +2425,9 @@ function ComposerPromptEditorTiptapInner(
     editorMode,
     expandEditorCursor,
     initialExpandedCursor,
+    inlineChips,
     literalText,
+    plainOffsets,
     richText,
     skillLabelFor,
     isKnownModel,
@@ -2448,14 +2476,14 @@ function ComposerPromptEditorTiptapInner(
   // Reconcile loaded or switched provider skills and models without rebuilding citation node views.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- replaces skill and model chip nodes in the Tiptap document when the provider skill or model list loads or changes
   useEffect(() => {
-    if (!editor || literalText) return;
+    if (!editor || plainOffsets) return;
     const replacements = skillChipReplacements(
       editor.state.doc,
       (name) => composerSkillMeta(skills, name),
       (instanceId, model) => modelKeys.has(modelMentionKey(instanceId, model)),
     );
     if (replacements.length > 0) replaceSkillChips(editor, replacements);
-  }, [editor, literalText, modelKeys, skills]);
+  }, [editor, plainOffsets, modelKeys, skills]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
   useLayoutEffect(() => {
@@ -2485,7 +2513,7 @@ function ComposerPromptEditorTiptapInner(
     const boundedCursor = clampCollapsedComposerCursor(
       snapshotRef.current.value,
       nextCursor,
-      literalText,
+      plainOffsets,
     );
     const expandedCursor =
       exactExpandedCursor ?? expandEditorCursor(snapshotRef.current.value, boundedCursor);
@@ -2523,7 +2551,7 @@ function ComposerPromptEditorTiptapInner(
       focusAt: (cursor) => focusAt(cursor),
       focusAtEnd: () => {
         focusAt(
-          literalText
+          plainOffsets
             ? snapshotRef.current.value.length
             : collapseExpandedComposerCursor(
                 snapshotRef.current.value,
@@ -2631,7 +2659,7 @@ function ComposerPromptEditorTiptapInner(
           : edgeRect.bottom - caretRect.bottom < threshold;
       },
     }),
-    [editor, focusAt, literalText, readSnapshot],
+    [editor, focusAt, plainOffsets, readSnapshot],
   );
 
   const handleCopyCut = (event: React.ClipboardEvent, cut: boolean) => {
@@ -2641,7 +2669,7 @@ function ComposerPromptEditorTiptapInner(
     const { from, to } = editor.state.selection;
     if (from === to) return;
     const text = serializeSelection(editor.state.doc, from, to);
-    const contextIds = literalText ? [] : Array.from(new Set(collectInlineContextIds(text)));
+    const contextIds = plainOffsets ? [] : Array.from(new Set(collectInlineContextIds(text)));
     const fragment = contextIds.length > 0 ? build?.(contextIds) : null;
     event.preventDefault();
     clipboardData.setData("text/plain", text);
@@ -2718,6 +2746,7 @@ function insertMarkdownParagraphs(
     styling: boolean;
     blocks?: boolean;
     literalText?: boolean;
+    inlineChips?: boolean | "citations-only";
     literalLength?: number;
     isKnownModel?: IsKnownModel;
   },

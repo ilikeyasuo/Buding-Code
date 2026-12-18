@@ -1,6 +1,6 @@
 // OpenBot's drain scheduler for channel lanes: each queued delivery becomes one turn on the
 // bot's thread for that channel, and the turn's replies flow back as conversation events.
-import type { ModelSelection } from "@t3tools/contracts";
+import { type ModelSelection, OPENBOT_ID_PREFIX, type ThreadId } from "@t3tools/contracts";
 import { makeBotMemoryReviews } from "./BotMemoryReviews.ts";
 import { isUsageLimitError, parseUsageLimitResetAt } from "./BotUsageLimits.ts";
 import {
@@ -32,7 +32,11 @@ import {
   type TurnMessage,
 } from "./ChannelThreads.ts";
 import { replyKey, toChatAttachment } from "./BotMessages.ts";
-import { toConversationSnapshot } from "./conversationSnapshot.ts";
+import {
+  narrationId,
+  normalizeChannelMessageId,
+  toConversationSnapshot,
+} from "./conversationSnapshot.ts";
 import { OpenBotChannels } from "./OpenBotChannels.ts";
 
 const encodeDirectMessage = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -53,6 +57,18 @@ const reasonOf = (failure: ChannelOperationError | ChannelThreadError) =>
   failure._tag === "ChannelOperationError" ? stated(failure.cause) : failure.reason;
 const selectionKeyOf = (selection: ModelSelection) =>
   `${selection.instanceId}\u0000${selection.model}`;
+const MAX_PRIOR_RUN_IDS = 256;
+const OPENBOT_CHANNEL_STYLE_BLOCK = [
+  "<openbot_channel_style>",
+  "Concise replies: answer simple questions or updates in 1-3 short lines. For deeper or completed work, lead with a 1-sentence takeaway (status, impact, or what needs the user), then at most 3-5 concise bullets with bold labels. Skip filler, raw logs, full file dumps, internal IDs, intermediate steps, and redundant acknowledgements unless asked.",
+  "Team discussion: never repeat what another member already said. For cross-role design, trade-offs, review, or disagreement, discuss directly with teammates instead of posting isolated monologues: use openbot.channel_assign for focused teammate input and openbot.channel_reply on a teammate's message to ask follow-ups, challenge assumptions, or align on details (up to 4 short 2-5 line exchanges). Once aligned, the owner gives the user one crisp unified conclusion.",
+  "Precedence: user AGENTS.md and channel instructions override this style whenever they ask for a specific format or full detail.",
+  "</openbot_channel_style>",
+].join("\n");
+const isNoUpdateText = (text: string): boolean => {
+  const trimmed = text.trim();
+  return trimmed === "[[no-update]]" || trimmed.toLowerCase() === "[silent]";
+};
 
 export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   channels: OpenBotChannels["Service"],
@@ -71,8 +87,28 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
   const starts = new Map<string, { agentId: string; done: Deferred.Deferred<void> }>();
   const active = new Map<
     string,
-    { agentId: string; threadId: string; turnId: string; channelId: string | undefined }
+    {
+      agentId: string;
+      threadId: string;
+      turnId: string;
+      channelId: string | undefined;
+      observedRunIds: Set<string>;
+    }
   >();
+  const priorRunIds = new Map<string, Set<string>>();
+  const emptyRetries = new Map<string, Set<string>>();
+  const recordPriorRuns = (t3ThreadId: string, runIds: Iterable<string>) => {
+    const existing = priorRunIds.get(t3ThreadId) ?? new Set<string>();
+    for (const id of runIds) {
+      existing.delete(id);
+      existing.add(id);
+      if (existing.size > MAX_PRIOR_RUN_IDS) {
+        const oldest = existing.values().next().value;
+        if (oldest !== undefined) existing.delete(oldest);
+      }
+    }
+    priorRunIds.set(t3ThreadId, existing);
+  };
   const taking = yield* Semaphore.make(1);
   // The provider conversation each bot thread continued when its channel history was last read.
   const sessions = new Map<string, ThreadSession>();
@@ -127,6 +163,125 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     },
   } satisfies T3Threads;
 
+  const forwardExternalReply = Effect.fn("DeliveryRunner.forwardExternalReply")(function* (
+    keys: ReadonlyArray<string>,
+    text: string,
+  ) {
+    for (const key of keys) {
+      const outcome = yield* channels.messaging
+        .forwardReplyToExternal(key, text)
+        .pipe(
+          Effect.orElseSucceed(() => ({ posted: false as const, failure: "unknown" as const })),
+        );
+      if (outcome.posted) return;
+    }
+  });
+
+  // Fallback for background wake runs that finish after the originating channel delivery has already settled.
+  const syncLateChannelRun = Effect.fn("DeliveryRunner.syncLateChannelRun")(function* (run: {
+    readonly id: string;
+    readonly status: string;
+    readonly threadId: ThreadId;
+    readonly userMessageId?: string;
+  }) {
+    if (
+      run.status !== "completed" ||
+      active.has(run.threadId) ||
+      run.userMessageId?.startsWith("idle-compact:") ||
+      run.userMessageId?.startsWith(OPENBOT_ID_PREFIX) ||
+      priorRunIds.get(run.threadId)?.has(run.id) ||
+      turns.quietTurn(run.id)
+    ) {
+      return;
+    }
+    const link = links.byT3Thread(run.threadId);
+    if (!link) return;
+    const isEligible = () => {
+      const channelId = service.store.channelForThread(link.openbotThreadId);
+      if (!channelId || !service.store.exists(channelId)) return null;
+      const channel = service.store.get(channelId);
+      if (channel.archived) return null;
+      if (!channel.members.some((member) => member.agentId === link.agentId)) return null;
+      const latestTask = service.store
+        .tasks(channelId)
+        .filter((task) => task.ownerAgentId === link.agentId)
+        .at(-1);
+      if (
+        latestTask !== undefined &&
+        (latestTask.state === "paused" ||
+          latestTask.state === "failed" ||
+          latestTask.state === "waiting" ||
+          latestTask.state === "cancelled")
+      ) {
+        return null;
+      }
+      return channelId;
+    };
+    const channelIdBefore = isEligible();
+    if (channelIdBefore === null) return;
+    const replies = yield* threads.read(run.threadId, run.id);
+    if (
+      active.has(run.threadId) ||
+      priorRunIds.get(run.threadId)?.has(run.id) ||
+      links.byT3Thread(run.threadId)?.openbotThreadId !== link.openbotThreadId ||
+      turns.quietTurn(run.id)
+    ) {
+      return;
+    }
+    const channelId = isEligible();
+    if (channelId === null) return;
+    const nonCommentary = replies.filter(
+      (message) =>
+        !message.streaming && message.phase !== "commentary" && message.text.trim().length > 0,
+    );
+    if (
+      nonCommentary.length > 0 &&
+      nonCommentary.every((message) => isNoUpdateText(message.text))
+    ) {
+      recordPriorRuns(run.threadId, [run.id]);
+      return;
+    }
+    const completedReplies = replies.filter(
+      (message) =>
+        !message.streaming && message.text.trim().length > 0 && !isNoUpdateText(message.text),
+    );
+    if (completedReplies.length === 0) return;
+    const incoming = toConversationSnapshot(link.agentId, link.openbotThreadId, completedReplies);
+    const previous = snapshots.get(link.openbotThreadId);
+    const existingIds = new Set(previous?.messages.map((message) => message.id) ?? []);
+    const freshMessages = incoming.messages.filter((message) => !existingIds.has(message.id));
+    if (freshMessages.length === 0) return;
+    const nextSnapshot: ConversationSnapshot = {
+      ...incoming,
+      messages: [...(previous?.messages ?? []), ...freshMessages],
+      revision: (previous?.revision ?? 0) + 1,
+    };
+    snapshots.set(link.openbotThreadId, nextSnapshot);
+    recordPriorRuns(run.threadId, [run.id]);
+    service.event({
+      type: "turn-started",
+      agentId: link.agentId,
+      threadId: link.openbotThreadId,
+      turnId: run.id,
+      origin: "unknown",
+    });
+    service.event({ type: "conversation", snapshot: nextSnapshot });
+    service.event({
+      type: "turn-completed",
+      agentId: link.agentId,
+      threadId: link.openbotThreadId,
+      turnId: run.id,
+      status: "completed",
+    });
+    const lateAnswer = completedReplies.findLast(
+      (item) => item.phase != "commentary" && item.text.trim().length > 0,
+    );
+    if (lateAnswer) {
+      const keys = [channelId, `thread:${run.threadId}`, `bot:${link.agentId}`];
+      yield* forwardExternalReply(keys, lateAnswer.text).pipe(Effect.ignore);
+    }
+  });
+
   const reviews = yield* makeBotMemoryReviews(channels, threads);
   yield* threads.finishedRuns.pipe(
     Stream.runForEach((run) =>
@@ -139,6 +294,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                 Effect.logWarning("Could not switch accounts for a limited bot chat.", cause),
               ),
             );
+        yield* syncLateChannelRun(run).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not sync a late background wake reply to the channel.", cause),
+          ),
+        );
         yield* reviews
           .turnEnded(run)
           .pipe(
@@ -155,15 +315,16 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     Stream.runForEach((item) =>
       Effect.gen(function* () {
         const running = active.get(item.threadId);
-        if (!running || running.turnId !== item.runId) return;
+        if (!running || item.runId === null) return;
+        if (item.runId !== running.turnId && priorRunIds.get(item.threadId)?.has(item.runId)) {
+          return;
+        }
+        running.observedRunIds.add(item.runId);
         const { agentId, threadId, turnId, channelId } = running;
         const stepChanged =
           channelId !== undefined
             ? turns.observe(turnId, item, { channelId, agentId })
             : turns.observe(turnId, item);
-        if (stepChanged && channelId !== undefined) {
-          yield* PubSub.publish(channels.events, { type: "turnActivity", channelId });
-        }
         if (item.type === "assistant_message") {
           const incoming = toConversationSnapshot(
             agentId,
@@ -183,7 +344,11 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           const previous = progress.get(threadId);
           const message = incoming.messages[0]!;
           const messages = previous?.messages.slice() ?? [];
-          const index = messages.findIndex((entry) => entry.id === message.id);
+          const baseId = normalizeChannelMessageId(item.messageId);
+          const commentaryId = narrationId(item.messageId);
+          const index = messages.findIndex(
+            (entry) => entry.id === message.id || entry.id === baseId || entry.id === commentaryId,
+          );
           if (index < 0) messages.push(message);
           else messages[index] = message;
           progress.set(threadId, {
@@ -191,6 +356,9 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             messages,
             revision: (previous?.revision ?? 0) + 1,
           });
+        }
+        if (stepChanged && channelId !== undefined) {
+          yield* PubSub.publish(channels.events, { type: "turnActivity", channelId });
         }
         if (item.type === "assistant_message" || item.type === "dynamic_tool") {
           service.event({
@@ -260,23 +428,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     context: DeliveryContext,
     reason: string,
   ) {
+    emptyRetries.delete(context.delivery.id);
     mailbox.setStatus(context.delivery.id, "failed", { error: reason });
     if (context.channelId !== undefined) {
       yield* service.deliveryFailed(context.delivery.id, reason);
-    }
-  });
-
-  const forwardExternalReply = Effect.fn("DeliveryRunner.forwardExternalReply")(function* (
-    keys: ReadonlyArray<string>,
-    text: string,
-  ) {
-    for (const key of keys) {
-      const outcome = yield* channels.messaging
-        .forwardReplyToExternal(key, text)
-        .pipe(
-          Effect.orElseSucceed(() => ({ posted: false as const, failure: "unknown" as const })),
-        );
-      if (outcome.posted) return;
     }
   });
 
@@ -337,15 +492,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         model: failedSelection.model,
         reason,
       });
-      if (structured) {
-        if (openbotThreadId === null) {
-          if (recoverable) {
-            mailbox.setStatus(context.delivery.id, "queued", { turnId: turn.turnId });
-            return { _tag: "done" as const };
-          }
-        } else if (yield* holdForLimit(context, { turnId: turn.turnId })) {
+      if (openbotThreadId === null) {
+        if (recoverable) {
+          mailbox.setStatus(context.delivery.id, "queued", { turnId: turn.turnId });
           return { _tag: "done" as const };
         }
+      } else if (yield* holdForLimit(context, { turnId: turn.turnId })) {
+        return { _tag: "done" as const };
       }
     }
     yield* failDelivery(context, reason ?? "The bot's model reached its usage limit.");
@@ -510,17 +663,27 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       yield* failDelivery(context, failure);
       return { _tag: "done" as const };
     }
-    if (turns.shouldRetryEmptyTurn(turn.turnId, ended.status, ended.messages)) {
+    const selectionKey = selection !== null ? selectionKeyOf(selection) : "";
+    const retriedKeys = emptyRetries.get(context.delivery.id);
+    if (
+      !retriedKeys?.has(selectionKey) &&
+      turns.shouldRetryEmptyTurn(turn.turnId, ended.status, ended.messages)
+    ) {
       const retry = yield* service.keepForRetry(context.delivery.id, null);
       if (retry === "scheduled") {
+        emptyRetries.delete(context.delivery.id);
         mailbox.setStatus(context.delivery.id, "interrupted", { turnId: turn.turnId });
         return { _tag: "done" as const };
       }
       if (retry === "requeue") {
+        const nextTried = retriedKeys ?? new Set<string>();
+        nextTried.add(selectionKey);
+        emptyRetries.set(context.delivery.id, nextTried);
         mailbox.setStatus(context.delivery.id, "queued", { turnId: turn.turnId });
         return { _tag: "done" as const };
       }
     }
+    emptyRetries.delete(context.delivery.id);
     mailbox.setStatus(context.delivery.id, ended.status, { turnId: turn.turnId });
     service.event({
       type: "turn-completed",
@@ -733,7 +896,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
     const before = sessions.get(packet.threadId);
     const delta = service.delta(context.delivery.id);
     const essentialMemories = channels.botMemories.essentialBlock(agentId);
-    let selection = overrideSelection ?? choice.selection;
+    const assignment = service.store.assignmentForDelivery(context.delivery.id);
+    const task = assignment ? service.store.task(assignment.channelId, assignment.taskId) : null;
+    const backupFallback =
+      overrideSelection === undefined && task?.retry?.fallback === "backup"
+        ? limits.chooseBackup(bot)
+        : null;
+    let selection = overrideSelection ?? backupFallback ?? choice.selection;
     const maxAttempts = limits.failoverBudget(bot, selection);
     let attempt = failoverOffset;
     while (true) {
@@ -744,14 +913,18 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           context.delivery.id,
           before !== undefined && before.instanceId == selection.instanceId ? before.key : "",
         );
-      const text = sendsDelta ? delta.text : packet.text;
+      const text = sendsDelta ? delta.text : `${OPENBOT_CHANNEL_STYLE_BLOCK}\n\n${packet.text}`;
       const prompt = essentialMemories === null ? text : `${essentialMemories}\n\n${text}`;
       const started = yield* Effect.result(
         threads.start({
           key:
             attempt > 0
-              ? `openbot-delivery:${context.delivery.id}:failover:${attempt}`
-              : `openbot-delivery:${context.delivery.id}`,
+              ? context.delivery.turnId
+                ? `openbot-delivery:${context.delivery.id}:retry:${context.delivery.turnId}:failover:${attempt}`
+                : `openbot-delivery:${context.delivery.id}:failover:${attempt}`
+              : context.delivery.turnId
+                ? `openbot-delivery:${context.delivery.id}:retry:${context.delivery.turnId}`
+                : `openbot-delivery:${context.delivery.id}`,
           thread,
           threadKey: `openbot-thread:${packet.threadId}${generation > 0 ? `:${generation}` : ""}`,
           bot,
@@ -764,11 +937,31 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       if (Result.isSuccess(started)) {
         const turn = started.success;
         links.put({ openbotThreadId: packet.threadId, t3ThreadId: turn.threadId, agentId });
-        mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });
-        const after = yield* threads.session(turn.threadId);
-        sessions.set(packet.threadId, after);
-        limits.recordContextCharacters(packet.threadId, prompt.length, after.key);
-        yield* service.accepted(context.delivery.id, after.key, turn.turnId);
+        turns.begin(turn.turnId);
+        active.set(turn.threadId, {
+          agentId,
+          threadId: packet.threadId,
+          turnId: turn.turnId,
+          channelId: context.channelId,
+          observedRunIds: new Set([turn.turnId]),
+        });
+        yield* Effect.gen(function* () {
+          mailbox.setStatus(context.delivery.id, "running", { turnId: turn.turnId });
+          const after = yield* threads.session(turn.threadId);
+          sessions.set(packet.threadId, after);
+          limits.recordContextCharacters(packet.threadId, prompt.length, after.key);
+          yield* service.accepted(context.delivery.id, after.key, turn.turnId);
+        }).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (active.get(turn.threadId)?.turnId === turn.turnId) {
+                active.delete(turn.threadId);
+              }
+              progress.delete(packet.threadId);
+              turns.finish(turn.turnId, "failed");
+            }),
+          ),
+        );
         return {
           openbotThreadId: packet.threadId,
           turn,
@@ -864,12 +1057,13 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           let failoverAttempt = 0;
           while (current !== undefined) {
             const { turn, openbotThreadId, selection } = current;
-            if (openbotThreadId !== null) {
+            if (openbotThreadId !== null && active.get(turn.threadId)?.turnId !== turn.turnId) {
               active.set(turn.threadId, {
                 agentId: context.delivery.recipientAgentId,
                 threadId: openbotThreadId,
                 turnId: turn.turnId,
                 channelId: context.channelId,
+                observedRunIds: new Set([turn.turnId]),
               });
             }
             const outcome = yield* follow(context, openbotThreadId, turn, selection, tried).pipe(
@@ -881,6 +1075,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
               }),
               Effect.ensuring(
                 Effect.gen(function* () {
+                  const finished = active.get(turn.threadId);
+                  if (finished !== undefined) {
+                    recordPriorRuns(turn.threadId, finished.observedRunIds);
+                  }
                   active.delete(turn.threadId);
                   if (openbotThreadId !== null) progress.delete(openbotThreadId);
                   if (context.channelId !== undefined) {
@@ -928,6 +1126,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           const held = lanes.get(agentId);
           held?.delete(laneOf(context, runIn));
           if (!held?.size) lanes.delete(agentId);
+          service.event({ type: "queue-changed", snapshot: { agentId, deliveries: [] } });
           runFork(scan);
           if (context.channelId === undefined)
             runFork(
@@ -1030,6 +1229,7 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
         const dropped = active.get(id);
         yield* threads.remove(id).pipe(Effect.mapError(channelFailure));
         active.delete(id);
+        priorRunIds.delete(id);
         if (dropped?.channelId !== undefined) {
           turns.finish(dropped.turnId, "interrupted");
           yield* PubSub.publish(channels.events, {
@@ -1044,12 +1244,21 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
       progress.delete(threadId);
       snapshots.delete(threadId);
     }),
+    retireThread: (threadId, t3ThreadId) => {
+      if (t3ThreadId !== undefined) priorRunIds.delete(t3ThreadId);
+      sessions.delete(threadId);
+      limits.resetContextCharacters(threadId);
+      progress.delete(threadId);
+      snapshots.delete(threadId);
+    },
+    threadOpen: (threadId) =>
+      threads.isThreadOpen(threadId).pipe(Effect.orElseSucceed(() => false)),
     releaseQuestions: (agentId, threadId, turnId) => {
       const link = links.get(threadId);
       if (link?.agentId !== agentId) return;
       runFork(releaseQuestions(link.t3ThreadId, turnId));
     },
-    // OpenBot's budget: twice the context window in characters, reduced by accumulated session turns.
+    // OpenBot's `contextInputCharacters`: twice the model context window in characters, capped at 120k.
     contextCharacters: (threadId) =>
       limits.remainingContextCharacters(
         threadId,

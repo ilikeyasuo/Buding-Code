@@ -758,6 +758,7 @@ function useChatMarkdownState(
         resolvedFilePath: await resolveFilePath?.(),
         cwd,
         threadRef,
+        environmentId: environmentId ?? undefined,
         // Read the connection on click; reconnect replaces it, and subscriptions would refresh every markdown
         // context.
         httpBaseUrl:
@@ -1948,13 +1949,17 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const authoredSizeStyle = authoredImageSizeStyle(width, height);
     const imageSource = classifyMarkdownImageSource(classifiedSrc, imageBaseDir ?? cwd);
     const mediaKind = mediaKindFromPath(classifiedSrc);
+    const canReadEnvironmentFile =
+      imageSource._tag === "WorkspaceFile" &&
+      environmentId !== null &&
+      (!imageSource.relative || cwd !== undefined);
     if (mediaKind === "audio") {
       const filePath = imageSource._tag === "WorkspaceFile" ? imageSource.path : null;
       const name =
         (filePath ?? classifiedSrc.split(/[?#]/, 1)[0] ?? "").split(/[\\/]/).at(-1) ||
         altText ||
         "Audio";
-      if (imageSource._tag !== "Direct" && !(filePath && threadRef)) {
+      if (imageSource._tag !== "Direct" && !(filePath && (threadRef || canReadEnvironmentFile))) {
         return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind="audio" />;
       }
       return (
@@ -1973,9 +1978,19 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
                 workspaceMutationId,
               }
-            : imageSource._tag === "Direct"
-              ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
-              : {})}
+            : filePath && canReadEnvironmentFile && environmentId !== null
+              ? {
+                  environmentId,
+                  resource: {
+                    _tag: "draft-workspace-file" as const,
+                    cwd: cwd ?? "/",
+                    path: filePath,
+                  },
+                  workspaceMutationId,
+                }
+              : imageSource._tag === "Direct"
+                ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
+                : {})}
         />
       );
     }
@@ -2096,6 +2111,28 @@ const CHAT_MARKDOWN_COMPONENTS = {
             threadId: threadRef.threadId,
             path: imageSource.path,
             ...(imageSource.relative ? { hostOnly: true as const } : {}),
+          }}
+          alt={altText}
+          kind={kind}
+          copyMarkdown={copyMarkdown}
+          srcFragment={markdownImageSourceFragment(classifiedSrc)}
+          standalone={standalone}
+          style={authoredSizeStyle}
+          knownSize={mediaSizes?.[markdownImageSizeKey(classifiedSrc)]}
+          workspaceRoot={cwd}
+          workspaceMutationId={workspaceMutationId}
+          onImageExpand={imageExpand}
+        />
+      );
+    }
+    if (imageSource._tag === "WorkspaceFile" && canReadEnvironmentFile && environmentId !== null) {
+      return (
+        <ChatMarkdownAssetImage
+          environmentId={environmentId}
+          resource={{
+            _tag: "draft-workspace-file",
+            cwd: cwd ?? "/",
+            path: imageSource.path,
           }}
           alt={altText}
           kind={kind}

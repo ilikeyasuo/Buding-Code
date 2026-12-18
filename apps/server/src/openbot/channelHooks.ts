@@ -13,13 +13,19 @@ import {
   OpenBotProfileDraft,
   OpenBotBotError,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 import type { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import type { BotRegistry } from "./BotRegistry.ts";
-import type { BotUsageLimits } from "./BotUsageLimits.ts";
+import {
+  type BotUsageLimits,
+  isUsageLimitError,
+  parseUsageLimitResetAt,
+} from "./BotUsageLimits.ts";
 import type { ChannelThreads } from "./ChannelThreads.ts";
 import type { ChannelTurnState } from "./ChannelTurnState.ts";
 
@@ -79,6 +85,8 @@ export interface DeliveryPort {
   settleUnconfirmedStart(deliveryId: string): Effect.Effect<void>;
   loadedSnapshot(threadId: string): ConversationSnapshot | undefined;
   forgetThread(threadId: string, keepChannel?: boolean): Effect.Effect<void, ChannelOperationError>;
+  retireThread(threadId: string, t3ThreadId?: string): void;
+  threadOpen(threadId: string): Effect.Effect<boolean>;
   releaseQuestions(agentId: string, threadId: string, turnId: string): void;
   schedule(agentId: string): void;
   busy(agentId: string, channelId: string): boolean;
@@ -112,6 +120,8 @@ export const idleDeliveryPort: DeliveryPort = {
   settleUnconfirmedStart: () => Effect.void,
   loadedSnapshot: () => undefined,
   forgetThread: () => Effect.fail(channelFailure("The channel runner has not started.")),
+  retireThread: () => {},
+  threadOpen: (threadId) => Effect.succeed(threadId.length > 0),
   releaseQuestions: () => {},
   schedule: () => {},
   busy: () => false,
@@ -121,6 +131,9 @@ export const idleDeliveryPort: DeliveryPort = {
   steer: () => Effect.succeed("rejected"),
   contextCharacters: () => CHANNEL_CONTEXT_CHARACTERS,
 };
+
+/** Matches OpenBot's `sourceText("error.agent.profileTimedOut")` so ChannelService falls back to lead. */
+const PROFILE_TIMED_OUT_MESSAGE = "Profile generation timed out. Try again.";
 
 /** OpenBot's history budget for a conversation whose context window it has not seen yet. */
 export const CHANNEL_CONTEXT_CHARACTERS = 120_000;
@@ -191,8 +204,18 @@ export const makeChannelHooks = ({
         modelSelection: choice.selection,
       })
       .pipe(
+        Effect.timeout(Duration.seconds(120)),
         Effect.map((result) => result.transcription),
-        Effect.mapError(channelFailure),
+        Effect.mapError((error) => {
+          if (Cause.isTimeoutError(error)) {
+            return channelFailure(new Error(PROFILE_TIMED_OUT_MESSAGE));
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          if (isUsageLimitError(message)) {
+            limits.recordUsageLimit(choice.selection, parseUsageLimitResetAt(message));
+          }
+          return channelFailure(error);
+        }),
         Effect.ensuring(
           Effect.sync(() => {
             generating -= 1;

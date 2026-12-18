@@ -51,6 +51,7 @@ export async function resolveMarkdownMediaPreview(input: {
   resolvedFilePath?: string | undefined;
   cwd?: string | undefined;
   threadRef?: ScopedThreadRef | undefined;
+  environmentId?: EnvironmentId | undefined;
   httpBaseUrl?: string | undefined;
   onOpenFile?: ((relativePath: string) => void) | undefined;
   createAssetUrl: (input: {
@@ -73,10 +74,25 @@ export async function resolveMarkdownMediaPreview(input: {
   if (media.access === "direct") {
     src = resolveProtocolRelativeMediaUrl(media.uri);
   } else {
-    if (media.access === "unavailable" || !input.threadRef || !input.httpBaseUrl) {
+    const fallbackFilePath =
+      media.access === "unavailable" && reference?.kind === "file"
+        ? (input.resolvedFilePath ?? reference.path)
+        : undefined;
+    const environmentId = input.threadRef?.environmentId ?? input.environmentId;
+    const resource: AssetResource | null =
+      media.access === "environment" && input.threadRef
+        ? media.resource
+        : fallbackFilePath && environmentId
+          ? {
+              _tag: "draft-workspace-file",
+              cwd: input.cwd ?? "/",
+              path: fallbackFilePath,
+            }
+          : null;
+    if (!resource || !environmentId || !input.httpBaseUrl) {
       throw new Error(m(msg("Reconnect to this environment and open the media again.")));
     }
-    asset = { environmentId: input.threadRef.environmentId, resource: media.resource };
+    asset = { environmentId, resource };
     const result = await input.createAssetUrl({
       environmentId: asset.environmentId,
       input: { resource: asset.resource },

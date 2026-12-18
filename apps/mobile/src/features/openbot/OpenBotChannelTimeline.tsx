@@ -10,7 +10,11 @@ import {
   type OpenBotChannelRoutineRunStatus,
 } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
-import type { ChannelRow } from "@t3tools/shared/openbotChannelPresentation";
+import {
+  formatHandoffMarkdown,
+  isLongChannelMessage,
+  type ChannelRow,
+} from "@t3tools/shared/openbotChannelPresentation";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { T, useGT } from "gt-react-native";
 import { Fragment, useState, type ReactNode } from "react";
@@ -127,6 +131,8 @@ export function ChannelTimeline(props: {
             <Text className="self-center px-4 py-1 text-center text-xs text-foreground-muted">
               {row.entry.message.text}
             </Text>
+          ) : row.kind === "handoff" ? (
+            <Handoff entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
           ) : row.kind === "commentary" ? (
             <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
           ) : (
@@ -251,6 +257,49 @@ function Commentary({
   );
 }
 
+/** A bot's task assignment or handoff note, folded to one line and rendered as Markdown when opened. */
+function Handoff({ entry, hue }: { readonly entry: OpenBotChannelMessage; readonly hue: number }) {
+  const [open, setOpen] = useState(false);
+  const styles = useMarkdownPreviewStyles();
+  const openLink = useOpenPullRequest();
+  const text = formatHandoffMarkdown(expandChatTagReferences(entry.message.text));
+  return (
+    <View className="gap-1 py-0.5 ps-10">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((value) => !value)}
+        className="flex-row items-center gap-1"
+      >
+        <SymbolView
+          name={open ? "chevron.down" : "chevron.right"}
+          size={10}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <Text className="font-t3-medium text-xs" style={{ color: hueName(hue) }}>
+          {entry.author.name}
+        </Text>
+        {open ? null : (
+          <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+            {openBotQuoteText(text)}
+          </Text>
+        )}
+      </Pressable>
+      {open ? (
+        <View className="border-l-2 border-border pl-3">
+          <SelectableMarkdownText
+            markdown={text}
+            userMessage={false}
+            textStyle={styles.nativeTextStyle}
+            preserveSoftBreaks={false}
+            onLinkPress={(href) => void openLink(href)}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function MessageRow(props: {
   readonly canAdmin: boolean;
   readonly environmentId: EnvironmentId;
@@ -265,6 +314,7 @@ function MessageRow(props: {
   const styles = useMarkdownPreviewStyles();
   const openLink = useOpenPullRequest();
   const formatTime = useMessageTimeFormatter();
+  const [expanded, setExpanded] = useState(false);
   const { entry, continued } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
@@ -276,6 +326,8 @@ function MessageRow(props: {
       ? props.messages.find((candidate) => candidate.id == message.replyToMessageId)
       : undefined;
   const streaming = message.status === "streaming";
+  const collapsible = entry.author.kind === "agent" && !streaming && isLongChannelMessage(text);
+  const collapsed = collapsible && !expanded;
   const readable = entry.author.kind == "agent" && !streaming && message.text.trim().length > 0;
   const actions = [
     ...(props.archived ? [] : [{ id: "reply", title: gt`Reply`, image: "arrow.uturn.backward" }]),
@@ -412,7 +464,23 @@ function MessageRow(props: {
           </View>
         )}
         {quote}
-        {text.length > 0 ? markdown : null}
+        {text.length > 0 ? (
+          <View style={collapsed ? { maxHeight: 260, overflow: "hidden" } : undefined}>
+            {markdown}
+          </View>
+        ) : null}
+        {collapsible ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            onPress={() => setExpanded((value) => !value)}
+            className="mt-1 self-start py-1 active:opacity-70"
+          >
+            <Text className="font-t3-medium text-xs text-primary-text">
+              {expanded ? <T>Show less</T> : <T>Show more</T>}
+            </Text>
+          </Pressable>
+        ) : null}
         {attachments ? <View className="mt-1.5">{attachments}</View> : null}
         <View className="min-h-7 flex-row items-center gap-2">
           {status}

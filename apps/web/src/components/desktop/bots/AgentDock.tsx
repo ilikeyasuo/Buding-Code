@@ -275,7 +275,10 @@ function DockSurface({
           .composedPath()
           .some(
             (node) =>
-              node instanceof Element && node.closest("[role=dialog],[role=listbox],[role=menu]"),
+              node instanceof Element &&
+              node.closest(
+                "[role=dialog],[role=listbox],[role=menu],[role=toolbar],[data-composer-floating-layer]",
+              ),
           )
       )
         show(null);

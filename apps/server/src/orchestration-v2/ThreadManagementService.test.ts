@@ -6,6 +6,7 @@ import {
   EventId,
   MessageId,
   type OrchestrationV2Command,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
@@ -623,3 +624,275 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
     }),
   );
 });
+
+it.effect(
+  "waitForThread with untilDelegatedWorkSettled waits through awaited background tasks and wake runs, ignores daemons, and settles when cleared silently",
+  () => {
+    const projectId = ProjectId.make("project:thread-management:bg-wake");
+    const threadId = ThreadId.make("thread:thread-management:bg-wake");
+    const providerThreadId = ProviderThreadId.make("provider-thread:bg-wake");
+    const layer = makeLayer();
+
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const now = yield* DateTime.now;
+
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("bg-wake:create"),
+        threadId,
+        projectId,
+        title: "Background wake wait",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bg-wake:run1"),
+        threadId,
+        messageId: MessageId.make("bg-wake:run1"),
+        text: "Build desktop DMG",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const run1 = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const makeProviderThread = (input: {
+        readonly lastRunOrdinal: number;
+        readonly updatedAt: DateTime.Utc;
+        readonly pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+      }) => ({
+        id: providerThreadId,
+        driver,
+        providerInstanceId: codexInstanceId,
+        providerSessionId: null,
+        appThreadId: threadId,
+        ownerNodeId: run1.rootNodeId,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "idle" as const,
+        firstRunOrdinal: run1.ordinal,
+        lastRunOrdinal: input.lastRunOrdinal,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: input.pendingBackgroundTasks,
+        contextUsage: null,
+        nativeMetadata: null,
+        goal: null,
+        createdAt: now,
+        updatedAt: input.updatedAt,
+      });
+
+      // Run 1 finishes while an awaited background command is still running.
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("bg-wake:pt:awaited"),
+            type: "provider-thread.updated",
+            threadId,
+            driver,
+            providerInstanceId: codexInstanceId,
+            occurredAt: now,
+            payload: makeProviderThread({
+              lastRunOrdinal: run1.ordinal,
+              updatedAt: now,
+              pendingBackgroundTasks: [
+                {
+                  taskId: "bg-dmg",
+                  kind: "command",
+                  awaited: true,
+                  runId: run1.id,
+                  description: "Build DMG",
+                },
+              ],
+            }),
+          },
+          {
+            id: EventId.make("bg-wake:run1:complete"),
+            type: "run.updated",
+            threadId,
+            runId: run1.id,
+            occurredAt: now,
+            payload: {
+              ...run1,
+              providerThreadId,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+
+      const waiter = yield* threads
+        .waitForThread({
+          projectId,
+          threadId,
+          runId: run1.id,
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 60_000,
+        })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("50 millis");
+      expect(waiter.pollUnsafe()).toBeUndefined();
+
+      // Background task finishes and triggers a notification wake run (run2).
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bg-wake:run2"),
+        threadId,
+        messageId: MessageId.make("bg-wake:run2"),
+        text: "Background task completed.",
+        notification: {
+          source: { kind: "background_task" },
+          outcome: "updated",
+          summary: "Background activity updated",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "provider",
+      });
+      const run2 = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (candidate) => candidate.id !== run1.id,
+      )!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("bg-wake:pt:cleared"),
+            type: "provider-thread.updated",
+            threadId,
+            driver,
+            providerInstanceId: codexInstanceId,
+            occurredAt: now,
+            payload: makeProviderThread({
+              lastRunOrdinal: run2.ordinal,
+              updatedAt: now,
+              // Unawaited daemon command must not hold completion.
+              pendingBackgroundTasks: [{ taskId: "dev-server", kind: "command" }],
+            }),
+          },
+        ],
+      });
+      yield* TestClock.adjust("50 millis");
+      // Still waiting because run2 is queued/running.
+      expect(waiter.pollUnsafe()).toBeUndefined();
+
+      const later = DateTime.makeUnsafe("2026-12-18T10:05:00.000Z");
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("bg-wake:run2:complete"),
+            type: "run.updated",
+            threadId,
+            runId: run2.id,
+            occurredAt: later,
+            payload: {
+              ...run2,
+              providerThreadId,
+              status: "completed",
+              startedAt: later,
+              completedAt: later,
+            },
+          },
+        ],
+      });
+
+      const waited = yield* Fiber.join(waiter);
+      expect(waited.timedOut).toBe(false);
+      expect(waited.run?.id).toBe(run1.id);
+      expect(waited.resultRun?.id).toBe(run2.id);
+      expect(waited.settledRunIds).toEqual([run1.id, run2.id]);
+
+      // Silent exit: awaited command clears without starting any wake run; wait settles cleanly.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bg-wake:run3"),
+        threadId,
+        messageId: MessageId.make("bg-wake:run3"),
+        text: "Run silent check",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const run3 = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (candidate) => candidate.id !== run1.id && candidate.id !== run2.id,
+      )!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("bg-wake:pt:run3-awaited"),
+            type: "provider-thread.updated",
+            threadId,
+            driver,
+            providerInstanceId: codexInstanceId,
+            occurredAt: later,
+            payload: makeProviderThread({
+              lastRunOrdinal: run3.ordinal,
+              updatedAt: later,
+              pendingBackgroundTasks: [
+                { taskId: "bg-silent", kind: "command", awaited: true, runId: run3.id },
+              ],
+            }),
+          },
+          {
+            id: EventId.make("bg-wake:run3:complete"),
+            type: "run.updated",
+            threadId,
+            runId: run3.id,
+            occurredAt: later,
+            payload: {
+              ...run3,
+              providerThreadId,
+              status: "completed",
+              startedAt: later,
+              completedAt: later,
+            },
+          },
+        ],
+      });
+      const silentWaiter = yield* threads
+        .waitForThread({
+          projectId,
+          threadId,
+          runId: run3.id,
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 60_000,
+        })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("50 millis");
+      expect(silentWaiter.pollUnsafe()).toBeUndefined();
+
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("bg-wake:pt:run3-silent-clear"),
+            type: "provider-thread.updated",
+            threadId,
+            driver,
+            providerInstanceId: codexInstanceId,
+            occurredAt: later,
+            payload: makeProviderThread({
+              lastRunOrdinal: run3.ordinal,
+              updatedAt: later,
+              pendingBackgroundTasks: [],
+            }),
+          },
+        ],
+      });
+      const silentSettled = yield* Fiber.join(silentWaiter);
+      expect(silentSettled.timedOut).toBe(false);
+      expect(silentSettled.resultRun?.id).toBe(run3.id);
+      expect(silentSettled.settledRunIds).toEqual([run3.id]);
+    }).pipe(Effect.provide(layer));
+  },
+);

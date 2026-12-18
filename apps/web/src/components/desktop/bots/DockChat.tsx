@@ -21,6 +21,7 @@ import { useOrchestrationCommand } from "../../../state/use-orchestration-comman
 import { popOutThread } from "../../../threadPopoutActions";
 import { revealThreadPopout } from "../../../threadPopoutStore";
 import { ChannelComposer } from "../../channels/ChannelComposer";
+import type { ComposerPromptEditorHandle } from "../../ComposerPromptEditorTiptap";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import type { DockSeat } from "./activity";
@@ -41,7 +42,7 @@ function NewConversation({
   readonly started: (id: ThreadId) => void;
 }) {
   const gt = useGT();
-  const input = useRef<HTMLTextAreaElement>(null);
+  const input = useRef<ComposerPromptEditorHandle>(null);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const canSend = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);

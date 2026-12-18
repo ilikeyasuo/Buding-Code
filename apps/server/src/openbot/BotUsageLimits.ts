@@ -10,7 +10,6 @@ import type { BotProfile, BotRegistry } from "./BotRegistry.ts";
 
 const DEFAULT_USAGE_LIMIT_COOLDOWN_MS = 15 * 60_000;
 const DEFAULT_CONTEXT_CHARACTERS = 120_000;
-const MIN_CONTEXT_CHARACTERS = 16_000;
 
 const USAGE_LIMIT_ERROR_PATTERN =
   /(?:\b429\b|\busage[_ ]?limit|\brate[_ ]?limit|\btoo many requests\b|\bquota\b|\binsufficient[_ ]?quota\b|\bresource[_ ]?exhausted\b)/i;
@@ -138,12 +137,28 @@ export class BotUsageLimits {
   }
 
   limited(bot: BotProfile): boolean {
+    return this.choose(bot, true)._tag === "held";
+  }
+
+  /** Pick a healthy automatic backup model or alternate pool account for fallback retries. */
+  chooseBackup(bot: BotProfile): ModelSelection | null {
     const own = bot.modelSelection;
-    return (
-      own !== null &&
-      this.#limited(own) !== null &&
-      this.selectHealthyPoolAccount(bot, own) === null
-    );
+    if (own === null) return null;
+    if (bot.backupModels?.automatic) {
+      for (const backup of bot.backupModels.order) {
+        const candidate = this.selectHealthyPoolAccount(bot, backup) ?? backup;
+        if (keyOf(candidate) != keyOf(own) && this.#limited(candidate) === null) {
+          this.#recordAssignment(bot, candidate);
+          return candidate;
+        }
+      }
+    }
+    const otherPool = this.selectHealthyPoolAccount(bot, own, new Set([own.instanceId]));
+    if (otherPool !== null) {
+      this.#recordAssignment(bot, otherPool);
+      return otherPool;
+    }
+    return null;
   }
 
   retry(bot: BotProfile): void {
@@ -444,20 +459,17 @@ export class BotUsageLimits {
     return this.#contextChars.get(threadId)?.characters ?? 0;
   }
 
-  /** Remaining channel history character budget after accounting for accumulated turns. */
+  /** Channel history packet budget, matching OpenBot's `contextInputCharacters`. */
   remainingContextCharacters(
-    threadId: string,
+    _threadId: string,
     contextTokens: number | null,
     defaultBudget = DEFAULT_CONTEXT_CHARACTERS,
   ): number {
-    const total =
-      contextTokens === null || contextTokens <= 1
-        ? defaultBudget
-        : Math.min(defaultBudget, Math.floor(contextTokens * 2));
-    const used = this.contextCharacters(threadId);
-    if (used <= 0) return total;
-    const floor = Math.min(total, MIN_CONTEXT_CHARACTERS);
-    return Math.max(floor, total - used);
+    // ChannelHistory.prepare checks the full channel packet (including up to 12k summary) against
+    // this cap; subtracting cumulative turn chars would shrink it below valid packets and deadlock.
+    return contextTokens === null || contextTokens <= 1
+      ? defaultBudget
+      : Math.min(defaultBudget, Math.floor(contextTokens * 2));
   }
 
   resetContextCharacters(threadId: string): void {

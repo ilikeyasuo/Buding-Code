@@ -3,6 +3,7 @@
 import type { ConversationMessage, LocalAttentionRequest } from "@t3tools/openbot-vendor";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   type ChatAttachment,
@@ -21,6 +22,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -167,9 +169,15 @@ export class ChannelThreads extends Context.Service<
       limits: Pick<BotUsageLimits, "continueChat">,
     ) => Effect.Effect<void, ChannelThreadError>;
     readonly finishedRuns: Stream.Stream<
-      { readonly id: string; readonly status: string; readonly threadId: ThreadId },
+      {
+        readonly id: string;
+        readonly status: string;
+        readonly threadId: ThreadId;
+        readonly userMessageId?: string;
+      },
       ChannelThreadError
     >;
+    readonly isThreadOpen: (threadId: string) => Effect.Effect<boolean, ChannelThreadError>;
     readonly updates: Stream.Stream<OrchestrationV2TurnItem, ChannelThreadError>;
     readonly releaseQuestions: (turn: ChannelTurn) => Effect.Effect<void, ChannelThreadError>;
     readonly session: (threadId: string) => Effect.Effect<ThreadSession, ChannelThreadError>;
@@ -227,6 +235,9 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const digest = yield* Digest.Digest;
+  const random = yield* SecureRandom.SecureRandom;
+  const activeWaits = new Set<string>();
+  const stoppedTurns = new Set<string>();
 
   const idOf = Effect.fn("ChannelThreads.idOf")(function* (key: string) {
     const hash = yield* digest
@@ -532,7 +543,12 @@ const make = Effect.gen(function* () {
       Stream.filter((event) => event.type == "run.updated"),
       Stream.map((event) => event.payload),
       // Mailbox delivery already owns retries, even when a routine runs in a direct chat.
-      Stream.filter((run) => !run.userMessageId.startsWith(OPENBOT_ID_PREFIX)),
+      // Idle compactions are internal cache maintenance, never a wake reply or user turn.
+      Stream.filter(
+        (run) =>
+          !run.userMessageId.startsWith(OPENBOT_ID_PREFIX) &&
+          !run.userMessageId.startsWith("idle-compact:"),
+      ),
       Stream.filter(
         (run) =>
           run.status == "completed" ||
@@ -542,6 +558,13 @@ const make = Effect.gen(function* () {
       ),
       Stream.mapError(failed("Could not follow bot memory changes")),
     ),
+    isThreadOpen: Effect.fn("ChannelThreads.isThreadOpen")(function* (threadId) {
+      if (threadId.length === 0) return false;
+      const shell = yield* threads
+        .getThreadShell(ThreadId.make(threadId))
+        .pipe(Effect.mapError(failed("Could not read the thread")));
+      return shell !== null && shell.deletedAt === null && shell.archivedAt === null;
+    }),
     updates: Stream.suspend(() => threads.streamDomainEvents).pipe(
       Stream.filter((event) => event.type === "turn-item.updated"),
       Stream.filter((event) => isOpenBotWorkThreadId(event.threadId)),
@@ -656,51 +679,83 @@ const make = Effect.gen(function* () {
       return { threadId: launched.threadId, turnId: run.id };
     }),
     wait: Effect.fn("ChannelThreads.wait")(function* (turn) {
-      const shell = yield* shellOf(turn.threadId);
-      while (true) {
-        const waited = yield* threads
-          .waitForThread({
-            projectId: shell.projectId,
-            threadId: shell.id,
-            runId: turn.turnId as RunId,
-            timeoutMs: WAIT_SLICE_MS,
-          })
-          .pipe(Effect.mapError(failed("Could not wait for the turn")));
-        if (waited.timedOut || waited.run === null) continue;
-        const status = waited.run.status;
-        // A restart or a steer answers the turn from another run; the channel still sees one turn.
-        const replies = yield* assistantMessages(turn.threadId, [turn.turnId, waited.run.id]);
-        const failedShell = status == "failed" ? yield* shellOf(turn.threadId) : null;
-        return {
-          usageLimit:
-            failedShell?.lastErrorClass == "usage_limit"
-              ? {
-                  resetAt: failedShell.usageLimitResetAt ?? null,
-                  selection: failedShell.modelSelection,
-                }
-              : null,
-          status:
-            status == "completed"
-              ? ("completed" as const)
-              : status == "failed"
-                ? ("failed" as const)
-                : ("interrupted" as const),
-          messages: replies.map((message) => ({ ...message, turnId: turn.turnId })),
-        };
-      }
+      activeWaits.add(turn.turnId);
+      return yield* Effect.gen(function* () {
+        const shell = yield* shellOf(turn.threadId);
+        while (true) {
+          const waited = yield* threads
+            .waitForThread({
+              projectId: shell.projectId,
+              threadId: shell.id,
+              runId: turn.turnId as RunId,
+              untilDelegatedWorkSettled: true,
+              timeoutMs: WAIT_SLICE_MS,
+            })
+            .pipe(Effect.mapError(failed("Could not wait for the turn")));
+          if (waited.timedOut || waited.run === null) continue;
+          const finalRun = waited.resultRun ?? waited.run;
+          const finalShell =
+            finalRun.status === "failed" || finalRun.status === "completed"
+              ? yield* shellOf(turn.threadId)
+              : null;
+          const stoppedWhileWaiting =
+            finalRun.status === "completed" &&
+            (stoppedTurns.has(turn.turnId) ||
+              (finalShell !== null &&
+                finalShell.latestRunId === finalRun.id &&
+                finalShell.latestRunStopRequested === true));
+          const status = stoppedWhileWaiting ? "interrupted" : finalRun.status;
+          // A restart, steer, or background wake answers the turn from another run; the channel still sees one turn.
+          const runIds = [
+            ...new Set([turn.turnId, waited.run.id, finalRun.id, ...(waited.settledRunIds ?? [])]),
+          ];
+          const replies = yield* assistantMessages(turn.threadId, runIds);
+          return {
+            usageLimit:
+              status === "failed" && finalShell?.lastErrorClass == "usage_limit"
+                ? {
+                    resetAt: finalShell.usageLimitResetAt ?? null,
+                    selection: finalShell.modelSelection,
+                  }
+                : null,
+            status:
+              status == "completed"
+                ? ("completed" as const)
+                : status == "failed"
+                  ? ("failed" as const)
+                  : ("interrupted" as const),
+            messages: replies.map((message) => ({ ...message, turnId: turn.turnId })),
+          };
+        }
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            activeWaits.delete(turn.turnId);
+            stoppedTurns.delete(turn.turnId);
+          }),
+        ),
+      );
     }),
     session: Effect.fn("ChannelThreads.session")(function* (threadId) {
       const shell = yield* shellOf(threadId);
       const records = yield* threads
-        .getThreadRecords(shell.id, ["turnItems", "providerTurns"], {
+        .getThreadRecords(shell.id, ["turnItems", "providerTurns", "providerThreads"], {
           turnItemTypes: ["compaction"],
           latestProviderTurnUsageOnly: true,
         })
         .pipe(Effect.mapError(failed("Could not read the thread's context")));
+      const providerThreads = records.providerThreads ?? [];
+      const activeProviderThread =
+        shell.activeProviderThreadId !== null
+          ? providerThreads.find((candidate) => candidate.id === shell.activeProviderThreadId)
+          : providerThreads[0];
       return {
         key: `${shell.id}|${shell.activeProviderThreadId ?? ""}|${records.turnItems.length}`,
         instanceId: shell.modelSelection.instanceId,
-        contextTokens: records.providerTurns[0]?.tokenUsage?.maxTokens ?? null,
+        contextTokens:
+          records.providerTurns[0]?.tokenUsage?.maxTokens ??
+          activeProviderThread?.contextUsage?.maxTokens ??
+          null,
       };
     }),
     keepLimitedTurn: Effect.fn("ChannelThreads.keepLimitedTurn")(function* ({ turn, resetAt }) {
@@ -730,22 +785,74 @@ const make = Effect.gen(function* () {
     }),
     interrupt: Effect.fn("ChannelThreads.interrupt")(function* (turn) {
       const shell = yield* shellOf(turn.threadId);
-      yield* threads
+      if (activeWaits.has(turn.turnId)) stoppedTurns.add(turn.turnId);
+      const interruptNonce = yield* random.uuidV4();
+      const interrupted = yield* threads
         .interruptThread({
           projectId: shell.projectId,
           threadId: shell.id,
-          commandId: CommandId.make(`openbot:interrupt:${turn.threadId}:${turn.turnId}`),
+          commandId: CommandId.make(
+            `openbot:interrupt:${turn.threadId}:${turn.turnId}:${interruptNonce}`,
+          ),
           reason: "Its channel task was stopped",
           runId: turn.turnId as RunId,
           followRestart: true,
         })
         .pipe(Effect.mapError(failed("Could not stop the bot's turn")));
+      if (interrupted?.type === "already_terminal") {
+        const latestShell = yield* shellOf(turn.threadId);
+        const ownsLatestRun =
+          latestShell.latestRunId === turn.turnId || latestShell.latestRunId === interrupted.run.id;
+        let isWakeContinuation = false;
+        if (!ownsLatestRun && activeWaits.has(turn.turnId)) {
+          if (latestShell.latestRunBackgroundWake === true) {
+            isWakeContinuation = true;
+          } else if (latestShell.latestRunId !== null) {
+            const latestRecords = yield* threads
+              .getThreadRecords(shell.id, ["runs", "messages"], {
+                runIds: [latestShell.latestRunId],
+                messageRunIds: [latestShell.latestRunId],
+                messageRoles: ["user"],
+              })
+              .pipe(Effect.orElseSucceed(() => null));
+            const latestRun = latestRecords?.runs?.find(
+              (candidate) => candidate.id === latestShell.latestRunId,
+            );
+            const isWakeMessage = (latestRecords?.messages ?? []).some(
+              (message) =>
+                message.delegatedCompletion !== undefined || message.notification !== undefined,
+            );
+            isWakeContinuation =
+              latestRun !== undefined &&
+              !latestRun.userMessageId.startsWith(OPENBOT_ID_PREFIX) &&
+              (isWakeMessage || latestRun.restartContinuationOfRunId !== undefined);
+          }
+        }
+        if (ownsLatestRun || isWakeContinuation) {
+          const stopNonce = yield* random.uuidV4();
+          yield* threads
+            .dispatch({
+              type: "thread.stop",
+              commandId: CommandId.make(
+                `openbot:stop:${turn.threadId}:${turn.turnId}:${stopNonce}`,
+              ),
+              threadId: shell.id,
+              reason: "Its channel task was stopped",
+            })
+            .pipe(Effect.mapError(failed("Could not stop the bot's background work")));
+        }
+      }
     }),
     busy: Effect.fn("ChannelThreads.busy")(function* (threadId) {
       const shell = yield* threads
         .getThreadShell(ThreadId.make(threadId))
         .pipe(Effect.mapError(failed("Could not read the thread")));
-      return shell !== null && shell.deletedAt === null && shell.activeRunId !== null;
+      return (
+        shell !== null &&
+        shell.deletedAt === null &&
+        (shell.activeRunId !== null ||
+          backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []))
+      );
     }),
     compact: Effect.fn("ChannelThreads.compact")(function* (input) {
       const id = yield* idOf(input.key);
@@ -805,4 +912,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ChannelThreads, make);
+export const layer = Layer.effect(ChannelThreads, make).pipe(
+  Layer.provide(SecureRandom.layerWebCrypto),
+);

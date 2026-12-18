@@ -306,6 +306,7 @@ const noteStep = (item: OrchestrationV2TurnItem) => {
     case "file_change":
     case "web_search":
     case "file_search":
+    case "subagent":
       return "other";
     case "dynamic_tool": {
       const name = item.toolName;
@@ -348,6 +349,10 @@ export class ChannelTurnState {
       this.#running.set(turnId, state);
     }
     return state;
+  }
+
+  begin(turnId: string): void {
+    this.#start(turnId);
   }
 
   observe(
@@ -447,7 +452,7 @@ export class ChannelTurnState {
   /** True when the turn produced no final reply, tool action, or routine outcome. */
   readonly gaveNoReplyBeforeAction = (turnId: string): boolean => {
     const state = this.#running.get(turnId) ?? this.#ended.get(turnId);
-    if (!state) return true;
+    if (!state) return false;
     return !state.answered && !state.acted && !state.quiet && state.failure === undefined;
   };
 
@@ -524,13 +529,11 @@ export class ChannelTurnState {
     this.#running.delete(turnId);
     state.steps.clear();
     if (status != "completed") state.quiet = false;
-    // The final snapshot and late channel events still need the completed turn's classifications.
-    if (state.quiet || state.results.size || state.acted || state.answered) {
-      this.#ended.set(turnId, state);
-      if (this.#ended.size > 256) {
-        const oldest = this.#ended.keys().next().value;
-        if (oldest !== undefined) this.#ended.delete(oldest);
-      }
+    // The final snapshot, empty-turn retry check, and late events still need the turn's state.
+    this.#ended.set(turnId, state);
+    if (this.#ended.size > 256) {
+      const oldest = this.#ended.keys().next().value;
+      if (oldest !== undefined) this.#ended.delete(oldest);
     }
     return status == "completed" ? state.failure : undefined;
   }

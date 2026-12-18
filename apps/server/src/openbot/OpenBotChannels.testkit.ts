@@ -11,6 +11,7 @@ import {
   type ServerProvider,
   type ServerSettings,
   type ServerSettingsPatch,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -31,6 +32,7 @@ import {
   ChannelThreads,
   type ThreadSession,
   type TurnEnd,
+  type TurnMessage,
 } from "./ChannelThreads.ts";
 import { makeDeliveryRunner } from "./DeliveryRunner.ts";
 import { BotProjects, layer as openBotBotsLayer, type ProjectChange } from "./OpenBotBots.ts";
@@ -118,6 +120,14 @@ export const fakeThreads = () => {
   /** What each thread's provider conversation looks like; a thread not set here never changes. */
   const sessions = new Map<string, ThreadSession>();
   const updates = Effect.runSync(Queue.unbounded<OrchestrationV2TurnItem>());
+  const finishedRuns = Effect.runSync(
+    Queue.unbounded<{
+      readonly id: string;
+      readonly status: string;
+      readonly threadId: ThreadId;
+      readonly userMessageId?: string;
+    }>(),
+  );
   const service = ChannelThreads.of({
     chatBoundary: () => Effect.succeed(null),
     localAttention: () => Effect.succeed([]),
@@ -128,7 +138,9 @@ export const fakeThreads = () => {
     botChatProject: () => Effect.succeed(null),
     reviewChat: () => Effect.succeed(null),
     resumeLimitedChat: () => Effect.void,
-    finishedRuns: Stream.empty,
+    finishedRuns: Stream.fromQueue(finishedRuns),
+    isThreadOpen: (threadId) =>
+      Effect.sync(() => threadId.length > 0 && !removed.includes(threadId)),
     updates: Stream.fromQueue(updates),
     releaseQuestions: (turn) =>
       Effect.sync(() => {
@@ -175,11 +187,13 @@ export const fakeThreads = () => {
       Effect.sync(() => {
         kept.push({ turnId: turn.turnId, resetAt });
       }),
-    read: (threadId) =>
+    read: (threadId, turnId) =>
       Effect.sync(() =>
-        [...turns.values()]
-          .filter((turn) => turn.threadId === threadId)
-          .flatMap((turn) => replies.get(turn.turnId) ?? []),
+        turnId !== undefined
+          ? (replies.get(turnId) ?? [])
+          : [...turns.values()]
+              .filter((turn) => turn.threadId === threadId)
+              .flatMap((turn) => replies.get(turn.turnId) ?? []),
       ),
     interrupt: () => Effect.void,
     busy: (threadId) => Effect.sync(() => busyThreads.has(threadId)),
@@ -213,6 +227,14 @@ export const fakeThreads = () => {
       Effect.succeed({ status: "completed", messages, usageLimit: null }),
     );
   };
+  const finishWithMessages = (
+    turnId: string,
+    messages: ReadonlyArray<TurnMessage>,
+    status: TurnEnd["status"] = "completed",
+  ) => {
+    replies.set(turnId, messages);
+    Deferred.doneUnsafe(ends.get(turnId)!, Effect.succeed({ status, messages, usageLimit: null }));
+  };
   /** The turn's model reaches its usage limit before it answers. */
   const limit = (turnId: string, resetAt: string | null) => {
     const selection = [...turns.values()].find((turn) => turn.turnId == turnId)?.modelSelection;
@@ -237,10 +259,13 @@ export const fakeThreads = () => {
     started,
     startedTurns,
     updates,
+    finishedRuns,
+    replies,
     steered,
     released,
     entered,
     finish,
+    finishWithMessages,
     limit,
     kept,
     sessions,

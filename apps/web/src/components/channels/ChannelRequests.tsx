@@ -367,6 +367,7 @@ export function MemberRequest({
           />
           {canAttach ? (
             <StagedAttachmentList
+              environmentId={environmentId}
               attachments={attachments}
               disabled={disabled}
               onRemove={detach}
