@@ -6,6 +6,7 @@ import {
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
+  type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
   type OpenBotChannelRoutineRunStatus,
 } from "@t3tools/contracts";
@@ -16,7 +17,7 @@ import {
   type ChannelRow,
 } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, Var } from "gt-react-native";
 import { Fragment, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
@@ -39,6 +40,7 @@ export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
+  readonly onJumpToMessage?: (messageId: string) => void;
 }
 
 /** One id per channel message, scoped to its environment as the thread feed's ids are. */
@@ -75,8 +77,10 @@ export function ChannelTimeline(props: {
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly waits: ReadonlyMap<string, ReactNode[]>;
+  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
   readonly unreadFromId: string | null;
   readonly archived: boolean;
+  readonly onRowLayout?: (key: string, y: number) => void;
   readonly actions: ChannelTimelineActions;
 }) {
   const { rows, bots } = props;
@@ -86,7 +90,14 @@ export function ChannelTimeline(props: {
   return (
     <View className="gap-1">
       {rows.map((row) => (
-        <View key={row.key}>
+        <View
+          key={row.key}
+          onLayout={
+            props.onRowLayout
+              ? ({ nativeEvent }) => props.onRowLayout?.(row.key, nativeEvent.layout.y)
+              : undefined
+          }
+        >
           {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
           {row.kind === "day" ? (
             <DaySeparator at={row.at} />
@@ -143,6 +154,7 @@ export function ChannelTimeline(props: {
               continued={row.continued}
               messages={props.messages}
               bots={bots}
+              decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
               archived={props.archived}
               actions={props.actions}
             />
@@ -300,6 +312,40 @@ function Handoff({ entry, hue }: { readonly entry: OpenBotChannelMessage; readon
   );
 }
 
+function DecisionRoutePill({
+  route,
+  bots,
+}: {
+  readonly route: OpenBotChannelDecisionRoute;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+}) {
+  const names =
+    route.targetBotNames.length > 0
+      ? route.targetBotNames
+      : route.targetBotIds.map((id) => bots.find((bot) => bot.id === id)?.name ?? id);
+  if (names.length === 0) return null;
+  const targets = names.join(", ");
+  const confidence = Math.round(Math.min(100, Math.max(0, route.confidence)));
+  const detail = [route.reason, route.modelLabel].filter(Boolean).join(" · ");
+  return (
+    <View className="mt-1 max-w-full self-start rounded-full border border-border-subtle bg-subtle px-2.5 py-0.5">
+      <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+        {route.mode === "fallback" ? (
+          <T>
+            Fallback route · <Var>{targets}</Var>
+          </T>
+        ) : (
+          <T>
+            Dispatched by decision model · <Var>{targets}</Var> (<Var>{confidence}</Var>%
+            confidence)
+          </T>
+        )}
+        {detail ? ` · ${detail}` : ""}
+      </Text>
+    </View>
+  );
+}
+
 function MessageRow(props: {
   readonly canAdmin: boolean;
   readonly environmentId: EnvironmentId;
@@ -307,6 +353,7 @@ function MessageRow(props: {
   readonly continued: boolean;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
   readonly archived: boolean;
   readonly actions: ChannelTimelineActions;
 }) {
@@ -383,12 +430,16 @@ function MessageRow(props: {
       </Text>
     ) : null;
   const quote = quoted ? (
-    <View className="mb-1 border-l-2 border-border pl-2">
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => props.actions.onJumpToMessage?.(quoted.id)}
+      className="mb-1 border-l-2 border-border pl-2 active:opacity-70"
+    >
       <Text className="text-xs text-foreground-muted" numberOfLines={2}>
         <Text className="font-t3-medium text-xs text-foreground-muted">{quoted.author.name}</Text>{" "}
         {openBotQuoteText(quoted.message.text)}
       </Text>
-    </View>
+    </Pressable>
   ) : null;
   const attachments =
     message.attachments && message.attachments.length > 0 ? (
@@ -432,6 +483,11 @@ function MessageRow(props: {
             {formatTime(message.createdAt)}
           </Text>
         </View>
+        {props.decisionRoute ? (
+          <View className="self-end">
+            <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -482,6 +538,9 @@ function MessageRow(props: {
           </Pressable>
         ) : null}
         {attachments ? <View className="mt-1.5">{attachments}</View> : null}
+        {props.decisionRoute ? (
+          <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+        ) : null}
         <View className="min-h-7 flex-row items-center gap-2">
           {status}
           {tools}

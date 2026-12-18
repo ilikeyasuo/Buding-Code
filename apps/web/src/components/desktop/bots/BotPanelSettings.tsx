@@ -11,6 +11,7 @@ import { usePanelEnvironments, type PanelEnvironment } from "./activity";
 import { useBotDisplays } from "./BotPanelWindow";
 import { IslandHeader } from "./DynamicIsland";
 import {
+  islandInlineReply,
   islandVisible,
   type DockPreference,
   useBrowserDockPreference,
@@ -195,6 +196,12 @@ export default function BotPanelSettings({
           label={gt`Show on additional displays`}
           checked={island.additionalDisplays}
           change={(additionalDisplays) => update({ additionalDisplays })}
+        />
+        <Toggle
+          label={gt`Inline replies`}
+          description={gt`Reply to messages, answer questions, and stop running bots directly from Dynamic Island.`}
+          checked={islandInlineReply(island)}
+          change={(inlineReply) => update({ inlineReply })}
         />
         {window.desktopBridge?.getClientPlatform() == "darwin" && (
           <Toggle

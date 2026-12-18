@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, OpenBotBot } from "@t3tools/contracts";
+import {
+  OPENBOT_MARKET_CATEGORIES,
+  type EnvironmentId,
+  type OpenBotBot,
+  type OpenBotMarketplaceResult,
+} from "@t3tools/contracts";
 import {
   marketplaceItems,
   marketplaceResult,
@@ -8,13 +13,26 @@ import {
   type MarketplaceProps,
   type MarketplaceState,
 } from "@t3tools/shared/openbotMarketplace";
+import { routineScheduleSummary } from "@t3tools/shared/openbotRoutineSchedule";
 import { AsyncResult } from "effect/reactivity";
-import { part, plural, T, useGT, useMessages, Var } from "gt-react";
-import { BotIcon, SearchIcon, StoreIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
+import {
+  BotIcon,
+  CheckIcon,
+  CopyIcon,
+  Link2Icon,
+  Link2OffIcon,
+  SearchIcon,
+  StoreIcon,
+  UploadIcon,
+} from "lucide-react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { requestConfirmDialog } from "../../confirmDialog";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { MemberAvatar } from "../channels/ChannelAvatar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -29,6 +47,10 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Textarea } from "../ui/textarea";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 
 type MarketItem = ReturnType<typeof marketplaceItems>[number];
@@ -531,5 +553,759 @@ export function BotMarketplace(
         />
       ) : null}
     </section>
+  );
+}
+
+type MarketCategory = (typeof OPENBOT_MARKET_CATEGORIES)[number];
+type PreparedAgentResult = Extract<OpenBotMarketplaceResult, { readonly _tag: "preparedAgent" }>;
+type PreparedTemplateResult = Extract<
+  OpenBotMarketplaceResult,
+  { readonly _tag: "preparedTemplate" }
+>;
+type SubmittedResult = Extract<OpenBotMarketplaceResult, { readonly _tag: "submitted" }>;
+type MyAgentListing = Extract<
+  OpenBotMarketplaceResult,
+  { readonly _tag: "mine" }
+>["agents"][number];
+
+const MARKET_CATEGORY_LABELS: Readonly<Record<MarketCategory, string>> = {
+  productivity: msg("Productivity"),
+  documents: msg("Documents"),
+  design: msg("Design"),
+  research: msg("Research"),
+  "data-analytics": msg("Data analytics"),
+  automation: msg("Automation"),
+  coding: msg("Coding"),
+  other: msg("Other"),
+};
+
+const SUBMISSION_STATUS_LABELS = {
+  pending: msg("Pending review"),
+  approved: msg("Approved"),
+  rejected: msg("Rejected"),
+} as const;
+
+export interface PublishAgentDialogProps {
+  readonly environmentId: EnvironmentId;
+  readonly bot: Pick<
+    OpenBotBot,
+    "id" | "name" | "title" | "avatarUrl" | "avatarHue" | "avatarSeed"
+  >;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}
+
+export function PublishAgentDialog(props: PublishAgentDialogProps) {
+  if (!props.open) return null;
+  return (
+    <PublishAgentDialogBody
+      key={`${props.environmentId}:${props.bot.id}`}
+      environmentId={props.environmentId}
+      bot={props.bot}
+      onClose={() => props.onOpenChange(false)}
+    />
+  );
+}
+
+function parseTagList(raw: string): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const piece of raw.split(",")) {
+    const trimmed = piece.trim();
+    const key = trimmed.toLowerCase();
+    if (!trimmed || seen.has(key)) continue;
+    seen.add(key);
+    tags.push(trimmed);
+    if (tags.length >= 8) break;
+  }
+  return tags;
+}
+
+function PublishAgentDialogBody({
+  environmentId,
+  bot,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bot: Pick<
+    OpenBotBot,
+    "id" | "name" | "title" | "avatarUrl" | "avatarHue" | "avatarSeed"
+  >;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const titleId = useId();
+  const summaryId = useId();
+  const tagsId = useId();
+  const emailId = useId();
+  const codeId = useId();
+
+  const request = useAtomCommand(serverEnvironment.openBotMarketplace);
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+
+  const [mode, setMode] = useState<"marketplace" | "template">("marketplace");
+  const [phase, setPhase] = useState<"loading" | "signIn" | "challenge" | "ready">("loading");
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  const [emailInput, setEmailInput] = useState("");
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [codeInput, setCodeInput] = useState("");
+  const [preparedAgent, setPreparedAgent] = useState<PreparedAgentResult | null>(null);
+  const [preparedTemplate, setPreparedTemplate] = useState<PreparedTemplateResult | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [myListings, setMyListings] = useState<ReadonlyArray<MyAgentListing>>([]);
+  const [selectedListingId, setSelectedListingId] = useState<string>("__new__");
+  const [title, setTitle] = useState(bot.title || bot.name);
+  const [summary, setSummary] = useState("");
+  const [tagsText, setTagsText] = useState("");
+  const [category, setCategory] = useState<MarketCategory>("other");
+  const [showCreatorAvatar, setShowCreatorAvatar] = useState(true);
+  const [submitted, setSubmitted] = useState<SubmittedResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const loadPreviews = async () => {
+    setErrorText(null);
+    const [agentRes, templateRes, mineRes] = await Promise.all([
+      request({ environmentId, input: { _tag: "prepareAgent", botId: bot.id } }),
+      request({ environmentId, input: { _tag: "prepareTemplate", botId: bot.id } }),
+      request({ environmentId, input: { _tag: "mine" } }),
+    ]);
+
+    if (agentRes._tag === "Success" && agentRes.value._tag === "preparedAgent") {
+      const prepared = agentRes.value;
+      setPreparedAgent(prepared);
+      setTitle((current) => current.trim() || prepared.title || prepared.name);
+      setSummary((current) => current.trim() || prepared.description);
+    } else if (agentRes._tag === "Failure") {
+      setErrorText(formatEnvironmentQueryError(agentRes.cause, m));
+    }
+
+    if (templateRes._tag === "Success" && templateRes.value._tag === "preparedTemplate") {
+      const template = templateRes.value;
+      setPreparedTemplate(template);
+      setShareUrl(template.shareUrl);
+      if (agentRes._tag !== "Success") {
+        setTitle((current) => current.trim() || template.title || template.name);
+        setSummary((current) => current.trim() || template.description);
+      }
+    }
+
+    if (mineRes._tag === "Success" && mineRes.value._tag === "mine") {
+      setMyListings(mineRes.value.agents);
+      const matching = mineRes.value.agents.find(
+        (entry) => entry.name.toLowerCase() === bot.name.toLowerCase(),
+      );
+      if (matching) setSelectedListingId(matching.listingId);
+    }
+
+    setPhase("ready");
+  };
+
+  const initialize = useEffectEvent(() => {
+    void request({ environmentId, input: { _tag: "account" } }).then((result) => {
+      if (result._tag === "Failure") {
+        setErrorText(formatEnvironmentQueryError(result.cause, m));
+        setPhase("signIn");
+        return;
+      }
+      if (result.value._tag === "account" && result.value.email) {
+        setAccountEmail(result.value.email);
+        void loadPreviews();
+        return;
+      }
+      setPhase("signIn");
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Check OpenBot marketplace sign-in status and load the bot publication preview when the dialog opens.
+  useEffect(() => {
+    initialize();
+  }, []);
+
+  const handleStartSignIn = async () => {
+    const email = emailInput.trim();
+    if (!email || busy) return;
+    setErrorText(null);
+    setBusy(true);
+    const result = await request({ environmentId, input: { _tag: "start", email } });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      setErrorText(formatEnvironmentQueryError(result.cause, m));
+      return;
+    }
+    if (result.value._tag === "challenge") {
+      setChallengeId(result.value.challengeId);
+      setAccountEmail(result.value.email);
+      setPhase("challenge");
+    }
+  };
+
+  const handleVerifySignIn = async () => {
+    const code = codeInput.trim();
+    if (!code || !challengeId || busy) return;
+    setErrorText(null);
+    setBusy(true);
+    const result = await request({
+      environmentId,
+      input: { _tag: "verify", challengeId, code },
+    });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      setErrorText(formatEnvironmentQueryError(result.cause, m));
+      return;
+    }
+    if (result.value._tag === "account" && result.value.email) {
+      setAccountEmail(result.value.email);
+      setPhase("loading");
+      await loadPreviews();
+    }
+  };
+
+  const handleSubmitMarketplace = async () => {
+    if (!preparedAgent || busy) return;
+    setErrorText(null);
+    setBusy(true);
+    const result = await request({
+      environmentId,
+      input: {
+        _tag: "submitAgent",
+        botId: bot.id,
+        expectedPreview: preparedAgent.preview,
+        category,
+        showCreatorAvatar,
+        ...(selectedListingId !== "__new__" ? { listingId: selectedListingId } : {}),
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      setErrorText(formatEnvironmentQueryError(result.cause, m));
+      return;
+    }
+    if (result.value._tag === "submitted") {
+      setSubmitted(result.value);
+      toastManager.add({
+        type: "success",
+        title:
+          selectedListingId !== "__new__"
+            ? gt`Updated "${{ name: bot.name }}" on Marketplace`
+            : gt`Submitted "${{ name: bot.name }}" to Marketplace`,
+      });
+    }
+  };
+
+  const handlePublishTemplate = async () => {
+    if (!preparedTemplate || busy) return;
+    setErrorText(null);
+    setBusy(true);
+    const result = await request({
+      environmentId,
+      input: {
+        _tag: "publishTemplate",
+        botId: bot.id,
+        expectedPreview: preparedTemplate.preview,
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      setErrorText(formatEnvironmentQueryError(result.cause, m));
+      return;
+    }
+    if (result.value._tag === "published") {
+      setShareUrl(result.value.shareUrl);
+      toastManager.add({
+        type: "success",
+        title: shareUrl ? gt`Share link updated` : gt`Share link created`,
+      });
+    }
+  };
+
+  const handleUnpublishTemplate = async () => {
+    if (!shareUrl || busy) return;
+    const confirmed = await requestConfirmDialog(
+      gt`Disable the share link for ${{ bot: bot.name }}?`,
+      { variant: "destructive" },
+    );
+    if (!confirmed) return;
+    setErrorText(null);
+    setBusy(true);
+    const result = await request({
+      environmentId,
+      input: { _tag: "unpublishTemplate", botId: bot.id },
+    });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      setErrorText(formatEnvironmentQueryError(result.cause, m));
+      return;
+    }
+    if (result.value._tag === "unpublished") {
+      setShareUrl(null);
+      toastManager.add({
+        type: "info",
+        title: gt`Share link disabled`,
+      });
+    }
+  };
+
+  const activePreview =
+    mode === "marketplace"
+      ? (preparedAgent ?? preparedTemplate)
+      : (preparedTemplate ?? preparedAgent);
+  const parsedTags = parseTagList(tagsText);
+  const listingLabelOf = (value: string) => {
+    if (value === "__new__") return gt`Publish as new listing`;
+    const found = myListings.find((entry) => entry.listingId === value);
+    return found ? `${found.name} · v${found.version}` : value;
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <DialogPopup className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>
+            <span className="inline-flex items-center gap-2">
+              <StoreIcon className="size-4" aria-hidden />
+              <T>
+                Publish <Var>{bot.name}</Var>
+              </T>
+            </span>
+          </DialogTitle>
+          <DialogDescription>
+            <T>
+              Review what will be shared and publish this bot to the OpenBot Marketplace or via a
+              shareable link.
+            </T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="space-y-4">
+            {errorText ? (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {errorText}
+              </p>
+            ) : null}
+
+            {phase === "loading" ? (
+              <p className="py-8 text-center text-sm text-muted-foreground">
+                <T>Preparing bot preview…</T>
+              </p>
+            ) : phase === "signIn" ? (
+              <form
+                className="grid gap-3 rounded-xl border bg-card p-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleStartSignIn();
+                }}
+              >
+                <p className="text-xs text-muted-foreground">
+                  <T>Sign in with your OpenBot account email to publish bots to the Marketplace.</T>
+                </p>
+                <div className="grid gap-1.5">
+                  <Label htmlFor={emailId}>
+                    <T>OpenBot account email</T>
+                  </Label>
+                  <Input
+                    id={emailId}
+                    type="email"
+                    autoFocus
+                    value={emailInput}
+                    disabled={busy}
+                    placeholder="you@example.com"
+                    onChange={(event) => setEmailInput(event.target.value)}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button type="submit" size="sm" disabled={busy || emailInput.trim().length === 0}>
+                    <T>Send verification code</T>
+                  </Button>
+                </div>
+              </form>
+            ) : phase === "challenge" ? (
+              <form
+                className="grid gap-3 rounded-xl border bg-card p-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleVerifySignIn();
+                }}
+              >
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    Enter the verification code sent to <Var>{accountEmail ?? ""}</Var>.
+                  </T>
+                </p>
+                <div className="grid gap-1.5">
+                  <Label htmlFor={codeId}>
+                    <T>Verification code</T>
+                  </Label>
+                  <Input
+                    id={codeId}
+                    type="password"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    value={codeInput}
+                    disabled={busy}
+                    onChange={(event) => setCodeInput(event.target.value)}
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setPhase("signIn")}
+                  >
+                    <T>Back</T>
+                  </Button>
+                  <Button type="submit" size="sm" disabled={busy || codeInput.trim().length === 0}>
+                    <T>Sign in</T>
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <ToggleGroup
+                    aria-label={gt`Publish destination`}
+                    size="sm"
+                    value={[mode]}
+                    onValueChange={(next) => {
+                      const val = next[0];
+                      if (val === "marketplace" || val === "template") setMode(val);
+                    }}
+                  >
+                    <Toggle value="marketplace">
+                      <StoreIcon aria-hidden />
+                      <T>Marketplace listing</T>
+                    </Toggle>
+                    <Toggle value="template">
+                      <Link2Icon aria-hidden />
+                      <T>Share link</T>
+                    </Toggle>
+                  </ToggleGroup>
+                  {accountEmail ? (
+                    <span className="text-xs text-muted-foreground">{accountEmail}</span>
+                  ) : null}
+                </div>
+
+                {submitted ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-xs">
+                    <span className="font-medium text-foreground">
+                      {submitted.name} · v{submitted.version}
+                    </span>
+                    <Badge
+                      variant={
+                        submitted.status === "approved"
+                          ? "success"
+                          : submitted.status === "rejected"
+                            ? "error"
+                            : "warning"
+                      }
+                      size="sm"
+                    >
+                      {m(SUBMISSION_STATUS_LABELS[submitted.status])}
+                    </Badge>
+                    {submitted.rejectionNote ? (
+                      <p className="w-full text-destructive">{submitted.rejectionNote}</p>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {mode === "marketplace" ? (
+                  <div className="grid gap-3">
+                    {myListings.length > 0 ? (
+                      <div className="grid gap-1.5">
+                        <span className="text-xs font-medium text-muted-foreground">
+                          <T>Target listing</T>
+                        </span>
+                        <Select
+                          value={selectedListingId}
+                          onValueChange={(value) => {
+                            if (value) setSelectedListingId(value);
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label={gt`Target listing`}>
+                            <SelectValue>{(value: string) => listingLabelOf(value)}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup align="start">
+                            <SelectItem value="__new__">
+                              <T>Publish as new listing</T>
+                            </SelectItem>
+                            {myListings.map((entry) => (
+                              <SelectItem key={entry.listingId} value={entry.listingId}>
+                                {entry.name} · v{entry.version} (
+                                {m(SUBMISSION_STATUS_LABELS[entry.status])})
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    ) : null}
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor={titleId}>
+                          <T>Title</T>
+                        </Label>
+                        <Input
+                          id={titleId}
+                          size="sm"
+                          maxLength={120}
+                          value={title}
+                          disabled={busy}
+                          placeholder={gt`Short role or listing title`}
+                          onChange={(event) => setTitle(event.target.value)}
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <span className="text-sm font-medium">
+                          <T>Category</T>
+                        </span>
+                        <Select
+                          value={category}
+                          onValueChange={(value) => {
+                            if (
+                              value &&
+                              OPENBOT_MARKET_CATEGORIES.includes(value as MarketCategory)
+                            ) {
+                              setCategory(value as MarketCategory);
+                            }
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label={gt`Category`}>
+                            <SelectValue>
+                              {(value: string) =>
+                                m(
+                                  MARKET_CATEGORY_LABELS[value as MarketCategory] ??
+                                    MARKET_CATEGORY_LABELS.other,
+                                )
+                              }
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup align="start">
+                            {OPENBOT_MARKET_CATEGORIES.map((key) => (
+                              <SelectItem key={key} value={key}>
+                                {m(MARKET_CATEGORY_LABELS[key])}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-1.5">
+                      <Label htmlFor={summaryId}>
+                        <T>Summary</T>
+                      </Label>
+                      <Textarea
+                        id={summaryId}
+                        rows={3}
+                        maxLength={500}
+                        value={summary}
+                        disabled={busy}
+                        placeholder={gt`Describe what this bot does and when to use it…`}
+                        onChange={(event) => setSummary(event.target.value)}
+                      />
+                    </div>
+
+                    <div className="grid gap-1.5">
+                      <Label htmlFor={tagsId}>
+                        <T>Tags</T>
+                      </Label>
+                      <Input
+                        id={tagsId}
+                        size="sm"
+                        value={tagsText}
+                        disabled={busy}
+                        placeholder={gt`engineering, review, automation`}
+                        onChange={(event) => setTagsText(event.target.value)}
+                      />
+                    </div>
+
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                      <Checkbox
+                        checked={showCreatorAvatar}
+                        disabled={busy}
+                        onCheckedChange={(checked) => setShowCreatorAvatar(checked === true)}
+                      />
+                      <span>
+                        <T>Show creator avatar on listing</T>
+                      </span>
+                    </label>
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-xl border bg-muted/20 p-3">
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        Anyone with the link can import this bot's profile, skills, and routines.
+                      </T>
+                    </p>
+                    {shareUrl ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input value={shareUrl} readOnly size="sm" className="min-w-48 flex-1" />
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => copyToClipboard(shareUrl)}
+                        >
+                          {isCopied ? (
+                            <CheckIcon className="size-3.5" aria-hidden />
+                          ) : (
+                            <CopyIcon className="size-3.5" aria-hidden />
+                          )}
+                          {isCopied ? <T>Copied</T> : <T>Copy link</T>}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="destructive-outline"
+                          disabled={busy}
+                          onClick={() => void handleUnpublishTemplate()}
+                        >
+                          <Link2OffIcon className="size-3.5" aria-hidden />
+                          <T>Disable link</T>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
+                <div className="space-y-3 rounded-xl border bg-card p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      <T>Listing preview</T>
+                    </span>
+                    <Badge variant="outline" size="sm">
+                      {m(MARKET_CATEGORY_LABELS[category])}
+                    </Badge>
+                  </div>
+                  <div className="flex items-start gap-3">
+                    <MemberAvatar
+                      id={bot.id}
+                      name={bot.name}
+                      environmentId={environmentId}
+                      avatarUrl={bot.avatarUrl}
+                      avatarSeed={bot.avatarSeed}
+                      avatarHue={bot.avatarHue}
+                      className="size-10 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <span className="text-sm font-semibold text-foreground">{bot.name}</span>
+                        {title.trim() && title.trim() !== bot.name ? (
+                          <span className="text-xs text-muted-foreground">{title.trim()}</span>
+                        ) : null}
+                      </div>
+                      <p className="line-clamp-3 text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+                        {summary.trim() ||
+                          activePreview?.description ||
+                          gt`No summary provided yet.`}
+                      </p>
+                      {parsedTags.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {parsedTags.map((tag) => (
+                            <Badge key={tag} variant="secondary" size="sm">
+                              {tag}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {activePreview ? (
+                    <div className="grid gap-2 border-t pt-2.5 text-xs">
+                      <details>
+                        <summary className="cursor-pointer font-medium text-foreground">
+                          <T>
+                            Included skills (<Var>{activePreview.skills.length}</Var>)
+                          </T>
+                        </summary>
+                        {activePreview.skills.length === 0 ? (
+                          <p className="mt-1 text-muted-foreground">
+                            <T>No local skills attached.</T>
+                          </p>
+                        ) : (
+                          <ul className="mt-1.5 space-y-1">
+                            {activePreview.skills.map((skill) => (
+                              <li key={skill.name} className="text-muted-foreground">
+                                {skill.name}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </details>
+                      <details>
+                        <summary className="cursor-pointer font-medium text-foreground">
+                          <T>
+                            Included routines (<Var>{activePreview.routines.length}</Var>)
+                          </T>
+                        </summary>
+                        {activePreview.routines.length === 0 ? (
+                          <p className="mt-1 text-muted-foreground">
+                            <T>No routines attached.</T>
+                          </p>
+                        ) : (
+                          <ul className="mt-1.5 space-y-1">
+                            {activePreview.routines.map((routine) => (
+                              <li key={routine.name} className="text-muted-foreground">
+                                <span className="font-medium text-foreground">{routine.name}</span>{" "}
+                                · {routineScheduleSummary(routine.schedule, m)}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </details>
+                      <p className="text-muted-foreground">
+                        <T>Workspace files and conversation history are not published.</T>
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              </>
+            )}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+            <T>Close</T>
+          </Button>
+          {phase === "ready" && mode === "marketplace" ? (
+            <Button
+              type="button"
+              disabled={busy || preparedAgent === null}
+              onClick={() => void handleSubmitMarketplace()}
+            >
+              <UploadIcon className="size-3.5" aria-hidden />
+              {busy ? (
+                <T>Publishing…</T>
+              ) : selectedListingId !== "__new__" ? (
+                <T>Update listing</T>
+              ) : (
+                <T>Publish to Marketplace</T>
+              )}
+            </Button>
+          ) : phase === "ready" && mode === "template" ? (
+            <Button
+              type="button"
+              disabled={busy || preparedTemplate === null}
+              onClick={() => void handlePublishTemplate()}
+            >
+              <Link2Icon className="size-3.5" aria-hidden />
+              {busy ? <T>Updating…</T> : shareUrl ? <T>Update link</T> : <T>Create share link</T>}
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
   );
 }

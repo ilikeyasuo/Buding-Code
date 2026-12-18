@@ -16,7 +16,7 @@ import {
 } from "@t3tools/shared/openbotDashboard";
 import { dashboardChart } from "@t3tools/shared/openbotDashboardChart";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useLocale, useMessages, Var } from "gt-react";
+import { part, plural, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -25,6 +25,7 @@ import {
   BrainIcon,
   BriefcaseIcon,
   CalendarIcon,
+  CheckIcon,
   Code2Icon,
   CreditCardIcon,
   ExternalLinkIcon,
@@ -36,9 +37,12 @@ import {
   LockIcon,
   MailIcon,
   MegaphoneIcon,
+  MessageSquarePlusIcon,
   MinusIcon,
   MoreHorizontalIcon,
   PaletteIcon,
+  PencilIcon,
+  PinIcon,
   PlusIcon,
   SearchIcon,
   SendIcon,
@@ -53,12 +57,13 @@ import {
   ZapIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { create } from "zustand";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useTheme } from "../../hooks/useTheme";
+import { cn } from "../../lib/utils";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -607,6 +612,1526 @@ function DashboardBody({
   return <StatBody stat={body} title={card.title} />;
 }
 
+interface ParsedStatTile {
+  readonly id: string;
+  readonly value: string;
+  readonly label: string;
+  readonly note?: string;
+  readonly tone?: "good" | "bad";
+  readonly context: string;
+}
+
+interface ParsedChartSeries {
+  readonly name: string;
+  readonly values: ReadonlyArray<number | null>;
+}
+
+interface ParsedChartSpec {
+  readonly type: "bar" | "line" | "area" | "pie";
+  readonly title: string;
+  readonly unit: string;
+  readonly stacked: boolean;
+  readonly horizontal: boolean;
+  readonly categories: ReadonlyArray<string>;
+  readonly series: ReadonlyArray<ParsedChartSeries>;
+}
+
+interface ParsedActionLink {
+  readonly id: string;
+  readonly label: string;
+}
+
+type DashboardBlockPart =
+  | {
+      readonly kind: "stats";
+      readonly id: string;
+      readonly label: string;
+      readonly context: string;
+      readonly tiles: ReadonlyArray<ParsedStatTile>;
+    }
+  | {
+      readonly kind: "chart";
+      readonly id: string;
+      readonly label: string;
+      readonly context: string;
+      readonly source: string;
+      readonly spec: ParsedChartSpec | null;
+      readonly title: string;
+    }
+  | {
+      readonly kind: "columns";
+      readonly id: string;
+      readonly label: string;
+      readonly context: string;
+      readonly columns: readonly [
+        ReadonlyArray<DashboardBlockPart>,
+        ReadonlyArray<DashboardBlockPart>,
+      ];
+    }
+  | {
+      readonly kind: "item";
+      readonly id: string;
+      readonly label: string;
+      readonly context: string;
+      readonly text: string;
+      readonly actions: ReadonlyArray<ParsedActionLink>;
+    }
+  | {
+      readonly kind: "markdown";
+      readonly id: string;
+      readonly label: string;
+      readonly context: string;
+      readonly markdown: string;
+      readonly isTable: boolean;
+      readonly actions: ReadonlyArray<ParsedActionLink>;
+    };
+
+type DashboardPageRow =
+  | {
+      readonly kind: "charts";
+      readonly id: string;
+      readonly charts: ReadonlyArray<Extract<DashboardBlockPart, { readonly kind: "chart" }>>;
+    }
+  | {
+      readonly kind: "part";
+      readonly id: string;
+      readonly part: DashboardBlockPart;
+    };
+
+interface DashboardSectionPanel {
+  readonly id: string;
+  readonly title: string;
+  readonly rows: ReadonlyArray<DashboardPageRow>;
+  readonly itemCount: number;
+  readonly wide: boolean;
+}
+
+interface PinnedDashboardNote {
+  readonly id: string;
+  readonly partId: string;
+  readonly label: string;
+  readonly context: string;
+  readonly note: string;
+}
+
+const CHART_SERIES_COLORS = [
+  "var(--primary)",
+  "var(--info)",
+  "var(--success)",
+  "var(--warning)",
+  "var(--guest)",
+  "var(--destructive)",
+] as const;
+
+const CHART_LANGUAGES = new Set([
+  "chart",
+  "line",
+  "area",
+  "bar",
+  "pie",
+  "radar",
+  "funnel",
+  "scatter",
+  "heatmap",
+  "sankey",
+  "gauge",
+  "candlestick",
+  "gantt",
+]);
+
+const ACTION_LINK_GLOBAL = /\[([^\]\n]+)\]\(\s*<?action:([^\s)>]+)>?(?:\s+"[^"\n]*")?\s*\)/gu;
+const TRAILING_ACTION_LINKS =
+  /(?:\s*\[[^\]\n]+\]\(\s*<?action:[^\s)>]+>?(?:\s+"[^"\n]*")?\s*\))+\s*$/u;
+const LIST_ITEM_PREFIX = /^(?:[-*+]|\d+[.)])\s+/u;
+const CHART_OPTION_LINE = /^(type|title|unit|stacked|horizontal)\s*:\s*(.*)$/iu;
+const CHART_UNKNOWN_OPTION = /^[a-z][\w -]*:[^,]*$/iu;
+const CHART_TRUE_VALUE = /^(true|yes|1)$/iu;
+const CHART_MISSING_VALUE = /^(-|—|n\/?a|null|none)$/iu;
+const CHART_GROUPED_NUMBER = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/u;
+
+function shortBlockLabel(text: string): string {
+  const flat = text
+    .replace(/[#*_`>[\]]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return flat.length > 56 ? `${flat.slice(0, 55)}…` : flat;
+}
+
+function decodeActionId(raw: string): string {
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
+function extractActionLinks(text: string): {
+  readonly cleaned: string;
+  readonly actions: ReadonlyArray<ParsedActionLink>;
+} {
+  const actions: ParsedActionLink[] = [];
+  const cleaned = text
+    .replace(ACTION_LINK_GLOBAL, (_match, label: string, rawId: string) => {
+      const id = decodeActionId(rawId);
+      if (id.length > 0) {
+        actions.push({ id, label: label.trim() || id });
+      }
+      return "";
+    })
+    .replace(/[ \t]+\n/gu, "\n")
+    .trim();
+  return { cleaned, actions };
+}
+
+function parseDashboardStatsBlock(
+  baseId: string,
+  source: string,
+  heading: string | undefined,
+): ReadonlyArray<ParsedStatTile> {
+  const tiles: ParsedStatTile[] = [];
+  const lines = source.split(/\r?\n/u);
+  for (let index = 0; index < lines.length && tiles.length < 24; index += 1) {
+    const line = lines[index]?.trim() ?? "";
+    if (!line) continue;
+    const [value = "", label = "", note = "", toneRaw = ""] = line
+      .split("|")
+      .map((cell) => cell.trim());
+    if (!value) continue;
+    const normalizedTone = toneRaw.toLowerCase();
+    const tone: "good" | "bad" | undefined =
+      normalizedTone === "good"
+        ? "good"
+        : normalizedTone === "bad"
+          ? "bad"
+          : note.startsWith("+")
+            ? "good"
+            : note.startsWith("-") && /\d/u.test(note)
+              ? "bad"
+              : undefined;
+    const summary = [value, label, note].filter(Boolean).join(" | ");
+    tiles.push({
+      id: `${baseId}-stat-${index}`,
+      value,
+      label,
+      ...(note ? { note } : {}),
+      ...(tone ? { tone } : {}),
+      context: heading ? `${heading}\n\n${summary}` : summary,
+    });
+  }
+  return tiles;
+}
+
+function splitCsvCells(line: string): string[] | null {
+  const cells: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let wasQuoted = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line.charAt(index);
+    if (inQuotes) {
+      if (ch === '"' && line[index + 1] === '"') {
+        current += '"';
+        index += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' && current.trim() === "" && !wasQuoted) {
+      inQuotes = true;
+      wasQuoted = true;
+      current = "";
+    } else if (ch === ",") {
+      cells.push(wasQuoted ? current : current.trim());
+      current = "";
+      wasQuoted = false;
+    } else if (!wasQuoted) {
+      current += ch;
+    } else if (ch.trim() !== "") {
+      return null;
+    }
+  }
+  if (inQuotes) return null;
+  cells.push(wasQuoted ? current : current.trim());
+  return cells;
+}
+
+function parseChartNumber(raw: string): number | null | undefined {
+  const text = raw.trim();
+  if (!text || CHART_MISSING_VALUE.test(text)) return null;
+  const cleaned = text
+    .replace(/[\s_]/gu, "")
+    .replace(/^([-+]?)[$€£¥]/u, "$1")
+    .replace(/%$/u, "");
+  if (!cleaned) return undefined;
+  const normalized = cleaned.includes(",")
+    ? CHART_GROUPED_NUMBER.test(cleaned)
+      ? cleaned.replaceAll(",", "")
+      : undefined
+    : cleaned;
+  if (normalized === undefined) return undefined;
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function parseDashboardChartBlock(source: string, fenceLang: string): ParsedChartSpec | null {
+  const lines = source
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const langWord = fenceLang.trim().split(/\s+/u)[0]?.toLowerCase() ?? "";
+  let type: "bar" | "line" | "area" | "pie" | undefined =
+    langWord === "bar" || langWord === "line" || langWord === "area" || langWord === "pie"
+      ? langWord
+      : undefined;
+  let title = "";
+  let unit = "";
+  let stacked = false;
+  let horizontal = false;
+
+  let start = 0;
+  for (; start < lines.length; start += 1) {
+    const line = lines[start] ?? "";
+    const match = CHART_OPTION_LINE.exec(line);
+    if (!match) {
+      if (CHART_UNKNOWN_OPTION.test(line)) continue;
+      break;
+    }
+    const key = match[1]?.toLowerCase();
+    const val = match[2]?.trim() ?? "";
+    if (key === "type") {
+      const normalized = val.toLowerCase();
+      if (
+        normalized !== "bar" &&
+        normalized !== "line" &&
+        normalized !== "area" &&
+        normalized !== "pie"
+      ) {
+        return null;
+      }
+      type = normalized;
+    } else if (key === "title") title = val;
+    else if (key === "unit") unit = val;
+    else if (key === "stacked") stacked = CHART_TRUE_VALUE.test(val);
+    else if (key === "horizontal") horizontal = CHART_TRUE_VALUE.test(val);
+  }
+
+  if (!type) return null;
+  const tableLines = lines.slice(start);
+  if (tableLines.length < 2) return null;
+  const parsedRows: string[][] = [];
+  for (const line of tableLines) {
+    const cells = splitCsvCells(line);
+    if (!cells || cells.length < 2) return null;
+    parsedRows.push(cells);
+  }
+  const header = parsedRows[0]!;
+  const body = parsedRows.slice(1);
+  if (header.length < 2 || header.some((cell) => cell.length === 0)) return null;
+  const seriesCount = Math.min(header.length - 1, 6);
+  const categories: string[] = [];
+  const seriesBuffers: Array<Array<number | null>> = Array.from({ length: seriesCount }, () => []);
+
+  for (const row of body) {
+    if (row.length < header.length) return null;
+    const category = row[0]?.trim() ?? "";
+    if (!category) return null;
+    categories.push(category);
+    for (let s = 0; s < seriesCount; s += 1) {
+      const num = parseChartNumber(row[s + 1] ?? "");
+      if (num === undefined) return null;
+      seriesBuffers[s]!.push(num);
+    }
+  }
+
+  if (categories.length === 0) return null;
+  const series: ParsedChartSeries[] = seriesBuffers.map((values, index) => ({
+    name: header[index + 1] ?? `Series ${index + 1}`,
+    values,
+  }));
+
+  return { type, title, unit, stacked, horizontal, categories, series };
+}
+
+function parseSectionParts(
+  rawLines: readonly string[],
+  idPrefix: string,
+  heading: string | undefined,
+): ReadonlyArray<DashboardBlockPart> {
+  const parts: DashboardBlockPart[] = [];
+  let buffer: string[] = [];
+  let partIndex = 0;
+
+  const nextId = () => `${idPrefix}-${partIndex++}`;
+  const withHeading = (raw: string) => (heading ? `${heading}\n\n${raw}` : raw);
+
+  const flushBuffer = () => {
+    const raw = buffer.join("\n").trim();
+    buffer = [];
+    if (!raw) return;
+
+    const subBlocks = raw.split(/\n{2,}/u);
+    for (const block of subBlocks) {
+      const trimmed = block.trim();
+      if (!trimmed) continue;
+      const lines = trimmed.split("\n");
+      const allListItems = lines.every((line) => LIST_ITEM_PREFIX.test(line));
+      if (allListItems && lines.some((line) => TRAILING_ACTION_LINKS.test(line))) {
+        for (const line of lines) {
+          const withoutBullet = line.replace(LIST_ITEM_PREFIX, "");
+          const { cleaned, actions } = extractActionLinks(withoutBullet);
+          if (cleaned && actions.length > 0) {
+            parts.push({
+              kind: "item",
+              id: nextId(),
+              label: shortBlockLabel(cleaned),
+              context: withHeading(withoutBullet),
+              text: cleaned,
+              actions,
+            });
+          } else {
+            parts.push({
+              kind: "markdown",
+              id: nextId(),
+              label: shortBlockLabel(line),
+              context: withHeading(line),
+              markdown: line,
+              isTable: false,
+              actions: [],
+            });
+          }
+        }
+        continue;
+      }
+
+      const { cleaned, actions } = extractActionLinks(trimmed);
+      if (actions.length > 0 && cleaned.length === 0) {
+        const previous = parts.at(-1);
+        if (previous?.kind === "markdown" && !previous.isTable && previous.actions.length === 0) {
+          parts[parts.length - 1] = {
+            kind: "item",
+            id: previous.id,
+            label: previous.label,
+            context: withHeading(`${previous.markdown}\n${trimmed}`),
+            text: previous.markdown,
+            actions,
+          };
+          continue;
+        }
+      }
+      if (actions.length > 0 && cleaned.length > 0 && !cleaned.includes("\n|")) {
+        parts.push({
+          kind: "item",
+          id: nextId(),
+          label: shortBlockLabel(cleaned),
+          context: withHeading(trimmed),
+          text: cleaned,
+          actions,
+        });
+        continue;
+      }
+
+      const isTable =
+        lines.length >= 2 && lines[0]!.includes("|") && /^\s*\|?[\s:-]+\|/u.test(lines[1] ?? "");
+      parts.push({
+        kind: "markdown",
+        id: nextId(),
+        label: shortBlockLabel(cleaned || trimmed),
+        context: withHeading(trimmed),
+        markdown: actions.length > 0 ? cleaned : trimmed,
+        isTable,
+        actions,
+      });
+    }
+  };
+
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const line = rawLines[index] ?? "";
+    const fenceMatch = /^(`{3,}|~{3,})([^\n]*)$/u.exec(line.trimStart());
+    if (!fenceMatch) {
+      buffer.push(line);
+      continue;
+    }
+
+    const fenceMarker = fenceMatch[1]!;
+    const fenceChar = fenceMarker[0]!;
+    const fenceLen = fenceMarker.length;
+    const fenceLang = fenceMatch[2]?.trim() ?? "";
+    const langWord = fenceLang.split(/\s+/u)[0]?.toLowerCase() ?? "";
+
+    const bodyLines: string[] = [];
+    let end = index + 1;
+    for (; end < rawLines.length; end += 1) {
+      const candidate = rawLines[end] ?? "";
+      const closeMatch = /^(`{3,}|~{3,})\s*$/u.exec(candidate.trimStart());
+      if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+        break;
+      }
+      bodyLines.push(candidate);
+    }
+
+    if (langWord === "stats") {
+      flushBuffer();
+      const id = nextId();
+      const source = bodyLines.join("\n");
+      const tiles = parseDashboardStatsBlock(id, source, heading);
+      if (tiles.length > 0) {
+        parts.push({
+          kind: "stats",
+          id,
+          label: heading ? shortBlockLabel(heading) : tiles[0]!.label || tiles[0]!.value,
+          context: withHeading(source),
+          tiles,
+        });
+      }
+      index = end;
+      continue;
+    }
+
+    if (CHART_LANGUAGES.has(langWord)) {
+      flushBuffer();
+      const id = nextId();
+      const source = bodyLines.join("\n");
+      const spec = parseDashboardChartBlock(source, fenceLang);
+      const titleMatch = /^title\s*:\s*(.+)$/imu.exec(source);
+      const title = spec?.title || titleMatch?.[1]?.trim() || "";
+      parts.push({
+        kind: "chart",
+        id,
+        label: title || shortBlockLabel(heading ?? "Chart"),
+        context: withHeading(source),
+        source,
+        spec,
+        title,
+      });
+      index = end;
+      continue;
+    }
+
+    if (langWord === "columns" || langWord === "cols" || langWord === "two-columns") {
+      flushBuffer();
+      const id = nextId();
+      const splitIndex = bodyLines.findIndex((entry) => /^\s*(?:---|\|\|\|)\s*$/u.test(entry));
+      if (splitIndex > 0 && splitIndex < bodyLines.length - 1) {
+        const leftLines = bodyLines.slice(0, splitIndex);
+        const rightLines = bodyLines.slice(splitIndex + 1);
+        parts.push({
+          kind: "columns",
+          id,
+          label: heading ? shortBlockLabel(heading) : "",
+          context: withHeading(bodyLines.join("\n")),
+          columns: [
+            parseSectionParts(leftLines, `${id}-col0`, heading),
+            parseSectionParts(rightLines, `${id}-col1`, heading),
+          ],
+        });
+        index = end;
+        continue;
+      }
+    }
+
+    buffer.push(line, ...bodyLines);
+    if (end < rawLines.length) buffer.push(rawLines[end]!);
+    index = end;
+  }
+
+  flushBuffer();
+  return parts;
+}
+
+function groupPartsIntoRows(parts: readonly DashboardBlockPart[]): ReadonlyArray<DashboardPageRow> {
+  const rows: DashboardPageRow[] = [];
+  for (const part of parts) {
+    const previous = rows.at(-1);
+    if (part.kind === "chart" && previous?.kind === "charts" && previous.charts.length < 2) {
+      rows[rows.length - 1] = {
+        ...previous,
+        charts: [...previous.charts, part],
+      };
+      continue;
+    }
+    rows.push(
+      part.kind === "chart"
+        ? { kind: "charts", id: part.id, charts: [part] }
+        : { kind: "part", id: part.id, part },
+    );
+  }
+  return rows;
+}
+
+function sectionNeedsFullWidth(parts: readonly DashboardBlockPart[]): boolean {
+  const chartCount = parts.filter((part) => part.kind === "chart").length;
+  return (
+    chartCount > 1 ||
+    parts.some(
+      (part) =>
+        part.kind === "stats" ||
+        part.kind === "columns" ||
+        (part.kind === "markdown" && part.isTable),
+    )
+  );
+}
+
+function parseDashboardDocument(markdown: string): {
+  readonly introRows: ReadonlyArray<DashboardPageRow>;
+  readonly panels: ReadonlyArray<DashboardSectionPanel>;
+} {
+  const lines = markdown.split(/\r?\n/u);
+  const rawSections: Array<{ id: string; title: string; heading?: string; lines: string[] }> = [
+    { id: "intro", title: "", lines: [] },
+  ];
+
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const trimmed = line.trimStart();
+    if (inFence) {
+      rawSections.at(-1)!.lines.push(line);
+      const closeMatch = /^(`{3,}|~{3,})\s*$/u.exec(trimmed);
+      if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+        inFence = false;
+      }
+      continue;
+    }
+
+    const openMatch = /^(`{3,}|~{3,})([^\n]*)$/u.exec(trimmed);
+    if (openMatch) {
+      inFence = true;
+      fenceChar = openMatch[1]![0]!;
+      fenceLen = openMatch[1]!.length;
+      rawSections.at(-1)!.lines.push(line);
+      continue;
+    }
+
+    const headingMatch = /^#{1,2}\s+(.+)$/u.exec(trimmed);
+    if (headingMatch) {
+      rawSections.push({
+        id: `section-${index}`,
+        title: headingMatch[1]!.trim(),
+        heading: line,
+        lines: [],
+      });
+      continue;
+    }
+
+    rawSections.at(-1)!.lines.push(line);
+  }
+
+  const introParts = parseSectionParts(rawSections[0]!.lines, "intro", undefined);
+  const introRows = groupPartsIntoRows(introParts);
+
+  const builtPanels = rawSections.slice(1).map((section) => {
+    const parts = parseSectionParts(section.lines, section.id, section.heading);
+    return {
+      id: section.id,
+      title: section.title,
+      rows: groupPartsIntoRows(parts),
+      itemCount: parts.filter((part) => part.kind === "item").length,
+      wide: sectionNeedsFullWidth(parts),
+    };
+  });
+
+  // Pair consecutive narrow sections into 2-column rows; any orphan narrow section spans full width.
+  const panels: DashboardSectionPanel[] = [];
+  let pendingNarrowIndex: number | null = null;
+  for (const panel of builtPanels) {
+    if (panel.wide) {
+      if (pendingNarrowIndex !== null) {
+        panels[pendingNarrowIndex] = { ...panels[pendingNarrowIndex]!, wide: true };
+        pendingNarrowIndex = null;
+      }
+      panels.push(panel);
+    } else if (pendingNarrowIndex === null) {
+      pendingNarrowIndex = panels.length;
+      panels.push(panel);
+    } else {
+      pendingNarrowIndex = null;
+      panels.push(panel);
+    }
+  }
+  if (pendingNarrowIndex !== null) {
+    panels[pendingNarrowIndex] = { ...panels[pendingNarrowIndex]!, wide: true };
+  }
+
+  return { introRows, panels };
+}
+
+function formatChartValue(value: number, unit: string, locale: string): string {
+  const formatted = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+  if (!unit) return formatted;
+  if (unit === "%" || unit === "px" || unit === "ms" || unit === "s") return `${formatted}${unit}`;
+  if (unit === "$" || unit === "€" || unit === "£" || unit === "¥") return `${unit}${formatted}`;
+  return `${formatted} ${unit}`;
+}
+
+function buildPieSlices(
+  entries: ReadonlyArray<{
+    readonly label: string;
+    readonly value: number;
+    readonly index: number;
+  }>,
+  total: number,
+) {
+  let cumulative = 0;
+  return entries.map((entry, idx) => {
+    const startAngle = (cumulative / total) * Math.PI * 2 - Math.PI / 2;
+    cumulative += entry.value;
+    const endAngle = (cumulative / total) * Math.PI * 2 - Math.PI / 2;
+    const largeArc = endAngle - startAngle > Math.PI ? 1 : 0;
+    const cx = 80;
+    const cy = 80;
+    const r = 64;
+    const innerR = 36;
+    const x1 = cx + r * Math.cos(startAngle);
+    const y1 = cy + r * Math.sin(startAngle);
+    const x2 = cx + r * Math.cos(endAngle);
+    const y2 = cy + r * Math.sin(endAngle);
+    const ix1 = cx + innerR * Math.cos(endAngle);
+    const iy1 = cy + innerR * Math.sin(endAngle);
+    const ix2 = cx + innerR * Math.cos(startAngle);
+    const iy2 = cy + innerR * Math.sin(startAngle);
+    const path =
+      entries.length === 1
+        ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z M ${cx} ${cy - innerR} A ${innerR} ${innerR} 0 1 0 ${cx - 0.01} ${cy - innerR} Z`
+        : `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${ix1.toFixed(2)} ${iy1.toFixed(2)} A ${innerR} ${innerR} 0 ${largeArc} 0 ${ix2.toFixed(2)} ${iy2.toFixed(2)} Z`;
+    return {
+      ...entry,
+      key: `${entry.label}:${entry.index}`,
+      path,
+      color: CHART_SERIES_COLORS[idx % CHART_SERIES_COLORS.length]!,
+      percent: Math.round((entry.value / total) * 100),
+    };
+  });
+}
+
+function buildCategoryItems(categories: ReadonlyArray<string>) {
+  const seen = new Map<string, number>();
+  return categories.map((label, index) => {
+    const count = seen.get(label) ?? 0;
+    seen.set(label, count + 1);
+    return { key: count === 0 ? label : `${label}#${count}`, label, index };
+  });
+}
+
+function DashboardSvgChart({
+  spec,
+  locale,
+}: {
+  readonly spec: ParsedChartSpec;
+  readonly locale: string;
+}) {
+  const gt = useGT();
+  const gradientPrefix = useId();
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+
+  const activeCategory = activeIndex !== null ? (spec.categories[activeIndex] ?? null) : null;
+  const categoryItems = buildCategoryItems(spec.categories);
+
+  if (spec.type === "pie") {
+    const firstSeries = spec.series[0];
+    if (!firstSeries) return null;
+    const entries = spec.categories
+      .map((label, index) => ({
+        label,
+        value: Math.max(0, firstSeries.values[index] ?? 0),
+        index,
+      }))
+      .filter((entry) => entry.value > 0);
+    const total = entries.reduce((sum, entry) => sum + entry.value, 0);
+    if (total <= 0) return null;
+
+    const slices = buildPieSlices(entries, total);
+    const hoveredSlice =
+      activeIndex !== null ? slices.find((slice) => slice.index === activeIndex) : null;
+
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-4">
+          <svg
+            className="size-40 shrink-0"
+            viewBox="0 0 160 160"
+            role="img"
+            aria-label={spec.title || gt`Chart`}
+          >
+            {slices.map((slice) => (
+              <path
+                key={slice.key}
+                d={slice.path}
+                fill={slice.color}
+                fillRule="evenodd"
+                opacity={activeIndex === null || activeIndex === slice.index ? 1 : 0.45}
+                className="cursor-pointer transition-opacity"
+                onMouseEnter={() => setActiveIndex(slice.index)}
+                onMouseLeave={() => setActiveIndex(null)}
+              >
+                <title>{`${slice.label}: ${formatChartValue(slice.value, spec.unit, locale)} (${slice.percent}%)`}</title>
+              </path>
+            ))}
+            <text
+              x="80"
+              y="78"
+              textAnchor="middle"
+              className="fill-foreground text-xs font-semibold tabular-nums"
+            >
+              {hoveredSlice
+                ? `${hoveredSlice.percent}%`
+                : formatChartValue(total, spec.unit, locale)}
+            </text>
+            <text x="80" y="93" textAnchor="middle" className="fill-muted-foreground text-3xs">
+              {hoveredSlice ? hoveredSlice.label.slice(0, 14) : gt`Total`}
+            </text>
+          </svg>
+          <ul className="min-w-36 flex-1 space-y-1.5 text-xs">
+            {slices.map((slice) => (
+              <li
+                key={slice.key}
+                className={cn(
+                  "flex items-center justify-between gap-2 rounded-md px-1.5 py-0.5 transition-colors",
+                  activeIndex === slice.index && "bg-accent/60",
+                )}
+                onMouseEnter={() => setActiveIndex(slice.index)}
+                onMouseLeave={() => setActiveIndex(null)}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className="size-2.5 shrink-0 rounded-xs"
+                    style={{ backgroundColor: slice.color }}
+                    aria-hidden
+                  />
+                  <span className="truncate">{slice.label}</span>
+                </span>
+                <span className="shrink-0 font-medium tabular-nums">
+                  {formatChartValue(slice.value, spec.unit, locale)} ({slice.percent}%)
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    );
+  }
+
+  const count = spec.categories.length;
+  const numericValues: number[] = [];
+  if (spec.type === "bar" && spec.stacked) {
+    for (let i = 0; i < count; i += 1) {
+      let sum = 0;
+      for (const s of spec.series) sum += Math.max(0, s.values[i] ?? 0);
+      numericValues.push(sum);
+    }
+  } else {
+    for (const s of spec.series) {
+      for (const val of s.values) {
+        if (val !== null) numericValues.push(val);
+      }
+    }
+  }
+
+  const rawMin = numericValues.length > 0 ? Math.min(0, ...numericValues) : 0;
+  const rawMax = numericValues.length > 0 ? Math.max(...numericValues) : 1;
+  const maxVal = rawMax === rawMin ? rawMin + 1 : rawMax;
+  const minVal = spec.type === "bar" ? Math.min(0, rawMin) : rawMin;
+  const valueSpan = maxVal - minVal || 1;
+
+  if (spec.type === "bar" && spec.horizontal) {
+    const rowHeight = 28;
+    const svgHeight = Math.max(120, count * rowHeight + 24);
+    return (
+      <div className="space-y-2">
+        <div className="min-h-5 text-xs text-muted-foreground">
+          {activeCategory !== null && activeIndex !== null ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">{activeCategory}</span>
+              {spec.series.map((series, sIdx) => {
+                const value = series.values[activeIndex];
+                if (value === null || value === undefined) return null;
+                return (
+                  <span key={series.name} className="inline-flex items-center gap-1 tabular-nums">
+                    <span
+                      className="size-2 rounded-xs"
+                      style={{
+                        backgroundColor: CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length],
+                      }}
+                      aria-hidden
+                    />
+                    {spec.series.length > 1 ? `${series.name}: ` : ""}
+                    {formatChartValue(value, spec.unit, locale)}
+                  </span>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+        <div className="space-y-1.5" style={{ minHeight: `${Math.min(svgHeight, 260)}px` }}>
+          {categoryItems.map(({ key, label: category, index }) => (
+            <div
+              key={key}
+              className={cn(
+                "grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-1.5 py-1 text-xs transition-colors",
+                activeIndex === index && "bg-accent/50",
+              )}
+              onMouseEnter={() => setActiveIndex(index)}
+              onMouseLeave={() => setActiveIndex(null)}
+            >
+              <span className="truncate text-muted-foreground">{category}</span>
+              <div className="flex h-3.5 overflow-hidden rounded-sm bg-muted/60">
+                {spec.series.map((series, sIdx) => {
+                  const val = Math.max(0, series.values[index] ?? 0);
+                  const pct = Math.min(100, (val / (maxVal || 1)) * 100);
+                  return (
+                    <div
+                      key={series.name}
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length],
+                      }}
+                    />
+                  );
+                })}
+              </div>
+              <span className="font-medium tabular-nums">
+                {formatChartValue(
+                  spec.series.reduce((acc, s) => acc + (s.values[index] ?? 0), 0),
+                  spec.unit,
+                  locale,
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+        {spec.series.length > 1 ? (
+          <div className="flex flex-wrap gap-3 pt-1 text-xs text-muted-foreground">
+            {spec.series.map((series, sIdx) => (
+              <span key={series.name} className="inline-flex items-center gap-1.5">
+                <span
+                  className="size-2.5 rounded-xs"
+                  style={{
+                    backgroundColor: CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length],
+                  }}
+                  aria-hidden
+                />
+                <span>{series.name}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const width = 480;
+  const height = 200;
+  const padLeft = 46;
+  const padRight = 14;
+  const padTop = 14;
+  const padBottom = 30;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const yFor = (val: number) => padTop + plotH - ((val - minVal) / valueSpan) * plotH;
+  const ticks = [minVal, minVal + valueSpan / 2, maxVal];
+  const labelStride = Math.max(1, Math.ceil(count / 6));
+
+  return (
+    <div className="space-y-2">
+      <div className="flex min-h-5 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        {activeCategory !== null && activeIndex !== null ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2 py-0.5">
+            <span className="font-medium text-foreground">{activeCategory}</span>
+            {spec.series.map((series, sIdx) => {
+              const value = series.values[activeIndex];
+              if (value === null || value === undefined) return null;
+              return (
+                <span key={series.name} className="inline-flex items-center gap-1 tabular-nums">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{
+                      backgroundColor: CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length],
+                    }}
+                    aria-hidden
+                  />
+                  {spec.series.length > 1 ? `${series.name}: ` : ""}
+                  <strong className="font-medium text-foreground">
+                    {formatChartValue(value, spec.unit, locale)}
+                  </strong>
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="text-muted-foreground/70">
+            <T>Hover a data point for values</T>
+          </span>
+        )}
+      </div>
+
+      <svg
+        className="h-48 w-full overflow-visible"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={spec.title || gt`Chart`}
+        onMouseLeave={() => setActiveIndex(null)}
+      >
+        <defs>
+          {spec.series.map((series, sIdx) => (
+            <linearGradient
+              key={series.name}
+              id={`${gradientPrefix}-${sIdx}`}
+              x1="0"
+              x2="0"
+              y1="0"
+              y2="1"
+            >
+              <stop
+                offset="0%"
+                stopColor={CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length]}
+                stopOpacity="0.28"
+              />
+              <stop
+                offset="100%"
+                stopColor={CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length]}
+                stopOpacity="0.02"
+              />
+            </linearGradient>
+          ))}
+        </defs>
+
+        {[
+          { key: "min", value: ticks[0]!, solid: true },
+          { key: "mid", value: ticks[1]!, solid: false },
+          { key: "max", value: ticks[2]!, solid: false },
+        ].map((tick) => {
+          const y = yFor(tick.value);
+          return (
+            <g key={tick.key}>
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={y}
+                y2={y}
+                className="stroke-border"
+                strokeDasharray={tick.solid ? undefined : "3 3"}
+                strokeWidth={1}
+              />
+              <text
+                x={padLeft - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-muted-foreground text-3xs tabular-nums"
+              >
+                {formatChartValue(tick.value, spec.unit, locale)}
+              </text>
+            </g>
+          );
+        })}
+
+        {spec.type === "bar"
+          ? categoryItems.map(({ key, label: category, index: catIdx }) => {
+              const slotW = plotW / Math.max(1, count);
+              const groupPad = Math.min(8, slotW * 0.16);
+              const usableW = Math.max(4, slotW - groupPad * 2);
+              const xStart = padLeft + catIdx * slotW + groupPad;
+              const zeroY = yFor(0);
+              let stackedOffset = 0;
+
+              return (
+                <g key={key} onMouseEnter={() => setActiveIndex(catIdx)}>
+                  <rect
+                    x={padLeft + catIdx * slotW}
+                    y={padTop}
+                    width={slotW}
+                    height={plotH}
+                    fill="transparent"
+                    className="cursor-pointer"
+                  />
+                  {spec.series.map((series, sIdx) => {
+                    const value = series.values[catIdx];
+                    if (value === null || value === undefined) return null;
+                    const color = CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length]!;
+                    if (spec.stacked) {
+                      const prevTop = yFor(stackedOffset);
+                      stackedOffset += Math.max(0, value);
+                      const nextTop = yFor(stackedOffset);
+                      const barH = Math.max(1, prevTop - nextTop);
+                      return (
+                        <rect
+                          key={series.name}
+                          x={xStart}
+                          y={nextTop}
+                          width={usableW}
+                          height={barH}
+                          rx={2}
+                          fill={color}
+                          opacity={activeIndex === null || activeIndex === catIdx ? 0.92 : 0.45}
+                        >
+                          <title>{`${category} · ${series.name}: ${formatChartValue(value, spec.unit, locale)}`}</title>
+                        </rect>
+                      );
+                    }
+                    const barW = Math.max(
+                      3,
+                      (usableW - (spec.series.length - 1) * 2) / spec.series.length,
+                    );
+                    const barX = xStart + sIdx * (barW + 2);
+                    const valY = yFor(value);
+                    const topY = Math.min(valY, zeroY);
+                    const barH = Math.max(1.5, Math.abs(zeroY - valY));
+                    return (
+                      <rect
+                        key={series.name}
+                        x={barX}
+                        y={topY}
+                        width={barW}
+                        height={barH}
+                        rx={2}
+                        fill={color}
+                        opacity={activeIndex === null || activeIndex === catIdx ? 0.92 : 0.45}
+                      >
+                        <title>{`${category} · ${series.name}: ${formatChartValue(value, spec.unit, locale)}`}</title>
+                      </rect>
+                    );
+                  })}
+                  {catIdx % labelStride === 0 || catIdx === count - 1 ? (
+                    <text
+                      x={padLeft + catIdx * slotW + slotW / 2}
+                      y={height - 8}
+                      textAnchor="middle"
+                      className="fill-muted-foreground text-3xs"
+                    >
+                      {category.length > 10 ? `${category.slice(0, 9)}…` : category}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })
+          : (() => {
+              const xFor = (idx: number) =>
+                count === 1 ? padLeft + plotW / 2 : padLeft + (idx / (count - 1)) * plotW;
+              return (
+                <>
+                  {activeIndex !== null ? (
+                    <line
+                      x1={xFor(activeIndex)}
+                      x2={xFor(activeIndex)}
+                      y1={padTop}
+                      y2={padTop + plotH}
+                      className="stroke-border"
+                      strokeWidth={1}
+                    />
+                  ) : null}
+                  {spec.series.map((series, sIdx) => {
+                    const color = CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length]!;
+                    const coords = series.values
+                      .map((val, idx) =>
+                        val === null ? null : { idx, val, x: xFor(idx), y: yFor(val) },
+                      )
+                      .filter(
+                        (pt): pt is { idx: number; val: number; x: number; y: number } =>
+                          pt !== null,
+                      );
+                    if (coords.length === 0) return null;
+                    const polyPoints = coords
+                      .map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+                      .join(" ");
+                    const baseY = padTop + plotH;
+                    const first = coords[0]!;
+                    const last = coords.at(-1)!;
+                    return (
+                      <g key={series.name}>
+                        {spec.type === "area" && coords.length >= 2 ? (
+                          <polygon
+                            fill={`url(#${gradientPrefix}-${sIdx})`}
+                            points={`${first.x.toFixed(1)},${baseY} ${polyPoints} ${last.x.toFixed(1)},${baseY}`}
+                          />
+                        ) : null}
+                        {coords.length >= 2 ? (
+                          <polyline
+                            fill="none"
+                            stroke={color}
+                            strokeWidth={2}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={polyPoints}
+                          />
+                        ) : null}
+                        {coords.map((pt) => (
+                          <circle
+                            key={pt.idx}
+                            cx={pt.x}
+                            cy={pt.y}
+                            r={activeIndex === pt.idx ? 4.5 : 2.75}
+                            fill={color}
+                            className="cursor-pointer transition-all"
+                            onMouseEnter={() => setActiveIndex(pt.idx)}
+                          >
+                            <title>{`${spec.categories[pt.idx]} · ${series.name}: ${formatChartValue(pt.val, spec.unit, locale)}`}</title>
+                          </circle>
+                        ))}
+                      </g>
+                    );
+                  })}
+                  {categoryItems.map(({ key, label: category, index: idx }) => {
+                    const hitW = plotW / Math.max(1, count);
+                    const hitX = Math.max(padLeft, xFor(idx) - hitW / 2);
+                    return (
+                      <g key={key}>
+                        <rect
+                          x={hitX}
+                          y={padTop}
+                          width={hitW}
+                          height={plotH}
+                          fill="transparent"
+                          className="cursor-pointer"
+                          onMouseEnter={() => setActiveIndex(idx)}
+                        />
+                        {idx % labelStride === 0 || idx === count - 1 ? (
+                          <text
+                            x={xFor(idx)}
+                            y={height - 8}
+                            textAnchor="middle"
+                            className="fill-muted-foreground text-3xs"
+                          >
+                            {category.length > 10 ? `${category.slice(0, 9)}…` : category}
+                          </text>
+                        ) : null}
+                      </g>
+                    );
+                  })}
+                </>
+              );
+            })()}
+      </svg>
+
+      {spec.series.length > 1 ? (
+        <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+          {spec.series.map((series, sIdx) => (
+            <span key={series.name} className="inline-flex items-center gap-1.5">
+              <span
+                className="size-2.5 rounded-full"
+                style={{
+                  backgroundColor: CHART_SERIES_COLORS[sIdx % CHART_SERIES_COLORS.length],
+                }}
+                aria-hidden
+              />
+              <span>{series.name}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DashboardBlockFrame({
+  partId,
+  label,
+  context,
+  annotateMode,
+  pinnedCount,
+  onStartPin,
+  className,
+  children,
+}: {
+  readonly partId: string;
+  readonly label: string;
+  readonly context: string;
+  readonly annotateMode: boolean;
+  readonly pinnedCount: number;
+  readonly onStartPin: (target: { partId: string; label: string; context: string }) => void;
+  readonly className?: string;
+  readonly children: React.ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <div
+      className={cn(
+        "group/block relative rounded-lg transition-colors",
+        annotateMode && "ring-1 ring-primary/30 hover:ring-primary/70",
+        pinnedCount > 0 && "ring-1 ring-primary/60 bg-primary/5",
+        className,
+      )}
+    >
+      {children}
+      <div
+        className={cn(
+          "absolute top-1.5 right-1.5 flex items-center gap-1 transition-opacity",
+          annotateMode || pinnedCount > 0
+            ? "opacity-100"
+            : "opacity-0 group-focus-within/block:opacity-100 group-hover/block:opacity-100",
+        )}
+      >
+        {pinnedCount > 0 ? (
+          <Badge variant="info" size="sm">
+            <PinIcon aria-hidden />
+            {pinnedCount}
+          </Badge>
+        ) : null}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="outline"
+          aria-label={gt`Pin note on ${{ block: label }}`}
+          onClick={() => onStartPin({ partId, label, context })}
+        >
+          <MessageSquarePlusIcon className="size-3" aria-hidden />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function DashboardRichPageView({
+  markdown,
+  locale,
+  dark,
+  annotateMode,
+  pinnedNotes,
+  dispatchedActions,
+  onPinTarget,
+  onRunAction,
+}: {
+  readonly markdown: string;
+  readonly locale: string;
+  readonly dark: boolean;
+  readonly annotateMode: boolean;
+  readonly pinnedNotes: ReadonlyArray<PinnedDashboardNote>;
+  readonly dispatchedActions: ReadonlySet<string>;
+  readonly onPinTarget: (target: { partId: string; label: string; context: string }) => void;
+  readonly onRunAction: (action: ParsedActionLink, blockContext: string, actionKey: string) => void;
+}) {
+  const gt = useGT();
+  const { introRows, panels } = parseDashboardDocument(markdown);
+  const pinnedCountFor = (partId: string) =>
+    pinnedNotes.filter((note) => note.partId === partId).length;
+
+  const renderPart = (part: DashboardBlockPart): React.ReactNode => {
+    if (part.kind === "stats") {
+      return (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {part.tiles.map((tile) => (
+            <DashboardBlockFrame
+              key={tile.id}
+              partId={tile.id}
+              label={tile.label || tile.value}
+              context={tile.context}
+              annotateMode={annotateMode}
+              pinnedCount={pinnedCountFor(tile.id)}
+              onStartPin={onPinTarget}
+              className="flex flex-col justify-between gap-1.5 rounded-xl border bg-card p-3"
+            >
+              <div className="pe-6 text-xs font-medium text-muted-foreground wrap-anywhere">
+                {tile.label}
+              </div>
+              <div className="text-2xl font-semibold tracking-tight wrap-anywhere tabular-nums">
+                {tile.value}
+              </div>
+              {tile.note ? (
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <Badge
+                    variant={
+                      tile.tone === "good" ? "success" : tile.tone === "bad" ? "error" : "secondary"
+                    }
+                    size="sm"
+                  >
+                    {tile.tone === "good" ? (
+                      <ArrowUpIcon aria-hidden />
+                    ) : tile.tone === "bad" ? (
+                      <ArrowDownIcon aria-hidden />
+                    ) : null}
+                    <span>{tile.note}</span>
+                  </Badge>
+                </div>
+              ) : null}
+            </DashboardBlockFrame>
+          ))}
+        </div>
+      );
+    }
+
+    if (part.kind === "chart") {
+      return (
+        <DashboardBlockFrame
+          partId={part.id}
+          label={part.label}
+          context={part.context}
+          annotateMode={annotateMode}
+          pinnedCount={pinnedCountFor(part.id)}
+          onStartPin={onPinTarget}
+          className="rounded-xl border bg-card p-3"
+        >
+          {part.title ? (
+            <h5 className="mb-2 pe-7 text-sm font-medium text-foreground">{part.title}</h5>
+          ) : null}
+          {part.spec ? (
+            <DashboardSvgChart spec={part.spec} locale={locale} />
+          ) : (
+            <iframe
+              loading="lazy"
+              className="h-60 w-full border-0"
+              title={part.title || gt`Chart`}
+              sandbox="allow-scripts"
+              srcDoc={dashboardChart(part.source, part.title, 220, locale, dark)}
+            />
+          )}
+        </DashboardBlockFrame>
+      );
+    }
+
+    if (part.kind === "columns") {
+      return (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {[
+            { key: `${part.id}-left`, items: part.columns[0] },
+            { key: `${part.id}-right`, items: part.columns[1] },
+          ].map((column) => (
+            <div key={column.key} className="min-w-0 space-y-3 rounded-xl border bg-card/50 p-3">
+              {column.items.map((child) => (
+                <div key={child.id}>{renderPart(child)}</div>
+              ))}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (part.kind === "item") {
+      return (
+        <DashboardBlockFrame
+          partId={part.id}
+          label={part.label}
+          context={part.context}
+          annotateMode={annotateMode}
+          pinnedCount={pinnedCountFor(part.id)}
+          onStartPin={onPinTarget}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card/70 px-3 py-2.5"
+        >
+          <div className="min-w-0 flex-1 pe-6">
+            <ChatMarkdown text={part.text} cwd={undefined} isStreaming={false} />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {part.actions.map((action, idx) => {
+              const actionKey = `${part.id}:${action.id}:${idx}`;
+              const dispatched = dispatchedActions.has(actionKey);
+              return (
+                <Button
+                  key={actionKey}
+                  type="button"
+                  size="xs"
+                  variant={dispatched ? "secondary" : "outline"}
+                  onClick={() => onRunAction(action, part.context, actionKey)}
+                >
+                  {dispatched ? (
+                    <CheckIcon className="size-3" aria-hidden />
+                  ) : (
+                    <ZapIcon className="size-3" aria-hidden />
+                  )}
+                  <span>{action.label}</span>
+                </Button>
+              );
+            })}
+          </div>
+        </DashboardBlockFrame>
+      );
+    }
+
+    return (
+      <DashboardBlockFrame
+        partId={part.id}
+        label={part.label}
+        context={part.context}
+        annotateMode={annotateMode}
+        pinnedCount={pinnedCountFor(part.id)}
+        onStartPin={onPinTarget}
+        className="space-y-2 p-1"
+      >
+        {part.markdown ? (
+          <ChatMarkdown text={part.markdown} cwd={undefined} isStreaming={false} />
+        ) : null}
+        {part.actions.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {part.actions.map((action, idx) => {
+              const actionKey = `${part.id}:${action.id}:${idx}`;
+              const dispatched = dispatchedActions.has(actionKey);
+              return (
+                <Button
+                  key={actionKey}
+                  type="button"
+                  size="xs"
+                  variant={dispatched ? "secondary" : "outline"}
+                  onClick={() => onRunAction(action, part.context, actionKey)}
+                >
+                  {dispatched ? (
+                    <CheckIcon className="size-3" aria-hidden />
+                  ) : (
+                    <ZapIcon className="size-3" aria-hidden />
+                  )}
+                  <span>{action.label}</span>
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
+      </DashboardBlockFrame>
+    );
+  };
+
+  const renderRows = (rows: ReadonlyArray<DashboardPageRow>) => (
+    <div className="space-y-3">
+      {rows.map((row) =>
+        row.kind === "charts" ? (
+          <div
+            key={row.id}
+            className={cn(
+              "grid gap-3",
+              row.charts.length > 1 ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1",
+            )}
+          >
+            {row.charts.map((chart) => (
+              <div key={chart.id} className="min-w-0">
+                {renderPart(chart)}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div key={row.id}>{renderPart(row.part)}</div>
+        ),
+      )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
+      {introRows.length > 0 ? renderRows(introRows) : null}
+      {panels.length > 0 ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {panels.map((panel) => (
+            <section
+              key={panel.id}
+              className={cn(
+                "min-w-0 space-y-3 rounded-xl border bg-card/40 p-4",
+                panel.wide && "md:col-span-2",
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h5 className="text-sm font-semibold text-foreground">{panel.title}</h5>
+                {panel.itemCount > 0 ? (
+                  <Badge variant="outline" size="sm">
+                    {panel.itemCount}
+                  </Badge>
+                ) : null}
+              </div>
+              {renderRows(panel.rows)}
+            </section>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function formatPageUpdatedAt(iso: string, locale: string): string {
   const timestamp = Date.parse(iso);
   if (Number.isNaN(timestamp)) return iso;
@@ -629,11 +2154,14 @@ function DashboardPagesSection({
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
+  const { resolvedTheme } = useTheme();
   const createThread = useNewThreadHandler();
   const titleId = useId();
   const bodyId = useId();
   const passwordId = useId();
   const askPromptId = useId();
+  const pinInputId = useId();
+  const renameInputId = useId();
   const snapshot = useAtomValue(
     serverEnvironment.openbotDashboardPages({ environmentId, input: {} }),
   );
@@ -647,8 +2175,19 @@ function DashboardPagesSection({
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
   const [loadedPage, setLoadedPage] = useState<OpenBotDashboardPage | null>(null);
-  const [readingPageId, setReadingPageId] = useState<string | null>(null);
+  const [failedReadPageId, setFailedReadPageId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
+  const [annotateMode, setAnnotateMode] = useState(false);
+  const [pinnedNotes, setPinnedNotes] = useState<ReadonlyArray<PinnedDashboardNote>>([]);
+  const [pinDraftTarget, setPinDraftTarget] = useState<{
+    readonly partId: string;
+    readonly label: string;
+    readonly context: string;
+  } | null>(null);
+  const [pinDraftText, setPinDraftText] = useState("");
+  const [dispatchedActions, setDispatchedActions] = useState<ReadonlySet<string>>(() => new Set());
   const [updatePrompt, setUpdatePrompt] = useState("");
   const [askingUpdate, setAskingUpdate] = useState(false);
   const [protectionDraft, setProtectionDraft] = useState<{
@@ -658,10 +2197,45 @@ function DashboardPagesSection({
   } | null>(null);
   const readSeq = useRef(0);
 
+  const list = AsyncResult.isSuccess(snapshot) ? snapshot.value : null;
+  const orderedPages = list
+    ? [
+        ...list.pages.filter((page) => page.id === list.mainPageId),
+        ...list.pages.filter((page) => page.id !== list.mainPageId),
+      ]
+    : [];
+  const selectedSummary =
+    (selectedPageId !== null
+      ? orderedPages.find((page) => page.id === selectedPageId)
+      : undefined) ??
+    orderedPages[0] ??
+    null;
+  const selectedId = selectedSummary?.id ?? null;
+  const selectedUpdatedAt = selectedSummary?.updatedAt ?? null;
+
+  const fetchSelectedPage = useEffectEvent((pageId: string, _revision: string | null) => {
+    const seq = ++readSeq.current;
+    void runAction({ environmentId, input: { _tag: "read", pageId } }).then((result) => {
+      if (readSeq.current !== seq) return;
+      if (result._tag === "Success" && result.value._tag === "page") {
+        setLoadedPage(result.value.page);
+        setFailedReadPageId(result.value.page === null ? pageId : null);
+      } else {
+        setFailedReadPageId(pageId);
+      }
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch the active dashboard page's full body from the host when the selected tab or its revision changes.
+  useEffect(() => {
+    if (selectedId === null) return;
+    fetchSelectedPage(selectedId, selectedUpdatedAt);
+  }, [selectedId, selectedUpdatedAt]);
+
   if (AsyncResult.isFailure(snapshot)) {
     return <p role="alert">{formatEnvironmentQueryError(snapshot.cause, m)}</p>;
   }
-  if (!AsyncResult.isSuccess(snapshot)) {
+  if (!list) {
     return (
       <p className="text-sm text-muted-foreground">
         <T>Loading pages…</T>
@@ -669,7 +2243,6 @@ function DashboardPagesSection({
     );
   }
 
-  const list = snapshot.value;
   const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
   const ownerOptions = [
     ...bots.map((bot) => ({ id: bot.id, name: bot.name })),
@@ -678,9 +2251,10 @@ function DashboardPagesSection({
   const effectiveAgentId = ownerOptions.some((owner) => owner.id === selectedAgentId)
     ? selectedAgentId
     : (ownerOptions[0]?.id ?? "code");
-  const selectedSummary = list.pages.find((page) => page.id === selectedPageId) ?? null;
   const activePage =
     selectedSummary !== null && loadedPage?.id === selectedSummary.id ? loadedPage : null;
+  const isReadingPage =
+    selectedSummary !== null && activePage === null && failedReadPageId !== selectedSummary.id;
   const botNameOf = (agentId: string) =>
     ownerOptions.find((owner) => owner.id === agentId)?.name ?? agentId;
 
@@ -698,15 +2272,26 @@ function DashboardPagesSection({
     return result;
   };
 
-  const readPage = async (pageId: string) => {
+  const selectTab = (pageId: string) => {
     setSelectedPageId(pageId);
-    setReadingPageId(pageId);
+    setRenamingPageId(null);
+    setPinDraftTarget(null);
+    setPinDraftText("");
+    setPinnedNotes([]);
+    setDispatchedActions(new Set());
+    setProtectionDraft(null);
+  };
+
+  const readPageNow = async (pageId: string) => {
+    setSelectedPageId(pageId);
+    setFailedReadPageId(null);
     const seq = ++readSeq.current;
     const result = await runAction({ environmentId, input: { _tag: "read", pageId } });
     if (readSeq.current !== seq) return;
-    setReadingPageId(null);
     if (result._tag === "Success" && result.value._tag === "page") {
       setLoadedPage(result.value.page);
+    } else {
+      setFailedReadPageId(pageId);
     }
   };
 
@@ -723,7 +2308,25 @@ function DashboardPagesSection({
       setNewTitle("");
       setNewBody("");
       setCreating(false);
-      await readPage(result.value.pageId);
+      selectTab(result.value.pageId);
+      await readPageNow(result.value.pageId);
+    }
+  };
+
+  const handleRenameSubmit = async (page: OpenBotDashboardPageSummary) => {
+    const nextTitle = renameTitle.trim();
+    if (!nextTitle || nextTitle === page.title || busyAction !== null) {
+      setRenamingPageId(null);
+      return;
+    }
+    const result = await dispatch(`rename:${page.id}`, {
+      _tag: "update",
+      pageId: page.id,
+      title: nextTitle,
+    });
+    if (result._tag === "Success") {
+      setRenamingPageId(null);
+      await readPageNow(page.id);
     }
   };
 
@@ -743,13 +2346,13 @@ function DashboardPagesSection({
       icon,
     });
     if (result._tag === "Success") {
-      await readPage(page.id);
+      await readPageNow(page.id);
     }
   };
 
-  const handleAskUpdatePage = async (page: OpenBotDashboardPageSummary) => {
+  const handleSendFeedback = async (page: OpenBotDashboardPageSummary) => {
     const trimmed = updatePrompt.trim();
-    if (!trimmed || askingUpdate) return;
+    if ((trimmed.length === 0 && pinnedNotes.length === 0) || askingUpdate) return;
     const ownerBot = bots.find((bot) => bot.id === page.agentId) ?? bots[0];
     if (!ownerBot) {
       toastManager.add({
@@ -758,15 +2361,89 @@ function DashboardPagesSection({
       });
       return;
     }
+    const segments: string[] = [];
+    for (const note of pinnedNotes) {
+      segments.push(
+        `Section "${note.label}":\n> ${note.context.replaceAll("\n", "\n> ")}\nNote: ${note.note}`,
+      );
+    }
+    if (trimmed.length > 0) {
+      segments.push(trimmed);
+    }
+    const prompt =
+      pinnedNotes.length > 0
+        ? `Feedback on dashboard page "${page.title}" (${page.id}):\n\n${segments.join("\n\n")}`
+        : `Update the dashboard page "${page.title}" (${page.id}): ${trimmed}`;
     setAskingUpdate(true);
     const draft = await createThread(scopeProjectRef(environmentId, ownerBot.projectId), {
-      prompt: gt`Update the dashboard page "${{ title: page.title }}" (${{ id: page.id }}): ${{ request: trimmed }}`,
+      prompt,
     }).catch(() => null);
     setAskingUpdate(false);
     if (draft) {
       setUpdatePrompt("");
+      setPinnedNotes([]);
+      setPinDraftTarget(null);
+      setPinDraftText("");
+      toastManager.add({
+        type: "success",
+        title: gt`Sent feedback to ${{ agent: ownerBot.name }}`,
+      });
       close();
     }
+  };
+
+  const handleRunMarkdownAction = async (
+    page: OpenBotDashboardPageSummary,
+    action: ParsedActionLink,
+    blockContext: string,
+    actionKey: string,
+  ) => {
+    const ownerBot = bots.find((bot) => bot.id === page.agentId) ?? bots[0];
+    if (!ownerBot) {
+      toastManager.add({
+        type: "error",
+        title: gt`No bot available to run this action`,
+      });
+      return;
+    }
+    const confirmed = await requestConfirmDialog(
+      gt`Run "${{ action: action.label }}" with ${{ agent: ownerBot.name }}?`,
+    );
+    if (!confirmed) return;
+    const prompt = `Dashboard page "${page.title}" (${page.id}) action "${action.label}" (action:${action.id})\n\nContext:\n${blockContext}`;
+    const draft = await createThread(scopeProjectRef(environmentId, ownerBot.projectId), {
+      prompt,
+    }).catch(() => null);
+    if (draft) {
+      setDispatchedActions((current) => new Set([...current, actionKey]));
+      toastManager.add({
+        type: "success",
+        title: gt`Dispatched "${{ action: action.label }}" to ${{ agent: ownerBot.name }}`,
+      });
+      close();
+    }
+  };
+
+  const handleAddPinnedNote = () => {
+    const noteText = pinDraftText.trim();
+    if (!noteText || !selectedSummary) return;
+    const target = pinDraftTarget ?? {
+      partId: `page:${selectedSummary.id}`,
+      label: selectedSummary.title,
+      context: selectedSummary.title,
+    };
+    setPinnedNotes((current) => [
+      ...current,
+      {
+        id: `${target.partId}:${Date.now()}:${current.length}`,
+        partId: target.partId,
+        label: target.label,
+        context: target.context,
+        note: noteText,
+      },
+    ]);
+    setPinDraftTarget(null);
+    setPinDraftText("");
   };
 
   const handlePublish = async (page: OpenBotDashboardPageSummary) => {
@@ -778,7 +2455,7 @@ function DashboardPagesSection({
       expectedPublishedAt: page.publishedAt ?? null,
     });
     if (result._tag === "Success") {
-      await readPage(page.id);
+      await readPageNow(page.id);
     }
   };
 
@@ -790,7 +2467,7 @@ function DashboardPagesSection({
     });
     if (result._tag === "Success") {
       setProtectionDraft(null);
-      await readPage(page.id);
+      await readPageNow(page.id);
     }
   };
 
@@ -808,7 +2485,7 @@ function DashboardPagesSection({
     });
     if (result._tag === "Success") {
       setProtectionDraft(null);
-      await readPage(page.id);
+      await readPageNow(page.id);
     }
   };
 
@@ -823,10 +2500,12 @@ function DashboardPagesSection({
       pageId: page.id,
     });
     if (result._tag === "Success") {
-      if (selectedPageId === page.id) {
+      if (selectedId === page.id) {
         setSelectedPageId(null);
         setLoadedPage(null);
         setProtectionDraft(null);
+        setPinnedNotes([]);
+        setPinDraftTarget(null);
       }
     }
   };
@@ -844,20 +2523,85 @@ function DashboardPagesSection({
 
   return (
     <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          {showLabel ? <h3 className="font-medium">{environment.label}</h3> : null}
-          <p className="text-xs text-muted-foreground">
-            <T>
-              <Var>{list.pages.length}</Var> saved pages
-            </T>
-          </p>
+      {showLabel ? <h3 className="font-medium">{environment.label}</h3> : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+        <div
+          role="tablist"
+          aria-label={gt`Dashboard pages`}
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5"
+        >
+          {orderedPages.map((page) => {
+            const isSelected = selectedSummary?.id === page.id;
+            const isMain = list.mainPageId === page.id;
+            return (
+              <div
+                key={page.id}
+                className={cn(
+                  "flex max-w-56 shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
+                  isSelected
+                    ? "border-ring bg-accent text-foreground"
+                    : "border-transparent bg-muted/40 text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => selectTab(page.id)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-start outline-none"
+                >
+                  <DashboardPageGlyph icon={page.icon} className="size-3.5 shrink-0" />
+                  <span className="truncate font-medium">{page.title}</span>
+                  {isMain ? (
+                    <StarIcon className="size-3 shrink-0 text-info-foreground" aria-hidden />
+                  ) : null}
+                  {page.publicUrl ? (
+                    <GlobeIcon className="size-3 shrink-0 text-success-foreground" aria-hidden />
+                  ) : null}
+                </button>
+                {canEdit && isSelected ? (
+                  <div className="flex shrink-0 items-center">
+                    <Button
+                      type="button"
+                      size="icon-micro"
+                      variant="ghost"
+                      disabled={busyAction !== null}
+                      aria-label={gt`Rename ${{ title: page.title }}`}
+                      onClick={() => {
+                        setRenamingPageId(page.id);
+                        setRenameTitle(page.title);
+                      }}
+                    >
+                      <PencilIcon className="size-3" aria-hidden />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-micro"
+                      variant="ghost"
+                      disabled={busyAction !== null}
+                      aria-label={gt`Delete ${{ title: page.title }}`}
+                      onClick={() => void handleDelete(page)}
+                    >
+                      <XIcon className="size-3" aria-hidden />
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+          {orderedPages.length === 0 ? (
+            <span className="text-xs text-muted-foreground">
+              <T>No saved pages yet</T>
+            </span>
+          ) : null}
         </div>
         {canEdit ? (
           <Button
             type="button"
-            size="sm"
+            size="xs"
             variant={creating ? "outline" : "default"}
+            className="shrink-0"
             onClick={() => setCreating((open) => !open)}
           >
             {creating ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
@@ -918,7 +2662,7 @@ function DashboardPagesSection({
               id={bodyId}
               rows={6}
               value={newBody}
-              placeholder={gt`# Overview\n\nWrite markdown or dashboard blocks…`}
+              placeholder={gt`# Overview\n\nWrite markdown, stats, chart, columns, or [Action](action:run) links…`}
               onChange={(event) => setNewBody(event.target.value)}
             />
           </div>
@@ -945,211 +2689,187 @@ function DashboardPagesSection({
         </form>
       ) : null}
 
-      {list.pages.length === 0 ? (
+      {orderedPages.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
           <T>No dashboard pages saved yet. Create one here or ask an agent to build a page.</T>
         </p>
-      ) : (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-          <div className="space-y-2">
-            {list.pages.map((page) => {
-              const isSelected = selectedSummary?.id === page.id;
-              const isMain = list.mainPageId === page.id;
-              return (
-                <button
-                  key={page.id}
-                  type="button"
-                  onClick={() => void readPage(page.id)}
-                  className={
-                    isSelected
-                      ? "flex w-full flex-col gap-1.5 rounded-xl border border-ring bg-accent/50 p-3 text-start transition-colors"
-                      : "flex w-full flex-col gap-1.5 rounded-xl border bg-card p-3 text-start transition-colors hover:bg-accent/30"
-                  }
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <DashboardPageGlyph
-                      icon={page.icon}
-                      className="size-3.5 shrink-0 text-muted-foreground"
+      ) : selectedSummary === null ? null : (
+        <div className="min-w-0 space-y-4 rounded-xl border bg-card p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canEdit ? (
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="outline"
+                          disabled={busyAction !== null}
+                          aria-label={gt`Change page icon`}
+                        >
+                          <DashboardPageGlyph icon={selectedSummary.icon} className="size-3.5" />
+                        </Button>
+                      }
                     />
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                      {page.title}
-                    </span>
-                    {isMain ? (
-                      <Badge variant="info" size="sm">
-                        <StarIcon aria-hidden />
-                        <T>Main</T>
-                      </Badge>
-                    ) : null}
-                    {page.publicUrl ? (
-                      <Badge variant="success" size="sm">
-                        <GlobeIcon aria-hidden />
-                        <T>Published</T>
-                      </Badge>
-                    ) : null}
-                    {page.protected ? (
-                      <Badge variant="secondary" size="sm">
-                        <LockIcon aria-hidden />
-                        <T>Password</T>
-                      </Badge>
-                    ) : page.publicUrl ? (
-                      <Badge variant="outline" size="sm">
-                        <T>Public</T>
-                      </Badge>
-                    ) : null}
-                    {page.publicOutdated ? (
-                      <Badge variant="warning" size="sm">
-                        <T>Outdated</T>
-                      </Badge>
-                    ) : null}
-                  </div>
-                  {page.publicUrl ? (
-                    <span className="truncate text-xs text-muted-foreground">{page.publicUrl}</span>
-                  ) : null}
-                  <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span className="truncate">{botNameOf(page.agentId)}</span>
-                    <span className="shrink-0">{formatPageUpdatedAt(page.updatedAt, locale)}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="min-w-0 rounded-xl border bg-card p-4">
-            {selectedSummary === null ? (
-              <p className="py-12 text-center text-sm text-muted-foreground">
-                <T>Select a dashboard page to preview and manage it.</T>
-              </p>
-            ) : (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {canEdit ? (
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="outline"
-                                disabled={busyAction !== null}
-                                aria-label={gt`Change page icon`}
-                              >
-                                <DashboardPageGlyph
-                                  icon={selectedSummary.icon}
-                                  className="size-3.5"
-                                />
-                              </Button>
-                            }
-                          />
-                          <MenuPopup align="start" className="w-60">
-                            <div className="grid grid-cols-5 gap-1 p-1.5">
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant={selectedSummary.icon === undefined ? "secondary" : "ghost"}
-                                aria-label={gt`Default icon`}
-                                onClick={() => void handleSetIcon(selectedSummary, null)}
-                              >
-                                <LayoutGridIcon className="size-3.5" aria-hidden />
-                              </Button>
-                              {PAGE_ICON_OPTIONS.map((iconName) => (
-                                <Button
-                                  key={iconName}
-                                  type="button"
-                                  size="icon-xs"
-                                  variant={
-                                    selectedSummary.icon === iconName ? "secondary" : "ghost"
-                                  }
-                                  aria-label={iconName}
-                                  onClick={() => void handleSetIcon(selectedSummary, iconName)}
-                                >
-                                  <DashboardPageGlyph icon={iconName} className="size-3.5" />
-                                </Button>
-                              ))}
-                            </div>
-                          </MenuPopup>
-                        </Menu>
-                      ) : (
-                        <DashboardPageGlyph
-                          icon={selectedSummary.icon}
-                          className="size-4 shrink-0 text-muted-foreground"
-                        />
-                      )}
-                      <h4 className="truncate text-base font-semibold">{selectedSummary.title}</h4>
-                      {list.mainPageId === selectedSummary.id ? (
-                        <Badge variant="info" size="sm">
-                          <StarIcon aria-hidden />
-                          <T>Main</T>
-                        </Badge>
-                      ) : null}
-                      {selectedSummary.protected ? (
-                        <Badge variant="secondary" size="sm">
-                          <LockIcon aria-hidden />
-                          <T>Password</T>
-                        </Badge>
-                      ) : selectedSummary.publicUrl ? (
-                        <Badge variant="outline" size="sm">
-                          <GlobeIcon aria-hidden />
-                          <T>Public</T>
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <span>{botNameOf(selectedSummary.agentId)}</span>
-                      <span aria-hidden>·</span>
-                      <span>{formatPageUpdatedAt(selectedSummary.updatedAt, locale)}</span>
-                    </div>
-                    {selectedSummary.publicUrl ? (
-                      <a
-                        href={selectedSummary.publicUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex max-w-full items-center gap-1 truncate text-xs text-foreground underline underline-offset-2"
-                      >
-                        <span className="truncate">{selectedSummary.publicUrl}</span>
-                        <ExternalLinkIcon className="size-3 shrink-0" aria-hidden />
-                      </a>
-                    ) : null}
-                  </div>
-
-                  {canEdit ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={busyAction !== null || list.mainPageId === selectedSummary.id}
-                        onClick={() => void handleSetMain(selectedSummary)}
-                      >
-                        <StarIcon aria-hidden />
-                        <T>Set as main</T>
-                      </Button>
-                      {selectedSummary.publicUrl ? (
-                        <>
-                          {selectedSummary.publicOutdated ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={busyAction !== null || list.canPublish !== true}
-                              onClick={() => void handlePublish(selectedSummary)}
-                            >
-                              <UploadIcon aria-hidden />
-                              <T>Republish</T>
-                            </Button>
-                          ) : null}
+                    <MenuPopup align="start" className="w-60">
+                      <div className="grid grid-cols-5 gap-1 p-1.5">
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant={selectedSummary.icon === undefined ? "secondary" : "ghost"}
+                          aria-label={gt`Default icon`}
+                          onClick={() => void handleSetIcon(selectedSummary, null)}
+                        >
+                          <LayoutGridIcon className="size-3.5" aria-hidden />
+                        </Button>
+                        {PAGE_ICON_OPTIONS.map((iconName) => (
                           <Button
+                            key={iconName}
                             type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={busyAction !== null}
-                            onClick={() => void handleUnpublish(selectedSummary)}
+                            size="icon-xs"
+                            variant={selectedSummary.icon === iconName ? "secondary" : "ghost"}
+                            aria-label={iconName}
+                            onClick={() => void handleSetIcon(selectedSummary, iconName)}
                           >
-                            <T>Unpublish</T>
+                            <DashboardPageGlyph icon={iconName} className="size-3.5" />
                           </Button>
-                        </>
-                      ) : (
+                        ))}
+                      </div>
+                    </MenuPopup>
+                  </Menu>
+                ) : (
+                  <DashboardPageGlyph
+                    icon={selectedSummary.icon}
+                    className="size-4 shrink-0 text-muted-foreground"
+                  />
+                )}
+                {renamingPageId === selectedSummary.id ? (
+                  <form
+                    className="flex flex-wrap items-center gap-1.5"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void handleRenameSubmit(selectedSummary);
+                    }}
+                  >
+                    <Label htmlFor={renameInputId} className="sr-only">
+                      <T>Rename page</T>
+                    </Label>
+                    <Input
+                      id={renameInputId}
+                      size="sm"
+                      autoFocus
+                      maxLength={80}
+                      value={renameTitle}
+                      disabled={busyAction !== null}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") setRenamingPageId(null);
+                      }}
+                      onChange={(event) => setRenameTitle(event.target.value)}
+                    />
+                    <Button
+                      type="submit"
+                      size="xs"
+                      disabled={busyAction !== null || renameTitle.trim().length === 0}
+                    >
+                      <T>Save</T>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setRenamingPageId(null)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                  </form>
+                ) : (
+                  <h4 className="truncate text-base font-semibold">{selectedSummary.title}</h4>
+                )}
+                {list.mainPageId === selectedSummary.id ? (
+                  <Badge variant="info" size="sm">
+                    <StarIcon aria-hidden />
+                    <T>Main</T>
+                  </Badge>
+                ) : null}
+                {selectedSummary.protected ? (
+                  <Badge variant="secondary" size="sm">
+                    <LockIcon aria-hidden />
+                    <T>Password</T>
+                  </Badge>
+                ) : selectedSummary.publicUrl ? (
+                  <Badge variant="outline" size="sm">
+                    <GlobeIcon aria-hidden />
+                    <T>Public</T>
+                  </Badge>
+                ) : null}
+                {selectedSummary.publicOutdated ? (
+                  <Badge variant="warning" size="sm">
+                    <T>Outdated</T>
+                  </Badge>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>{botNameOf(selectedSummary.agentId)}</span>
+                <span aria-hidden>·</span>
+                <span>{formatPageUpdatedAt(selectedSummary.updatedAt, locale)}</span>
+                {selectedSummary.sources && selectedSummary.sources.length > 0 ? (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span>
+                      {gt`${plural(
+                        { count: selectedSummary.sources.length },
+                        {
+                          one: part`${{ count: selectedSummary.sources.length }} source`,
+                          other: part`${{ count: selectedSummary.sources.length }} sources`,
+                        },
+                      )}`}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+              {selectedSummary.publicUrl ? (
+                <a
+                  href={selectedSummary.publicUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex max-w-full items-center gap-1 truncate text-xs text-foreground underline underline-offset-2"
+                >
+                  <span className="truncate">{selectedSummary.publicUrl}</span>
+                  <ExternalLinkIcon className="size-3 shrink-0" aria-hidden />
+                </a>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {bots.length > 0 && activePage?.html === undefined ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={annotateMode ? "default" : "outline"}
+                  aria-pressed={annotateMode}
+                  onClick={() => setAnnotateMode((on) => !on)}
+                >
+                  <PinIcon aria-hidden />
+                  <T>Pin note</T>
+                </Button>
+              ) : null}
+              {canEdit ? (
+                <>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busyAction !== null || list.mainPageId === selectedSummary.id}
+                    onClick={() => void handleSetMain(selectedSummary)}
+                  >
+                    <StarIcon aria-hidden />
+                    <T>Set as main</T>
+                  </Button>
+                  {selectedSummary.publicUrl ? (
+                    <>
+                      {selectedSummary.publicOutdated ? (
                         <Button
                           type="button"
                           size="xs"
@@ -1158,171 +2878,302 @@ function DashboardPagesSection({
                           onClick={() => void handlePublish(selectedSummary)}
                         >
                           <UploadIcon aria-hidden />
-                          <T>Publish</T>
+                          <T>Republish</T>
                         </Button>
-                      )}
+                      ) : null}
                       <Button
                         type="button"
                         size="xs"
-                        variant="destructive-outline"
+                        variant="outline"
                         disabled={busyAction !== null}
-                        onClick={() => void handleDelete(selectedSummary)}
+                        onClick={() => void handleUnpublish(selectedSummary)}
                       >
-                        <Trash2Icon aria-hidden />
-                        <T>Delete</T>
+                        <T>Unpublish</T>
                       </Button>
-                    </div>
-                  ) : null}
-                </div>
-
-                {canEdit && (selectedSummary.publicUrl || list.canPublish === true) ? (
-                  <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border bg-muted/30 p-3">
-                    <div className="space-y-1">
-                      <span className="text-xs font-medium">
-                        <T>Access protection</T>
-                      </span>
-                      <ToggleGroup
-                        aria-label={gt`Page access protection`}
-                        size="sm"
-                        value={[currentProtectionMode]}
-                        onValueChange={(next) => {
-                          const mode = next[0];
-                          if (mode !== "public" && mode !== "password") return;
-                          if (mode === "public") {
-                            setProtectionDraft({
-                              pageId: selectedSummary.id,
-                              mode: "public",
-                              password: "",
-                            });
-                            if (selectedSummary.protected) {
-                              void handleSetProtection(selectedSummary, null);
-                            }
-                          } else {
-                            setProtectionDraft({
-                              pageId: selectedSummary.id,
-                              mode: "password",
-                              password: "",
-                            });
-                          }
-                        }}
-                      >
-                        <Toggle value="public">
-                          <GlobeIcon aria-hidden />
-                          <T>Public</T>
-                        </Toggle>
-                        <Toggle value="password">
-                          <LockIcon aria-hidden />
-                          <T>Password</T>
-                        </Toggle>
-                      </ToggleGroup>
-                    </div>
-                    {currentProtectionMode === "password" ? (
-                      <form
-                        className="flex min-w-0 flex-1 flex-wrap items-end justify-end gap-2"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          const trimmed = currentPasswordValue.trim();
-                          if (trimmed.length > 0) {
-                            void handleSetProtection(selectedSummary, trimmed);
-                          }
-                        }}
-                      >
-                        <div className="grid min-w-44 flex-1 gap-1">
-                          <Label htmlFor={passwordId}>
-                            <T>Page password</T>
-                          </Label>
-                          <Input
-                            id={passwordId}
-                            type="password"
-                            size="sm"
-                            value={currentPasswordValue}
-                            placeholder={gt`Enter a password`}
-                            onChange={(event) =>
-                              setProtectionDraft({
-                                pageId: selectedSummary.id,
-                                mode: "password",
-                                password: event.target.value,
-                              })
-                            }
-                          />
-                        </div>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={busyAction !== null || currentPasswordValue.trim().length === 0}
-                        >
-                          <T>Save password</T>
-                        </Button>
-                      </form>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {readingPageId === selectedSummary.id ? (
-                  <p className="py-8 text-center text-sm text-muted-foreground">
-                    <T>Loading page content…</T>
-                  </p>
-                ) : activePage === null ? (
-                  <p className="py-8 text-center text-sm text-muted-foreground">
-                    <T>Could not load this page's content.</T>
-                  </p>
-                ) : activePage.html !== undefined ? (
-                  <iframe
-                    className="min-h-80 w-full rounded-lg border bg-background"
-                    title={activePage.title}
-                    sandbox="allow-scripts allow-forms"
-                    referrerPolicy="no-referrer"
-                    srcDoc={activePage.html}
-                  />
-                ) : (
-                  <div className="max-h-[32rem] overflow-auto rounded-lg border bg-background p-4">
-                    {activePage.markdown && activePage.markdown.length > 0 ? (
-                      <ChatMarkdown
-                        text={activePage.markdown}
-                        cwd={undefined}
-                        isStreaming={false}
-                      />
-                    ) : (
-                      <span className="text-sm text-muted-foreground">
-                        <T>This page has no content yet.</T>
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {bots.length > 0 ? (
-                  <form
-                    className="flex flex-wrap items-center gap-2 border-t pt-3"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void handleAskUpdatePage(selectedSummary);
-                    }}
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={busyAction !== null || list.canPublish !== true}
+                      onClick={() => void handlePublish(selectedSummary)}
+                    >
+                      <UploadIcon aria-hidden />
+                      <T>Publish</T>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive-outline"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleDelete(selectedSummary)}
                   >
-                    <Label htmlFor={askPromptId} className="sr-only">
-                      <T>Ask agent to update this page</T>
+                    <Trash2Icon aria-hidden />
+                    <T>Delete</T>
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          {canEdit && (selectedSummary.publicUrl || list.canPublish === true) ? (
+            <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border bg-muted/30 p-3">
+              <div className="space-y-1">
+                <span className="text-xs font-medium">
+                  <T>Access protection</T>
+                </span>
+                <ToggleGroup
+                  aria-label={gt`Page access protection`}
+                  size="sm"
+                  value={[currentProtectionMode]}
+                  onValueChange={(next) => {
+                    const mode = next[0];
+                    if (mode !== "public" && mode !== "password") return;
+                    if (mode === "public") {
+                      setProtectionDraft({
+                        pageId: selectedSummary.id,
+                        mode: "public",
+                        password: "",
+                      });
+                      if (selectedSummary.protected) {
+                        void handleSetProtection(selectedSummary, null);
+                      }
+                    } else {
+                      setProtectionDraft({
+                        pageId: selectedSummary.id,
+                        mode: "password",
+                        password: "",
+                      });
+                    }
+                  }}
+                >
+                  <Toggle value="public">
+                    <GlobeIcon aria-hidden />
+                    <T>Public</T>
+                  </Toggle>
+                  <Toggle value="password">
+                    <LockIcon aria-hidden />
+                    <T>Password</T>
+                  </Toggle>
+                </ToggleGroup>
+              </div>
+              {currentProtectionMode === "password" ? (
+                <form
+                  className="flex min-w-0 flex-1 flex-wrap items-end justify-end gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const trimmed = currentPasswordValue.trim();
+                    if (trimmed.length > 0) {
+                      void handleSetProtection(selectedSummary, trimmed);
+                    }
+                  }}
+                >
+                  <div className="grid min-w-44 flex-1 gap-1">
+                    <Label htmlFor={passwordId}>
+                      <T>Page password</T>
                     </Label>
                     <Input
-                      id={askPromptId}
+                      id={passwordId}
+                      type="password"
                       size="sm"
-                      className="min-w-48 flex-1"
-                      value={updatePrompt}
-                      disabled={askingUpdate}
-                      placeholder={gt`Ask ${{ agent: botNameOf(selectedSummary.agentId) }} to update this page…`}
-                      onChange={(event) => setUpdatePrompt(event.target.value)}
+                      value={currentPasswordValue}
+                      placeholder={gt`Enter a password`}
+                      onChange={(event) =>
+                        setProtectionDraft({
+                          pageId: selectedSummary.id,
+                          mode: "password",
+                          password: event.target.value,
+                        })
+                      }
                     />
-                    <Button
-                      type="submit"
-                      size="sm"
-                      disabled={askingUpdate || updatePrompt.trim().length === 0}
+                  </div>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={busyAction !== null || currentPasswordValue.trim().length === 0}
+                  >
+                    <T>Save password</T>
+                  </Button>
+                </form>
+              ) : null}
+            </div>
+          ) : null}
+
+          {isReadingPage ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">
+              <T>Loading page content…</T>
+            </p>
+          ) : activePage === null ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">
+              <T>Could not load this page's content.</T>
+            </p>
+          ) : activePage.html !== undefined ? (
+            <iframe
+              className="min-h-80 w-full rounded-lg border bg-background"
+              title={activePage.title}
+              sandbox="allow-scripts allow-forms"
+              referrerPolicy="no-referrer"
+              srcDoc={activePage.html}
+            />
+          ) : (
+            <div className="max-h-[34rem] overflow-auto rounded-lg border bg-background p-4">
+              {activePage.markdown && activePage.markdown.length > 0 ? (
+                <DashboardRichPageView
+                  markdown={activePage.markdown}
+                  locale={locale}
+                  dark={resolvedTheme === "dark"}
+                  annotateMode={annotateMode}
+                  pinnedNotes={pinnedNotes}
+                  dispatchedActions={dispatchedActions}
+                  onPinTarget={(target) => {
+                    setPinDraftTarget(target);
+                    setPinDraftText("");
+                  }}
+                  onRunAction={(action, blockContext, actionKey) =>
+                    void handleRunMarkdownAction(selectedSummary, action, blockContext, actionKey)
+                  }
+                />
+              ) : (
+                <span className="text-sm text-muted-foreground">
+                  <T>This page has no content yet.</T>
+                </span>
+              )}
+            </div>
+          )}
+
+          {bots.length > 0 ? (
+            <div className="space-y-2.5 border-t pt-3">
+              {pinDraftTarget ? (
+                <form
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    handleAddPinnedNote();
+                  }}
+                >
+                  <PinIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+                  <span className="max-w-44 truncate text-xs font-medium text-foreground">
+                    {pinDraftTarget.label}
+                  </span>
+                  <Label htmlFor={pinInputId} className="sr-only">
+                    <T>Pin note text</T>
+                  </Label>
+                  <Input
+                    id={pinInputId}
+                    size="sm"
+                    autoFocus
+                    className="min-w-44 flex-1"
+                    value={pinDraftText}
+                    placeholder={gt`Add a note for this section…`}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setPinDraftTarget(null);
+                    }}
+                    onChange={(event) => setPinDraftText(event.target.value)}
+                  />
+                  <Button type="submit" size="xs" disabled={pinDraftText.trim().length === 0}>
+                    <T>Pin</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setPinDraftTarget(null)}
+                  >
+                    <T>Cancel</T>
+                  </Button>
+                </form>
+              ) : null}
+
+              {pinnedNotes.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {pinnedNotes.map((note) => (
+                    <span
+                      key={note.id}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border bg-muted/50 py-0.5 ps-2.5 pe-1 text-xs"
                     >
-                      <SendIcon className="size-3.5" aria-hidden />
-                      <T>Ask agent</T>
-                    </Button>
-                  </form>
+                      <PinIcon className="size-3 shrink-0 text-primary" aria-hidden />
+                      <span className="max-w-32 truncate font-medium">{note.label}:</span>
+                      <span className="max-w-48 truncate text-muted-foreground">{note.note}</span>
+                      <Button
+                        type="button"
+                        size="icon-micro"
+                        variant="ghost"
+                        aria-label={gt`Remove pinned note`}
+                        onClick={() =>
+                          setPinnedNotes((current) => current.filter((item) => item.id !== note.id))
+                        }
+                      >
+                        <XIcon className="size-3" aria-hidden />
+                      </Button>
+                    </span>
+                  ))}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setPinnedNotes([])}
+                  >
+                    <T>Clear notes</T>
+                  </Button>
+                </div>
+              ) : null}
+
+              <form
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleSendFeedback(selectedSummary);
+                }}
+              >
+                <Label htmlFor={askPromptId} className="sr-only">
+                  <T>Send feedback to update this page</T>
+                </Label>
+                <Input
+                  id={askPromptId}
+                  size="sm"
+                  className="min-w-48 flex-1"
+                  value={updatePrompt}
+                  disabled={askingUpdate}
+                  placeholder={
+                    pinnedNotes.length > 0
+                      ? gt`Add overall feedback for ${{ agent: botNameOf(selectedSummary.agentId) }} (optional)…`
+                      : gt`Send feedback or ask ${{ agent: botNameOf(selectedSummary.agentId) }} to update this page…`
+                  }
+                  onChange={(event) => setUpdatePrompt(event.target.value)}
+                />
+                {!pinDraftTarget ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={askingUpdate}
+                    onClick={() =>
+                      setPinDraftTarget({
+                        partId: `page:${selectedSummary.id}`,
+                        label: selectedSummary.title,
+                        context: selectedSummary.title,
+                      })
+                    }
+                  >
+                    <PinIcon className="size-3.5" aria-hidden />
+                    <T>Pin note</T>
+                  </Button>
                 ) : null}
-              </div>
-            )}
-          </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={
+                    askingUpdate || (updatePrompt.trim().length === 0 && pinnedNotes.length === 0)
+                  }
+                >
+                  <SendIcon className="size-3.5" aria-hidden />
+                  <T>Send feedback</T>
+                </Button>
+              </form>
+            </div>
+          ) : null}
         </div>
       )}
     </section>

@@ -13,6 +13,12 @@ import {
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
+  type OpenBotRoutineResultConnectionOption,
+  type OpenBotRoutineResultDelivery,
+  type OpenBotRoutineResultDeliveryReason,
+  type OpenBotRoutineResultDeliveryStatus,
+  type OpenBotRoutineResultDestination,
+  type OpenBotRoutineResultDestinationInput,
 } from "@t3tools/contracts";
 import {
   ROUTINE_KINDS,
@@ -41,7 +47,7 @@ import {
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -408,14 +414,297 @@ function RoutineEditor(props: {
   );
 }
 
+function deliveryStatusLabel(
+  m: ReturnType<typeof useMessages>,
+  status: OpenBotRoutineResultDeliveryStatus,
+  place: string,
+): string {
+  switch (status) {
+    case "pending":
+      return `${m(msg("Waiting to send to"))} ${place}`;
+    case "sending":
+      return `${m(msg("Sending to"))} ${place}`;
+    case "sent":
+      return `${m(msg("Sent to"))} ${place}`;
+    case "failed":
+      return `${m(msg("Not sent to"))} ${place}`;
+    case "uncertain":
+      return `${m(msg("May be incomplete in"))} ${place}`;
+  }
+}
+
+function deliveryReasonLabel(
+  m: ReturnType<typeof useMessages>,
+  reason: OpenBotRoutineResultDeliveryReason,
+): string {
+  switch (reason) {
+    case "expired":
+      return m(msg("the connection was off for a day"));
+    case "connection-gone":
+      return m(msg("the connection is off or removed"));
+    case "refused":
+      return m(msg("cannot post in this place"));
+    case "send-failed":
+      return m(msg("the platform did not accept it"));
+    case "restart":
+      return m(msg("the server stopped during the send"));
+    case "stopped":
+      return m(msg("sending to this place was turned off"));
+  }
+}
+
+function RoutineResultDestinationSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly agentId: string;
+  readonly routineId: string;
+  readonly disabled: boolean;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [options, setOptions] = useState<readonly OpenBotRoutineResultConnectionOption[]>([]);
+  const [saved, setSaved] = useState<OpenBotRoutineResultDestination | null | undefined>(undefined);
+
+  const load = async () => {
+    setLoading(true);
+    setLoadFailed(false);
+    const [optionsResult, destinationResult] = await Promise.all([
+      runAtomCommand(appAtomRegistry, serverEnvironment.openbotRoutineResultsAction, {
+        environmentId: props.environmentId,
+        input: { _tag: "options" },
+      }),
+      runAtomCommand(appAtomRegistry, serverEnvironment.openbotRoutineResultsAction, {
+        environmentId: props.environmentId,
+        input: { _tag: "destination", agentId: props.agentId, routineId: props.routineId },
+      }),
+    ]);
+    setLoading(false);
+    if (
+      optionsResult._tag === "Success" &&
+      optionsResult.value._tag === "options" &&
+      destinationResult._tag === "Success" &&
+      destinationResult.value._tag === "destination"
+    ) {
+      setOptions(optionsResult.value.connections);
+      setSaved(destinationResult.value.destination);
+    } else {
+      setLoadFailed(true);
+    }
+  };
+
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && saved === undefined && !loading) {
+      void load();
+    }
+  };
+
+  const persist = async (destination: OpenBotRoutineResultDestinationInput | null) => {
+    if (props.disabled || saving) return;
+    setSaving(true);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.openbotRoutineResultsAction,
+      {
+        environmentId: props.environmentId,
+        input: {
+          _tag: "setDestination",
+          agentId: props.agentId,
+          routineId: props.routineId,
+          destination,
+        },
+      },
+    );
+    setSaving(false);
+    if (result._tag !== "Success" || result.value._tag !== "destination") {
+      reportOpenBotFailure(m(msg("Could not update the routine result destination.")), result, m);
+      return;
+    }
+    setSaved(result.value.destination);
+  };
+
+  const places = options.flatMap((connection) =>
+    connection.places.map((place) => ({
+      key: `${connection.connectionId}/${place.id}`,
+      label: `${connection.connectionName} · ${place.name}`,
+      input: {
+        connectionId: connection.connectionId,
+        placeId: place.id,
+        placeName: place.name,
+      } satisfies OpenBotRoutineResultDestinationInput,
+    })),
+  );
+  const failedConnections = options.filter((connection) => connection.placesFailed);
+
+  return (
+    <View layout={{ gap: 6 }}>
+      <View layout={{ flexDirection: "row", alignItems: "center" }}>
+        <Button
+          compact
+          tone="text"
+          label={
+            saved
+              ? `${m(msg("Result destination"))}: ${saved.connectionName} · ${saved.placeName}`
+              : open
+                ? m(msg("Hide result destination"))
+                : m(msg("Result destination"))
+          }
+          onPress={toggleOpen}
+        />
+      </View>
+      {open ? (
+        <View
+          layout={{ gap: 8, paddingLeft: 10, paddingRight: 10, paddingTop: 10, paddingBottom: 10 }}
+          style={{ background: theme.subtle, cornerRadius: 8 }}
+        >
+          {loading ? (
+            <Label>{m(msg("Loading result destinations…"))}</Label>
+          ) : loadFailed ? (
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Label>{m(msg("Could not load the messaging places."))}</Label>
+              <Button
+                compact
+                tone="secondary"
+                label={m(msg("Retry"))}
+                onPress={() => void load()}
+              />
+            </View>
+          ) : (
+            <>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                  {m(msg("Send answers to"))}
+                </Text>
+                {saved ? (
+                  <Button
+                    compact
+                    tone="text"
+                    disabled={props.disabled || saving}
+                    label={m(msg("Remove"))}
+                    onPress={() => void persist(null)}
+                  />
+                ) : null}
+              </View>
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <Chip
+                  label={m(msg("Only this chat"))}
+                  selected={saved === null}
+                  onPress={() => void persist(null)}
+                />
+                {places.map((place) => {
+                  const selected =
+                    saved !== null &&
+                    saved !== undefined &&
+                    saved.connectionId === place.input.connectionId &&
+                    saved.placeId === place.input.placeId;
+                  return (
+                    <Chip
+                      key={place.key}
+                      label={place.label}
+                      selected={selected}
+                      onPress={() => void persist(place.input)}
+                    />
+                  );
+                })}
+              </View>
+              {places.length === 0 ? (
+                <Label>
+                  {m(
+                    msg(
+                      "Connect Telegram, Discord, Slack, or WhatsApp in Integrations to deliver routine answers outside this chat.",
+                    ),
+                  )}
+                </Label>
+              ) : null}
+              {failedConnections.map((connection) => (
+                <Label key={connection.connectionId}>
+                  {`${m(msg("Could not load the places of"))} ${connection.connectionName}.`}
+                </Label>
+              ))}
+            </>
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function RoutineRuns(props: {
   readonly environmentId: EnvironmentId;
   readonly target: OpenBotRoutineTarget;
   readonly routineId: string;
+  readonly canManageResultDestinations: boolean;
 }) {
   const m = useMessages();
   const theme = useTheme();
   const statusLabel = useRunStatusLabel();
+  const agentId = "botId" in props.target ? props.target.botId : null;
+  const [deliveries, setDeliveries] = useState<readonly OpenBotRoutineResultDelivery[]>([]);
+  const [resendingRunId, setResendingRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!props.canManageResultDestinations || !agentId) return;
+    let active = true;
+    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotRoutineResultsAction, {
+      environmentId: props.environmentId,
+      input: { _tag: "deliveries", agentId, routineId: props.routineId },
+    }).then((result) => {
+      if (!active) return;
+      if (result._tag === "Success" && result.value._tag === "deliveries") {
+        setDeliveries(result.value.deliveries);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [props.canManageResultDestinations, agentId, props.environmentId, props.routineId]);
+
+  const resend = async (runId: string) => {
+    if (!agentId || resendingRunId !== null) return;
+    setResendingRunId(runId);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.openbotRoutineResultsAction,
+      {
+        environmentId: props.environmentId,
+        input: { _tag: "resend", agentId, runId },
+      },
+    );
+    setResendingRunId(null);
+    if (result._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Could not send the answer again.")), result, m);
+      return;
+    }
+    const refreshed = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.openbotRoutineResultsAction,
+      {
+        environmentId: props.environmentId,
+        input: { _tag: "deliveries", agentId, routineId: props.routineId },
+      },
+    );
+    if (refreshed._tag === "Success" && refreshed.value._tag === "deliveries") {
+      setDeliveries(refreshed.value.deliveries);
+    }
+  };
+
+  const deliveryByRunId = new Map(deliveries.map((item) => [item.runId, item]));
   const result = useAtomValue(
     serverEnvironment.openbotChannelRoutineRuns({
       environmentId: props.environmentId,
@@ -431,25 +720,67 @@ function RoutineRuns(props: {
       layout={{ gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 8, paddingBottom: 8 }}
       style={{ background: theme.subtle, cornerRadius: 8 }}
     >
-      {runs.map((run) => (
-        <View key={run.id} layout={{ gap: 2 }}>
-          <View
-            layout={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
-          >
-            <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-              {statusLabel(run.status)}
-            </Text>
-            <Text fontSize={12} color={theme.secondary}>
-              {formatMessageTimestamp(run.createdAt)}
-            </Text>
+      {runs.map((run) => {
+        const delivery = deliveryByRunId.get(run.id);
+        const deliveryText = delivery
+          ? delivery.reason
+            ? `${deliveryStatusLabel(m, delivery.status, delivery.destination.placeName)}: ${deliveryReasonLabel(m, delivery.reason)}`
+            : deliveryStatusLabel(m, delivery.status, delivery.destination.placeName)
+          : null;
+        const canResend =
+          delivery !== undefined &&
+          (delivery.status === "failed" || delivery.status === "uncertain");
+        return (
+          <View key={run.id} layout={{ gap: 2 }}>
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                {statusLabel(run.status)}
+              </Text>
+              <Text fontSize={12} color={theme.secondary}>
+                {formatMessageTimestamp(run.createdAt)}
+              </Text>
+            </View>
+            {run.error ? (
+              <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+                {run.error}
+              </Text>
+            ) : null}
+            {deliveryText ? (
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                }}
+              >
+                <Text
+                  fontSize={12}
+                  color={delivery?.status === "failed" ? theme.danger : theme.secondary}
+                  numberOfLines={0}
+                >
+                  {deliveryText}
+                </Text>
+                {canResend ? (
+                  <Button
+                    compact
+                    tone="text"
+                    disabled={resendingRunId === run.id}
+                    label={resendingRunId === run.id ? m(msg("Sending…")) : m(msg("Send again"))}
+                    onPress={() => void resend(run.id)}
+                  />
+                ) : null}
+              </View>
+            ) : null}
           </View>
-          {run.error ? (
-            <Text fontSize={12} color={theme.danger} numberOfLines={0}>
-              {run.error}
-            </Text>
-          ) : null}
-        </View>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -471,6 +802,9 @@ export function ChannelRoutinesSection(props: {
   const data = AsyncResult.getOrElse(result, () => null);
   const canManageWebhooks = useAtomValue(
     serverEnvironment.changeOpenBotWebhook.permissionAtom(environmentId),
+  );
+  const canManageResultDestinations = useAtomValue(
+    serverEnvironment.openbotRoutineResultsAction.permissionAtom(environmentId),
   );
   const hookResult = useAtomValue(
     canManageWebhooks
@@ -741,8 +1075,21 @@ export function ChannelRoutinesSection(props: {
                 act={webhookAction}
               />
             ) : null}
+            {"botId" in target && canManageResultDestinations ? (
+              <RoutineResultDestinationSection
+                environmentId={environmentId}
+                agentId={target.botId}
+                routineId={routine.id}
+                disabled={saving}
+              />
+            ) : null}
             {runsOpenId === routine.id ? (
-              <RoutineRuns environmentId={environmentId} target={target} routineId={routine.id} />
+              <RoutineRuns
+                environmentId={environmentId}
+                target={target}
+                routineId={routine.id}
+                canManageResultDestinations={canManageResultDestinations}
+              />
             ) : null}
           </View>
         ),

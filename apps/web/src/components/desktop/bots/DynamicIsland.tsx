@@ -1,32 +1,49 @@
-import { AuthOrchestrationOperateScope, type DesktopBotDisplay } from "@t3tools/contracts";
+import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  AuthOrchestrationOperateScope,
+  type DesktopBotDisplay,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
   ArrowUpIcon,
   BotIcon,
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ChevronUpIcon,
   CircleAlertIcon,
   CircleStopIcon,
   EllipsisIcon,
   ExternalLinkIcon,
   MessageCircleIcon,
+  MessageSquareReplyIcon,
   MonitorIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useComposerDraftStore } from "../../../composerDraftStore";
 import { cn, newMessageId } from "../../../lib/utils";
+import { usePendingUserInputQuestionIndex } from "../../../questionAttachments";
+import { useQuietThreadProjection } from "../../../state/entities";
+import { useEnvironments } from "../../../state/environments";
 import { useEnvironmentScope } from "../../../state/session";
 import { threadEnvironment } from "../../../state/threads";
 import { useOrchestrationCommand } from "../../../state/use-orchestration-command";
 import { revealThreadPopout } from "../../../threadPopoutStore";
 import { MemberAvatar } from "../../channels/ChannelAvatar";
 import { useOpenBotMessage } from "../../chat/citationProcedure";
+import {
+  usePendingThreadRequests,
+  usePendingUserInputDraft,
+} from "../../chat/usePendingThreadRequests";
+import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { type BotActivity, type ActivityMode } from "./activity";
 import { BotPanelWindow } from "./BotPanelWindow";
-import { islandSize, type IslandPreference } from "./preferences";
+import { islandInlineReply, islandSize, type IslandPreference } from "./preferences";
 
 const MemberRequest = lazy(async () => ({
   default: (await import("../../channels/ChannelRequests")).MemberRequest,
@@ -103,7 +120,7 @@ export function IslandHeader({
     <button
       type="button"
       className={cn(
-        "flex cursor-pointer items-center justify-between overflow-hidden bg-black px-2.5 text-xs font-medium text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        "flex cursor-pointer items-center justify-between overflow-hidden bg-black px-2.5 text-xs font-medium text-white transition-[opacity,background-color] duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         !expanded && (notch ? "rounded-b-2xl" : "rounded-full"),
       )}
       aria-label={label}
@@ -233,16 +250,18 @@ function Reply({ item, close }: { readonly item: BotActivity; readonly close: ()
           void submit();
         }}
       >
-        <Input
-          aria-label={label}
-          placeholder={label}
-          disabled={busy}
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-            setRetry(null);
-          }}
-        />
+        <div className="min-w-0 flex-1">
+          <Input
+            aria-label={label}
+            placeholder={label}
+            disabled={busy}
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value);
+              setRetry(null);
+            }}
+          />
+        </div>
         <Button size="icon-sm" type="submit" disabled={busy || !text.trim()} aria-label={gt`Send`}>
           <ArrowUpIcon aria-hidden />
         </Button>
@@ -256,15 +275,233 @@ function Reply({ item, close }: { readonly item: BotActivity; readonly close: ()
   );
 }
 
+function IslandQuestionPanel({
+  threadRef,
+  item,
+  inlineReply,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly item: BotActivity;
+  readonly inlineReply: boolean;
+}) {
+  const gt = useGT();
+  const { environmentId, threadId } = threadRef;
+  const projection = useQuietThreadProjection(threadRef);
+  const canRespond = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const [error, setError] = useState<string | null>(null);
+  const promptRef = useRef("");
+  const composerRef = useRef(null);
+  const supportsQuestionAttachments =
+    useEnvironments().environments.find((entry) => entry.environmentId === environmentId)
+      ?.serverConfig != null;
+  const scope = { environmentId, activeThreadId: threadId, supportsQuestionAttachments };
+  const requests = usePendingThreadRequests({
+    ...scope,
+    serverProjection: projection?.projection ?? null,
+    composerDraftTarget: threadRef,
+    setComposerDraftPrompt: (target, prompt) =>
+      useComposerDraftStore.getState().setPrompt(target, prompt),
+    promptRef,
+    composerRef,
+    setThreadError: (_id, message) => setError(message),
+  });
+  const { activePendingProgress: progress } = usePendingUserInputDraft({
+    ...scope,
+    activePendingUserInput: requests.activePendingUserInput,
+  });
+
+  const pendingInput = requests.activePendingUserInput;
+  const question = progress?.activeQuestion ?? null;
+
+  if (!pendingInput || !progress || !question) {
+    return (
+      <Suspense
+        fallback={
+          <p role="status" className="text-xs text-muted-foreground">
+            <T>Loading request…</T>
+          </p>
+        }
+      >
+        <MemberRequest threadRef={threadRef} bot={item.bot} />
+      </Suspense>
+    );
+  }
+
+  const totalQuestions = pendingInput.questions.length;
+  const currentIndex = progress.questionIndex;
+  const requestKey = userInputDraftKey(environmentId, threadId, pendingInput.requestId);
+  const disabled = !canRespond || requests.activePendingIsResponding;
+
+  const setQuestionIndex = (nextIndex: number) => {
+    const clamped = Math.max(0, Math.min(totalQuestions - 1, nextIndex));
+    usePendingUserInputQuestionIndex.setState((current) => ({
+      ...current,
+      [requestKey]: clamped,
+    }));
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs font-medium text-muted-foreground">
+          {question.header || item.bot.name}
+        </span>
+        {totalQuestions > 1 ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost"
+              aria-label={gt`Previous question`}
+              disabled={disabled || currentIndex <= 0}
+              onClick={() => setQuestionIndex(currentIndex - 1)}
+            >
+              <ChevronLeftIcon aria-hidden />
+            </Button>
+            <span className="min-w-8 text-center text-xs text-muted-foreground tabular-nums">
+              {currentIndex + 1} / {totalQuestions}
+            </span>
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost"
+              aria-label={gt`Next question`}
+              disabled={disabled || currentIndex >= totalQuestions - 1}
+              onClick={() => setQuestionIndex(currentIndex + 1)}
+            >
+              <ChevronRightIcon aria-hidden />
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        key={question.id}
+        className="flex min-w-0 flex-col gap-2 transition-opacity duration-150 ease-out"
+      >
+        <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-sm font-medium">
+          {question.question}
+        </p>
+
+        {question.options.length > 0 ? (
+          <div className="flex flex-col gap-1">
+            {question.options.map((option, index) => {
+              const optionValue = option.value ?? option.label;
+              const selected =
+                !progress.usingCustomAnswer && progress.selectedOptionValues.includes(optionValue);
+              return (
+                <button
+                  key={optionValue}
+                  type="button"
+                  disabled={!inlineReply || disabled}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    if (!inlineReply || disabled) return;
+                    const toggled = requests.onSelectActivePendingUserInputOption(
+                      question.id,
+                      optionValue,
+                    );
+                    if (toggled && !question.multiSelect) {
+                      requests.onAdvanceActivePendingUserInput();
+                    }
+                  }}
+                  className={cn(
+                    "flex w-full items-start gap-2 rounded-lg border px-2.5 py-1.5 text-start text-xs transition-colors duration-150",
+                    selected
+                      ? "border-primary bg-primary/10 text-foreground"
+                      : "border-border/70 bg-muted/30 text-foreground hover:bg-muted",
+                    (!inlineReply || disabled) && "cursor-default opacity-80",
+                  )}
+                >
+                  <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded bg-background text-2xs font-medium text-muted-foreground tabular-nums">
+                    {index + 1}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">{option.label}</span>
+                    {option.description ? (
+                      <span className="block text-muted-foreground">{option.description}</span>
+                    ) : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {inlineReply ? (
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!disabled && progress.canAdvance) {
+                requests.onAdvanceActivePendingUserInput();
+              }
+            }}
+          >
+            {question.allowCustomAnswer !== false ? (
+              <div className="min-w-0 flex-1">
+                <Input
+                  size="sm"
+                  disabled={disabled}
+                  aria-label={gt`Type your answer`}
+                  placeholder={gt`Type your answer…`}
+                  value={progress.customAnswer}
+                  onChange={(event) =>
+                    requests.onChangeActivePendingUserInputCustomAnswer(
+                      question.id,
+                      event.target.value,
+                    )
+                  }
+                />
+              </div>
+            ) : null}
+            <Button
+              type="submit"
+              size="xs"
+              disabled={
+                disabled ||
+                !progress.canAdvance ||
+                (progress.isLastQuestion && !progress.isComplete)
+              }
+            >
+              {progress.isLastQuestion ? (
+                <T context="verb, submits answers">Submit</T>
+              ) : (
+                <T context="button that goes to the next question">Next</T>
+              )}
+            </Button>
+          </form>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            <T>Inline replies are paused. Enable inline replies or open chat to respond.</T>
+          </p>
+        )}
+      </div>
+
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function IslandDetails({
   items,
   activities,
+  inlineReply,
+  onToggleInlineReply,
+  onSelectActivity,
   close,
   dismiss,
   takeOver,
 }: {
   readonly items: readonly BotActivity[];
   readonly activities: readonly BotActivity[];
+  readonly inlineReply: boolean;
+  readonly onToggleInlineReply?: ((enabled: boolean) => void) | undefined;
+  readonly onSelectActivity: (key: string) => void;
   readonly close: () => void;
   readonly dismiss: (item: BotActivity) => void;
   readonly takeOver: (key: string) => void;
@@ -295,37 +532,111 @@ function IslandDetails({
   const item = items[0]!;
   const { mode, thread } = item;
   const ref = { environmentId: thread.environmentId, threadId: thread.id };
+  const navigableActivities =
+    mode == "working" ? [] : activities.filter((entry) => entry.mode != "working");
+  const currentActivityIndex = navigableActivities.findIndex((entry) => entry.key == item.key);
+  const showActivityPager = navigableActivities.length > 1 && currentActivityIndex >= 0;
+
+  const stepActivity = (delta: number) => {
+    if (!showActivityPager) return;
+    const nextIndex =
+      (currentActivityIndex + delta + navigableActivities.length) % navigableActivities.length;
+    const target = navigableActivities[nextIndex];
+    if (target) onSelectActivity(target.key);
+  };
+
   const count =
     mode == "message"
       ? activities.filter(
           (entry) => entry.mode == "message" && entry.thread.environmentId == thread.environmentId,
         ).length
       : activities.filter((entry) => entry.mode != "working" && entry.mode != "message").length - 1;
+
   if (mode == "working")
     return (
-      <div className="divide-y divide-border">
-        {items.map((entry) => (
-          <div className="flex items-center gap-2 py-1.5" key={entry.key}>
-            <button
+      <div className="flex flex-col gap-2">
+        <div className="divide-y divide-border">
+          {items.map((entry) => (
+            <div className="flex items-center gap-2 py-1.5" key={entry.key}>
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 items-center gap-2 text-start"
+                onClick={() => open(entry)}
+              >
+                <Face item={entry} />
+                <span className="flex min-w-0 flex-col">
+                  <strong className="truncate text-sm font-medium">{entry.bot.name}</strong>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {entry.thread.title}
+                  </span>
+                </span>
+              </button>
+              {inlineReply ? <StopButton item={entry} close={close} /> : null}
+            </div>
+          ))}
+        </div>
+        {onToggleInlineReply ? (
+          <footer className="flex items-center justify-end border-t pt-2">
+            <Button
               type="button"
-              className="flex min-w-0 flex-1 items-center gap-2 text-start"
-              onClick={() => open(entry)}
+              size="xs"
+              variant={inlineReply ? "secondary" : "ghost"}
+              aria-pressed={inlineReply}
+              onClick={() => onToggleInlineReply(!inlineReply)}
             >
-              <Face item={entry} />
-              <span className="flex min-w-0 flex-col">
-                <strong className="truncate text-sm font-medium">{entry.bot.name}</strong>
-                <span className="truncate text-xs text-muted-foreground">{entry.thread.title}</span>
-              </span>
-            </button>
-            <StopButton item={entry} close={close} />
-          </div>
-        ))}
+              <MessageSquareReplyIcon aria-hidden />
+              {inlineReply ? <T>Inline actions on</T> : <T>Inline actions off</T>}
+            </Button>
+          </footer>
+        ) : null}
       </div>
     );
+
   const pending = mode == "approval" || mode == "question";
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {pending ? (
+    <div className="flex min-w-0 flex-col gap-2 transition-opacity duration-150 ease-out">
+      {showActivityPager ? (
+        <div className="flex items-center justify-between gap-2 border-b pb-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Face item={item} />
+            <span className="truncate text-xs font-medium">{item.bot.name}</span>
+            <Badge variant="outline" size="sm">
+              {currentActivityIndex + 1} / {navigableActivities.length}
+            </Badge>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost"
+              aria-label={gt`Previous item`}
+              onClick={() => stepActivity(-1)}
+            >
+              <ChevronLeftIcon aria-hidden />
+            </Button>
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost"
+              aria-label={gt`Next item`}
+              onClick={() => stepActivity(1)}
+            >
+              <ChevronRightIcon aria-hidden />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {mode == "question" ? (
+        <>
+          <IslandQuestionPanel threadRef={ref} item={item} inlineReply={inlineReply} />
+          {thread.pendingSubagentRequest ? (
+            <Suspense>
+              <ChildApprovals threadRef={ref} />
+            </Suspense>
+          ) : null}
+        </>
+      ) : mode == "approval" ? (
         <Suspense
           fallback={
             <p role="status" className="text-xs">
@@ -345,8 +656,8 @@ function IslandDetails({
               : thread.source.latestVisibleMessage?.text.slice(0, 600)}
         </p>
       )}
-      {mode == "message" && <Reply item={item} close={close} />}
-      <footer className="flex items-center justify-end gap-2">
+      {mode == "message" && inlineReply ? <Reply item={item} close={close} /> : null}
+      <footer className="flex flex-wrap items-center justify-end gap-2">
         <span className="mr-auto text-xs text-muted-foreground">
           {mode == "message"
             ? gt`${{ count }} unread`
@@ -354,6 +665,19 @@ function IslandDetails({
               ? gt`${{ count }} more waiting`
               : null}
         </span>
+        {onToggleInlineReply ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant={inlineReply ? "secondary" : "ghost"}
+            aria-label={inlineReply ? gt`Disable inline replies` : gt`Enable inline replies`}
+            title={inlineReply ? gt`Inline replies on` : gt`Inline replies off`}
+            aria-pressed={inlineReply}
+            onClick={() => onToggleInlineReply(!inlineReply)}
+          >
+            <MessageSquareReplyIcon aria-hidden />
+          </Button>
+        ) : null}
         {mode == "failed" && (
           <Button
             size="xs"
@@ -387,6 +711,7 @@ export function DynamicIsland({
   hide,
   dismiss,
   takeOver,
+  onToggleInlineReply,
 }: {
   readonly display: DesktopBotDisplay;
   readonly preference: IslandPreference;
@@ -394,6 +719,7 @@ export function DynamicIsland({
   readonly hide: () => void;
   readonly dismiss: (item: BotActivity) => void;
   readonly takeOver: (key: string) => void;
+  readonly onToggleInlineReply?: ((enabled: boolean) => void) | undefined;
 }) {
   const gt = useGT();
   const [held, setHeld] = useState<string | null>(null);
@@ -409,6 +735,7 @@ export function DynamicIsland({
     setHeld(null);
     setHover(false);
   };
+  const inlineReply = islandInlineReply(preference);
   const locked = activities.find((candidate) => candidate.key == held);
   const item = locked ?? activities[0];
   const expanded = locked != null;
@@ -454,7 +781,7 @@ export function DynamicIsland({
           expanded
             ? {
                 width: Math.min(560, display.workArea.width),
-                maxHeight: Math.min(380, display.workArea.height),
+                maxHeight: Math.min(420, display.workArea.height),
               }
             : undefined
         }
@@ -467,8 +794,17 @@ export function DynamicIsland({
             return;
           event.preventDefault();
           const selected = await window.desktopBridge?.showContextMenu([
+            ...(onToggleInlineReply
+              ? [
+                  {
+                    id: "inline-reply",
+                    label: inlineReply ? gt`Disable inline replies` : gt`Enable inline replies`,
+                  },
+                ]
+              : []),
             { id: "hide", label: gt`Hide Dynamic Island` },
           ]);
+          if (selected == "inline-reply") onToggleInlineReply?.(!inlineReply);
           if (selected == "hide") hide();
         }}
         onMouseEnter={() => {
@@ -504,6 +840,12 @@ export function DynamicIsland({
               key={locked.key}
               items={items}
               activities={activities}
+              inlineReply={inlineReply}
+              onToggleInlineReply={onToggleInlineReply}
+              onSelectActivity={(nextKey) => {
+                setHeld(nextKey);
+                if (keyboard) setKeyboard(nextKey);
+              }}
               dismiss={dismiss}
               takeOver={takeOver}
               close={close}

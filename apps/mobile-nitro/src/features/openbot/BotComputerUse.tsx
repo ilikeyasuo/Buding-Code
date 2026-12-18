@@ -10,13 +10,14 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { Text, View } from "nitro-ui-renderer";
+import { Image, Text, View } from "nitro-ui-renderer";
 import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { imageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -39,6 +40,10 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
   );
   const [busy, setBusy] = useState(false);
   const [apps, setApps] = useState<readonly string[]>([]);
+  const [screenshot, setScreenshot] = useState<{
+    readonly uri: string;
+    readonly path: string;
+  } | null>(null);
   const [permissionResults, setPermissionResults] = useState<
     readonly OpenBotMacAutomationPermissionResult[]
   >([]);
@@ -208,6 +213,53 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
                 }}
               />
             </View>
+
+            {snapshot.allowScreenCapture ? (
+              <View layout={{ gap: 8 }}>
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={busy || !canManage || snapshot.emergencyStopped}
+                    label={m(msg("Capture test screenshot"))}
+                    onPress={() => {
+                      void dispatch({ _tag: "captureScreen" }).then((res) => {
+                        if (res._tag === "Success" && res.value._tag === "screenshot") {
+                          setScreenshot({
+                            uri: `data:${res.value.mimeType};base64,${res.value.dataBase64}`,
+                            path: res.value.path,
+                          });
+                        }
+                      });
+                    }}
+                  />
+                  {screenshot ? (
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Clear"))}
+                      onPress={() => setScreenshot(null)}
+                    />
+                  ) : null}
+                </View>
+                {screenshot ? (
+                  <View
+                    layout={{ gap: 6, padding: 8 }}
+                    style={{ background: theme.subtle, cornerRadius: 10 }}
+                  >
+                    <Image
+                      image={imageLoaderFor(screenshot.uri)}
+                      resizeMode="contain"
+                      layout={{ width: "100%", height: 180 }}
+                      style={{ cornerRadius: 8 }}
+                    />
+                    <Text color={theme.secondary} fontSize={11} numberOfLines={1}>
+                      {screenshot.path}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
 
             <View
               layout={{

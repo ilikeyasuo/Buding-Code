@@ -18,10 +18,11 @@ import {
   type OpenBotChannelTaskWait,
   type OpenBotChannelWorkStep,
 } from "@t3tools/contracts";
-import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
+import { leadingAddress } from "@t3tools/shared/chat-tag-references";
 import {
   awaitingChannelReplies,
   channelRows,
+  channelTaskInstructionPreview,
   stoppedChannelTasks,
 } from "@t3tools/shared/openbotChannelPresentation";
 import { AsyncResult } from "effect/reactivity";
@@ -130,6 +131,14 @@ function ChannelView(props: {
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const atBottom = useRef(true);
+  const rowOffsetsRef = useRef(new Map<string, number>());
+
+  const jumpToMessage = (messageId: string) => {
+    const y = rowOffsetsRef.current.get(messageId);
+    if (y === undefined) return;
+    atBottom.current = false;
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
+  };
 
   const [readOnView] = useState(trackOpenBotChannelRead);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the person has seen the channel up to its newest message
@@ -382,12 +391,17 @@ function ChannelView(props: {
             messages={allMessages}
             bots={bots}
             waits={waits}
+            decisionRoutes={page.decisionRoutes}
             unreadFromId={unreadFromId}
             archived={channel.archived}
+            onRowLayout={(key, y) => {
+              rowOffsetsRef.current.set(key, y);
+            }}
             actions={{
               onReply: setReplyTo,
               onDelete,
               onPressPreview: setPreviewFile,
+              onJumpToMessage: jumpToMessage,
             }}
           />
         )}
@@ -411,7 +425,11 @@ function ChannelView(props: {
                   {nameOf(task.ownerAgentId)}
                 </Text>
                 <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-                  {expandChatTagReferences(task.instruction).slice(0, 160)}
+                  {channelTaskInstructionPreview(
+                    task.instruction,
+                    task.ownerAgentId,
+                    nameOf(task.ownerAgentId),
+                  ).slice(0, 160)}
                 </Text>
                 <Text className="text-xs text-foreground-muted">
                   {task.state == "queued" ? (
@@ -607,7 +625,11 @@ function ChannelView(props: {
                 <Text className="font-t3-semibold text-xs text-foreground">
                   {nameOf(task.ownerAgentId)}
                 </Text>{" "}
-                {expandChatTagReferences(task.instruction)}
+                {channelTaskInstructionPreview(
+                  task.instruction,
+                  task.ownerAgentId,
+                  nameOf(task.ownerAgentId),
+                )}
               </Text>
               {task.error == OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR ? (
                 <Text className="text-xs text-foreground-muted">
@@ -685,6 +707,7 @@ function ChannelView(props: {
           bots={bots}
           replyTo={replyTo}
           onCancelReply={() => setReplyTo(null)}
+          onJumpToMessage={jumpToMessage}
           onPressPreview={setPreviewFile}
           onSend={onSend}
         />

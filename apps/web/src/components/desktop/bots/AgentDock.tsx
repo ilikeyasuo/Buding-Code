@@ -10,6 +10,7 @@ import {
   GripHorizontalIcon,
   InboxIcon,
   PlusIcon,
+  ScanIcon,
   SettingsIcon,
   XIcon,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { BotPanelWindow } from "./BotPanelWindow";
 import type { BotActivity, DockSeat, PanelEnvironment } from "./activity";
 import { dockDisplays, dockOffset, type DockPreference, useDockSeats } from "./preferences";
+import { openScreenAsk } from "./screenAskStore";
 
 const DockChat = lazy(() => import("./DockChat"));
 
@@ -197,6 +199,8 @@ function DockSurface({
   display,
   view,
   show,
+  pinnedOpen,
+  onTogglePin,
   saved,
   save,
 }: DockProps & {
@@ -205,6 +209,8 @@ function DockSurface({
   readonly display: DesktopBotDisplay | null;
   readonly view: View | null;
   readonly show: (view: View | null) => void;
+  readonly pinnedOpen: boolean;
+  readonly onTogglePin: () => void;
   readonly saved: readonly string[];
   readonly save: (keys: readonly string[]) => void;
 }) {
@@ -265,7 +271,7 @@ function DockSurface({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- In-window mode shares the app's focus, so outside clicks replace native window blur.
   useEffect(() => {
-    if (display || !view) return;
+    if (display || !view || pinnedOpen) return;
     const outside = (event: PointerEvent) => {
       if (
         surface.current &&
@@ -285,7 +291,7 @@ function DockSurface({
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [display, view, show]);
+  }, [display, view, pinnedOpen, show]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The pointer may leave when a display is disconnected.
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -303,6 +309,7 @@ function DockSurface({
   const summary = gt`Agent Dock`;
   const manage = gt`Manage shortcuts`;
   const resultsTitle = gt`Unread replies`;
+  const screenAskTitle = gt`Screen Ask`;
   const dock = (
     <div
       ref={surface}
@@ -347,6 +354,8 @@ function DockSurface({
                 key={JSON.stringify([chat.key, view.threadId])}
                 seat={chat}
                 initialThread={view.threadId}
+                pinned={pinnedOpen}
+                onTogglePin={onTogglePin}
                 close={close}
               />
             </Suspense>
@@ -602,6 +611,22 @@ function DockSurface({
           <Button
             size="icon-sm"
             variant="ghost"
+            onPointerEnter={(event) => showHint(event.currentTarget, screenAskTitle)}
+            onPointerLeave={() => setHint(null)}
+            aria-label={screenAskTitle}
+            onClick={() => {
+              void window.desktopBridge?.revealWindow();
+              openScreenAsk({
+                environmentId: environment.environmentId,
+                agentId: chat?.kind == "bot" ? chat.bot.id : null,
+              });
+            }}
+          >
+            <ScanIcon aria-hidden />
+          </Button>
+          <Button
+            size="icon-sm"
+            variant="ghost"
             onPointerEnter={(event) => showHint(event.currentTarget, manage)}
             onPointerLeave={() => setHint(null)}
             aria-label={manage}
@@ -620,7 +645,9 @@ function DockSurface({
       edge={preference.edge}
       offset={drag ? drag.next : offset}
       keyboard={!!view}
-      onBlur={close}
+      onBlur={() => {
+        if (!pinnedOpen) close();
+      }}
       onClose={hide}
     >
       {dock}
@@ -633,7 +660,12 @@ function DockSurface({
 export default function AgentDock(props: DockProps) {
   const { environments, displays, preference } = props;
   const [selected, select] = useState<EnvironmentId | null>(null);
-  const [view, show] = useState<View | null>(null);
+  const [view, setView] = useState<View | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const show = (next: View | null) => {
+    setView(next);
+    if (!next) setPinned(false);
+  };
   const environment = environments.find((env) => env.environmentId == selected) ?? environments[0]!;
   const { saved, save } = useDockSeats(
     environment.environmentId,
@@ -649,6 +681,8 @@ export default function AgentDock(props: DockProps) {
       select={select}
       view={view && view.displayId == (display ? display.id : null) ? view : null}
       show={show}
+      pinnedOpen={pinned}
+      onTogglePin={() => setPinned((value) => !value)}
       saved={saved}
       save={save}
       {...props}

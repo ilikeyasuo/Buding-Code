@@ -5,7 +5,9 @@ import {
   type EnvironmentId,
   type OpenBotBot,
   type OpenBotChannelSummary,
+  type OpenBotWorkflowConcurrencyMode,
   type OpenBotWorkflowDetail,
+  type OpenBotWorkflowQueuePage,
   type OpenBotWorkflowResult,
   type OpenBotWorkflowRuns,
   type OpenBotWorkflowFileResult,
@@ -572,7 +574,7 @@ function WorkflowDetail(
   const detail = useAtomValue(serverEnvironment.openbotWorkflowDetail({ environmentId, input }));
   const runs = useAtomValue(serverEnvironment.openbotWorkflowRuns({ environmentId, input }));
   const [editing, edit] = useState(props.mode == "edit");
-  const [pane, setPane] = useState<"flow" | "list" | "runs" | "versions">(
+  const [pane, setPane] = useState<"flow" | "list" | "runs" | "queue" | "versions">(
     props.mode == "runs" ? "runs" : "flow",
   );
   const info = AsyncResult.getOrElse(detail, () => null);
@@ -606,6 +608,11 @@ function WorkflowDetail(
     );
   const { summary, triggers } = info;
   const latest = live?.runs[0];
+  const activeRunCount =
+    live?.runs.filter(({ run }) => run.status == "running" || run.status == "approval").length ?? 0;
+  const queuedCount = live?.queuedTotal ?? live?.queued?.length ?? 0;
+  const concurrencyMode: OpenBotWorkflowConcurrencyMode = summary.concurrency?.mode ?? "skip";
+  const concurrencyLimit = summary.concurrency?.limit ?? 2;
   const graph = workflowGraph(info.graph);
   return (
     <>
@@ -628,6 +635,15 @@ function WorkflowDetail(
               disabled={busy}
               onPress={() => void act({ _tag: "pause", workflowId, paused: !summary.paused })}
             />
+            {activeRunCount > 0 ? (
+              <Button
+                compact
+                tone="danger"
+                label={m(msg("Stop all runs"))}
+                disabled={busy}
+                onPress={() => void act({ _tag: "stopAllRuns", workflowId })}
+              />
+            ) : null}
           </>
         ) : null}
       </View>
@@ -644,12 +660,60 @@ function WorkflowDetail(
           ].join(" · ")}
         </Caption>
       ) : null}
+      {editable ? (
+        <Path flow>
+          <Caption tone="title">{m(msg("Concurrency"))}</Caption>
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            {(
+              [
+                ["skip", m(msg("Skip"))],
+                ["queue", m(msg("Queue"))],
+                ["parallel", m(msg("Parallel"))],
+              ] as const
+            ).map(([mode, label]) => (
+              <Button
+                key={mode}
+                compact
+                tone={concurrencyMode === mode ? "primary" : "secondary"}
+                disabled={busy}
+                label={label}
+                onPress={() =>
+                  void act({
+                    _tag: "setConcurrency",
+                    workflowId,
+                    mode,
+                    ...(mode === "parallel" ? { limit: concurrencyLimit } : {}),
+                  })
+                }
+              />
+            ))}
+          </View>
+          {concurrencyMode === "parallel" ? (
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              <Caption>{m(msg("Max parallel runs"))}</Caption>
+              {[2, 3, 4, 5, 6, 8, 10].map((limit) => (
+                <Button
+                  key={limit}
+                  compact
+                  tone={concurrencyLimit === limit ? "primary" : "secondary"}
+                  disabled={busy}
+                  label={String(limit)}
+                  onPress={() =>
+                    void act({ _tag: "setConcurrency", workflowId, mode: "parallel", limit })
+                  }
+                />
+              ))}
+            </View>
+          ) : null}
+        </Path>
+      ) : null}
       <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
         {(
           [
             ["flow", m(msg("Flow"))],
             ["list", m(msg("List"))],
             ["runs", m(msg("Runs"))],
+            ["queue", queuedCount > 0 ? `${m(msg("Queue"))} (${queuedCount})` : m(msg("Queue"))],
             ["versions", m(msg("Versions"))],
           ] as const
         ).map(([value, label]) => (
@@ -664,6 +728,8 @@ function WorkflowDetail(
       </View>
       {pane == "versions" ? (
         <Versions {...props} detail={info} />
+      ) : pane == "queue" ? (
+        <WaitingQueue {...props} workflowId={workflowId} live={live} />
       ) : pane == "runs" ? (
         live ? (
           <Runs {...props} graph={graph} live={live} />
@@ -800,6 +866,136 @@ function Flow({ graph, flow, latest, actions, add }: FlowProps) {
   });
 }
 
+function triggerTypeLabel(
+  type: OpenBotWorkflowDetail["triggers"][number]["type"],
+  m: ReturnType<typeof useMessages>,
+): string {
+  switch (type) {
+    case "manual":
+      return m(msg("Manual"));
+    case "schedule":
+      return m(msg("Schedule"));
+    case "webhook":
+      return m(msg("Webhook"));
+    case "email":
+      return m(msg("New email"));
+    case "message":
+      return m(msg("Message"));
+    case "github":
+      return m(msg("GitHub"));
+    case "discord":
+      return m(msg("Discord"));
+    case "telegram":
+      return m(msg("Telegram"));
+    case "slack":
+      return m(msg("Slack"));
+  }
+}
+
+function WaitingQueue({
+  workflowId,
+  live,
+  act,
+  allowed,
+  busy,
+}: Session & { workflowId: string; live: OpenBotWorkflowRuns | null }) {
+  const m = useMessages();
+  const locale = useLocale();
+  const [query, setQuery] = useState("");
+  const [loaded, setLoaded] = useState<OpenBotWorkflowQueuePage | null>(null);
+  const refresh = async (nextQuery = query) => {
+    const trimmed = nextQuery.trim();
+    const res = await act({
+      _tag: "queue",
+      workflowId,
+      limit: 50,
+      ...(trimmed.length > 0 ? { query: trimmed } : {}),
+    });
+    if (res?._tag === "queue") setLoaded(res.page);
+  };
+  const items = loaded?.items ?? live?.queued ?? [];
+  const total = loaded?.total ?? live?.queuedTotal ?? items.length;
+  return (
+    <View layout={{ gap: 8 }}>
+      <View
+        layout={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Caption tone="title">{`${m(msg("Waiting queue"))} (${total})`}</Caption>
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          <Button
+            compact
+            tone="secondary"
+            disabled={busy}
+            label={m(msg("Refresh"))}
+            onPress={() => void refresh()}
+          />
+          {allowed && total > 0 ? (
+            <Button
+              compact
+              tone="danger"
+              disabled={busy}
+              label={m(msg("Clear queue"))}
+              onPress={() =>
+                void confirmAction(
+                  m(msg("Clear waiting queue?")),
+                  m(msg("All queued triggers for this workflow will be removed.")),
+                  m(msg("Clear queue")),
+                  () => {
+                    void act({ _tag: "clearQueue", workflowId }).then(() => void refresh());
+                  },
+                )
+              }
+            />
+          ) : null}
+        </View>
+      </View>
+      <Field label={m(msg("Filter queue"))} value={query} change={setQuery} />
+      {items.length === 0 ? (
+        <Caption>{m(msg("No queued events."))}</Caption>
+      ) : (
+        items.map((item) => (
+          <Path key={item.id} flow>
+            <Caption tone="title">{`${item.source} · ${new Date(item.receivedAt).toLocaleString(locale)}`}</Caption>
+            {item.item ? <Caption tone="body">{item.item}</Caption> : null}
+            {allowed ? (
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={busy}
+                  label={m(msg("Run now"))}
+                  onPress={() => {
+                    void act({ _tag: "runQueued", workflowId, queueId: item.id }).then(
+                      () => void refresh(),
+                    );
+                  }}
+                />
+                <Button
+                  compact
+                  tone="danger"
+                  disabled={busy}
+                  label={m(msg("Remove"))}
+                  onPress={() => {
+                    void act({ _tag: "removeQueued", workflowId, queueId: item.id }).then(
+                      () => void refresh(),
+                    );
+                  }}
+                />
+              </View>
+            ) : null}
+          </Path>
+        ))
+      )}
+    </View>
+  );
+}
+
 function Trigger({
   trigger,
   workflowId,
@@ -816,7 +1012,9 @@ function Trigger({
   };
   return (
     <Path flow>
-      <Caption tone="title">{m(msg("Trigger")) + " · " + trigger.type}</Caption>
+      <Caption tone="title">
+        {m(msg("Trigger")) + " · " + triggerTypeLabel(trigger.type, m)}
+      </Caption>
       {trigger.nextDueAt ? (
         <Caption>
           {m(msg("Next run")) + " · " + new Date(trigger.nextDueAt).toLocaleString(locale)}

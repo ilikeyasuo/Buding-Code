@@ -13,6 +13,12 @@ import {
   type OpenBotChannelRoutineInput,
   type OpenBotRoutineLimitPolicy,
   type OpenBotRoutineMissedPolicy,
+  type OpenBotRoutineResultConnectionOption,
+  type OpenBotRoutineResultDelivery,
+  type OpenBotRoutineResultDeliveryReason,
+  type OpenBotRoutineResultDeliveryStatus,
+  type OpenBotRoutineResultDestination,
+  type OpenBotRoutineResultDestinationInput,
 } from "@t3tools/contracts";
 import {
   ROUTINE_KINDS,
@@ -40,7 +46,7 @@ import {
 } from "@t3tools/shared/openbotRoutineSchedule";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 
 import { SecretTextInput } from "../../components/ui/SecretTextInput";
@@ -396,13 +402,278 @@ function RoutineEditor(props: {
   );
 }
 
+function useDeliveryStatusLabel() {
+  const gt = useGT();
+  return (status: OpenBotRoutineResultDeliveryStatus, place: string) => {
+    switch (status) {
+      case "pending":
+        return gt`Waiting to send to ${{ place }}`;
+      case "sending":
+        return gt`Sending to ${{ place }}`;
+      case "sent":
+        return gt`Sent to ${{ place }}`;
+      case "failed":
+        return gt`Not sent to ${{ place }}`;
+      case "uncertain":
+        return gt`May be incomplete in ${{ place }}`;
+    }
+  };
+}
+
+function useDeliveryReasonLabel() {
+  const gt = useGT();
+  return (reason: OpenBotRoutineResultDeliveryReason) => {
+    switch (reason) {
+      case "expired":
+        return gt`the connection was off for a day`;
+      case "connection-gone":
+        return gt`the connection is off or removed`;
+      case "refused":
+        return gt`cannot post in this place`;
+      case "send-failed":
+        return gt`the platform did not accept it`;
+      case "restart":
+        return gt`the server stopped during the send`;
+      case "stopped":
+        return gt`sending to this place was turned off`;
+    }
+  };
+}
+
+function RoutineResultDestinationSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly agentId: string;
+  readonly routineId: string;
+  readonly disabled: boolean;
+}) {
+  const gt = useGT();
+  const runAction = useAtomCommand(serverEnvironment.openbotRoutineResultsAction, {
+    reportFailure: false,
+  });
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [options, setOptions] = useState<readonly OpenBotRoutineResultConnectionOption[]>([]);
+  const [saved, setSaved] = useState<OpenBotRoutineResultDestination | null | undefined>(undefined);
+
+  const load = async () => {
+    setLoading(true);
+    setLoadFailed(false);
+    const [optionsResult, destinationResult] = await Promise.all([
+      runAction({ environmentId: props.environmentId, input: { _tag: "options" } }),
+      runAction({
+        environmentId: props.environmentId,
+        input: { _tag: "destination", agentId: props.agentId, routineId: props.routineId },
+      }),
+    ]);
+    setLoading(false);
+    if (
+      optionsResult._tag === "Success" &&
+      optionsResult.value._tag === "options" &&
+      destinationResult._tag === "Success" &&
+      destinationResult.value._tag === "destination"
+    ) {
+      setOptions(optionsResult.value.connections);
+      setSaved(destinationResult.value.destination);
+    } else {
+      setLoadFailed(true);
+    }
+  };
+
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && saved === undefined && !loading) {
+      void load();
+    }
+  };
+
+  const persist = async (destination: OpenBotRoutineResultDestinationInput | null) => {
+    if (props.disabled || saving) return;
+    setSaving(true);
+    const result = await runAction({
+      environmentId: props.environmentId,
+      input: {
+        _tag: "setDestination",
+        agentId: props.agentId,
+        routineId: props.routineId,
+        destination,
+      },
+    });
+    setSaving(false);
+    if (result._tag !== "Success" || result.value._tag !== "destination") {
+      reportOpenBotFailure(gt`Could not update the routine result destination.`, result);
+      return;
+    }
+    setSaved(result.value.destination);
+  };
+
+  const places = options.flatMap((connection) =>
+    connection.places.map((place) => ({
+      key: `${connection.connectionId}/${place.id}`,
+      label: `${connection.connectionName} · ${place.name}`,
+      input: {
+        connectionId: connection.connectionId,
+        placeId: place.id,
+        placeName: place.name,
+      } satisfies OpenBotRoutineResultDestinationInput,
+    })),
+  );
+  const failedConnections = options.filter((connection) => connection.placesFailed);
+
+  return (
+    <View className="gap-2">
+      <View className="flex-row items-center justify-between gap-2">
+        <Button
+          size="compact"
+          tone="text"
+          label={
+            saved
+              ? `${gt`Result destination`}: ${saved.connectionName} · ${saved.placeName}`
+              : open
+                ? gt`Hide result destination`
+                : gt`Result destination`
+          }
+          onPress={toggleOpen}
+        />
+      </View>
+      {open ? (
+        <View className="gap-2 rounded-lg bg-subtle p-2.5">
+          {loading ? (
+            <Text className="text-xs text-foreground-muted">{gt`Loading result destinations…`}</Text>
+          ) : loadFailed ? (
+            <View className="flex-row items-center justify-between gap-2">
+              <Text className="text-xs text-foreground-muted">
+                {gt`Could not load the messaging places.`}
+              </Text>
+              <Button
+                size="compact"
+                tone="secondary"
+                label={gt`Retry`}
+                onPress={() => void load()}
+              />
+            </View>
+          ) : (
+            <>
+              <View className="flex-row items-center justify-between gap-2">
+                <Text className="text-xs font-t3-medium text-foreground">
+                  {gt`Send answers to`}
+                </Text>
+                {saved ? (
+                  <Button
+                    size="compact"
+                    tone="text"
+                    disabled={props.disabled || saving}
+                    label={gt`Remove`}
+                    onPress={() => void persist(null)}
+                  />
+                ) : null}
+              </View>
+              <View className="flex-row flex-wrap gap-1.5">
+                <Chip
+                  label={gt`Only this chat`}
+                  selected={saved === null}
+                  onPress={() => void persist(null)}
+                />
+                {places.map((place) => {
+                  const selected =
+                    saved !== null &&
+                    saved !== undefined &&
+                    saved.connectionId === place.input.connectionId &&
+                    saved.placeId === place.input.placeId;
+                  return (
+                    <Chip
+                      key={place.key}
+                      label={place.label}
+                      selected={selected}
+                      onPress={() => void persist(place.input)}
+                    />
+                  );
+                })}
+              </View>
+              {places.length === 0 ? (
+                <Text className="text-xs text-foreground-muted">
+                  {gt`Connect Telegram, Discord, Slack, or WhatsApp in Integrations to deliver routine answers outside this chat.`}
+                </Text>
+              ) : null}
+              {failedConnections.map((connection) => (
+                <Text key={connection.connectionId} className="text-xs text-foreground-muted">
+                  {`${gt`Could not load the places of`} ${connection.connectionName}.`}
+                </Text>
+              ))}
+            </>
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function RoutineRuns(props: {
   readonly environmentId: EnvironmentId;
   readonly target: OpenBotRoutineTarget;
   readonly routineId: string;
+  readonly canManageResultDestinations: boolean;
 }) {
+  const gt = useGT();
   const statusLabel = useRunStatusLabel();
+  const deliveryStatusLabel = useDeliveryStatusLabel();
+  const deliveryReasonLabel = useDeliveryReasonLabel();
   const formatTime = useMessageTimeFormatter();
+  const runDeliveryAction = useAtomCommand(serverEnvironment.openbotRoutineResultsAction, {
+    reportFailure: false,
+  });
+  const agentId = "botId" in props.target ? props.target.botId : null;
+  const [deliveries, setDeliveries] = useState<readonly OpenBotRoutineResultDelivery[]>([]);
+  const [resendingRunId, setResendingRunId] = useState<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads delivery statuses for recent runs of a bot routine when runs list is expanded
+  useEffect(() => {
+    if (!props.canManageResultDestinations || !agentId) return;
+    let active = true;
+    void runDeliveryAction({
+      environmentId: props.environmentId,
+      input: { _tag: "deliveries", agentId, routineId: props.routineId },
+    }).then((result) => {
+      if (!active) return;
+      if (result._tag === "Success" && result.value._tag === "deliveries") {
+        setDeliveries(result.value.deliveries);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    props.canManageResultDestinations,
+    agentId,
+    props.environmentId,
+    props.routineId,
+    runDeliveryAction,
+  ]);
+
+  const resend = async (runId: string) => {
+    if (!agentId || resendingRunId !== null) return;
+    setResendingRunId(runId);
+    const result = await runDeliveryAction({
+      environmentId: props.environmentId,
+      input: { _tag: "resend", agentId, runId },
+    });
+    setResendingRunId(null);
+    if (result._tag !== "Success") {
+      reportOpenBotFailure(gt`Could not send the answer again.`, result);
+      return;
+    }
+    const refreshed = await runDeliveryAction({
+      environmentId: props.environmentId,
+      input: { _tag: "deliveries", agentId, routineId: props.routineId },
+    });
+    if (refreshed._tag === "Success" && refreshed.value._tag === "deliveries") {
+      setDeliveries(refreshed.value.deliveries);
+    }
+  };
+
+  const deliveryByRunId = new Map(deliveries.map((item) => [item.runId, item]));
   const query = useEnvironmentQuery(
     serverEnvironment.openbotChannelRoutineRuns({
       environmentId: props.environmentId,
@@ -426,17 +697,51 @@ function RoutineRuns(props: {
   }
   return (
     <View className="gap-1.5 rounded-lg bg-subtle p-2">
-      {runs.map((run) => (
-        <View key={run.id} className="gap-0.5">
-          <View className="flex-row items-center justify-between gap-2">
-            <Text className="font-t3-medium text-xs text-foreground">
-              {statusLabel(run.status)}
-            </Text>
-            <Text className="text-xs text-foreground-muted">{formatTime(run.createdAt)}</Text>
+      {runs.map((run) => {
+        const delivery = deliveryByRunId.get(run.id);
+        const deliveryText = delivery
+          ? delivery.reason
+            ? `${deliveryStatusLabel(delivery.status, delivery.destination.placeName)}: ${deliveryReasonLabel(delivery.reason)}`
+            : deliveryStatusLabel(delivery.status, delivery.destination.placeName)
+          : null;
+        const canResend =
+          delivery !== undefined &&
+          (delivery.status === "failed" || delivery.status === "uncertain");
+        return (
+          <View key={run.id} className="gap-0.5">
+            <View className="flex-row items-center justify-between gap-2">
+              <Text className="font-t3-medium text-xs text-foreground">
+                {statusLabel(run.status)}
+              </Text>
+              <Text className="text-xs text-foreground-muted">{formatTime(run.createdAt)}</Text>
+            </View>
+            {run.error ? <Text className="text-xs text-danger-foreground">{run.error}</Text> : null}
+            {deliveryText ? (
+              <View className="flex-row items-center justify-between gap-2">
+                <Text
+                  className={cn(
+                    "min-w-0 flex-1 text-xs",
+                    delivery?.status === "failed"
+                      ? "text-danger-foreground"
+                      : "text-foreground-muted",
+                  )}
+                >
+                  {deliveryText}
+                </Text>
+                {canResend ? (
+                  <Button
+                    size="compact"
+                    tone="text"
+                    disabled={resendingRunId === run.id}
+                    label={resendingRunId === run.id ? gt`Sending…` : gt`Send again`}
+                    onPress={() => void resend(run.id)}
+                  />
+                ) : null}
+              </View>
+            ) : null}
           </View>
-          {run.error ? <Text className="text-xs text-danger-foreground">{run.error}</Text> : null}
-        </View>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -458,6 +763,9 @@ export function ChannelRoutinesSection(props: {
   const data = AsyncResult.getOrElse(result, () => null);
   const canManageWebhooks = useAtomValue(
     serverEnvironment.changeOpenBotWebhook.permissionAtom(environmentId),
+  );
+  const canManageResultDestinations = useAtomValue(
+    serverEnvironment.openbotRoutineResultsAction.permissionAtom(environmentId),
   );
   const hookResult = useAtomValue(
     canManageWebhooks
@@ -728,8 +1036,21 @@ export function ChannelRoutinesSection(props: {
                 act={webhookAction}
               />
             ) : null}
+            {"botId" in target && canManageResultDestinations ? (
+              <RoutineResultDestinationSection
+                environmentId={environmentId}
+                agentId={target.botId}
+                routineId={routine.id}
+                disabled={saving}
+              />
+            ) : null}
             {runsOpenId === routine.id ? (
-              <RoutineRuns environmentId={environmentId} target={target} routineId={routine.id} />
+              <RoutineRuns
+                environmentId={environmentId}
+                target={target}
+                routineId={routine.id}
+                canManageResultDestinations={canManageResultDestinations}
+              />
             ) : null}
           </View>
         ),

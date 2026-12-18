@@ -1,9 +1,16 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import {
+  AuthAccessWriteScope,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
+  type EnvironmentId,
+  type OpenBotChannel,
+  type OpenBotChannelRetryRule,
+} from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { OpenBotMemoryText } from "./OpenBotMemoryText";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
-import type { EnvironmentId, OpenBotChannel } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
@@ -20,6 +27,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { ChannelFoldersSection } from "./OpenBotChannelFolders";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines";
 import { ChannelPictureSection } from "./OpenBotPictureEditors";
@@ -81,6 +89,12 @@ function ChannelSettingsForm({
   const changeContext = useAtomCommand(serverEnvironment.changeOpenBotChannelContext, {
     reportFailure: false,
   });
+  const canSetRetry = useAtomValue(
+    serverEnvironment.setOpenBotChannelRetry.permissionAtom(environmentId),
+  );
+  const setRetry = useAtomCommand(serverEnvironment.setOpenBotChannelRetry, {
+    reportFailure: false,
+  });
 
   const [name, setName] = useState(existing?.name ?? "");
   const [title, setTitle] = useState(existing?.title ?? "");
@@ -88,8 +102,17 @@ function ChannelSettingsForm({
   const [memberIds, setMemberIds] = useState<string[]>(
     existing ? existing.members.map((m) => m.agentId) : [],
   );
+  const [memberSearch, setMemberSearch] = useState("");
   const [leadAgentId, setLeadAgentId] = useState<string | null>(existing?.leadAgentId ?? null);
   const [isolated, setIsolated] = useState(existing?.isolated ?? false);
+  const [decisionRoutingEnabled, setDecisionRoutingEnabled] = useState(
+    existing?.decisionRoutingEnabled !== false,
+  );
+  const [parallelLimit, setParallelLimit] = useState(
+    existing?.parallelLimit ?? OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
+  );
+  const [pendingRetryRule, setPendingRetryRule] = useState<OpenBotChannelRetryRule | null>(null);
+  const retryRule: OpenBotChannelRetryRule = pendingRetryRule ?? existing?.retryRule ?? "wait";
   const [browserKey, setBrowserKey] = useState(() => channelBrowserKey(existing?.browser));
   const browserOptions = [
     { value: "none", label: gt`No one` },
@@ -131,6 +154,8 @@ function ChannelSettingsForm({
           members: memberIds.map((agentId) => ({ agentId })),
           leadAgentId: leadAgentId && memberIds.includes(leadAgentId) ? leadAgentId : memberIds[0]!,
           isolated,
+          decisionRoutingEnabled,
+          parallelLimit,
           browser: channelBrowserOf(browserKey),
           ...(existing ? { icon: existing.icon ?? null } : {}),
         },
@@ -157,6 +182,46 @@ function ChannelSettingsForm({
         reportOpenBotFailure(gt`Action failed`, outcome);
       },
     });
+  };
+
+  const normalizedMemberSearch = memberSearch.trim().toLowerCase();
+  const visibleBots = bots.filter((bot) => {
+    if (!normalizedMemberSearch) return true;
+    return `${bot.name} ${bot.title}`.toLowerCase().includes(normalizedMemberSearch);
+  });
+  const hasLead = leadAgentId !== null && memberIds.includes(leadAgentId);
+  const parallelOptions = Array.from(
+    { length: OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX - OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN + 1 },
+    (_, index) => OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN + index,
+  );
+  const retryOptions: ReadonlyArray<{
+    readonly value: OpenBotChannelRetryRule;
+    readonly label: string;
+    readonly description: string;
+  }> = [
+    {
+      value: "wait",
+      label: gt`Wait for me`,
+      description: gt`Pause and let you retry or pick another bot.`,
+    },
+    {
+      value: "backup",
+      label: gt`Try backup model`,
+      description: gt`Automatically retry with the bot's fallback model.`,
+    },
+    {
+      value: "lead",
+      label: gt`Hand off to lead`,
+      description: gt`Automatically hand off failed work to the channel lead.`,
+    },
+  ];
+  const handleRetryRuleChange = async (value: OpenBotChannelRetryRule) => {
+    if (!channelId || !canSetRetry || pendingRetryRule !== null || value === retryRule) return;
+    if (value === "lead" && !hasLead) return;
+    setPendingRetryRule(value);
+    const outcome = await setRetry({ environmentId, input: { channelId, rule: value } });
+    setPendingRetryRule(null);
+    reportOpenBotFailure(gt`Could not update automatic retries.`, outcome);
   };
 
   return (
@@ -198,37 +263,140 @@ function ChannelSettingsForm({
               </Text>
             </View>
           ) : (
-            bots.map((bot) => {
-              const selected = memberIds.includes(bot.id);
-              const isLead = selected && leadAgentId === bot.id;
-              return (
-                <View
-                  key={bot.id}
-                  className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-3"
-                >
-                  <Pressable className="min-w-0 flex-1" onPress={() => toggleMember(bot.id)}>
+            <>
+              <View className="border-b border-border-subtle px-4 py-2.5">
+                <TextInput
+                  value={memberSearch}
+                  onChangeText={setMemberSearch}
+                  placeholder={gt`Search members…`}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  className="min-h-9 rounded-xl border border-border-subtle bg-screen px-3 py-1.5 text-sm text-foreground"
+                />
+              </View>
+              {visibleBots.length === 0 ? (
+                <View className="px-4 py-3">
+                  <Text className="text-xs text-foreground-muted">{gt`No matching bots.`}</Text>
+                </View>
+              ) : (
+                visibleBots.map((bot) => {
+                  const selected = memberIds.includes(bot.id);
+                  const isLead = selected && leadAgentId === bot.id;
+                  return (
+                    <View
+                      key={bot.id}
+                      className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-3"
+                    >
+                      <Pressable className="min-w-0 flex-1" onPress={() => toggleMember(bot.id)}>
+                        <Text
+                          className={cn(
+                            "font-t3-medium text-sm",
+                            selected ? "text-foreground" : "text-foreground-muted",
+                          )}
+                        >
+                          {selected ? "✓ " : ""}
+                          {bot.name}
+                        </Text>
+                      </Pressable>
+                      {selected ? (
+                        <Button
+                          size="compact"
+                          tone={isLead ? "primary" : "secondary"}
+                          label={isLead ? gt`Lead` : gt`Set lead`}
+                          onPress={() => setLeadAgentId(bot.id)}
+                        />
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+            </>
+          )}
+        </SettingsSection>
+
+        <SettingsSection title={gt`Routing & concurrency`}>
+          <View className="flex-row items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
+            <View className="min-w-0 flex-1">
+              <Text className="font-t3-medium text-sm text-foreground">
+                <T>Decision routing</T>
+              </Text>
+              <Text className="text-xs text-foreground-muted">
+                <T>Automatically choose which member handles messages without @mentions.</T>
+              </Text>
+            </View>
+            <ThemedSwitch
+              value={decisionRoutingEnabled}
+              onValueChange={setDecisionRoutingEnabled}
+            />
+          </View>
+          <View className="gap-2 border-b border-border-subtle px-4 py-3">
+            <Text className="font-t3-medium text-sm text-foreground">
+              <T>Max concurrent bots</T>
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              <T>
+                How many bots can work at the same time in this channel. Extra bots queue until a
+                slot frees up.
+              </T>
+            </Text>
+            <View className="flex-row flex-wrap gap-1.5">
+              {parallelOptions.map((option) => (
+                <Button
+                  key={option}
+                  size="compact"
+                  tone={parallelLimit === option ? "primary" : "secondary"}
+                  label={
+                    option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                      ? `${option} (${gt`default`})`
+                      : String(option)
+                  }
+                  onPress={() => setParallelLimit(option)}
+                />
+              ))}
+            </View>
+          </View>
+          {channelId ? (
+            <View className="gap-2 px-4 py-3">
+              <Text className="font-t3-medium text-sm text-foreground">
+                <T>Automatic retries</T>
+              </Text>
+              <Text className="text-xs text-foreground-muted">
+                <T>Choose what happens when a member hits a temporary error or rate limit.</T>
+              </Text>
+              {retryOptions.map((option) => {
+                const disabled =
+                  !canSetRetry ||
+                  pendingRetryRule !== null ||
+                  (option.value === "lead" && !hasLead);
+                const checked = retryRule === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked, disabled }}
+                    disabled={disabled}
+                    className="gap-0.5 rounded-lg border border-border-subtle px-3 py-2"
+                    onPress={() => void handleRetryRuleChange(option.value)}
+                  >
                     <Text
                       className={cn(
-                        "font-t3-medium text-sm",
-                        selected ? "text-foreground" : "text-foreground-muted",
+                        "text-sm",
+                        checked ? "font-t3-medium text-foreground" : "text-foreground-muted",
                       )}
                     >
-                      {selected ? "✓ " : ""}
-                      {bot.name}
+                      {`${checked ? "✓ " : ""}${option.label}`}
                     </Text>
+                    <Text className="text-xs text-foreground-muted">{option.description}</Text>
                   </Pressable>
-                  {selected ? (
-                    <Button
-                      size="compact"
-                      tone={isLead ? "primary" : "secondary"}
-                      label={isLead ? gt`Lead` : gt`Set lead`}
-                      onPress={() => setLeadAgentId(bot.id)}
-                    />
-                  ) : null}
-                </View>
-              );
-            })
-          )}
+                );
+              })}
+              {retryRule !== "wait" ? (
+                <Text className="text-xs text-foreground-muted">
+                  <T>Up to 3 retries. Only 1 if the turn cost more than $0.25.</T>
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
         </SettingsSection>
 
         <SettingsSection title={gt`Privacy & browser`}>
@@ -393,6 +561,7 @@ function ChannelMemoriesSection({
   readonly channelId: string;
 }) {
   const gt = useGT();
+  const formatTime = useMessageTimeFormatter();
   const result = useAtomValue(
     serverEnvironment.openbotChannelMemoriesLive({ environmentId, input: { channelId } }),
   );
@@ -400,7 +569,12 @@ function ChannelMemoriesSection({
     reportFailure: false,
   });
   const [text, setText] = useState("");
+  const [search, setSearch] = useState("");
   const memories = AsyncResult.getOrElse(result, () => null)?.memories ?? [];
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredMemories = memories.filter((memory) =>
+    normalizedSearch.length === 0 ? true : memory.text.toLowerCase().includes(normalizedSearch),
+  );
 
   const handleAdd = async () => {
     const trimmed = text.trim();
@@ -436,9 +610,25 @@ function ChannelMemoriesSection({
           disabled={text.trim().length === 0}
           onPress={() => void handleAdd()}
         />
+        {memories.length > 0 ? (
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder={gt`Search memories…`}
+            autoCapitalize="none"
+            autoCorrect={false}
+            className="min-h-9 rounded-xl border border-border-subtle bg-screen px-3 py-1.5 text-xs text-foreground"
+          />
+        ) : null}
       </View>
-      {memories.map((memory) => (
+      {filteredMemories.map((memory) => (
         <View key={memory.id} className="gap-1.5 border-b border-border-subtle px-4 py-3">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="text-xs font-t3-medium text-primary-text">
+              {memory.origin === "automatic" ? gt`Learned` : gt`Added by you`}
+            </Text>
+            <Text className="text-xs text-foreground-muted">{formatTime(memory.updatedAt)}</Text>
+          </View>
           <OpenBotMemoryText
             text={memory.text}
             kind="channel"

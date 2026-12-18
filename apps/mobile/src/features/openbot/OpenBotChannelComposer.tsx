@@ -66,6 +66,7 @@ export function OpenBotChannelComposer(props: {
   readonly afterSequence: number;
   readonly replyTo: OpenBotChannelMessage | null;
   readonly onCancelReply: () => void;
+  readonly onJumpToMessage?: (messageId: string) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
 }) {
@@ -119,6 +120,28 @@ export function OpenBotChannelComposer(props: {
   useEffect(() => {
     if (recording) readAloudController.stop();
   }, [recording]);
+
+  const lastAutoMentionReplyIdRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-inserts @Bot mention when starting a reply to a bot message
+  useEffect(() => {
+    const reply = props.replyTo;
+    if (!reply) {
+      lastAutoMentionReplyIdRef.current = null;
+      return;
+    }
+    if (lastAutoMentionReplyIdRef.current === reply.id) return;
+    lastAutoMentionReplyIdRef.current = reply.id;
+    if (reply.author.kind !== "agent") return;
+    const isMember = channel.members.some((member) => member.agentId === reply.author.id);
+    if (!isMember) return;
+    if (bodyRef.current.mentions.some((entry) => entry.id === reply.author.id)) return;
+    const botName = props.bots.find((bot) => bot.id === reply.author.id)?.name ?? reply.author.name;
+    const next = appendOpenBotMention(bodyRef.current, { id: reply.author.id, name: botName });
+    if (next !== bodyRef.current) {
+      bodyRef.current = next;
+      setBody(next);
+    }
+  }, [props.replyTo, channel.members, props.bots]);
 
   const mention = (agentId: string | null, label: string) => {
     const next = appendOpenBotMention(
@@ -194,12 +217,20 @@ export function OpenBotChannelComposer(props: {
     <View className="gap-2 border-t border-border-subtle bg-sheet px-4 py-3">
       {props.replyTo ? (
         <View className="flex-row items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-1.5">
-          <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-            <T>
-              Replying to <Var>{props.replyTo.author.name}</Var>:{" "}
-              <Var>{openBotQuoteText(props.replyTo.message.text)}</Var>
-            </T>
-          </Text>
+          <Pressable
+            accessibilityRole="button"
+            className="min-w-0 flex-1 active:opacity-70"
+            onPress={() => {
+              if (props.replyTo) props.onJumpToMessage?.(props.replyTo.id);
+            }}
+          >
+            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+              <T>
+                Replying to <Var>{props.replyTo.author.name}</Var>:{" "}
+                <Var>{openBotQuoteText(props.replyTo.message.text)}</Var>
+              </T>
+            </Text>
+          </Pressable>
           <Pressable onPress={props.onCancelReply} hitSlop={6}>
             <Text className="font-t3-medium text-xs text-primary-text">
               <T>Cancel</T>
@@ -209,12 +240,14 @@ export function OpenBotChannelComposer(props: {
       ) : null}
       {channel.members.length > 0 ? (
         <View className="flex-row flex-wrap gap-1.5">
-          <Pressable
-            onPress={() => mention(null, "everyone")}
-            className="rounded-full bg-subtle px-2.5 py-1"
-          >
-            <Text className="text-xs text-foreground-muted">@everyone</Text>
-          </Pressable>
+          {channel.members.length > 1 ? (
+            <Pressable
+              onPress={() => mention(null, "everyone")}
+              className="rounded-full bg-subtle px-2.5 py-1"
+            >
+              <Text className="text-xs text-foreground-muted">@everyone</Text>
+            </Pressable>
+          ) : null}
           {channel.members.map((member) => {
             const name =
               props.bots.find((bot) => bot.id === member.agentId)?.name ?? member.agentId;

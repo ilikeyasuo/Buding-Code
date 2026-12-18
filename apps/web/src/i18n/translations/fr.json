@@ -19193,6 +19193,7 @@
   "0e7c0560ff9ac6b8": "Lectures E/S",
   "2fcfa3bcdca57076": "Écritures E/S",
   "d9da39b1e9b26f71": "Catégorie",
+  "c710ee112651e1dd": "Summary",
   "29f12928c6d2982d": "Lecture/s",
   "65714e6054512281": "Écriture/s",
   "07907e17fcc4625b": "Total lu",
@@ -22482,8 +22483,21 @@
   "9648647691fbd9e4": "Changer le raccourci",
   "5d79960ab601b701": "Choisir un raccourci",
   "1c48de089bd5b889": "Customer updated",
+  "09506c6d3ef11096": "Customer deleted",
+  "2f51a05b0d2edbc9": "Plan added",
+  "2764dd7e210f500a": "Plan ended",
+  "7f0844e4a7346a83": "Plan deleted",
+  "f5a1dbec5c19bd95": "Payment saved",
+  "03cc3885a9ca5ff3": "Payment updated",
+  "082f3a90b4811555": "Payment split into installments",
+  "1c5147f23dacf042": "Payment deleted",
+  "16924cd5fb336331": "Status created",
+  "d20c9877e8e91e88": "Status renamed",
+  "39358aeb465f6a20": "Status deleted",
+  "322c4838d1b0ce83": "Tag created",
+  "9d1f3d60b93b5725": "Tag deleted",
+  "3d116bf2c0c68cda": "Could not apply CRM change.",
   "5ba526889a6a77e5": "Customer was modified elsewhere. Refreshed latest record.",
-  "e8b8f9a4d642e132": "Could not save customer changes.",
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
   "70aa3d3a5a7e5935": "Accueil Bud Code",
@@ -22633,6 +22647,9 @@
   ],
   "4b53176b7af3d87a": "Reporter le fil",
   "9f20632581a1de90": "Épingler",
+  "4f29d27561d69c04": "Clear notes",
+  "f94dba7dd80a7125": "Send feedback to update this page",
+  "055ee2b070db4f97": "Send feedback",
   "fcd14f3717170dae": "Désépingler",
   "8e800a9dfe7f9487": "Clore",
   "dd46b84dfd8849bd": "Rouvrir",
@@ -23664,6 +23681,8 @@
   "b64bad46b0393fcc": "lire l'exécution",
   "8779da9f65deb1b4": "filtrer",
   "115c69de3202f664": "Ouvrir",
+  "fb976abe5b22bbe6": "Tasks",
+  "5b5a2f2451c01c88": "Dispatch tasks and triage live work across all bots and channels.",
   "a7cada74ffde72c4": [
     [
       "count",
@@ -24057,6 +24076,17 @@
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
   "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "2963eda3c9d801fd": "Hidden from bots. Click to make visible to bots.",
+  "7e4749b5e9069035": [
+    "Delete plan \"",
+    ["name"],
+    "\"? Any unpaid future payments from this plan will be removed."
+  ],
+  "fe58ded5bb0e3097": ["Delete invoice #", ["number"], " (", ["label"], ")?"],
+  "9fc8e191457bb214": ["One-time · ", ["date"]],
+  "5420d0331ed05e97": [["every"], " · ends ", ["date"]],
+  "40b37e82f9622cd8": [["every"], " · starts ", ["date"]],
+  "3a600ee918d705fb": [["every"], " · since ", ["date"]],
   "60b223a4ed49fb07": "La clé de cette machine a changé. Actualisez et comparez à nouveau le code.",
   "93cd1976850fed52": ["Le relais a refusé la demande de la machine (", ["reason"], ")."],
   "2bd26446508bc312": "Cette demande de machine n'existe plus.",
@@ -25148,6 +25178,7 @@
     },
     ". Every thread with this bot reads it."
   ],
+  "f2f37e7938ea2ed7": "Publish to Marketplace",
   "9158eae47c21b730": "Bot model",
   "1dda972c142bfa0a": "Bot permissions",
   "9c61fea13eda3101": "Backup models, in order",
@@ -26030,6 +26061,19 @@
       }
     ]
   ],
+  "74961ddecf0fcdb8": ["Updated \"", ["name"], "\" on Marketplace"],
+  "673938a68bb262e5": ["Submitted \"", ["name"], "\" to Marketplace"],
+  "2c4e4cdc13d00891": "Share link updated",
+  "5170da96847094e2": "Share link created",
+  "3fa434cb2bae0861": ["Disable the share link for ", ["bot"], "?"],
+  "1f3a92e5117e6dfe": "Share link disabled",
+  "b650a41839de8556": "Publish as new listing",
+  "fab094c5b4c36d3b": "Publish destination",
+  "cde9160e1cccaa59": "Target listing",
+  "2a79313f5896508a": "Short role or listing title",
+  "d978a778deac8996": "Describe what this bot does and when to use it…",
+  "ee2fe27c8302a985": "engineering, review, automation",
+  "7108e2bd30cca985": "No summary provided yet.",
   "e92fededb1d76749": [
     "Install ",
     {
@@ -26060,6 +26104,31 @@
   "034d82568e9b8fe1": "Create a bot first to install this skill.",
   "0957e27423602260": "Choose bots…",
   "c41477135392c39a": "Install on bots…",
+  "1e14c7cd838ac3a6": [
+    "Publish ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2699935e54931835": "Review what will be shared and publish this bot to the OpenBot Marketplace or via a shareable link.",
+  "f627756ae7929a1d": "Preparing bot preview…",
+  "8ee285b0b432ff3c": "Sign in with your OpenBot account email to publish bots to the Marketplace.",
+  "01e4496da4872308": "OpenBot account email",
+  "b47a6224f6db0d20": "Send verification code",
+  "1a1f870eb1cc04a6": [
+    "Enter the verification code sent to ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "1ef79e9093b542d6": "Verification code",
+  "36522b6b701a5a61": "Marketplace listing",
+  "d7f9739113db3e2a": "Share link",
+  "633f3edb27c24ad1": "Target listing",
+  "7579f203580e26f1": "Publish as new listing",
   "85401658ec61af92": "Marché OpenBot",
   "a23004cfa8efbdcb": "Optional: browse public skills or paste a link to install (no sign-in required).",
   "7cd08a13c1d54cb3": "Optional: browse public bots and skills or paste a marketplace link to import (no sign-in required).",
@@ -26350,60 +26419,213 @@
   "15b04da2948e58c5": "bot shortcuts channels display edge auto hide size unread replies",
   "0cb3ae805f2f0eef": "Customer added",
   "11d3adb8cd1cfee4": ["Delete customer \"", ["name"], "\"?"],
+  "ee2415c32f38cd6e": ["Approve proposal: ", ["headline"], "?"],
+  "476df53f12aa0319": ["Reject proposal: ", ["headline"], "?"],
   "af17f1181ccc53fc": "Proposal approved",
   "b85cf1ed47ddfe55": "Proposal rejected",
   "95c0b9886c3746d0": "Stripe connected",
-  "d26fba3c2405982d": "Search customers by name, contact, email, or domain…",
+  "1c72a5e0e5beccb4": "Could not connect Stripe.",
+  "e8766012098c8432": "Stripe sync complete",
+  "00f414e3fd634619": "Stripe sync failed.",
+  "0cbd954789eba650": [
+    "Disconnect \"",
+    ["name"],
+    "\"? Synced records remain read-only or removed according to source rules."
+  ],
   "94c44a91db43298c": "Delete customer",
   "0d671cb05f21aac8": "Customer details",
+  "399d35d5cffe3c12": "Edit in full dialog",
   "9764763e4a692c7d": "Close customer details",
-  "c002af0af06fd0a8": "Company or customer name",
+  "32a9e1d2781460a5": "Remove tag",
+  "cb02b7f54010f813": "New tag name…",
+  "d5b5ac79e3318ea2": "Payment actions",
+  "202a320c96ee2cf9": "New status…",
   "01c714474bc36d7b": "Stripe",
-  "6718b8e636332ff3": "Customer or company name",
+  "c083baa23aba91ec": "Stripe disconnected",
+  "d9965576d44df594": "Could not disconnect Stripe.",
   "caa7e38ad6c38b4c": "Contact name",
   "e94cd8ac5f867615": "Contact email",
+  "99c0d73e40918773": "Billing email",
+  "a486b3151ff79490": "Stripe customer ID",
+  "737b4db9442fe378": "Amounts",
+  "1bd912ddac7e0471": "Dates",
+  "8c1e9eab4726fd83": "Plans",
+  "0ff824fc7ea177f7": "Payment method",
+  "a2537a807d2e91ba": "Owner bot",
+  "4db593714737dd86": "The Stripe API key was rejected. Disconnect and reconnect with a valid key.",
+  "08c1a5e703cf3084": "This Stripe key is missing required read permissions (Customers, Invoices, Subscriptions, Products, Plans).",
+  "d11e25064b84e9a8": "Stripe rate-limited the sync. Try syncing again in a moment.",
+  "b9dfe97ab8b0ac1a": "Could not reach Stripe over the network. Try syncing again.",
+  "972273a61297e729": "Stripe returned an unexpected error while syncing.",
+  "0a9af28b847c7a9f": "Plan name",
+  "cfafca69a12d8e37": "Starts on",
+  "1dacf51278463d49": "Ends on",
+  "3de7263b69b43355": "Due date",
+  "205826556426a475": "Paid date",
+  "e949cd3f844c217a": [["amount"], "/mo"],
+  "619d2184cb19fadd": [["amount"], "/qtr"],
+  "72a2ffdbb627fe21": [["amount"], "/yr"],
+  "a6ba6e0670bd240f": [["amount"], " once"],
+  "7b4b66e73da43b63": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "d late"],
+        "other": [["count"], "d late"]
+      }
+    ]
+  ],
+  "d918345494b678ff": "Due today",
+  "ae7da2546fb40d7e": "Due tomorrow",
+  "7d9f3184ba154c12": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["In ", ["count"], "d"],
+        "other": ["In ", ["count"], "d"]
+      }
+    ]
+  ],
+  "3bffbe3e3c336828": "On time",
+  "3fd8779c213340a2": "Proposed CRM update",
+  "b92a1c8a24e13522": ["Create customer \"", ["name"], "\""],
+  "51b674479a736238": ["Update ", ["customer"], " (", ["fields"], ")"],
+  "382ce3186baa26c2": ["Clear tags on ", ["customer"]],
+  "cade8779300af255": ["Update tags on ", ["customer"]],
+  "25fe7ab1a713a1e7": ["Add plan \"", ["plan"], "\" (", ["price"], ") for ", ["customer"]],
+  "f1e1dc74eb233c16": "Plan",
+  "ecdab55df73d210e": ["Update plan \"", ["plan"], "\" for ", ["customer"]],
+  "a0d4df0c596130a0": ["End plan \"", ["plan"], "\" on ", ["date"]],
+  "006caf2ea4717c22": ["Record paid ", ["amount"], " for ", ["customer"]],
+  "83f3e6d3a441f67e": ["Schedule ", ["amount"], " payment for ", ["customer"]],
+  "e3d3d1434a6d51fb": ["Update invoice #", ["number"], " for ", ["customer"]],
+  "417d38f0e4837dc0": ["Update payment for ", ["customer"]],
+  "2b1eb1d1891a48fc": "Payments",
+  "9a067d3f91368233": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " payment"],
+        "other": [["count"], " payments"]
+      }
+    ]
+  ],
+  "c4e5e8e6c7fdc051": "Unpaid",
+  "8c37ddef532b1da9": ["Paid on ", ["date"]],
+  "d24c5d521fe73577": [
+    "Mark ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " payment"],
+        "other": [["count"], " payments"]
+      }
+    ],
+    " unpaid"
+  ],
+  "c1714b54f5dc43e2": ["Mark invoice #", ["number"], " paid for ", ["customer"]],
+  "f988b39e878e9686": [
+    "Mark ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " payment"],
+        "other": [["count"], " payments"]
+      }
+    ],
+    " paid"
+  ],
+  "31f8a1a4ccdbbc58": ["Part ", ["index"]],
+  "2659b2550422b08c": ["Split invoice #", ["number"], " into ", ["count"], " parts"],
+  "353e7cf7e61ef289": ["Split payment into ", ["count"], " parts"],
+  "e0fbaeb57962ebe7": "Created customer record",
+  "66d9369d11402b22": ["Updated ", ["field"]],
+  "9737463aad2e6775": ["Cleared ", ["field"]],
+  "47dcec99fe0fa9f9": ["Set ", ["field"], " to ", ["value"]],
+  "996ff5c131db14c6": ["Changed status from ", ["from"], " to ", ["to"]],
+  "fa48cd0ea19ecdd9": ["Added tags (", ["added"], "), removed (", ["removed"], ")"],
+  "6ff42f63c07ab47c": ["Added tags: ", ["added"]],
+  "c913062ade012ac9": ["Removed tags: ", ["removed"]],
+  "49a36efb8726f663": ["Added plan \"", ["plan"], "\" (", ["price"], ")"],
+  "c3b0b2d3ca415b91": ["Updated plan \"", ["plan"], "\" (", ["field"], ": ", ["to"], ")"],
+  "d1e45e1c46c7bba8": ["Ended plan \"", ["plan"], "\" on ", ["date"]],
+  "0133de0bac4d5130": ["Deleted plan \"", ["plan"], "\""],
+  "fd7c7ebacbaac20f": ["Recorded payment #", ["number"], " (", ["amount"], ")"],
+  "c9f7d2ee1603a80d": [
+    "Scheduled payment #",
+    ["number"],
+    " (",
+    ["amount"],
+    ", due ",
+    ["date"],
+    ")"
+  ],
+  "7a7debd900018238": ["Updated invoice #", ["number"], " (", ["field"], ")"],
+  "6f9a97c58d28b3c9": ["Marked invoice #", ["number"], " paid (", ["amount"], ")"],
+  "a5ead8628b42112a": ["Marked invoice #", ["number"], " unpaid"],
+  "6650b821f0fec7b5": ["Deleted invoice #", ["number"], " (", ["amount"], ")"],
+  "c59dcbce061b1cd0": "Rejected a bot proposal",
+  "9623da8279ba0c44": ["Linked to Stripe customer ", ["id"]],
   "d0e8c1e20888b402": "Add notes about this customer…",
+  "5ffcc519a6891008": "Hidden from bots. Click to make visible to bots.",
+  "c40cdb951b3c34c5": [
+    "Paid ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8e74033dcd0ecea5": [
+    "Late ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "06404a483e1bc07e": [
+    "Proposed by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5573084554b3df7b": "Tag",
+  "439560705826a50f": "No tags",
+  "2adeff18cdc345fe": "Recurring plans",
+  "d3c435ebe2cd48c1": "Add plan",
+  "224b43b8a23cccf4": "No recurring plans yet.",
+  "e3f44fcd68104395": "Ended",
+  "8c4c740aa4f56863": "Edit plan",
+  "1da27a490b89d3dd": "End plan",
+  "a659bed4106e7758": "Delete plan",
   "fb8f92452fa6a60b": "Notes (optional)",
   "757804ad9fa87fa7": "CRM",
-  "d1e6fd0050e622c9": "Manage customers, recurring plans, payments, Stripe sync, and bot-proposed updates.",
+  "5c5e7788ec4b54de": "Manage customers, recurring plans, payments, Stripe sync, bot access, and proposed updates.",
   "1b07ab00830f3235": "Loading CRM…",
   "c7e0a52870d63a59": "Allow bots to read and propose CRM updates",
   "72fb5c0ef1d90393": "Bot changes always wait in Review for your approval before modifying customer records.",
   "03a4203673140841": "Customers",
   "4b38d1ca89084ca3": "Payments",
   "bc9419dbf504b966": "Sources",
+  "143153f95dca335e": "Settings & Access",
   "67145941e30d8fec": "Add customer",
-  "0273d3d8d315abfb": "Load customers",
-  "2d6f7fbb05d56d26": "No customers yet.",
-  "7f3b39ca68b36a26": [
-    "Open",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "7dcb5af0321103e6": [
-    "Paid",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "2f0ba9ab8886714f": [
-    "Late",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "8686297d8ead4c4a": "Company",
   "6ec33e22c7e594f3": "Contact name",
+  "aaac043c6a0608a9": "Contact email",
+  "54b1533db780e117": "Phone",
+  "727ec3d32bc9129f": "Domain",
+  "36ed5e5279e701b9": "Payment method",
+  "a87212dee280b4c9": "None",
+  "e3c938260b153efb": "Currency",
+  "8809ac2a0f149fe5": "Billing email",
+  "1dfff5d27b37fa5b": "Tax ID",
+  "c2304fdd3bdc967d": "Stripe customer ID",
   "eee1481ddbd48078": "Paid",
   "81421f86a3449ad5": "Loading payments…",
-  "4c781491d584e999": "No payments for this customer.",
   "5a71f276cef0a8ac": "No payments in this view.",
   "14428dedc7113386": [
     "Due ",
@@ -26415,58 +26637,400 @@
   "89cc2f3e127dd62a": "Activity timeline",
   "6e978f9ce3bc7ce7": "Loading activity…",
   "a7403abe6217ec70": "No activity recorded yet.",
+  "7d4cd2b81afaae97": [
+    "suggested by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "137201e9be09ae16": "Load older activity",
+  "bc363b5f45a88cb9": "Company / Name",
+  "508a53de9cc155a4": "Contact Name",
+  "0cc89bd870d41d44": "Contact Email",
+  "14a9dd4a8303df12": "Billing Email",
+  "64ad280361a632cb": "Domain",
+  "f1d2b72d1dc0c45b": "Tax ID",
+  "85a52700c61c0ced": "Address",
+  "80a3842540be0dad": "Payment Method",
+  "c0bc47ccd2127fc9": "Stripe Customer ID",
+  "6e4a271b094b146c": "Owner Bot",
+  "a9c744b211a180ea": "Tags",
+  "e1bbbcc7ee801fb6": "Active Plans",
+  "4e8fbd6ebb96330f": "Currency",
+  "c8d83baa60c39bd8": "Total Paid",
+  "7b0aa21dde485b57": "Open",
+  "33efb7a5185bf312": "Late",
+  "06f19b8e5b20545d": "Next Due",
+  "65466f47eea4b6d2": "Last Paid",
+  "e99415bce01b1962": "Created",
+  "4d31e9e61a25c97c": ["Exported ", ["count"], " customers to ", ["file"]],
+  "1d9431e5869fe2a9": "Overdue",
+  "f520f5ea39ef52d4": "Due within 7 days",
+  "8117dc03e9ca302b": "Paid up",
+  "eaec5706c72573e7": "Never paid",
+  "2d9c719c1e2433ff": "All payment states",
+  "66032adca47b94cf": "Search name, contact, email, domain, tag, or notes…",
+  "d6aea0c65ecc78f6": "All statuses",
+  "2a2714241a93ff0b": "All tags",
+  "63768719d95eedbc": "All owners",
+  "7a53557cafae8367": "Edit customer",
+  "d444e2b921fc4f94": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "9e8c9c8a6ad75c87": "Active plans",
+  "fbd4f5333eb29c8b": [
+    "MRR ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b42e6ed0551cbae2": "Total paid",
+  "57ae8898d5a5cb6c": "Open / Overdue",
+  "784f78fe1d579b95": [
+    "Overdue ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b5c47a544990370": "All statuses",
+  "fe681abed2989a3c": "All tags",
+  "0c73a82589775a5c": "All owners",
+  "95dd4e6ffa677285": "All payment states",
+  "16888d382ebacca1": "Overdue",
+  "43ead4a81a93e1b6": "Due within 7 days",
+  "95643690e5ae52ca": "Paid up",
+  "1cdf1aba78bf4e9f": "Never paid",
+  "0196ea4b516cf2a4": "Export CSV",
+  "5507fdc0d4a7a98e": "Loading customers…",
+  "6a2f87289a8d2c02": "No customers yet. Add your first customer or connect Stripe.",
+  "f4996148a901b282": "No customers match the current filters.",
+  "cd27d8bf81f845b8": "Customer",
+  "5e06a7900d90677f": "Plans",
+  "94493230e3966179": "Updated",
+  "8fd76fb760f07d7b": "Actions",
+  "05c188a7e1d23e17": "Pending bot proposal",
+  "231ed71cfabfd3df": "Acme Corp",
+  "f27262fb2b5a1759": "Jane Doe",
+  "452df868e9c83064": "Tax ID or VAT number",
+  "5cd436ba3308458d": "Street, city, country",
+  "92ff8648546de6dd": "Internal notes about this customer…",
+  "6451c48bbcd34ad8": "Pro retainer",
+  "e4ab472e2718aaab": "Select customer",
+  "b962713a25eb45aa": "Monthly retainer – June",
+  "50173023dac013ee": "Remove installment",
+  "ec92ada4087b3dd7": "Edit customer",
+  "e75b1928f647f9be": "Update customer profile, contact, billing, and ownership fields.",
+  "28eaa9e001ad71f9": "Create a customer record with full contact, billing, and tracking details.",
+  "206d68f313a4ef14": "Company / Customer name",
+  "574ec4b0b887b3a6": "Currency (3-letter ISO)",
+  "60df40f56bd9f777": "Currency is locked once plans or payments exist.",
+  "0ee6b5bd45f2bd81": "Tax ID / VAT",
+  "014bc30178f177af": "Create customer",
+  "b32f4b15f938d388": "Edit recurring plan",
+  "8c3ff2f6255abd46": [
+    "Add plan for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "db9aa52e0d890711": "Plan name",
+  "bbe5142ddb11663b": [
+    "Amount (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "89c0a9e07eeb8cf5": "Billing interval",
+  "b75db7ed1fd39b99": "Starts on",
+  "01b1a962ec786b25": "Save plan",
+  "2215599f0ac80ee2": [
+    "End plan \"",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "\""
+  ],
+  "a6b5377be9887a3d": "Unpaid future payments scheduled after this end date will be removed.",
+  "193d0195b3b4449c": "End date",
+  "fe554bdecbeb1d72": [
+    "End date cannot be earlier than the start date (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "635f55f2d9d32996": "Edit payment",
+  "6d9217cfa1a1df0c": "Record payment",
+  "39f0a55b957e3196": "Add payment",
+  "567b068279d35561": "Description / For",
+  "4c946d524494ff6b": "Paid date",
+  "3dbec66ca47d8908": "Due date",
+  "fdb1b18eebbadb87": "Already paid",
+  "aa535982bcf17348": "Save payment",
+  "e1b749e4049a65da": [
+    "Split invoice #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2fe1cc3caddebd83": [
+    "Divide ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " into multiple scheduled installments."
+  ],
+  "468935c6074e74ed": [
+    "Part ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "646dc98c69e4d276": "Add part (split evenly)",
+  "d3828d5596b5b258": [
+    "Sum: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "681930fe66f356fc": ["Marked ", ["count"], " payments paid"],
+  "6a321adf1aff875f": ["Marked ", ["count"], " payments unpaid"],
+  "c090e784e7f90755": "Invoice",
+  "ba1bc5a8f0d85865": "Customer",
+  "cd31ebcb15054d4a": "Label",
+  "d98e88dd6429c372": "Due Date",
+  "d16e2326614c37b9": "Paid Date",
+  "551bae95700d6200": "Method",
+  "96830474c061a1db": "Paid",
+  "cb8aceb929a1f79d": ["Exported ", ["count"], " payments to ", ["file"]],
+  "c9167f71236e0278": "Search payments by customer, invoice #, or description…",
+  "329e2dd0f3c7404c": "All methods",
+  "51bae56467d9a165": "No method",
+  "b149fb469599d6d0": "Clear selection",
+  "26ac10d3d966c3e4": "Select all payments",
+  "d929e9f27426f7c1": ["Select invoice #", ["number"]],
+  "c918189d2c964afd": [
+    "Total: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2cdbcedaa0093b19": "All methods",
+  "31a6fbb669cc16eb": "No method",
+  "9f4c884dc3743c2f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "3a466a3498dd3040": [
+    "Mark ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " paid"
+  ],
+  "48a41b9203771dbd": [
+    "Mark ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " unpaid"
+  ],
+  "164f2f2f0bd353cf": "All caught up. No overdue payments.",
+  "762b6559509f7613": "Invoice",
+  "acc34a308a337ee9": "Amount",
+  "bd15123ab4f44191": "Due",
+  "bfda81cfa9021a40": "Paid on",
+  "158ec76168fe8231": "Method",
+  "74a958107a8166e4": "Late",
+  "5024e9f2ff0fc403": "Open customer",
+  "1f3ec2ad4f42672a": "Filter proposals by bot, customer, or reason…",
+  "199bdf100562a143": [
+    "Delete status \"",
+    ["name"],
+    "\" and reassign its customers to \"",
+    ["target"],
+    "\"?"
+  ],
+  "d030dbd2f7125bd8": ["Delete tag \"", ["label"], "\"? It will be removed from all customers."],
+  "b6b9eebef0a5c8b4": "New custom status (e.g. Trial, VIP, Paused)…",
+  "ab0a30aa0a3c38e8": "New tag label…",
+  "3e1597edecd9ed53": "rk_live_… or rk_test_…",
   "8ed235127333e40e": "Mark paid",
+  "dbef8a1a5141e0cb": "Mark unpaid",
+  "d33c7e9a1a411019": "Split payment",
+  "4b0a630923410c4e": "Customer details",
+  "3ed9c6919e4a2206": "Company / Name",
   "381a87a88a839ce6": "No pending bot proposals.",
+  "eefc4d288c9e9d1e": "No proposals match your search.",
+  "13ba690f5ecad520": "Per-bot CRM access",
+  "f2dbb36e6e1141bd": "Choose which bots can read non-private CRM data and submit proposed changes for review.",
+  "2d91f5d1861e51ad": "Grant all",
+  "d298ff8a0424837b": "Revoke all",
+  "887c46ae45aa6f39": "No bots found in this environment.",
+  "ea310fac73ed3ca9": "Private fields (hidden from bots)",
+  "601a951d21a72984": "Toggle any field on to hide it from bots. You can always view and edit all fields.",
+  "3968786e47ee0db0": "Hide all",
+  "7bea3293b1473a7b": "Customer fields",
+  "49faa21e321ad3b7": "CRM sections",
+  "807f6383eeca7ee9": "Statuses",
+  "50c991b7f4fc9a1e": "Built-in statuses cannot be deleted. Custom statuses can be renamed or deleted with a replacement status.",
+  "537e049f6042c967": "Add status",
+  "a23d1849e0ffa96a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " customers"
+  ],
+  "964d897a7bad2e14": "Move customers to:",
+  "6d9005cd66f9fbf1": "Confirm delete",
+  "ff7f4bb06f41c6cd": "Organize customers into segments that you can filter and export.",
+  "d7bb666312ad1a69": "Add tag",
+  "3a70f8624718beb6": "No tags created yet.",
+  "42faa3833abdafcd": "Syncing",
+  "0d1013fa9eb95003": "Test mode",
+  "54f5432c812988d2": [
+    "Key ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ba2a1dd8cff31830": [
+    "Last synced ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2737d982997f7650": "Never synced",
+  "1bb42d428fcb6392": "Sync now",
+  "c7de9a31b6c1391c": [
+    "Skipped (unsupported currency): ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "82b6e33adc3fb465": [
+    "Skipped (unsupported interval): ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a30dc33a397d1c4f": [
+    "Skipped (row limit): ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "24ff6e2760fd26d8": "Sync",
   "9ff536106e15854e": "Manage local skills and GitHub imports for each persistent OpenBot bot.",
   "67567fdeb5970358": "Connect Stripe",
-  "dd3ba7b7483d2ff3": "Paste a restricted read-only Stripe API key (rk_live_… or rk_test_…) to sync customers, subscriptions, and invoices.",
+  "140e864d16702083": "Paste a restricted read-only Stripe API key (rk_live_… or rk_test_…) to sync customers, subscriptions, and invoices automatically.",
+  "8ed7cd195707dda7": "Create Stripe key",
+  "cef03005b5db2359": "Key must start with rk_live_ or rk_test_ followed by alphanumeric characters.",
+  "ac504acdfb0254fc": "Former",
+  "c69ca82ad4a29793": "Bank transfer",
+  "7e7671ad878927bf": "Crypto",
+  "5a0e947928dfc249": "PayPal",
+  "81df8dad906a96b2": "Cash",
+  "8e48e4b65123d7b9": "Quarterly",
+  "be009230c6be9c6d": "One-time",
   "6d3ca30bf66f1a44": "Dashboard view",
   "fd1e43b66668a87a": "Retirer la carte ?",
   "9ba9aa8798b0e088": "Trend",
+  "e050f4aa371e7fb9": "Total",
+  "845a9ec31d2aa16d": ["Pin note on ", ["block"]],
   "a4174bcbc3325d47": "Could not update dashboard page",
   "a994151152d2472b": "No bot available to update this page",
-  "7d165e771662a853": [
-    "Update the dashboard page \"",
-    ["title"],
-    "\" (",
-    ["id"],
-    "): ",
-    ["request"]
-  ],
+  "c6a197edb8699a23": ["Sent feedback to ", ["agent"]],
+  "5b127425f6e889fe": "No bot available to run this action",
+  "169886480b4eaa0b": ["Run \"", ["action"], "\" with ", ["agent"], "?"],
+  "16c86a30ddc21db6": ["Dispatched \"", ["action"], "\" to ", ["agent"]],
   "315c1cd5a5312b2d": ["Delete page \"", ["title"], "\"?"],
+  "b0f839b37eec60be": "Dashboard pages",
+  "9a5225a72baf4935": ["Rename ", ["title"]],
   "4c037b4efa3b0bf3": "Weekly operations summary",
-  "c84a379f348a8708": "# Overview\n\nWrite markdown or dashboard blocks…",
+  "f0b5958d5b6fa03d": "# Overview\n\nWrite markdown, stats, chart, columns, or [Action](action:run) links…",
   "53a617d7a8542a23": "Change page icon",
   "9fb81fefbf2dd814": "Default icon",
+  "a7d0d6a53a6771ad": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " source"],
+        "other": [["count"], " sources"]
+      }
+    ]
+  ],
   "6d3425aedb2de274": "Page access protection",
   "5d5ea275368ed654": "Enter a password",
-  "91622d491d8d4e06": ["Ask ", ["agent"], " to update this page…"],
+  "a91bfe8f01ea950e": "Add a note for this section…",
+  "cfd6de676bea2fe1": "Remove pinned note",
+  "56197bf6e516dd0f": ["Add overall feedback for ", ["agent"], " (optional)…"],
+  "077205f7885739ca": ["Send feedback or ask ", ["agent"], " to update this page…"],
   "f2b4af56025672c8": "Tableau de bord",
   "9afe670e16c30a6b": "Cards",
   "afcd3ff0d57176e6": "Pages",
   "e9464143dbf2e21b": "Demandez à un bot d’ajouter un chiffre, une note ou un graphique au tableau de bord.",
   "8c03264a9d947a8f": "Demander au bot de mettre à jour",
+  "8d568f4242df9777": "Hover a data point for values",
   "9de7ee5b419cbe00": "Loading pages…",
-  "b6af244fcbd06c3f": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " saved pages"
-  ],
+  "a94e0019ee9c818d": "No saved pages yet",
   "5cbdb21665058a34": "New page",
   "ca5329d3b79435a3": "Page title",
   "5e0c0354a6c8b204": "Owner",
   "0d1ca354f5317076": "Markdown or blocks body",
   "8ce8f334ce16f8ac": "Create page",
   "e56ee4d9dc16641e": "No dashboard pages saved yet. Create one here or ask an agent to build a page.",
+  "66ab6f6679ccdc63": "Rename page",
   "ac3a4a6b15321cb9": "Main",
-  "a31ad1c97c5275d5": "Published",
   "81f4dd9973774d67": "Password",
   "4ed402eef07a4b77": "Public",
   "daafcd8343c662a4": "Outdated",
-  "b396959fb42c84c5": "Select a dashboard page to preview and manage it.",
+  "02796ab51893bbc7": "Pin note",
   "c5fc8c7c595b7726": "Set as main",
   "93235165f16a64c9": "Republish",
   "a9da19103e6d7627": "Unpublish",
@@ -26476,8 +27040,7 @@
   "fdcb81064d7c6add": "Loading page content…",
   "618551176c3a1592": "Could not load this page's content.",
   "ce06b7428ff19084": "This page has no content yet.",
-  "b151242ede1fbe8a": "Ask agent to update this page",
-  "f47b3a43fabab92a": "Ask agent",
+  "56369ccd3e159b2c": "Pin note text",
   "7b48f792ed414881": "TLS",
   "280fd3743904abac": "STARTTLS",
   "0143ae9657c845aa": "Banner",
@@ -26707,6 +27270,33 @@
   "ace3cd04437b4266": "Star",
   "c6e1d4f94545dc5a": "Archive",
   "fc05d4fb26dd6f1a": "Tags",
+  "5bfc84d103a7bcb6": "Show creator avatar on listing",
+  "449547192c0eb78e": "Anyone with the link can import this bot's profile, skills, and routines.",
+  "62981d05ee245f29": "Disable link",
+  "8830da916f018eb2": "Listing preview",
+  "2097a14bc3395ffc": [
+    "Included skills (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "fabdced1afd6155c": "No local skills attached.",
+  "099d077d1e9e6f6a": [
+    "Included routines (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "aaf431e3b87ddb11": "No routines attached.",
+  "94c132ba24aa5de1": "Workspace files and conversation history are not published.",
+  "fac31fce9ae04eee": "Publishing…",
+  "c6fe575623e98f13": "Update listing",
+  "f0d11b9d070e608c": "Update link",
+  "0f1793681944f6a3": "Create share link",
   "9303dd0054c3f50e": "Sender & Domain Rules",
   "51829d20001814fb": "Save rule",
   "de02623ec1147541": "Templates",
@@ -27181,6 +27771,17 @@
   "d898024bb0918574": "Environment disconnected.",
   "690398b3b50f7f79": "You need permission to manage workflows on this environment.",
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
+  "6269cdf2f73dbccf": "Could not dispatch task",
+  "4c87612ee2783160": ["Task dispatched to ", ["target"]],
+  "1be49189e6fea3ca": "Cancel task?",
+  "a38658ac69f74ec8": "Could not update task",
+  "6d236a5ebcf1bb36": "Target bot or channel",
+  "f12ebf88cc83e9f1": ["Ask ", ["target"], " to run a task…"],
+  "c65a56adc0f6eabd": "Create a bot or channel to dispatch tasks…",
+  "5ab64f8f5ef464a3": "Search tasks",
+  "cc21a0738c669cc1": "Search tasks…",
+  "3c6c746fd9d96b14": "Queued",
+  "e6f8228a78ed49c9": "Retrying",
   "646b69c8ae104384": ["Copy 2FA code for ", ["site"]],
   "8676d92a129508e3": "Copied 2FA code",
   "3fc68f501cc416c3": "steps",
@@ -27303,9 +27904,34 @@
   "2e0c24176dd3442d": "Unread:",
   "df409c667a5d76ec": "Bots",
   "8a2e151cb9d41617": "Needs input",
+  "496f4b9a48eba645": "Completed",
+  "671ef13d4a629883": "Canceled",
+  "32d892b6a3dacad8": "Dispatch a new task",
+  "2a78298ac8602fd6": "Dispatching…",
+  "c06274787e1048b9": "Dispatch",
+  "adae883fd7189da7": "Loading tasks…",
+  "fd779aa1640ad479": "No workspace tasks yet",
+  "b4e46cda404236bf": "No tasks match this filter",
+  "b3329714bf6acc14": "Dispatch a task above or message any bot or channel to see live activity here.",
+  "3e18bdf71f112092": "Try clearing your search or switching status filters.",
+  "cc67efc981ecdf8b": "Direct message",
+  "05198e3c4f761f40": [
+    "Retry ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "e8d09d1e747d55da": "Routine feed",
   "effdcd633af15789": "Email",
   "204167c06dc9fb6e": "Status",
+  "12a4041d5d617500": "+ New",
+  "bab2309294e1b2a3": "Owner bot",
   "2f4ef70d15027bb0": "Notes",
   "d078c1ffc2f0e313": "Connectors",
   "1b483159a62f8f71": "Marketplace",
@@ -27622,6 +28248,7 @@
   "ebe2f6033aab9588": "Épingler dans le dossier",
   "a9d68a7bd29558db": "Manage shortcuts",
   "dc921bb502b69a4f": "Unread replies",
+  "bc080bb8187e1f97": "Screen Ask",
   "49f647f2e47c4c76": "Drag to move Dock",
   "9d2cc73688b9f766": "Remove from Dock",
   "a6eec1c696e3d02b": "Keep in Dock",
@@ -27645,6 +28272,8 @@
   "2dc401d8905d2243": "Show Dynamic Island",
   "68522b9f4289535c": "Show when idle",
   "b4856e50327c8a6b": "Show on additional displays",
+  "f11bf8481a8cc8eb": "Inline replies",
+  "c3b0b6f61e4aedee": "Reply to messages, answer questions, and stop running bots directly from Dynamic Island.",
   "9f0526efbd20b161": "Haptic feedback",
   "f4300bf941720e3f": "Feel a tap on supported trackpads when interacting with the island.",
   "c8b43ae3e758fa99": "Island width",
@@ -27677,15 +28306,41 @@
   "feb4ae29739ecaa4": "This connection cannot send messages to the bot.",
   "0fafcbae1614f445": "Could not upload the recorded task.",
   "e4b6bd80ab994f6e": "Could not send the recorded task.",
+  "e62918daaf1d2d13": "Browser page notes",
+  "5067196c8c12414c": ["Insert note ", ["number"], " into prompt"],
+  "554ee751adf634f0": ["Remove note ", ["number"]],
+  "ca484df60f14fa3b": "Remove note",
+  "404441ee835dacf1": "Could not steer queued message",
+  "92699b55e50576be": "Could not cancel queued message",
+  "e31031886241e03f": [["name"], " is working"],
+  "39e8bb1bf7ff46c5": "Working on browser task",
+  "7433f0deb7fc82fc": "Queued instructions",
+  "0f9ee33c83dbc5da": "Steer now",
+  "79de90c5df6da4d0": "Remove queued item",
+  "795f6b613f378165": "Remove",
+  "85f074970b9cc514": [["name"], " has a question"],
+  "b68dc15c45b968f1": [["name"], " needs approval"],
+  "b515eb25220c6468": "Dismiss reply",
   "eaf7ad77a97794b3": "Could not hand control back to the bot",
   "3aff0055a8eac6e3": "Enter a valid web address",
   "84503ec408468440": "Unable to open address",
   "2de33d6935738c2d": "Could not stop the bot",
+  "f1abb30c934f1a78": "Choose a model for this bot in Settings first.",
+  "d6f2efc43a78236d": "Could not send instruction to the bot",
   "e7afdbbabe3919ff": "Browser ready",
   "d459596e0fa5420f": "Go to URL",
   "994a5be2639fc559": "Enter URL or search…",
   "cefeebfe7a892baa": "Go",
   "ceae915c78ead873": "Cancel URL",
+  "b631be0c2ffbb850": "Add browser note",
+  "ac56c1b4f7e61672": "Jot a page note or paste selected text…",
+  "a9d053312fc7f04f": "Close notes",
+  "99584b245039300c": "Switch bot",
+  "162a26f17ae8e6bc": ["Steer or queue for ", ["name"], "…"],
+  "3017991477fae256": ["Ask ", ["name"], " about this page…"],
+  "f5b94536ab32c3bc": "Page notes",
+  "3fdb92965bb2cc60": "Pin a page note",
+  "ece697958fa8596d": "Steer active run now",
   "de575b49f6d36ff3": "Expand Browser Dock",
   "d65e872652240d37": "Collapse Browser Dock",
   "b236308383121d8f": "Hide Browser Dock",
@@ -27695,24 +28350,114 @@
   "4cf58d36e36b2581": "Teach browser task",
   "517ebc1ad6ccd22d": "Take over browser",
   "9ec5491a7aebd329": "Hand back control",
+  "5fc06d5a0337a21f": [
+    "+",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " more queued"
+  ],
+  "7b1eb2afdf315b08": "Sign-in required in browser",
+  "bd65c3908eec3568": "Browser takeover requested",
+  "c130e85c4bb98568": "Vault approval needed",
+  "d95c0ec500affcbd": "Hide",
+  "74a70575448e22cd": "Answer",
+  "2c463d7891ccc297": "replied",
+  "c45458479459e3f9": "Chat",
   "77b6d32d3c8c383a": "Stop active bot",
+  "f20b0a5dd1976001": "Hide inline composer",
+  "558835861c00233d": "Show inline composer",
   "41c05bb6526d8619": "Teaching",
   "d0336569c0f2b480": "Takeover",
   "b34dbaf6dcca8cba": "Hand back",
   "aba31fc53c6720b5": "Choose a model for this bot in Settings.",
   "5a450f273cf5a9ec": "Open in a new window",
+  "e860214a6999bf41": "Unpin Dock",
+  "1ec9384bc8fc4d2f": "Pin Dock open",
   "3a9ec588a975d8c6": "Open in main window",
+  "aed763efb0a6d555": "New thread",
   "56b6dd6ff3969500": "New reply",
   "3530f8f9c35d9746": "Take over",
   "f67e3bc321c6dc1f": ["Reply to ", ["name"]],
+  "7b317c1e412d0766": "Type your answer…",
+  "f85e96ecc7665a61": "Previous item",
+  "49c03292943f1a4c": "Next item",
   "13540218591f694b": [["count"], " unread"],
   "6d8d32205bae0c38": [["count"], " more waiting"],
+  "7a0739c15106de4c": "Disable inline replies",
+  "d9c26d6dc9e58a76": "Enable inline replies",
+  "f1dd15fbc2a774f1": "Inline replies on",
+  "cbcca21aa7d6c168": "Inline replies off",
   "92fae56b9480d001": "Open details",
   "ffcfc3d5389fdadb": "Open chat",
   "b3f29647aa1a1fa5": "Hide Dynamic Island",
   "657a7fd707e118ae": "Could not stop the task.",
   "86cf3926aeb0b2fb": "Could not send the reply. Try again.",
   "0dc9cd0504d0a36c": "Loading request…",
+  "b17970feeba19ddf": "Submit",
+  "8ca8a5264953b30e": "Next",
+  "bdf59dfd61508797": "Inline replies are paused. Enable inline replies or open chat to respond.",
+  "081524a56fb16b53": "Inline actions on",
+  "965f9ec425047aca": "Inline actions off",
+  "1d421e81a1e50248": "Annotated screen capture",
+  "e9a036b256de0cb2": "Choose an image file to annotate.",
+  "7e3deb3b1a0244c2": "Could not read the image.",
+  "809231fdd32b83af": "Could not decode the image.",
+  "1e4f0c260773002c": "Screen capture is unavailable on this connection. Paste, drop, or pick a screenshot below.",
+  "1b80da4aed301f68": "Live screen capture is disabled or unavailable. Paste (Cmd/Ctrl+V), drop, or choose a screenshot image instead.",
+  "b933d8fb88ed59c8": "This connection cannot send messages to the selected bot.",
+  "aa1332335c345252": "Could not upload the annotated screenshot.",
+  "09c403615bd15304": "Could not send your screen question. Please try again.",
+  "effd38f94f9c4f95": "Rectangle",
+  "f3d0cff7f0d0b2b4": "Highlight",
+  "0fbc5e03d31be96e": "Redact",
+  "ca8c7a366594193f": "White",
+  "bcbfc14cec895785": "Screen capture is turned off in Computer Use settings. Paste, drop, or choose a screenshot image instead.",
+  "3d90028381475eb5": "Choose screenshot image",
+  "36307eac340d1dc9": "Markup tools",
+  "f9fc2b5bf43b6476": "Markup color",
+  "3eda8ceb90c939f4": "Annotated screen preview",
+  "069710802eb6c10e": "Target bot",
+  "d662023a222797a9": "Choose a bot",
+  "b061a763a5df994a": "Ask about this screen",
+  "f6fc09dff630f4cc": ["Ask ", ["name"], " about what is on your screen…"],
+  "c56f859dbab91eac": "Add a bot to ask about your screen…",
+  "4ded69266072369e": "Working…",
+  "13bf9789a6242ea3": "Sent",
+  "da1e5c7537b14d05": "Streaming reply…",
+  "d0b4aef0d4c23c48": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is looking at your screen…"
+  ],
+  "933c4daa7a25d05f": [
+    "Sent to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1cfb6c1be421dfa3": "The reply will appear here automatically, or you can open the full chat thread.",
+  "59b2c823f0ccd835": "New screen ask",
+  "8e2eedca07ec02be": "Open full chat",
+  "aba3c6ae171e924c": "Screen Ask",
+  "9ebaff6cfe65c28a": "Capturing…",
+  "8150cbe5f7748e2e": "Capture screen",
+  "a2b5067db40acd87": "Choose image",
+  "6467c87d4b0a320b": "Capturing screen…",
+  "e6ecab2b3da055f2": "No screenshot loaded yet",
+  "145559b2091811a2": "Capture your screen, paste an image from your clipboard, or drag and drop a screenshot here to annotate it.",
+  "2ef640738bcd658b": "Pick image",
+  "c672da9cee06835b": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " annotations"
+  ],
   "11abf926b7c35e41": "Later",
   "20e561260f09cc77": "Recommended first bot",
   "887533af27cca2e5": "Customize this bot",

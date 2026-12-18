@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotTransferAgentSummary } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";
@@ -9,8 +9,16 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 export function BotTransfer({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
@@ -18,10 +26,11 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
   const canTransfer = useAtomValue(serverEnvironment.openbotTransfer.permissionAtom(environmentId));
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<{
-    bots: number;
-    channels: number;
-    workflows: number;
+    readonly agents: readonly OpenBotTransferAgentSummary[];
+    readonly channels: number;
+    readonly workflows: number;
   } | null>(null);
+  const [selectedAgentIds, setSelectedAgentIds] = useState<readonly string[]>([]);
   const [includeFiles, setIncludeFiles] = useState(true);
   const [includeChannels, setIncludeChannels] = useState(true);
   const [includeChannelMessages, setIncludeChannelMessages] = useState(true);
@@ -33,6 +42,61 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
   const [targetUrl, setTargetUrl] = useState("");
   const [authToken, setAuthToken] = useState("");
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
+
+  const agents = summary?.agents ?? [];
+
+  const applyTemplatesPreset = () => {
+    setIncludeFiles(false);
+    setIncludeChannels(true);
+    setIncludeChannelMessages(false);
+    setIncludeHistory(false);
+    setIncludeWorkflows(true);
+    setIncludeSettings(true);
+    setIncludeServerPreferences(false);
+  };
+
+  const applyEverythingPreset = () => {
+    setIncludeFiles(true);
+    setIncludeChannels(true);
+    setIncludeChannelMessages(true);
+    setIncludeHistory(true);
+    setIncludeWorkflows(true);
+    setIncludeSettings(true);
+    setIncludeServerPreferences(true);
+    if (selectedAgentIds.length === 0 && agents.length > 0) {
+      setSelectedAgentIds(agents.map((agent) => agent.id));
+    }
+  };
+
+  const isTemplatesPreset =
+    !includeFiles &&
+    includeChannels &&
+    !includeChannelMessages &&
+    !includeHistory &&
+    includeWorkflows &&
+    includeSettings &&
+    !includeServerPreferences;
+
+  const isEverythingPreset =
+    includeFiles &&
+    includeChannels &&
+    includeChannelMessages &&
+    includeHistory &&
+    includeWorkflows &&
+    includeSettings &&
+    includeServerPreferences;
+
+  const estimatedBytes = includeFiles
+    ? agents
+        .filter((agent) => selectedAgentIds.includes(agent.id))
+        .reduce((total, agent) => total + agent.fileBytes, 0)
+    : 0;
+
+  const toggleAgent = (id: string) => {
+    setSelectedAgentIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
 
   const copyToServer = () => {
     const trimmedUrl = targetUrl.trim();
@@ -47,7 +111,7 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
         _tag: "copyToRemote",
         targetUrl: trimmedUrl,
         ...(trimmedToken ? { authToken: trimmedToken } : {}),
-        agentIds: [],
+        agentIds: [...selectedAgentIds],
         includeFiles,
         includeChannels,
         includeChannelMessages: includeChannels && includeChannelMessages,
@@ -119,10 +183,11 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
               setBusy(false);
               if (res._tag === "Success" && res.value._tag === "summary") {
                 setSummary({
-                  bots: res.value.agents.length,
+                  agents: res.value.agents,
                   channels: res.value.channelCount,
                   workflows: res.value.workflowCount,
                 });
+                setSelectedAgentIds(res.value.agents.map((agent) => agent.id));
               } else if (res._tag !== "Success") {
                 reportOpenBotFailure(m(msg("Instance Transfer")), res, m);
               }
@@ -130,15 +195,96 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
           }}
         />
         {summary ? (
-          <Text color={theme.foreground} fontSize={13}>
-            {`${summary.bots} · ${summary.channels} · ${summary.workflows}`}
-          </Text>
+          <View
+            layout={{ gap: 8, padding: 10 }}
+            style={{ background: theme.subtle, cornerRadius: 10 }}
+          >
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text color={theme.foreground} fontSize={12} fontWeight="medium">
+                {`${summary.agents.length} ${m(msg("bots"))} · ${summary.channels} ${m(msg("channels"))} · ${summary.workflows} ${m(msg("workflows"))}`}
+              </Text>
+              <Text color={theme.secondary} fontSize={12}>
+                {`${m(msg("Est. size"))}: ${formatBytes(estimatedBytes)}`}
+              </Text>
+            </View>
+            {agents.length > 0 ? (
+              <View layout={{ gap: 6 }}>
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                    {`${m(msg("Selected bots"))} (${selectedAgentIds.length}/${agents.length})`}
+                  </Text>
+                  <View layout={{ flexDirection: "row", gap: 6 }}>
+                    <Button
+                      compact
+                      tone="secondary"
+                      disabled={busy}
+                      label={m(msg("All"))}
+                      onPress={() => setSelectedAgentIds(agents.map((agent) => agent.id))}
+                    />
+                    <Button
+                      compact
+                      tone="secondary"
+                      disabled={busy}
+                      label={m(msg("None"))}
+                      onPress={() => setSelectedAgentIds([])}
+                    />
+                  </View>
+                </View>
+                {agents.map((agent) => {
+                  const checked = selectedAgentIds.includes(agent.id);
+                  return (
+                    <Pressable key={agent.id} onPress={() => toggleAgent(agent.id)}>
+                      <View layout={{ gap: 2, paddingTop: 4, paddingBottom: 4 }}>
+                        <Text color={theme.foreground} fontSize={13} numberOfLines={1}>
+                          {`${checked ? "☑ " : "☐ "}${agent.name}`}
+                        </Text>
+                        <Text color={theme.secondary} fontSize={11} numberOfLines={1}>
+                          {`${agent.routineCount} ${m(msg("routines"))} · ${agent.memoryCount} ${m(msg("memories"))} · ${formatBytes(agent.fileBytes)}`}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
         ) : null}
 
         <View layout={{ gap: 8 }}>
           <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
             {m(msg("Copy to Another Server"))}
           </Text>
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            <Text color={theme.secondary} fontSize={12}>
+              {`${m(msg("Preset"))}:`}
+            </Text>
+            <Button
+              compact
+              tone={isTemplatesPreset ? "primary" : "secondary"}
+              disabled={busy}
+              label={m(msg("Templates only"))}
+              onPress={applyTemplatesPreset}
+            />
+            <Button
+              compact
+              tone={isEverythingPreset ? "primary" : "secondary"}
+              disabled={busy}
+              label={m(msg("Everything"))}
+              onPress={applyEverythingPreset}
+            />
+          </View>
           <TextInput
             defaultValue={targetUrl}
             placeholder={m(msg("Target server URL (https://...)"))}
@@ -169,21 +315,21 @@ export function BotTransfer({ environmentId }: { readonly environmentId: Environ
           {renderToggle(m(msg("Workflows")), includeWorkflows, () =>
             setIncludeWorkflows((prev) => !prev),
           )}
-          {renderToggle(m(msg("Sidebar layout")), includeSettings, () =>
+          {renderToggle(m(msg("Settings")), includeSettings, () =>
             setIncludeSettings((prev) => !prev),
           )}
-          {renderToggle(m(msg("Include server preferences")), includeServerPreferences, () =>
+          {renderToggle(m(msg("Server preferences")), includeServerPreferences, () =>
             setIncludeServerPreferences((prev) => !prev),
           )}
           <Button
             compact
             tone="primary"
-            disabled={busy || !canTransfer || !targetUrl.trim()}
-            label={m(msg("Copy to server"))}
+            disabled={busy || !canTransfer || targetUrl.trim().length === 0}
+            label={m(msg("Copy to Server"))}
             onPress={copyToServer}
           />
           {copyStatus ? (
-            <Text color={theme.foreground} fontSize={13}>
+            <Text color={theme.secondary} fontSize={12}>
               {copyStatus}
             </Text>
           ) : null}

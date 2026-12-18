@@ -10,7 +10,7 @@ import type {
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Switch, View } from "react-native";
+import { Image, Switch, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { serverEnvironment } from "../../state/server";
@@ -39,6 +39,10 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
   });
   const [busy, setBusy] = useState(false);
   const [apps, setApps] = useState<readonly string[]>([]);
+  const [screenshot, setScreenshot] = useState<{
+    readonly uri: string;
+    readonly path: string;
+  } | null>(null);
   const [permissionResults, setPermissionResults] = useState<
     readonly OpenBotMacAutomationPermissionResult[]
   >([]);
@@ -171,6 +175,49 @@ export function BotComputerUse({ environmentId }: { readonly environmentId: Envi
                 }}
               />
             </View>
+
+            {snapshot.allowScreenCapture ? (
+              <View className="gap-2">
+                <View className="flex-row flex-wrap gap-2">
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    disabled={busy || !canManage || snapshot.emergencyStopped}
+                    label={m(msg("Capture test screenshot"))}
+                    onPress={() => {
+                      void dispatch({ _tag: "captureScreen" }).then((res) => {
+                        if (res._tag === "Success" && res.value._tag === "screenshot") {
+                          setScreenshot({
+                            uri: `data:${res.value.mimeType};base64,${res.value.dataBase64}`,
+                            path: res.value.path,
+                          });
+                        }
+                      });
+                    }}
+                  />
+                  {screenshot ? (
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      label={m(msg("Clear"))}
+                      onPress={() => setScreenshot(null)}
+                    />
+                  ) : null}
+                </View>
+                {screenshot ? (
+                  <View className="gap-1.5 rounded-lg border border-border/60 p-2">
+                    <Image
+                      source={{ uri: screenshot.uri }}
+                      className="h-44 w-full rounded-md bg-subtle"
+                      resizeMode="contain"
+                    />
+                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                      {screenshot.path}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
 
             <View className="flex-row items-center justify-between">
               <Text className="text-xs">{m(msg("Allow desktop input control"))}</Text>

@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
+  OpenBotDiscordRole,
   OpenBotMessagingConnection,
   OpenBotMessagingLiveStatus,
   OpenBotMessagingPlatform,
+  OpenBotWhatsAppGroup,
   OpenBotWhatsAppMode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -23,6 +25,7 @@ const PLATFORMS = [
   { value: "discord", label: msg("Discord") },
   { value: "slack", label: msg("Slack") },
   { value: "whatsapp", label: msg("WhatsApp") },
+  { value: "whatsapp-agent", label: msg("WhatsApp Agent") },
 ] as const;
 
 const LIVE_STATUS_LABELS = {
@@ -72,6 +75,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
   });
 
   const [ghToken, setGhToken] = useState("");
+  const [ghWebhookSecret, setGhWebhookSecret] = useState("");
   const [busy, setBusy] = useState(false);
 
   const [adding, setAdding] = useState(false);
@@ -110,6 +114,14 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
   const [editChannelId, setEditChannelId] = useState("");
   const [editBotId, setEditBotId] = useState("");
   const [pairingPhones, setPairingPhones] = useState<Record<string, string>>({});
+  const [senderDrafts, setSenderDrafts] = useState<
+    Record<string, { id: string; name: string; kind: "contact" | "group" }>
+  >({});
+  const [waGroups, setWaGroups] = useState<Record<string, readonly OpenBotWhatsAppGroup[]>>({});
+  const [discordRoles, setDiscordRoles] = useState<Record<string, readonly OpenBotDiscordRole[]>>(
+    {},
+  );
+  const [expandedManageId, setExpandedManageId] = useState<string | null>(null);
 
   const [testTarget, setTestTarget] = useState<OpenBotMessagingConnection | null>(null);
   const [testPlaceId, setTestPlaceId] = useState("");
@@ -148,13 +160,31 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     if (!ghToken.trim()) return;
     const res = await runGitHub({
       environmentId,
-      input: { _tag: "connect", token: ghToken.trim() },
+      input: {
+        _tag: "connect",
+        token: ghToken.trim(),
+        ...(ghWebhookSecret.trim() ? { webhookSecret: ghWebhookSecret.trim() } : {}),
+      },
     });
     if (res._tag !== "Success") return reportOpenBotFailure(m(msg("GitHub")), res);
     setGhToken("");
+    setGhWebhookSecret("");
   };
 
-  const isAddingPersonalWhatsApp = platform === "whatsapp" && connWhatsAppMode === "personal";
+  const saveGitHubWebhookSecret = async () => {
+    setBusy(true);
+    const res = await runGitHub({
+      environmentId,
+      input: { _tag: "setWebhookSecret", secret: ghWebhookSecret.trim() },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") return reportOpenBotFailure(m(msg("GitHub")), res);
+    setGhWebhookSecret("");
+    Dialog.alert(m(msg("GitHub")), m(msg("Webhook secret updated")));
+  };
+
+  const isAddingTokenlessWhatsApp =
+    platform === "whatsapp-agent" || (platform === "whatsapp" && connWhatsAppMode === "personal");
 
   const resetCreateForm = () => {
     setConnName("");
@@ -175,47 +205,44 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
   };
 
   const handleConnectMessaging = async () => {
-    if (!connName.trim() || (!isAddingPersonalWhatsApp && !connToken.trim())) return;
+    if (!connName.trim() || (!isAddingTokenlessWhatsApp && !connToken.trim())) return;
     setBusy(true);
-    try {
-      const res = await runMessaging({
-        environmentId,
-        input: {
-          _tag: "connect",
-          platform,
-          name: connName.trim(),
-          ...(!isAddingPersonalWhatsApp ? { token: connToken.trim() } : {}),
-          ...(platform === "discord" ? { gatewayEnabled: connGatewayEnabled } : {}),
-          ...(platform === "slack" && connAppToken.trim() ? { appToken: connAppToken.trim() } : {}),
-          ...(platform === "whatsapp"
-            ? {
-                whatsappMode: connWhatsAppMode,
-                everyMessage: connEveryMessage,
-                readOnly: connReadOnly,
-                statusReactions: connStatusReactions,
-                workingMessage: connWorkingMessage,
-              }
-            : {}),
-          ...(!isAddingPersonalWhatsApp && connSecret.trim()
-            ? { signingSecret: connSecret.trim() }
-            : {}),
-          ...(!isAddingPersonalWhatsApp && connPhoneId.trim()
-            ? { phoneNumberId: connPhoneId.trim() }
-            : {}),
-          ...(!isAddingPersonalWhatsApp && connVerifyToken.trim()
-            ? { verifyToken: connVerifyToken.trim() }
-            : {}),
-          ...(connDefaultChat.trim() ? { defaultChatId: connDefaultChat.trim() } : {}),
-          ...(connChannelId ? { channelId: connChannelId } : {}),
-          ...(connBotId ? { botId: connBotId } : {}),
-        },
-      });
-      if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
-      setAdding(false);
-      resetCreateForm();
-    } finally {
-      setBusy(false);
-    }
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "connect",
+        platform,
+        name: connName.trim(),
+        ...(!isAddingTokenlessWhatsApp ? { token: connToken.trim() } : {}),
+        ...(platform === "discord" ? { gatewayEnabled: connGatewayEnabled } : {}),
+        ...(platform === "slack" && connAppToken.trim() ? { appToken: connAppToken.trim() } : {}),
+        ...(platform === "whatsapp"
+          ? {
+              whatsappMode: connWhatsAppMode,
+              everyMessage: connEveryMessage,
+              readOnly: connReadOnly,
+              statusReactions: connStatusReactions,
+              workingMessage: connWorkingMessage,
+            }
+          : {}),
+        ...(!isAddingTokenlessWhatsApp && connSecret.trim()
+          ? { signingSecret: connSecret.trim() }
+          : {}),
+        ...(!isAddingTokenlessWhatsApp && connPhoneId.trim()
+          ? { phoneNumberId: connPhoneId.trim() }
+          : {}),
+        ...(!isAddingTokenlessWhatsApp && connVerifyToken.trim()
+          ? { verifyToken: connVerifyToken.trim() }
+          : {}),
+        ...(connDefaultChat.trim() ? { defaultChatId: connDefaultChat.trim() } : {}),
+        ...(connChannelId ? { channelId: connChannelId } : {}),
+        ...(connBotId ? { botId: connBotId } : {}),
+      },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
+    setAdding(false);
+    resetCreateForm();
   };
 
   const startEdit = (conn: OpenBotMessagingConnection) => {
@@ -243,78 +270,69 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
   const handleSaveEdit = async () => {
     if (!editing || !editName.trim()) return;
     setBusy(true);
-    try {
-      const res = await runMessaging({
-        environmentId,
-        input: {
-          _tag: "update",
-          id: editing.id,
-          name: editName.trim(),
-          ...(editToken.trim() ? { token: editToken.trim() } : {}),
-          ...(editing.platform === "discord" ? { gatewayEnabled: editGatewayEnabled } : {}),
-          ...(editing.platform === "slack"
-            ? editClearAppToken
-              ? { appToken: null }
-              : editAppToken.trim()
-                ? { appToken: editAppToken.trim() }
-                : {}
-            : {}),
-          ...(editing.platform === "whatsapp"
-            ? {
-                whatsappMode: editWhatsAppMode,
-                everyMessage: editEveryMessage,
-                readOnly: editReadOnly,
-                statusReactions: editStatusReactions,
-                workingMessage: editWorkingMessage,
-              }
-            : {}),
-          ...(editSecret.trim() ? { signingSecret: editSecret.trim() } : {}),
-          ...(editPhoneId.trim() ? { phoneNumberId: editPhoneId.trim() } : {}),
-          ...(editVerifyToken.trim() ? { verifyToken: editVerifyToken.trim() } : {}),
-          defaultChatId: editDefaultChat.trim() || null,
-          channelId: editChannelId || null,
-          botId: editBotId || null,
-        },
-      });
-      if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
-      setEditing(null);
-    } finally {
-      setBusy(false);
-    }
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "update",
+        id: editing.id,
+        name: editName.trim(),
+        ...(editToken.trim() ? { token: editToken.trim() } : {}),
+        ...(editing.platform === "discord" ? { gatewayEnabled: editGatewayEnabled } : {}),
+        ...(editing.platform === "slack"
+          ? editClearAppToken
+            ? { appToken: null }
+            : editAppToken.trim()
+              ? { appToken: editAppToken.trim() }
+              : {}
+          : {}),
+        ...(editing.platform === "whatsapp"
+          ? {
+              whatsappMode: editWhatsAppMode,
+              everyMessage: editEveryMessage,
+              readOnly: editReadOnly,
+              statusReactions: editStatusReactions,
+              workingMessage: editWorkingMessage,
+            }
+          : {}),
+        ...(editSecret.trim() ? { signingSecret: editSecret.trim() } : {}),
+        ...(editPhoneId.trim() ? { phoneNumberId: editPhoneId.trim() } : {}),
+        ...(editVerifyToken.trim() ? { verifyToken: editVerifyToken.trim() } : {}),
+        defaultChatId: editDefaultChat.trim() || null,
+        channelId: editChannelId || null,
+        botId: editBotId || null,
+      },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
+    setEditing(null);
   };
 
   const handleStartWhatsAppPairing = async (conn: OpenBotMessagingConnection) => {
     const phone = pairingPhones[conn.id]?.trim() ?? "";
     setBusy(true);
-    try {
-      const res = await runMessaging({
-        environmentId,
-        input: {
-          _tag: "whatsappStartPairing",
-          connectionId: conn.id,
-          ...(phone ? { phoneNumber: phone } : {}),
-        },
-      });
-      if (res._tag !== "Success") reportOpenBotFailure(m(msg("WhatsApp pairing")), res);
-    } finally {
-      setBusy(false);
-    }
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappStartPairing",
+        connectionId: conn.id,
+        ...(phone ? { phoneNumber: phone } : {}),
+      },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") reportOpenBotFailure(m(msg("WhatsApp pairing")), res);
   };
 
   const handleStopWhatsAppPairing = async (conn: OpenBotMessagingConnection) => {
     setBusy(true);
-    try {
-      const res = await runMessaging({
-        environmentId,
-        input: {
-          _tag: "whatsappStopPairing",
-          connectionId: conn.id,
-        },
-      });
-      if (res._tag !== "Success") reportOpenBotFailure(m(msg("WhatsApp pairing")), res);
-    } finally {
-      setBusy(false);
-    }
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappStopPairing",
+        connectionId: conn.id,
+      },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") reportOpenBotFailure(m(msg("WhatsApp pairing")), res);
   };
 
   const handleDelete = (conn: OpenBotMessagingConnection) => {
@@ -340,23 +358,20 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     const placeId = testPlaceId.trim() || testTarget.defaultChatId || "";
     if (!placeId) return;
     setBusy(true);
-    try {
-      const res = await runMessaging({
-        environmentId,
-        input: {
-          _tag: "send",
-          connectionId: testTarget.id,
-          placeId,
-          text: testText.trim(),
-        },
-      });
-      if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
-      setTestTarget(null);
-      setTestText("");
-      Dialog.alert(m(msg("External messaging")), m(msg("Message sent")));
-    } finally {
-      setBusy(false);
-    }
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "send",
+        connectionId: testTarget.id,
+        placeId,
+        text: testText.trim(),
+      },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") return reportOpenBotFailure(m(msg("External messaging")), res);
+    setTestTarget(null);
+    setTestText("");
+    Dialog.alert(m(msg("External messaging")), m(msg("Message sent")));
   };
 
   const liveStatusText = (conn: OpenBotMessagingConnection): string | null => {
@@ -369,7 +384,119 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
     if (conn.platform === "whatsapp" && conn.whatsappMode === "personal" && conn.whatsappStatus) {
       return `${m(msg("Personal"))}: ${m(LIVE_STATUS_LABELS[conn.whatsappStatus])}`;
     }
+    if (conn.platform === "whatsapp-agent" && conn.whatsappAgentStatus) {
+      return `${m(msg("Agent"))}: ${m(LIVE_STATUS_LABELS[conn.whatsappAgentStatus])}`;
+    }
     return null;
+  };
+
+  const handleCreateOrchestrator = async (conn: OpenBotMessagingConnection) => {
+    setBusy(true);
+    const res = await runMessaging({
+      environmentId,
+      input: { _tag: "addPlatformOrchestrator", connectionId: conn.id },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Create Orchestrator Bot")), res);
+      return;
+    }
+    if (res.value._tag === "orchestratorAdded") {
+      Dialog.alert(
+        m(msg("Orchestrator Bot Created")),
+        `${m(msg("Created and linked bot"))}: ${res.value.botId}`,
+      );
+    }
+  };
+
+  const handleAnswerWhatsAppRequest = async (
+    connectionId: string,
+    code: string,
+    approve: boolean,
+  ) => {
+    setBusy(true);
+    const res = await runMessaging({
+      environmentId,
+      input: { _tag: "whatsappAnswerRequest", connectionId, code, approve },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") reportOpenBotFailure(m(msg("WhatsApp pairing")), res);
+  };
+
+  const handleAddWhatsAppSender = async (
+    connectionId: string,
+    sender: { id: string; name: string; kind: "contact" | "group" },
+  ) => {
+    const id = sender.id.trim();
+    if (!id) return;
+    setBusy(true);
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "whatsappAddSender",
+        connectionId,
+        sender: { id, kind: sender.kind, name: sender.name.trim() || id },
+      },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Allowed senders")), res);
+      return;
+    }
+    setSenderDrafts((prev) => ({
+      ...prev,
+      [connectionId]: { id: "", name: "", kind: sender.kind },
+    }));
+  };
+
+  const handleListWhatsAppGroups = async (connectionId: string) => {
+    setBusy(true);
+    const res = await runMessaging({
+      environmentId,
+      input: { _tag: "whatsappListGroups", connectionId },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("WhatsApp groups")), res);
+      return;
+    }
+    if (res.value._tag === "whatsappGroups") {
+      const groups = res.value.groups;
+      setWaGroups((prev) => ({ ...prev, [connectionId]: groups }));
+    }
+  };
+
+  const handleListDiscordRoles = async (connectionId: string) => {
+    setBusy(true);
+    const res = await runMessaging({
+      environmentId,
+      input: { _tag: "discordListRoles", connectionId },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") {
+      reportOpenBotFailure(m(msg("Discord roles")), res);
+      return;
+    }
+    if (res.value._tag === "discordRoles") {
+      const roles = res.value.roles;
+      setDiscordRoles((prev) => ({ ...prev, [connectionId]: roles }));
+    }
+  };
+
+  const handleToggleDiscordRole = async (
+    conn: OpenBotMessagingConnection,
+    role: OpenBotDiscordRole,
+  ) => {
+    const current = conn.discordAllowedRoles ?? [];
+    const exists = current.some((entry) => entry.id === role.id);
+    const next = exists ? current.filter((entry) => entry.id !== role.id) : [...current, role];
+    setBusy(true);
+    const res = await runMessaging({
+      environmentId,
+      input: { _tag: "discordSetAccess", connectionId: conn.id, allowedRoles: next },
+    });
+    setBusy(false);
+    if (res._tag !== "Success") reportOpenBotFailure(m(msg("Discord roles")), res);
   };
 
   return (
@@ -378,15 +505,42 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
         <Text className="text-xs font-t3-semibold text-foreground-muted">{m(msg("GitHub"))}</Text>
         {AsyncResult.isSuccess(github) ? (
           github.value.connected ? (
-            <View className="flex-row items-center justify-between gap-2">
-              <Text className="text-sm text-foreground">@{github.value.login}</Text>
-              <Button
-                size="compact"
-                tone="secondary"
-                disabled={!canGitHub}
-                label={m(msg("Disconnect"))}
-                onPress={() => void runGitHub({ environmentId, input: { _tag: "disconnect" } })}
-              />
+            <View className="gap-2">
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="min-w-0 flex-1">
+                  <Text className="text-sm text-foreground">@{github.value.login}</Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {github.value.webhookSecretSet
+                      ? `${m(msg("Webhook secret set"))} · ${github.value.webhookPath}`
+                      : `${m(msg("No webhook secret"))} · ${github.value.webhookPath}`}
+                  </Text>
+                </View>
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={!canGitHub}
+                  label={m(msg("Disconnect"))}
+                  onPress={() => void runGitHub({ environmentId, input: { _tag: "disconnect" } })}
+                />
+              </View>
+              {canGitHub ? (
+                <View className="flex-row items-center gap-2">
+                  <TextInput
+                    className="flex-1 rounded-lg border border-border px-3 py-2 text-xs text-foreground"
+                    value={ghWebhookSecret}
+                    onChangeText={setGhWebhookSecret}
+                    secureTextEntry
+                    placeholder={m(msg("GitHub webhook secret (leave blank to clear)"))}
+                  />
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    disabled={busy}
+                    label={m(msg("Save secret"))}
+                    onPress={() => void saveGitHubWebhookSecret()}
+                  />
+                </View>
+              ) : null}
             </View>
           ) : (
             <View className="gap-2">
@@ -396,6 +550,13 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 onChangeText={setGhToken}
                 secureTextEntry
                 placeholder={m(msg("GitHub token"))}
+              />
+              <TextInput
+                className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
+                value={ghWebhookSecret}
+                onChangeText={setGhWebhookSecret}
+                secureTextEntry
+                placeholder={m(msg("Webhook secret (optional)"))}
               />
               <Button
                 size="compact"
@@ -464,7 +625,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 />
               </View>
             ) : null}
-            {!isAddingPersonalWhatsApp ? (
+            {!isAddingTokenlessWhatsApp ? (
               <TextInput
                 className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                 value={connToken}
@@ -478,11 +639,13 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               />
             ) : (
               <Text className="text-xs text-foreground-muted">
-                {m(
-                  msg(
-                    "No API token required. Start pairing after creating the connection to link your account.",
-                  ),
-                )}
+                {platform === "whatsapp-agent"
+                  ? m(msg("Dedicated WhatsApp Agent connection. Link your number after creating."))
+                  : m(
+                      msg(
+                        "No API token required. Start pairing after creating the connection to link your account.",
+                      ),
+                    )}
               </Text>
             )}
             {platform === "discord" ? (
@@ -542,7 +705,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 </View>
               </View>
             ) : null}
-            {platform !== "discord" && !isAddingPersonalWhatsApp ? (
+            {platform !== "discord" && !isAddingTokenlessWhatsApp ? (
               <TextInput
                 className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                 value={connSecret}
@@ -576,7 +739,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
             <Button
               size="compact"
               disabled={
-                busy || !connName.trim() || (!isAddingPersonalWhatsApp && !connToken.trim())
+                busy || !connName.trim() || (!isAddingTokenlessWhatsApp && !connToken.trim())
               }
               label={m(msg("Connect"))}
               onPress={() => void handleConnectMessaging()}
@@ -611,7 +774,10 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                 />
               </View>
             ) : null}
-            {!(editing.platform === "whatsapp" && editWhatsAppMode === "personal") ? (
+            {!(
+              editing.platform === "whatsapp-agent" ||
+              (editing.platform === "whatsapp" && editWhatsAppMode === "personal")
+            ) ? (
               <TextInput
                 className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
                 value={editToken}
@@ -691,6 +857,7 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               </View>
             ) : null}
             {editing.platform !== "discord" &&
+            editing.platform !== "whatsapp-agent" &&
             !(editing.platform === "whatsapp" && editWhatsAppMode === "personal") ? (
               <TextInput
                 className="rounded-lg border border-border px-3 py-2 text-sm text-foreground"
@@ -803,11 +970,13 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                       }
                     />
                   </View>
-                  {conn.platform === "whatsapp" && conn.whatsappMode === "personal" ? (
+                  {(conn.platform === "whatsapp" && conn.whatsappMode === "personal") ||
+                  conn.platform === "whatsapp-agent" ? (
                     <View className="gap-2 rounded-lg border border-border/60 p-2">
                       {conn.whatsappStatus === "connected" ||
                       conn.whatsappStatus === "connecting" ||
-                      conn.whatsappStatus === "reconnecting" ? (
+                      conn.whatsappStatus === "reconnecting" ||
+                      conn.whatsappAgentStatus === "connected" ? (
                         <Button
                           size="compact"
                           tone="secondary"
@@ -843,6 +1012,330 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                           {`${m(msg("QR data"))}: ${conn.whatsappQr}`}
                         </Text>
                       ) : null}
+                      {canMessaging ? (
+                        <View className="flex-row items-center justify-between gap-2 pt-1">
+                          <Text className="flex-1 text-xs text-foreground">
+                            {m(msg("Use personal number (own number)"))}
+                          </Text>
+                          <Switch
+                            value={Boolean(conn.whatsappOwnNumber)}
+                            disabled={busy}
+                            onValueChange={(ownNumber) =>
+                              void runMessaging({
+                                environmentId,
+                                input: {
+                                  _tag: "whatsappSetOwnNumber",
+                                  connectionId: conn.id,
+                                  ownNumber,
+                                },
+                              })
+                            }
+                          />
+                        </View>
+                      ) : null}
+                      {(conn.whatsappPendingRequests ?? []).length > 0 ? (
+                        <View className="gap-1.5 border-t border-border/50 pt-2">
+                          <Text className="text-xs font-t3-semibold text-foreground">
+                            {m(msg("Pending pairing requests"))}
+                          </Text>
+                          {(conn.whatsappPendingRequests ?? []).map((req) => (
+                            <View
+                              key={req.code}
+                              className="flex-row items-center justify-between gap-2"
+                            >
+                              <View className="min-w-0 flex-1">
+                                <Text className="text-xs text-foreground" numberOfLines={1}>
+                                  {`${req.name || req.senderId} (${req.code})`}
+                                </Text>
+                                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                                  {req.senderId}
+                                </Text>
+                              </View>
+                              {canMessaging ? (
+                                <View className="flex-row gap-1">
+                                  <Button
+                                    size="compact"
+                                    tone="primary"
+                                    disabled={busy}
+                                    label={m(msg("Approve"))}
+                                    onPress={() =>
+                                      void handleAnswerWhatsAppRequest(conn.id, req.code, true)
+                                    }
+                                  />
+                                  <Button
+                                    size="compact"
+                                    tone="danger"
+                                    disabled={busy}
+                                    label={m(msg("Deny"))}
+                                    onPress={() =>
+                                      void handleAnswerWhatsAppRequest(conn.id, req.code, false)
+                                    }
+                                  />
+                                </View>
+                              ) : null}
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                  {expandedManageId === conn.id &&
+                  (conn.platform === "whatsapp" || conn.platform === "whatsapp-agent") ? (
+                    <View className="gap-2 rounded-lg border border-border/60 p-2.5">
+                      <Text className="text-xs font-t3-semibold text-foreground">
+                        {m(msg("Allowed senders & groups"))}
+                      </Text>
+                      {(conn.whatsappAllowedSenders ?? []).length === 0 ? (
+                        <Text className="text-xs text-foreground-muted">
+                          {m(msg("No allowed senders added yet."))}
+                        </Text>
+                      ) : (
+                        (conn.whatsappAllowedSenders ?? []).map((sender) => (
+                          <View
+                            key={sender.id}
+                            className="gap-1.5 rounded-md border border-border/50 p-2"
+                          >
+                            <View className="flex-row items-center justify-between gap-2">
+                              <View className="min-w-0 flex-1">
+                                <Text
+                                  className="text-xs font-medium text-foreground"
+                                  numberOfLines={1}
+                                >
+                                  {`${sender.name || sender.id} (${sender.kind})`}
+                                </Text>
+                                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                                  {sender.id}
+                                </Text>
+                              </View>
+                              {canMessaging ? (
+                                <Button
+                                  size="compact"
+                                  tone="danger"
+                                  disabled={busy}
+                                  label={m(msg("Remove"))}
+                                  onPress={() =>
+                                    void runMessaging({
+                                      environmentId,
+                                      input: {
+                                        _tag: "whatsappRemoveSender",
+                                        connectionId: conn.id,
+                                        senderId: sender.id,
+                                      },
+                                    })
+                                  }
+                                />
+                              ) : null}
+                            </View>
+                            {canMessaging ? (
+                              <View className="flex-row flex-wrap gap-1.5">
+                                <Button
+                                  size="compact"
+                                  tone={sender.readOnly ? "primary" : "secondary"}
+                                  disabled={busy}
+                                  label={
+                                    sender.readOnly
+                                      ? m(msg("Read-only: On"))
+                                      : m(msg("Read-only: Off"))
+                                  }
+                                  onPress={() =>
+                                    void runMessaging({
+                                      environmentId,
+                                      input: {
+                                        _tag: "whatsappSetSenderReadOnly",
+                                        connectionId: conn.id,
+                                        senderId: sender.id,
+                                        readOnly: !sender.readOnly,
+                                      },
+                                    })
+                                  }
+                                />
+                                {sender.kind === "group" ? (
+                                  <Button
+                                    size="compact"
+                                    tone={sender.everyMessage ? "primary" : "secondary"}
+                                    disabled={busy}
+                                    label={
+                                      sender.everyMessage
+                                        ? m(msg("Every message: On"))
+                                        : m(msg("Every message: Off"))
+                                    }
+                                    onPress={() =>
+                                      void runMessaging({
+                                        environmentId,
+                                        input: {
+                                          _tag: "whatsappSetGroupEveryMessage",
+                                          connectionId: conn.id,
+                                          groupId: sender.id,
+                                          everyMessage: !sender.everyMessage,
+                                        },
+                                      })
+                                    }
+                                  />
+                                ) : null}
+                              </View>
+                            ) : null}
+                          </View>
+                        ))
+                      )}
+                      {canMessaging ? (
+                        <View className="gap-1.5 border-t border-border/50 pt-2">
+                          <View className="flex-row gap-1.5">
+                            {(["contact", "group"] as const).map((kind) => {
+                              const currentDraft = senderDrafts[conn.id] ?? {
+                                id: "",
+                                name: "",
+                                kind: "contact" as const,
+                              };
+                              return (
+                                <Button
+                                  key={kind}
+                                  size="compact"
+                                  tone={currentDraft.kind === kind ? "primary" : "secondary"}
+                                  label={kind === "contact" ? m(msg("Contact")) : m(msg("Group"))}
+                                  onPress={() =>
+                                    setSenderDrafts((prev) => ({
+                                      ...prev,
+                                      [conn.id]: { ...currentDraft, kind },
+                                    }))
+                                  }
+                                />
+                              );
+                            })}
+                          </View>
+                          <TextInput
+                            className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
+                            value={senderDrafts[conn.id]?.id ?? ""}
+                            onChangeText={(id) =>
+                              setSenderDrafts((prev) => ({
+                                ...prev,
+                                [conn.id]: {
+                                  ...(prev[conn.id] ?? { id: "", name: "", kind: "contact" }),
+                                  id,
+                                },
+                              }))
+                            }
+                            placeholder={m(msg("Sender phone / JID or group ID"))}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                          />
+                          <TextInput
+                            className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground"
+                            value={senderDrafts[conn.id]?.name ?? ""}
+                            onChangeText={(name) =>
+                              setSenderDrafts((prev) => ({
+                                ...prev,
+                                [conn.id]: {
+                                  ...(prev[conn.id] ?? { id: "", name: "", kind: "contact" }),
+                                  name,
+                                },
+                              }))
+                            }
+                            placeholder={m(msg("Display name (optional)"))}
+                          />
+                          <View className="flex-row flex-wrap gap-1.5">
+                            <Button
+                              size="compact"
+                              tone="primary"
+                              disabled={busy || !senderDrafts[conn.id]?.id.trim()}
+                              label={m(msg("Add sender"))}
+                              onPress={() => {
+                                const draft = senderDrafts[conn.id];
+                                if (draft) void handleAddWhatsAppSender(conn.id, draft);
+                              }}
+                            />
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              disabled={busy}
+                              label={m(msg("Load groups"))}
+                              onPress={() => void handleListWhatsAppGroups(conn.id)}
+                            />
+                          </View>
+                          {(waGroups[conn.id] ?? []).length > 0 ? (
+                            <View className="gap-1 pt-1">
+                              {(waGroups[conn.id] ?? []).map((group) => (
+                                <View
+                                  key={group.id}
+                                  className="flex-row items-center justify-between gap-2"
+                                >
+                                  <Text
+                                    className="min-w-0 flex-1 text-xs text-foreground"
+                                    numberOfLines={1}
+                                  >
+                                    {group.name || group.id}
+                                  </Text>
+                                  <Button
+                                    size="compact"
+                                    tone="secondary"
+                                    disabled={busy}
+                                    label={m(msg("Allow"))}
+                                    onPress={() =>
+                                      void handleAddWhatsAppSender(conn.id, {
+                                        id: group.id,
+                                        name: group.name,
+                                        kind: "group",
+                                      })
+                                    }
+                                  />
+                                </View>
+                              ))}
+                            </View>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                  {expandedManageId === conn.id && conn.platform === "discord" ? (
+                    <View className="gap-2 rounded-lg border border-border/60 p-2.5">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <Text className="text-xs font-t3-semibold text-foreground">
+                          {m(msg("Discord role allowlist"))}
+                        </Text>
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          disabled={busy}
+                          label={m(msg("Load roles"))}
+                          onPress={() => void handleListDiscordRoles(conn.id)}
+                        />
+                      </View>
+                      {(conn.discordAllowedRoles ?? []).length === 0 ? (
+                        <Text className="text-xs text-foreground-muted">
+                          {m(msg("All server members allowed (no role filter)."))}
+                        </Text>
+                      ) : (
+                        <View className="flex-row flex-wrap gap-1.5">
+                          {(conn.discordAllowedRoles ?? []).map((role) => (
+                            <Button
+                              key={role.id}
+                              size="compact"
+                              tone="primary"
+                              disabled={!canMessaging || busy}
+                              label={`@${role.name} ×`}
+                              onPress={() => void handleToggleDiscordRole(conn, role)}
+                            />
+                          ))}
+                        </View>
+                      )}
+                      {(discordRoles[conn.id] ?? []).length > 0 ? (
+                        <View className="flex-row flex-wrap gap-1.5 border-t border-border/50 pt-2">
+                          {(discordRoles[conn.id] ?? []).map((role) => {
+                            const allowed = (conn.discordAllowedRoles ?? []).some(
+                              (entry) => entry.id === role.id,
+                            );
+                            return (
+                              <Button
+                                key={role.id}
+                                size="compact"
+                                tone={allowed ? "primary" : "secondary"}
+                                disabled={!canMessaging || busy}
+                                label={`@${role.name}`}
+                                onPress={() => void handleToggleDiscordRole(conn, role)}
+                              />
+                            );
+                          })}
+                        </View>
+                      ) : null}
                     </View>
                   ) : null}
                   {canMessaging ? (
@@ -852,6 +1345,27 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
                         tone="secondary"
                         label={m(msg("Edit"))}
                         onPress={() => startEdit(conn)}
+                      />
+                      {conn.platform === "whatsapp" ||
+                      conn.platform === "whatsapp-agent" ||
+                      conn.platform === "discord" ? (
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          label={
+                            expandedManageId === conn.id ? m(msg("Hide access")) : m(msg("Access"))
+                          }
+                          onPress={() =>
+                            setExpandedManageId((prev) => (prev === conn.id ? null : conn.id))
+                          }
+                        />
+                      ) : null}
+                      <Button
+                        size="compact"
+                        tone="secondary"
+                        disabled={busy}
+                        label={m(msg("Create Orchestrator Bot"))}
+                        onPress={() => void handleCreateOrchestrator(conn)}
                       />
                       <Button
                         size="compact"

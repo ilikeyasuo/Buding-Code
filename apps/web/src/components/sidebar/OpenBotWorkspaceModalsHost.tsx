@@ -14,6 +14,7 @@ import {
 } from "../ui/dialog";
 
 export type OpenBotWorkspaceModal =
+  | "tasks"
   | "schedule"
   | "workflows"
   | "email"
@@ -46,6 +47,7 @@ function closeOpenBotWorkspaceModal() {
   useOpenBotWorkspaceModalStore.setState((state) => ({ ...state, modal: null }));
 }
 
+const BotTasksPage = lazy(() => import("./BotTasksPage.tsx"));
 const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
 const BotWorkflows = lazy(() => import("./BotWorkflows.tsx"));
 const BotEmail = lazy(() => import("./BotEmail.tsx"));
@@ -198,7 +200,13 @@ export function OpenBotWorkspaceModalsHost() {
 
   return (
     <Suspense fallback={null}>
-      {modal === "schedule" ? (
+      {modal === "tasks" ? (
+        <BotTasksPage
+          key={session}
+          environments={environments}
+          close={closeOpenBotWorkspaceModal}
+        />
+      ) : modal === "schedule" ? (
         <BotSchedule key={session} environments={environments} close={closeOpenBotWorkspaceModal} />
       ) : modal === "workflows" ? (
         <BotWorkflows

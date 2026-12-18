@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { deriveThreadQueueWorkflowState } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   AuthOrchestrationOperateScope,
   AuthPreviewOperateScope,
@@ -14,16 +15,18 @@ import {
   type PreviewTakeover,
   type PreviewTeachCommand,
   type PreviewTeachStep,
+  type RunId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@t3tools/shared/preview";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
-import { T, useGT } from "gt-react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { T, useGT, Var } from "gt-react";
 import {
   ArrowRightIcon,
+  ArrowUpIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
@@ -37,7 +40,12 @@ import {
   GraduationCapIcon,
   HandIcon,
   LinkIcon,
+  MailIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  ShieldAlertIcon,
   SquareIcon,
+  StickyNoteIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -51,6 +59,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { previewRuntimeTabId } from "../../../browser/previewRuntimeTabId";
+import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import { useNowSecond } from "../../../hooks/useNowSecond";
 import { getClientSettings } from "../../../hooks/useSettings";
 import { useStableCallback } from "../../../hooks/useStableCallback";
@@ -62,22 +71,29 @@ import {
 } from "../../../lib/attachmentUploadQueue";
 import { observeResize } from "../../../lib/observeResize";
 import { OwnerWindowContext } from "../../../lib/ownerWindow";
-import { cn, newMessageId, randomUUID } from "../../../lib/utils";
+import { cn, newMessageId, newThreadId, randomUUID } from "../../../lib/utils";
 import { usePreviewMiniPlayerStore } from "../../../previewMiniPlayerStore";
 import {
   readThreadPreviewState,
   useActivePreviewSessions,
   type ThreadPreviewState,
 } from "../../../previewStateStore";
+import { resolveProjectDefaultProviderModelSelection } from "../../../providerInstances";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../../../rightPanelStore";
-import { useServerConfigs } from "../../../state/entities";
+import { useEnvironmentSpeechInput } from "../../../speech/useEnvironmentSpeechInput";
+import { useQuietThreadProjection, useServerConfigs } from "../../../state/entities";
 import { previewEnvironment } from "../../../state/preview";
+import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
 import { environmentThreadShells, threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../../state/use-orchestration-command";
 import { preparePopoutDocument, revealThreadPopout } from "../../../threadPopoutStore";
 import { MemberAvatar } from "../../channels/ChannelAvatar";
+import { MemberRequest } from "../../channels/ChannelRequests";
+import { BotEmailConfirmCard } from "../../chat/BotEmailConfirmCard";
+import { BotVaultApprovalCard } from "../../chat/BotVaultApprovalCard";
+import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
 import { openPreviewSession } from "../../preview/openPreviewSession";
 import { previewBridge } from "../../preview/previewBridge";
 import { Badge } from "../../ui/badge";
@@ -85,9 +101,10 @@ import { Button } from "../../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../../ui/dialog";
 import { Input } from "../../ui/input";
 import { PortalContainerContext } from "../../ui/portal-container";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import { toastManager } from "../../ui/toast";
-import type { BotActivity, PanelEnvironment } from "./activity";
+import type { BotActivity, DockSeat, PanelEnvironment } from "./activity";
 import type { BrowserDockPosition, BrowserDockPreference } from "./preferences";
 
 const PreviewViewLazy = lazy(async () => ({
@@ -97,6 +114,43 @@ const isTeachResult = Schema.is(PreviewTeachResult);
 const EMPTY_THREAD_SHELL_ATOM = Atom.make<BotActivity["thread"] | null>(null).pipe(
   Atom.withLabel("browser-dock-empty-thread-shell"),
 );
+const EMPTY_NULL_ATOM = Atom.make<null>(null).pipe(Atom.withLabel("browser-dock-empty-null"));
+
+const BrowserDockNoteSchema = Schema.Struct({
+  id: Schema.String,
+  urlKey: Schema.String,
+  text: Schema.String,
+  createdAt: Schema.String,
+});
+type BrowserDockNote = typeof BrowserDockNoteSchema.Type;
+const BrowserDockNotesSchema = Schema.Array(BrowserDockNoteSchema);
+
+function normalizeBrowserNoteUrlKey(rawUrl: string | null): string {
+  if (!rawUrl) return "general";
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.slice(0, 200);
+  }
+}
+
+function formatBrowserNotesPrompt(
+  prompt: string,
+  notes: readonly BrowserDockNote[],
+  url: string | null,
+  title: string | null,
+): string {
+  if (notes.length === 0) return prompt;
+  const pageHeader = url
+    ? title
+      ? `[Browser context: ${title} (${url})]`
+      : `[Browser context: ${url}]`
+    : "[Browser notes]";
+  const noteLines = notes.map((note, index) => `${index + 1}. ${note.text}`);
+  const block = [pageHeader, ...noteLines].join("\n");
+  return prompt ? `${block}\n\n${prompt}` : block;
+}
 
 function safeResolveUrl(rawInput: string): string | null {
   try {
@@ -727,11 +781,452 @@ export function BrowserDockTeachDialog({
   );
 }
 
+function BrowserDockNotes({
+  notes,
+  onInsert,
+  onRemove,
+}: {
+  readonly notes: readonly BrowserDockNote[];
+  readonly onInsert: (note: BrowserDockNote) => void;
+  readonly onRemove: (id: string) => void;
+}) {
+  const gt = useGT();
+  if (notes.length === 0) return null;
+  return (
+    <ul
+      aria-label={gt`Browser page notes`}
+      className="flex flex-wrap items-center gap-1 border-b border-border/60 pb-1.5"
+    >
+      {notes.map((note, index) => (
+        <li
+          key={note.id}
+          className="inline-flex max-w-full items-center gap-0.5 rounded-full border border-border/70 bg-muted/50 py-0.5 pr-1 pl-1.5 text-xs"
+        >
+          <button
+            type="button"
+            aria-label={gt`Insert note ${{ number: index + 1 }} into prompt`}
+            onClick={() => onInsert(note)}
+            className="flex min-w-0 cursor-pointer items-center gap-1 text-start hover:text-foreground"
+          >
+            <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-background text-2xs font-semibold text-muted-foreground tabular-nums">
+              {index + 1}
+            </span>
+            <span className="max-w-44 truncate">{note.text}</span>
+          </button>
+          <Button
+            type="button"
+            size="icon-tiny"
+            variant="ghost"
+            aria-label={gt`Remove note ${{ number: index + 1 }}`}
+            title={gt`Remove note`}
+            onClick={() => onRemove(note.id)}
+          >
+            <XIcon aria-hidden />
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function BrowserDockQueuePreview({
+  threadRef,
+  bot,
+  canOperate,
+  activeRunId,
+  onStopActive,
+  busyStop,
+}: {
+  readonly threadRef: ScopedThreadRef | null;
+  readonly bot: OpenBotBot | null;
+  readonly canOperate: boolean;
+  readonly activeRunId: RunId | null;
+  readonly onStopActive: () => void;
+  readonly busyStop: boolean;
+}) {
+  const gt = useGT();
+  const projection = useQuietThreadProjection(threadRef)?.projection;
+  const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, { reportFailure: false });
+  const resume = useAtomCommand(threadEnvironment.resumeThreadQueue, { reportFailure: false });
+  const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, { reportFailure: false });
+  const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
+
+  const workflow = projection ? deriveThreadQueueWorkflowState(projection) : null;
+  const queued = workflow?.queuedRuns ?? [];
+  const activeRun = workflow?.activeRun ?? null;
+  const effectiveActiveRunId = activeRun?.id ?? activeRunId;
+
+  if (!effectiveActiveRunId && queued.length === 0) return null;
+
+  const handleSteerQueued = async (queuedRunId: RunId) => {
+    if (!threadRef || !canOperate || busyRunId) return;
+    setBusyRunId(queuedRunId);
+    const result = workflow?.canSendNow
+      ? await resume({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId, runId: queuedRunId },
+        })
+      : effectiveActiveRunId
+        ? await promote({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              queuedRunId,
+              targetRunId: effectiveActiveRunId,
+            },
+          })
+        : null;
+    setBusyRunId(null);
+    if (result?._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not steer queued message` });
+    }
+  };
+
+  const handleCancelQueued = async (queuedRunId: RunId) => {
+    if (!threadRef || !canOperate || busyRunId) return;
+    setBusyRunId(queuedRunId);
+    const result = await cancel({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, runId: queuedRunId },
+    });
+    setBusyRunId(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not cancel queued message` });
+    }
+  };
+
+  const visibleQueued = queued.slice(0, 3);
+  const hiddenCount = queued.length - visibleQueued.length;
+
+  return (
+    <div
+      data-dock-region
+      className="surface-glass flex w-full flex-col gap-1 rounded-2xl border border-border/70 bg-background/95 px-2.5 py-2 text-xs shadow-md"
+    >
+      {effectiveActiveRunId ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="size-2 shrink-0 rounded-full bg-info" aria-hidden />
+            <span className="truncate font-medium">
+              {bot ? gt`${{ name: bot.name }} is working` : gt`Working on browser task`}
+            </span>
+          </span>
+          {canOperate ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-destructive"
+              disabled={busyStop}
+              onClick={onStopActive}
+            >
+              <CircleStopIcon aria-hidden />
+              <T>Stop</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {visibleQueued.length > 0 ? (
+        <ul
+          aria-label={gt`Queued instructions`}
+          className={cn(
+            "flex flex-col gap-1",
+            effectiveActiveRunId && "border-t border-border/60 pt-1",
+          )}
+        >
+          {visibleQueued.map((entry) => {
+            const preview = entry.text.trim() || gt`Attachment`;
+            const isBusy = busyRunId === entry.run.id;
+            return (
+              <li
+                key={entry.run.id}
+                className="flex items-center gap-1.5 rounded-lg bg-muted/50 px-2 py-1"
+              >
+                <Badge variant="outline" size="sm">
+                  <T>Queued</T>
+                </Badge>
+                <span className="min-w-0 flex-1 truncate text-foreground">{preview}</span>
+                {canOperate ? (
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      type="button"
+                      size="icon-micro"
+                      variant="ghost"
+                      disabled={isBusy || busyRunId !== null}
+                      aria-label={gt`Steer now`}
+                      title={gt`Steer now`}
+                      onClick={() => void handleSteerQueued(entry.run.id)}
+                    >
+                      <ArrowUpIcon aria-hidden />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-micro"
+                      variant="ghost"
+                      disabled={isBusy || busyRunId !== null}
+                      aria-label={gt`Remove queued item`}
+                      title={gt`Remove`}
+                      onClick={() => void handleCancelQueued(entry.run.id)}
+                    >
+                      <XIcon aria-hidden />
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+          {hiddenCount > 0 ? (
+            <li className="px-1 text-2xs text-muted-foreground">
+              <T>
+                +<Var>{hiddenCount}</Var> more queued
+              </T>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function BrowserDockIslandStrip({
+  environmentId,
+  bot,
+  threadRef,
+  thread,
+  takeover,
+  busyHandback,
+  expandedCard,
+  onToggleCard,
+  onTakeOver,
+  onHandBack,
+  onOpenChat,
+}: {
+  readonly environmentId: EnvironmentId | null;
+  readonly bot: OpenBotBot | null;
+  readonly threadRef: ScopedThreadRef | null;
+  readonly thread: BotActivity["thread"] | null;
+  readonly takeover: PreviewTakeover | null;
+  readonly busyHandback: boolean;
+  readonly expandedCard: "vault" | "email" | "request" | null;
+  readonly onToggleCard: (card: "vault" | "email" | "request" | null) => void;
+  readonly onTakeOver: () => void;
+  readonly onHandBack: () => void;
+  readonly onOpenChat: () => void;
+}) {
+  const gt = useGT();
+  const [dismissedReplyId, setDismissedReplyId] = useState<string | null>(null);
+  const vaultResult = useAtomValue(
+    environmentId ? serverEnvironment.openbotVault({ environmentId, input: {} }) : EMPTY_NULL_ATOM,
+  );
+  const emailResult = useAtomValue(
+    environmentId ? serverEnvironment.openbotEmail({ environmentId, input: {} }) : EMPTY_NULL_ATOM,
+  );
+
+  const pendingVaultCount =
+    vaultResult && AsyncResult.isSuccess(vaultResult)
+      ? vaultResult.value.pendingSecretRequests.filter((req) => req.status === "pending").length
+      : 0;
+  const pendingEmailCount =
+    emailResult && AsyncResult.isSuccess(emailResult)
+      ? (emailResult.value.pendingConfirmations ?? []).filter(
+          (item) => !bot || item.agentId === bot.id,
+        ).length
+      : 0;
+  const hasRuntimeRequest = Boolean(
+    thread && bot && threadRef && (thread.hasPendingApprovals || thread.hasPendingUserInput),
+  );
+  const latestMessage = thread?.source.latestVisibleMessage ?? null;
+  const showReply =
+    latestMessage != null &&
+    latestMessage.role === "assistant" &&
+    latestMessage.text.trim().length > 0 &&
+    latestMessage.id !== dismissedReplyId &&
+    !takeover &&
+    pendingVaultCount === 0 &&
+    pendingEmailCount === 0 &&
+    !hasRuntimeRequest;
+
+  const activeExpanded =
+    (expandedCard === "vault" && pendingVaultCount > 0 && environmentId) ||
+    (expandedCard === "email" && pendingEmailCount > 0 && environmentId) ||
+    (expandedCard === "request" && hasRuntimeRequest && threadRef && bot)
+      ? expandedCard
+      : null;
+
+  if (
+    !takeover &&
+    pendingVaultCount === 0 &&
+    pendingEmailCount === 0 &&
+    !hasRuntimeRequest &&
+    !showReply
+  ) {
+    return null;
+  }
+
+  return (
+    <div
+      data-dock-region
+      className="surface-glass flex w-full flex-col gap-1.5 rounded-2xl border border-border/70 bg-background/95 p-2 text-xs shadow-md"
+    >
+      {takeover ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/10 px-2.5 py-1.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 font-medium text-foreground">
+              <HandIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
+              <span className="truncate">
+                {takeover.reason === "sign-in-blocked" ? (
+                  <T>Sign-in required in browser</T>
+                ) : (
+                  <T>Browser takeover requested</T>
+                )}
+              </span>
+            </div>
+            <p className="truncate text-2xs text-muted-foreground">{takeover.origin}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button type="button" size="xs" variant="warning-outline" onClick={onTakeOver}>
+              <T>Take over</T>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              disabled={busyHandback}
+              onClick={onHandBack}
+            >
+              <CheckIcon aria-hidden />
+              <T>Done</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {pendingVaultCount > 0 && environmentId ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-2.5 py-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+              <ShieldAlertIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+              <span className="truncate">
+                <T>Vault approval needed</T>
+              </span>
+              <Badge variant="outline" size="sm">
+                {pendingVaultCount}
+              </Badge>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeExpanded === "vault" ? "secondary" : "outline"}
+              onClick={() => onToggleCard(activeExpanded === "vault" ? null : "vault")}
+            >
+              {activeExpanded === "vault" ? <T>Hide</T> : <T>Review</T>}
+            </Button>
+          </div>
+          {activeExpanded === "vault" ? (
+            <div className="max-h-60 overflow-y-auto">
+              <BotVaultApprovalCard environmentId={environmentId} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {pendingEmailCount > 0 && environmentId ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-2.5 py-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+              <MailIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+              <span className="truncate">
+                <T>Email send confirmation</T>
+              </span>
+              <Badge variant="outline" size="sm">
+                {pendingEmailCount}
+              </Badge>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeExpanded === "email" ? "secondary" : "outline"}
+              onClick={() => onToggleCard(activeExpanded === "email" ? null : "email")}
+            >
+              {activeExpanded === "email" ? <T>Hide</T> : <T>Review</T>}
+            </Button>
+          </div>
+          {activeExpanded === "email" ? (
+            <div className="max-h-64 overflow-y-auto">
+              <BotEmailConfirmCard environmentId={environmentId} agentId={bot?.id ?? null} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {hasRuntimeRequest && threadRef && bot ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/10 px-2.5 py-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+              <MessageSquareIcon className="size-3.5 shrink-0 text-warning" aria-hidden />
+              <span className="truncate">
+                {thread?.hasPendingUserInput
+                  ? gt`${{ name: bot.name }} has a question`
+                  : gt`${{ name: bot.name }} needs approval`}
+              </span>
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeExpanded === "request" ? "secondary" : "outline"}
+              onClick={() => onToggleCard(activeExpanded === "request" ? null : "request")}
+            >
+              {activeExpanded === "request" ? <T>Hide</T> : <T>Answer</T>}
+            </Button>
+          </div>
+          {activeExpanded === "request" ? (
+            <div className="max-h-64 overflow-y-auto">
+              <MemberRequest threadRef={threadRef} bot={bot} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showReply && latestMessage ? (
+        <div className="flex items-start gap-2 rounded-xl bg-muted/40 px-2.5 py-1.5">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium text-foreground">{bot?.name ?? gt`Bot`}</span>
+              <span className="text-2xs text-muted-foreground">
+                <T>replied</T>
+              </span>
+            </div>
+            <p className="line-clamp-2 whitespace-pre-wrap break-words text-muted-foreground">
+              {latestMessage.text}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button type="button" size="xs" variant="ghost" onClick={onOpenChat}>
+              <ExternalLinkIcon aria-hidden />
+              <T>Chat</T>
+            </Button>
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost"
+              aria-label={gt`Dismiss reply`}
+              onClick={() => setDismissedReplyId(latestMessage.id)}
+            >
+              <XIcon aria-hidden />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function BrowserDock({
   display,
   aboveApps,
   preference,
   context,
+  environments = [],
   teachingActive,
   onStartTeach,
   onStopTeach,
@@ -742,6 +1237,7 @@ export function BrowserDock({
   readonly aboveApps: boolean;
   readonly preference: BrowserDockPreference;
   readonly context: ActiveBrowserContext;
+  readonly environments?: readonly PanelEnvironment[];
   readonly teachingActive: boolean;
   readonly onStartTeach: (session: BrowserDockTeachSession) => void;
   readonly onStopTeach: () => void;
@@ -754,19 +1250,71 @@ export function BrowserDock({
   const [collapsed, setCollapsed] = useState(false);
   const [urlOpen, setUrlOpen] = useState(false);
   const [urlDraft, setUrlDraft] = useState("");
-  const [busyAction, setBusyAction] = useState<"open" | "teach" | "handback" | "stop" | null>(null);
+  const [composerOpen, setComposerOpen] = useState(true);
+  const [composerDraft, setComposerDraft] = useState("");
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [selectedBotKey, setSelectedBotKey] = useState<string | null>(null);
+  const [expandedCard, setExpandedCard] = useState<"vault" | "email" | "request" | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    "open" | "teach" | "handback" | "stop" | "send" | null
+  >(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
 
-  const envId = context.threadRef?.environmentId ?? null;
+  const [allNotes, setAllNotes] = useLocalStorage<
+    readonly BrowserDockNote[],
+    readonly BrowserDockNote[]
+  >("t3code:openbot-browser-dock-notes:v1", [], BrowserDockNotesSchema);
+
+  const activeEnvForBots =
+    environments.find((env) => env.environmentId === context.threadRef?.environmentId) ??
+    environments[0];
+  const availableBotSeats = (activeEnvForBots?.seats ?? []).filter(
+    (seat): seat is Extract<DockSeat, { kind: "bot" }> => seat.kind === "bot",
+  );
+  const contextBotSeat = context.bot
+    ? (availableBotSeats.find((seat) => seat.bot.id === context.bot?.id) ?? null)
+    : null;
+  const selectedSeat =
+    (selectedBotKey ? availableBotSeats.find((seat) => seat.key === selectedBotKey) : null) ??
+    contextBotSeat ??
+    availableBotSeats[0] ??
+    null;
+
+  const targetEnvId = selectedSeat?.environmentId ?? context.threadRef?.environmentId ?? null;
+  const targetBot = selectedSeat?.bot ?? context.bot;
+  const isOverriddenBot = Boolean(
+    selectedSeat && context.bot && selectedSeat.bot.id !== context.bot.id,
+  );
+  const targetThreadRef: ScopedThreadRef | null = isOverriddenBot
+    ? selectedSeat?.threads[0]
+      ? { environmentId: selectedSeat.environmentId, threadId: selectedSeat.threads[0].id }
+      : null
+    : (context.threadRef ??
+      (selectedSeat?.threads[0]
+        ? { environmentId: selectedSeat.environmentId, threadId: selectedSeat.threads[0].id }
+        : null));
+
+  const envId = context.threadRef?.environmentId ?? targetEnvId;
   const canOperatePreview = useEnvironmentScope(envId, AuthPreviewOperateScope);
-  const canOperateOrchestration = useEnvironmentScope(envId, AuthOrchestrationOperateScope);
+  const canOperateOrchestration = useEnvironmentScope(targetEnvId, AuthOrchestrationOperateScope);
   const browserTeachSupported =
     envId != null && Boolean(serverConfigs.get(envId)?.environment.capabilities.browserTeach);
+  const providers = useAtomValue(
+    targetEnvId ? serverEnvironment.providersValueAtom(targetEnvId) : EMPTY_NULL_ATOM,
+  );
+  const settings = useAtomValue(
+    targetEnvId ? serverEnvironment.settingsValueAtom(targetEnvId) : EMPTY_NULL_ATOM,
+  );
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const respondToTakeover = useAtomCommand(previewEnvironment.respondToTakeover, {
     reportFailure: false,
   });
+  const sendTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const interruptTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
@@ -781,20 +1329,53 @@ export function BrowserDock({
     return () => window.cancelAnimationFrame(frame);
   }, [urlOpen]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the inline note input when opened.
+  useEffect(() => {
+    if (!notesOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      noteInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [notesOpen]);
+
   const vertical = preference.browserDockPosition != "bottom";
   const takeoverActive = context.takeover != null;
-  const workingRunId = context.workingActivity?.thread.source.activeRunId ?? null;
-  const canStopBot = Boolean(canOperateOrchestration && context.workingActivity && workingRunId);
   const resolvedThread = useAtomValue(
-    context.threadRef
-      ? environmentThreadShells.quietThreadShellAtom(context.threadRef)
+    targetThreadRef
+      ? environmentThreadShells.quietThreadShellAtom(targetThreadRef)
       : EMPTY_THREAD_SHELL_ATOM,
   );
-  const teachThread = context.botThread ?? resolvedThread;
+  const targetThread =
+    resolvedThread ??
+    (isOverriddenBot ? (selectedSeat?.threads[0] ?? null) : (context.botThread ?? null));
+  const teachThread = context.botThread ?? targetThread;
   const canTeach = Boolean(browserTeachSupported && canOperatePreview && teachThread);
+  const activeRunId =
+    targetThread?.source.activeRunId ??
+    (!isOverriddenBot ? (context.workingActivity?.thread.source.activeRunId ?? null) : null);
+  const isWorking = Boolean(activeRunId || (!isOverriddenBot && context.workingActivity));
+  const canStopBot = Boolean(canOperateOrchestration && targetThreadRef && activeRunId);
+
+  const noteUrlKey = normalizeBrowserNoteUrlKey(context.url);
+  const currentPageNotes = allNotes.filter((note) => note.urlKey === noteUrlKey);
+
+  const speech = useEnvironmentSpeechInput({
+    environmentId: targetEnvId ?? ("" as EnvironmentId),
+    ownerKey: `browser-dock:${targetEnvId ?? "none"}:${targetBot?.id ?? "none"}`,
+    disabled: busyAction === "send" || !canOperateOrchestration || !targetEnvId,
+    offerSetup: false,
+    readsActivity: false,
+    readDraft: () => ({
+      text: composerDraft,
+      selection: { start: composerDraft.length, end: composerDraft.length },
+    }),
+    commitDraft: (nextText) => {
+      setComposerDraft(nextText);
+    },
+  });
 
   const revealTargetThread = (tabIdToOpen?: string | null) => {
-    const ref = context.threadRef;
+    const ref = targetThreadRef ?? context.threadRef;
     if (!ref) {
       void window.desktopBridge?.revealWindow();
       return;
@@ -804,7 +1385,7 @@ export function BrowserDock({
     }
     if (!context.channel && revealThreadPopout(ref)) return;
     void window.desktopBridge?.revealWindow();
-    if (context.channel) {
+    if (context.channel && !isOverriddenBot) {
       void navigate({
         to: "/channels/$environmentId/$channelId",
         params: { environmentId: ref.environmentId, channelId: context.channel.id },
@@ -822,14 +1403,15 @@ export function BrowserDock({
       revealTargetThread(context.tabId);
       return;
     }
-    if (!context.threadRef || !canOperatePreview || busyAction) {
+    const ref = targetThreadRef ?? context.threadRef;
+    if (!ref || !canOperatePreview || busyAction) {
       void window.desktopBridge?.revealWindow();
       return;
     }
     setBusyAction("open");
     const result = await openPreviewSession({
       openPreview,
-      threadRef: context.threadRef,
+      threadRef: ref,
     });
     setBusyAction(null);
     if (result._tag == "Failure") {
@@ -877,7 +1459,7 @@ export function BrowserDock({
       panels.close(ref);
     }
     void window.desktopBridge?.revealWindow();
-    onStartTeach({ bot: context.bot, thread: teachThread, tabId: tab.tabId });
+    onStartTeach({ bot: targetBot, thread: teachThread, tabId: tab.tabId });
   };
 
   const handleTakeoverOrHandback = async () => {
@@ -914,7 +1496,7 @@ export function BrowserDock({
       return;
     }
     setUrlOpen(false);
-    const ref = context.threadRef;
+    const ref = context.threadRef ?? targetThreadRef;
     if (!ref || !canOperatePreview) {
       void window.desktopBridge?.revealWindow();
       return;
@@ -941,16 +1523,125 @@ export function BrowserDock({
   };
 
   const handleStopBot = async () => {
-    if (!canStopBot || !context.workingActivity || !workingRunId || busyAction) return;
-    const { thread } = context.workingActivity;
+    if (!canStopBot || !targetThreadRef || !activeRunId || busyAction) return;
     setBusyAction("stop");
     const result = await interruptTurn({
-      environmentId: thread.environmentId,
-      input: { threadId: thread.id, runId: workingRunId },
+      environmentId: targetThreadRef.environmentId,
+      input: { threadId: targetThreadRef.threadId, runId: activeRunId },
     });
     setBusyAction(null);
     if (result._tag == "Failure") {
       toastManager.add({ type: "error", title: gt`Could not stop the bot` });
+    }
+  };
+
+  const handleAddNote = () => {
+    const trimmed = noteDraft.trim();
+    if (!trimmed) return;
+    const nextNote: BrowserDockNote = {
+      id: randomUUID(),
+      urlKey: noteUrlKey,
+      text: trimmed.slice(0, 500),
+      createdAt: new Date().toISOString(),
+    };
+    setAllNotes((current) => [...current.slice(-39), nextNote]);
+    setNoteDraft("");
+    setNotesOpen(false);
+  };
+
+  const handleRemoveNote = (id: string) => {
+    setAllNotes((current) => current.filter((note) => note.id !== id));
+  };
+
+  const handleInsertNote = (note: BrowserDockNote) => {
+    setComposerOpen(true);
+    setComposerDraft((current) => {
+      const trimmed = current.trim();
+      return trimmed.length > 0 ? `${trimmed}\n${note.text}` : note.text;
+    });
+    window.requestAnimationFrame(() => composerInputRef.current?.focus());
+  };
+
+  const handleSendInstruction = async (modeOverride?: "steer" | "queue") => {
+    const rawPrompt = composerDraft.trim();
+    const notesToInclude = currentPageNotes;
+    if (
+      (!rawPrompt && notesToInclude.length === 0) ||
+      busyAction ||
+      !targetEnvId ||
+      !canOperateOrchestration
+    ) {
+      return;
+    }
+    const finalText = formatBrowserNotesPrompt(
+      rawPrompt,
+      notesToInclude,
+      context.url,
+      context.title,
+    );
+    const existingRef = targetThreadRef;
+    const existingThread = targetThread;
+    const modelSelection =
+      existingThread?.modelSelection ??
+      (targetBot?.modelSelection == null && targetBot && providers && settings
+        ? resolveProjectDefaultProviderModelSelection(providers, settings, targetBot.projectId)
+        : targetBot?.modelSelection) ??
+      null;
+    if (!modelSelection) {
+      toastManager.add({
+        type: "error",
+        title: gt`Choose a model for this bot in Settings first.`,
+      });
+      return;
+    }
+
+    const threadId = existingRef?.threadId ?? newThreadId();
+    const dispatchMode =
+      modeOverride ?? (isWorking && targetBot?.busyMessageMode === "steer" ? "steer" : "queue");
+
+    setBusyAction("send");
+    const result = await sendTurn({
+      environmentId: targetEnvId,
+      input: {
+        threadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text: finalText,
+          attachments: [],
+        },
+        modelSelection,
+        runtimeMode: existingThread?.runtimeMode ?? targetBot?.runtimeMode ?? "full-access",
+        interactionMode: existingThread?.interactionMode ?? "default",
+        ...(existingRef
+          ? { dispatchMode }
+          : targetBot
+            ? {
+                bootstrap: {
+                  createThread: {
+                    projectId: targetBot.projectId,
+                    title: finalText.slice(0, 100),
+                    modelSelection,
+                    runtimeMode: targetBot.runtimeMode,
+                    interactionMode: "default",
+                    branch: null,
+                    worktreePath: null,
+                    createdAt: new Date().toISOString(),
+                  },
+                },
+              }
+            : { dispatchMode }),
+      },
+    });
+    setBusyAction(null);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not send instruction to the bot` });
+      return;
+    }
+    setComposerDraft("");
+    if (notesToInclude.length > 0) {
+      const sentIds = new Set(notesToInclude.map((note) => note.id));
+      setAllNotes((current) => current.filter((note) => !sentIds.has(note.id)));
     }
   };
 
@@ -964,7 +1655,7 @@ export function BrowserDock({
     ? "bg-destructive"
     : takeoverActive
       ? "bg-warning"
-      : context.workingActivity || context.controller == "agent"
+      : isWorking || context.controller == "agent"
         ? "bg-info"
         : context.hasActiveBrowser
           ? "bg-success"
@@ -1000,13 +1691,20 @@ export function BrowserDock({
       <ChevronDownIcon aria-hidden />
     );
 
+  const canSendNow = Boolean(
+    canOperateOrchestration &&
+    targetEnvId &&
+    (composerDraft.trim().length > 0 || currentPageNotes.length > 0),
+  );
+  const showStopInComposer = isWorking && !canSendNow && canStopBot;
+
   const urlForm = urlOpen ? (
     <form
       data-dock-region
       className={cn(
         "flex items-center gap-1.5",
         vertical &&
-          "surface-glass rounded-2xl border border-border/70 bg-background/90 p-2 shadow-lg",
+          "surface-glass rounded-2xl border border-border/70 bg-background/95 p-2 shadow-lg",
       )}
       onSubmit={(event) => {
         event.preventDefault();
@@ -1045,13 +1743,239 @@ export function BrowserDock({
     </form>
   ) : null;
 
+  const noteForm = notesOpen ? (
+    <form
+      data-dock-region
+      className="surface-glass flex w-full items-center gap-1.5 rounded-2xl border border-border/70 bg-background/95 px-2.5 py-1.5 shadow-md"
+      onSubmit={(event) => {
+        event.preventDefault();
+        handleAddNote();
+      }}
+    >
+      <StickyNoteIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <Input
+          ref={noteInputRef}
+          size="compact"
+          value={noteDraft}
+          aria-label={gt`Add browser note`}
+          placeholder={gt`Jot a page note or paste selected text…`}
+          onChange={(event) => setNoteDraft(event.target.value)}
+        />
+      </div>
+      <Button type="submit" size="xs" disabled={!noteDraft.trim()}>
+        <PlusIcon aria-hidden />
+        <T>Pin</T>
+      </Button>
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="ghost"
+        aria-label={gt`Close notes`}
+        onClick={() => setNotesOpen(false)}
+      >
+        <XIcon aria-hidden />
+      </Button>
+    </form>
+  ) : null;
+
+  const composerStack =
+    !collapsed && composerOpen && targetBot && targetEnvId ? (
+      <div className="flex w-[min(92vw,34rem)] flex-col gap-1.5">
+        <BrowserDockIslandStrip
+          environmentId={targetEnvId}
+          bot={targetBot}
+          threadRef={targetThreadRef}
+          thread={targetThread}
+          takeover={context.takeover}
+          busyHandback={busyAction === "handback"}
+          expandedCard={expandedCard}
+          onToggleCard={setExpandedCard}
+          onTakeOver={() => void handleTakeoverOrHandback()}
+          onHandBack={() => void handleHandBackControl()}
+          onOpenChat={() => revealTargetThread(null)}
+        />
+        <BrowserDockQueuePreview
+          threadRef={targetThreadRef}
+          bot={targetBot}
+          canOperate={canOperateOrchestration}
+          activeRunId={activeRunId}
+          busyStop={busyAction === "stop"}
+          onStopActive={() => void handleStopBot()}
+        />
+        {noteForm}
+        <form
+          data-dock-region
+          className={cn(
+            "surface-glass flex flex-col gap-1.5 rounded-2xl border bg-background/95 px-2.5 py-2 shadow-lg",
+            statusHighlight,
+          )}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (showStopInComposer) {
+              void handleStopBot();
+            } else {
+              speech.submitAfterDictation(() => void handleSendInstruction());
+            }
+          }}
+        >
+          <BrowserDockNotes
+            notes={currentPageNotes}
+            onInsert={handleInsertNote}
+            onRemove={handleRemoveNote}
+          />
+          <div className="flex items-center gap-1.5">
+            {availableBotSeats.length > 1 ? (
+              <div className="w-32 shrink-0">
+                <Select
+                  value={selectedSeat?.key ?? ""}
+                  onValueChange={(key) => {
+                    if (key) setSelectedBotKey(key);
+                  }}
+                >
+                  <SelectTrigger size="xs" aria-label={gt`Switch bot`}>
+                    <SelectValue>
+                      <span className="flex items-center gap-1.5 truncate">
+                        <MemberAvatar
+                          id={targetBot.id}
+                          name={targetBot.name}
+                          environmentId={targetEnvId}
+                          avatarHue={targetBot.avatarHue}
+                          avatarSeed={targetBot.avatarSeed}
+                          avatarUrl={targetBot.avatarUrl}
+                          className="size-4"
+                        />
+                        <span className="truncate">{targetBot.name}</span>
+                      </span>
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {availableBotSeats.map((seat) => (
+                      <SelectItem key={seat.key} value={seat.key}>
+                        <span className="flex items-center gap-1.5">
+                          <MemberAvatar
+                            id={seat.bot.id}
+                            name={seat.bot.name}
+                            environmentId={seat.environmentId}
+                            avatarHue={seat.bot.avatarHue}
+                            avatarSeed={seat.bot.avatarSeed}
+                            avatarUrl={seat.bot.avatarUrl}
+                            className="size-4"
+                          />
+                          <span className="truncate">{seat.bot.name}</span>
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : (
+              <MemberAvatar
+                id={targetBot.id}
+                name={targetBot.name}
+                environmentId={targetEnvId}
+                avatarHue={targetBot.avatarHue}
+                avatarSeed={targetBot.avatarSeed}
+                avatarUrl={targetBot.avatarUrl}
+                className="size-5 shrink-0"
+              />
+            )}
+
+            <div className="min-w-0 flex-1">
+              <Input
+                ref={composerInputRef}
+                size="compact"
+                disabled={!canOperateOrchestration || busyAction === "send"}
+                aria-label={gt`Message ${{ name: targetBot.name }}`}
+                placeholder={
+                  isWorking
+                    ? gt`Steer or queue for ${{ name: targetBot.name }}…`
+                    : gt`Ask ${{ name: targetBot.name }} about this page…`
+                }
+                value={composerDraft}
+                onFocus={() => setComposerFocused(true)}
+                onBlur={() => setComposerFocused(false)}
+                onChange={(event) => setComposerDraft(event.target.value)}
+              />
+            </div>
+
+            <Button
+              type="button"
+              size="icon-xs"
+              variant={notesOpen || currentPageNotes.length > 0 ? "secondary" : "ghost"}
+              aria-label={gt`Page notes`}
+              title={gt`Pin a page note`}
+              aria-pressed={notesOpen}
+              onClick={() => setNotesOpen((value) => !value)}
+            >
+              <StickyNoteIcon aria-hidden />
+            </Button>
+
+            {speech.available ? (
+              <ComposerSpeechControls
+                size="compact"
+                floatingStatus
+                state={speech.state}
+                rawAudio={speech.rawAudio}
+                disabled={!canOperateOrchestration || busyAction === "send"}
+                download={speech.download}
+                onStart={() => void speech.start()}
+                onStop={() => void speech.stop()}
+                onCancel={speech.cancel}
+                onPrewarm={speech.prewarm}
+                onSkipPostProcessing={speech.skipPostProcessing}
+              />
+            ) : null}
+
+            {isWorking && canSendNow ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={busyAction != null}
+                title={gt`Steer active run now`}
+                onClick={() => void handleSendInstruction("steer")}
+              >
+                <T>Steer</T>
+              </Button>
+            ) : null}
+
+            {showStopInComposer ? (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="destructive"
+                disabled={busyAction != null}
+                aria-label={gt`Stop active bot`}
+                title={gt`Stop active bot`}
+                onClick={() => void handleStopBot()}
+              >
+                <CircleStopIcon aria-hidden />
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                size="icon-xs"
+                variant="default"
+                disabled={!canSendNow || busyAction != null}
+                aria-label={gt`Send`}
+                title={gt`Send`}
+              >
+                <ArrowUpIcon aria-hidden />
+              </Button>
+            )}
+          </div>
+        </form>
+      </div>
+    ) : null;
+
   const content = (
     <div
       className={cn(
         "flex w-max items-center gap-2 text-foreground",
-        preference.browserDockPosition == "bottom" && "px-2 pb-3",
-        preference.browserDockPosition == "left" && "flex-row-reverse py-2 pl-2",
-        preference.browserDockPosition == "right" && "py-2 pr-2",
+        preference.browserDockPosition == "bottom" && "flex-col px-2 pb-3",
+        preference.browserDockPosition == "left" && "flex-row-reverse items-center py-2 pl-2",
+        preference.browserDockPosition == "right" && "items-center py-2 pr-2",
         !display && "fixed z-40",
         !display &&
           preference.browserDockPosition == "bottom" &&
@@ -1060,9 +1984,17 @@ export function BrowserDock({
         !display && preference.browserDockPosition == "right" && "top-1/2 right-0 -translate-y-1/2",
       )}
       onKeyDown={(event) => {
-        if (event.key == "Escape" && urlOpen) {
-          event.preventDefault();
-          setUrlOpen(false);
+        if (event.key == "Escape") {
+          if (urlOpen) {
+            event.preventDefault();
+            setUrlOpen(false);
+          } else if (notesOpen) {
+            event.preventDefault();
+            setNotesOpen(false);
+          } else if (expandedCard) {
+            event.preventDefault();
+            setExpandedCard(null);
+          }
         }
       }}
       onContextMenu={async (event) => {
@@ -1074,15 +2006,21 @@ export function BrowserDock({
         event.preventDefault();
         const selected = await window.desktopBridge?.showContextMenu([
           {
+            id: "composer",
+            label: composerOpen ? gt`Hide inline composer` : gt`Show inline composer`,
+          },
+          {
             id: "collapse",
             label: collapsed ? gt`Expand Browser Dock` : gt`Collapse Browser Dock`,
           },
           { id: "hide", label: gt`Hide Browser Dock` },
         ]);
+        if (selected == "composer") setComposerOpen((value) => !value);
         if (selected == "collapse") setCollapsed((value) => !value);
         if (selected == "hide") onHide();
       }}
     >
+      {composerStack}
       {vertical && urlForm}
       {collapsed ? (
         <button
@@ -1091,20 +2029,20 @@ export function BrowserDock({
           aria-label={gt`Expand Browser Dock`}
           onClick={() => setCollapsed(false)}
           className={cn(
-            "surface-glass flex cursor-pointer items-center gap-1.5 rounded-full border bg-background/90 px-2.5 py-1.5 text-xs font-medium shadow-md",
+            "surface-glass flex cursor-pointer items-center gap-1.5 rounded-full border bg-background/95 px-2.5 py-1.5 text-xs font-medium shadow-md",
             vertical && "flex-col px-1.5 py-2.5",
             statusHighlight,
           )}
         >
           <span className={cn("size-2 shrink-0 rounded-full", statusTone)} aria-hidden />
-          {context.bot && context.threadRef ? (
+          {targetBot && targetEnvId ? (
             <MemberAvatar
-              id={context.bot.id}
-              name={context.bot.name}
-              environmentId={context.threadRef.environmentId}
-              avatarHue={context.bot.avatarHue}
-              avatarSeed={context.bot.avatarSeed}
-              avatarUrl={context.bot.avatarUrl}
+              id={targetBot.id}
+              name={targetBot.name}
+              environmentId={targetEnvId}
+              avatarHue={targetBot.avatarHue}
+              avatarSeed={targetBot.avatarSeed}
+              avatarUrl={targetBot.avatarUrl}
               className="size-4"
             />
           ) : (
@@ -1113,6 +2051,11 @@ export function BrowserDock({
           {!vertical && (teachingActive || takeoverActive) && (
             <Badge variant={teachingActive ? "destructive" : "warning"} size="sm">
               {teachingActive ? <T>Teaching</T> : <T>Takeover</T>}
+            </Badge>
+          )}
+          {!vertical && currentPageNotes.length > 0 && (
+            <Badge variant="secondary" size="sm">
+              {currentPageNotes.length}
             </Badge>
           )}
           {expandIcon}
@@ -1124,7 +2067,7 @@ export function BrowserDock({
           aria-label={gt`Browser Dock`}
           aria-orientation={vertical ? "vertical" : "horizontal"}
           className={cn(
-            "surface-glass flex items-center gap-1.5 border bg-background/90 shadow-lg",
+            "surface-glass flex items-center gap-1.5 border bg-background/95 shadow-lg",
             vertical ? "flex-col rounded-2xl p-1.5" : "rounded-full px-2.5 py-1.5",
             statusHighlight,
           )}
@@ -1139,14 +2082,14 @@ export function BrowserDock({
             )}
           >
             <span className="relative flex shrink-0 items-center justify-center">
-              {context.bot && context.threadRef ? (
+              {targetBot && targetEnvId ? (
                 <MemberAvatar
-                  id={context.bot.id}
-                  name={context.bot.name}
-                  environmentId={context.threadRef.environmentId}
-                  avatarHue={context.bot.avatarHue}
-                  avatarSeed={context.bot.avatarSeed}
-                  avatarUrl={context.bot.avatarUrl}
+                  id={targetBot.id}
+                  name={targetBot.name}
+                  environmentId={targetEnvId}
+                  avatarHue={targetBot.avatarHue}
+                  avatarSeed={targetBot.avatarSeed}
+                  avatarUrl={targetBot.avatarUrl}
                   className="size-5"
                 />
               ) : (
@@ -1163,7 +2106,7 @@ export function BrowserDock({
             {!vertical && (
               <span className="flex min-w-0 flex-col leading-tight">
                 <span className="truncate text-xs font-medium">
-                  {context.bot ? context.bot.name : gt`Browser`}
+                  {targetBot ? targetBot.name : gt`Browser`}
                 </span>
                 <span className="truncate text-xs text-muted-foreground">{displayAddress}</span>
               </span>
@@ -1185,6 +2128,19 @@ export function BrowserDock({
 
           {!urlOpen && (
             <div className={cn("flex items-center gap-1", vertical && "flex-col")}>
+              {targetBot ? (
+                <Button
+                  size="icon-xs"
+                  variant={composerOpen ? "secondary" : "ghost"}
+                  aria-label={composerOpen ? gt`Hide inline composer` : gt`Show inline composer`}
+                  title={composerOpen ? gt`Hide inline composer` : gt`Show inline composer`}
+                  aria-pressed={composerOpen}
+                  onClick={() => setComposerOpen((value) => !value)}
+                >
+                  <MessageSquareIcon aria-hidden />
+                </Button>
+              ) : null}
+
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -1287,6 +2243,8 @@ export function BrowserDock({
               title={gt`Collapse Browser Dock`}
               onClick={() => {
                 setUrlOpen(false);
+                setNotesOpen(false);
+                setExpandedCard(null);
                 setCollapsed(true);
               }}
             >
@@ -1307,14 +2265,20 @@ export function BrowserDock({
     </div>
   );
 
+  const needsKeyboard =
+    urlOpen || notesOpen || composerFocused || expandedCard != null || (!collapsed && composerOpen);
+
   if (aboveApps && display) {
     return (
       <BrowserDockWindow
         displayId={display.id}
         edge={preference.browserDockPosition}
         offset={0.5}
-        keyboard={urlOpen}
-        onBlur={() => setUrlOpen(false)}
+        keyboard={needsKeyboard}
+        onBlur={() => {
+          setUrlOpen(false);
+          setComposerFocused(false);
+        }}
         onClose={onHide}
       >
         {content}

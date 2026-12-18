@@ -4,18 +4,19 @@ import type {
   EnvironmentId,
   OpenBotVaultItemSummary,
   OpenBotVaultSecretRequest,
+  OpenBotVaultTwoStepCode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { confirmAlert } from "../../ui/uikit.ts";
+import { alert, confirmAlert, copyText } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 const titleOf = (item: OpenBotVaultItemSummary): string => {
@@ -30,6 +31,76 @@ const titleOf = (item: OpenBotVaultItemSummary): string => {
       return item.name;
   }
 };
+
+function buildItemSavePayload(
+  item: OpenBotVaultItemSummary,
+  overrides: {
+    readonly agents?: readonly string[] | null;
+    readonly twoStepKey?: string;
+    readonly twoStepRemoved?: boolean;
+  },
+): Record<string, unknown> {
+  const agents = overrides.agents !== undefined ? overrides.agents : (item.agents ?? null);
+  const scope = { agents, agentIds: agents };
+  switch (item.kind) {
+    case "login": {
+      const trimmedTwoStep = (overrides.twoStepKey ?? "").trim();
+      return {
+        kind: "login",
+        id: item.id,
+        website: item.website,
+        username: item.username,
+        notes: item.notes,
+        password: null,
+        ...(trimmedTwoStep.length > 0
+          ? { twoStepKey: trimmedTwoStep }
+          : overrides.twoStepRemoved
+            ? { twoStepKey: "" }
+            : {}),
+        ...scope,
+      };
+    }
+    case "card":
+      return {
+        kind: "card",
+        id: item.id,
+        label: item.label,
+        nameOnCard: item.nameOnCard,
+        expMonth: item.expMonth,
+        expYear: item.expYear,
+        billingContactId: item.billingContactId,
+        number: null,
+        securityCode: null,
+        fillSites: [...item.fillSites],
+        ...scope,
+      };
+    case "contact":
+      return {
+        kind: "contact",
+        id: item.id,
+        label: item.label,
+        fullName: item.fullName,
+        address: item.address,
+        address2: item.address2,
+        city: item.city,
+        region: item.region,
+        postalCode: item.postalCode,
+        country: item.country,
+        phone: item.phone,
+        email: item.email,
+        ...scope,
+      };
+    case "apiKey":
+      return {
+        kind: "apiKey",
+        id: item.id,
+        name: item.name,
+        notes: item.notes,
+        key: null,
+        ...scope,
+      };
+  }
+}
 
 interface SecretRequestDraft {
   readonly itemId: string;
@@ -54,6 +125,10 @@ const matchingItemsForRequest = (
   }
 };
 
+function formatTotpCode(code: string): string {
+  return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+}
+
 export function BotVault({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const [open, setOpen] = useState(false);
   const m = useMessages();
@@ -76,15 +151,80 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
   const m = useMessages();
   const theme = useTheme();
   const snapshotResult = useAtomValue(serverEnvironment.openbotVault({ environmentId, input: {} }));
+  const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const canManage = useAtomValue(
     serverEnvironment.openbotVaultAction.permissionAtom(environmentId),
   );
-  const [adding, setAdding] = useState(false);
+  const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
+
+  const [busy, setBusy] = useState(false);
+  const [formKey, setFormKey] = useState(0);
+  const [addKind, setAddKind] = useState<"apiKey" | "login" | null>(null);
   const [keyName, setKeyName] = useState("");
   const [keyValue, setKeyValue] = useState("");
+  const [loginWebsite, setLoginWebsite] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginTwoStep, setLoginTwoStep] = useState("");
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [secretDrafts, setSecretDrafts] = useState<Record<string, SecretRequestDraft>>({});
+
+  const [codesOpen, setCodesOpen] = useState(false);
+  const [codesState, setCodesState] = useState<{
+    readonly codes: readonly OpenBotVaultTwoStepCode[];
+    readonly fetchedAt: number;
+  } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  const [twoStepDrafts, setTwoStepDrafts] = useState<
+    Record<string, { key: string; remove: boolean }>
+  >({});
+
+  const [bwServerUrl, setBwServerUrl] = useState("");
+  const [bwClientId, setBwClientId] = useState("");
+  const [bwClientSecret, setBwClientSecret] = useState("");
+  const [bwMasterPassword, setBwMasterPassword] = useState("");
+
+  const [opToken, setOpToken] = useState("");
+
   const [ppVaultName, setPpVaultName] = useState("");
+  const [ppKey, setPpKey] = useState("");
+  const [ppExtraPassword, setPpExtraPassword] = useState("");
+
+  useEffect(() => {
+    if (!codesOpen) return;
+    let active = true;
+    const fetchCodes = async () => {
+      const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+        environmentId,
+        input: { _tag: "codes" },
+      });
+      if (!active) return;
+      if (result._tag === "Success" && result.value._tag === "codes") {
+        setCodesState({ codes: result.value.codes, fetchedAt: Date.now() });
+      }
+    };
+    void fetchCodes();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      setCodesState((current) => {
+        if (!current) return current;
+        const elapsed = now - current.fetchedAt;
+        const expired = current.codes.some((entry) => entry.remainingMs - elapsed <= 500);
+        if (expired) void fetchCodes();
+        return current;
+      });
+    }, 1000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [codesOpen, environmentId]);
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return (
@@ -102,6 +242,7 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
   }
 
   const snapshot = snapshotResult.value;
+  const itemById = new Map(snapshot.items.map((item) => [item.id, item]));
 
   const secretDraftFor = (req: OpenBotVaultSecretRequest): SecretRequestDraft =>
     secretDrafts[req.id] ?? {
@@ -156,8 +297,17 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
     });
   };
 
+  const dismissSecretRequest = async (req: OpenBotVaultSecretRequest) => {
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "dismissSecretRequest", requestId: req.id },
+    });
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Vault")), result, m);
+  };
+
   const saveApiKey = async () => {
     if (!keyName.trim() || !keyValue.trim()) return;
+    setBusy(true);
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
       environmentId,
       input: {
@@ -169,13 +319,102 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
           key: keyValue.trim(),
           notes: "",
           agents: null,
+          agentIds: null,
         },
       },
     });
+    setBusy(false);
     if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Vault")), result, m);
-    setAdding(false);
+    setAddKind(null);
     setKeyName("");
     setKeyValue("");
+    setFormKey((k) => k + 1);
+  };
+
+  const saveLogin = async () => {
+    if (!loginWebsite.trim() || !loginPassword.trim()) return;
+    setBusy(true);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: {
+        _tag: "save",
+        item: {
+          kind: "login",
+          id: null,
+          website: loginWebsite.trim(),
+          username: loginUsername.trim(),
+          password: loginPassword,
+          notes: "",
+          ...(loginTwoStep.trim() ? { twoStepKey: loginTwoStep.trim() } : {}),
+          agents: null,
+          agentIds: null,
+        },
+      },
+    });
+    setBusy(false);
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Vault")), result, m);
+    setAddKind(null);
+    setLoginWebsite("");
+    setLoginUsername("");
+    setLoginPassword("");
+    setLoginTwoStep("");
+    setFormKey((k) => k + 1);
+  };
+
+  const handleImportCsv = async () => {
+    if (!csvText.trim()) return;
+    setBusy(true);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "importCsv", csv: csvText },
+    });
+    setBusy(false);
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Import CSV")), result, m);
+    if (result.value._tag === "imported") {
+      alert(
+        m(msg("CSV Import")),
+        `${m(msg("Imported"))}: ${result.value.imported} · ${m(msg("Skipped"))}: ${result.value.skipped}`,
+      );
+      setCsvText("");
+      setCsvOpen(false);
+      setFormKey((k) => k + 1);
+    }
+  };
+
+  const updateItemAgents = async (
+    item: OpenBotVaultItemSummary,
+    agents: readonly string[] | null,
+  ) => {
+    setBusy(true);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: { _tag: "save", item: buildItemSavePayload(item, { agents }) },
+    });
+    setBusy(false);
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Vault")), result, m);
+  };
+
+  const saveLoginTwoStep = async (item: OpenBotVaultItemSummary) => {
+    const draft = twoStepDrafts[item.id] ?? { key: "", remove: false };
+    setBusy(true);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+      environmentId,
+      input: {
+        _tag: "save",
+        item: buildItemSavePayload(item, {
+          twoStepKey: draft.key,
+          twoStepRemoved: draft.remove,
+        }),
+      },
+    });
+    setBusy(false);
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Vault")), result, m);
+    setTwoStepDrafts((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    setFormKey((k) => k + 1);
   };
 
   const reveal = async (item: OpenBotVaultItemSummary) => {
@@ -222,59 +461,63 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
     reportOpenBotFailure(m(msg("Vault")), result, m);
   };
 
-  const configureProtonPass = async () => {
+  const connectBitwarden = async () => {
+    if (!bwClientId.trim() || !bwClientSecret.trim() || !bwMasterPassword) return;
+    setBusy(true);
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
       environmentId,
-      input: { _tag: "protonPassConfigure", vaultName: ppVaultName.trim() },
+      input: {
+        _tag: "bitwardenConnect",
+        serverUrl: bwServerUrl.trim(),
+        clientId: bwClientId.trim(),
+        clientSecret: bwClientSecret.trim(),
+        masterPassword: bwMasterPassword,
+      },
     });
-    reportOpenBotFailure(m(msg("Proton Pass")), result, m);
+    setBusy(false);
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Bitwarden")), result, m);
+    setBwMasterPassword("");
+    setBwClientSecret("");
+    setFormKey((k) => k + 1);
   };
 
-  const syncProtonPass = async () => {
+  const connectOnePassword = async () => {
+    if (!opToken.trim()) return;
+    setBusy(true);
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
       environmentId,
-      input: { _tag: "protonPassSync" },
+      input: { _tag: "onePasswordConnect", serviceAccountToken: opToken.trim() },
     });
-    reportOpenBotFailure(m(msg("Proton Pass")), result, m);
+    setBusy(false);
+    if (result._tag !== "Success") return reportOpenBotFailure(m(msg("1Password")), result, m);
+    setOpToken("");
+    setFormKey((k) => k + 1);
   };
 
-  const disconnectProtonPass = async () => {
+  const connectProtonPass = async () => {
+    setBusy(true);
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
       environmentId,
-      input: { _tag: "protonPassDisconnect" },
+      input: {
+        _tag: "protonPassConnect",
+        ...(ppKey.trim() ? { key: ppKey.trim() } : {}),
+        ...(ppExtraPassword ? { extraPassword: ppExtraPassword } : {}),
+      },
     });
+    setBusy(false);
     if (result._tag !== "Success") return reportOpenBotFailure(m(msg("Proton Pass")), result, m);
-    setPpVaultName("");
-  };
-
-  const checkOnePasswordCli = async () => {
-    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
-      environmentId,
-      input: { _tag: "onePasswordInstallCheck" },
-    });
-    reportOpenBotFailure(m(msg("1Password")), result, m);
-  };
-
-  const installOnePasswordCli = async () => {
-    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
-      environmentId,
-      input: { _tag: "onePasswordInstallCli" },
-    });
-    reportOpenBotFailure(m(msg("1Password")), result, m);
-  };
-
-  const installProtonPassCli = async () => {
-    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
-      environmentId,
-      input: { _tag: "protonPassInstallCli" },
-    });
-    reportOpenBotFailure(m(msg("Proton Pass")), result, m);
+    setPpKey("");
+    setPpExtraPassword("");
+    setFormKey((k) => k + 1);
   };
 
   return (
     <View layout={{ gap: 10 }}>
       {snapshot.pendingSecretRequests.length > 0 ? (
-        <View layout={{ gap: 8 }}>
+        <View
+          layout={{ gap: 8, padding: 10 }}
+          style={{ background: theme.subtle, cornerRadius: 10 }}
+        >
           <Text color={theme.foreground} fontSize={14} fontWeight="semibold">
             {`${m(msg("Pending Secret Requests"))} (${snapshot.pendingSecretRequests.length})`}
           </Text>
@@ -352,7 +595,7 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
                 ) : null}
 
                 {canManage ? (
-                  <View layout={{ flexDirection: "row", gap: 8 }}>
+                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                     <Button
                       compact
                       tone="primary"
@@ -365,6 +608,12 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
                       label={m(msg("Deny"))}
                       onPress={() => void respondSecretRequest(req, false)}
                     />
+                    <Button
+                      compact
+                      tone="secondary"
+                      label={m(msg("Dismiss"))}
+                      onPress={() => void dismissSecretRequest(req)}
+                    />
                   </View>
                 ) : null}
               </View>
@@ -373,16 +622,96 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
         </View>
       ) : null}
 
-      {canManage ? (
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         <Button
           compact
-          tone="secondary"
-          label={adding ? m(msg("Cancel")) : m(msg("Add API key"))}
-          onPress={() => setAdding(!adding)}
+          tone={codesOpen ? "primary" : "secondary"}
+          label={codesOpen ? m(msg("Hide 2FA codes")) : m(msg("2FA Codes"))}
+          onPress={() => setCodesOpen((prev) => !prev)}
         />
+        {canManage ? (
+          <>
+            <Button
+              compact
+              tone={addKind === "apiKey" ? "primary" : "secondary"}
+              label={addKind === "apiKey" ? m(msg("Cancel")) : m(msg("Add API key"))}
+              onPress={() => setAddKind((prev) => (prev === "apiKey" ? null : "apiKey"))}
+            />
+            <Button
+              compact
+              tone={addKind === "login" ? "primary" : "secondary"}
+              label={addKind === "login" ? m(msg("Cancel")) : m(msg("Add login"))}
+              onPress={() => setAddKind((prev) => (prev === "login" ? null : "login"))}
+            />
+            <Button
+              compact
+              tone={csvOpen ? "primary" : "secondary"}
+              label={csvOpen ? m(msg("Cancel CSV")) : m(msg("Import CSV"))}
+              onPress={() => setCsvOpen((prev) => !prev)}
+            />
+          </>
+        ) : null}
+      </View>
+
+      {codesOpen ? (
+        <View
+          layout={{ gap: 8, padding: 10 }}
+          style={{ background: theme.subtle, cornerRadius: 10 }}
+        >
+          <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+            {m(msg("2FA TOTP Codes"))}
+          </Text>
+          {codesState === null ? (
+            <Text color={theme.secondary} fontSize={12}>
+              {m(msg("Loading codes…"))}
+            </Text>
+          ) : codesState.codes.length === 0 ? (
+            <Text color={theme.secondary} fontSize={12}>
+              {m(msg("No logins with 2FA keys configured."))}
+            </Text>
+          ) : (
+            codesState.codes.map((entry) => {
+              const item = itemById.get(entry.id);
+              const remainingSec = Math.max(
+                0,
+                Math.ceil((entry.remainingMs - (nowMs - codesState.fetchedAt)) / 1000),
+              );
+              return (
+                <View
+                  key={entry.id}
+                  layout={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <View layout={{ flex: 1 }}>
+                    <Text color={theme.foreground} fontSize={12} numberOfLines={1}>
+                      {item ? titleOf(item) : entry.id}
+                    </Text>
+                    <Text color={theme.foreground} fontSize={16} fontWeight="semibold">
+                      {formatTotpCode(entry.code)}
+                    </Text>
+                  </View>
+                  <Text color={theme.secondary} fontSize={12}>
+                    {`${remainingSec}s`}
+                  </Text>
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={m(msg("Copy"))}
+                    onPress={() => void copyText(entry.code)}
+                  />
+                </View>
+              );
+            })
+          )}
+        </View>
       ) : null}
-      {adding ? (
-        <View layout={{ gap: 8 }}>
+
+      {addKind === "apiKey" ? (
+        <View key={`apikey-${formKey}`} layout={{ gap: 8 }}>
           <TextInput
             defaultValue={keyName}
             onTextChanged={(event) => setKeyName(event.text)}
@@ -395,99 +724,405 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
             placeholder={m(msg("Secret key value"))}
             layout={{ minHeight: 34 }}
           />
-          <Button compact label={m(msg("Save"))} onPress={() => void saveApiKey()} />
+          <Button
+            compact
+            disabled={busy}
+            label={m(msg("Save"))}
+            onPress={() => void saveApiKey()}
+          />
         </View>
       ) : null}
+
+      {addKind === "login" ? (
+        <View key={`login-${formKey}`} layout={{ gap: 8 }}>
+          <TextInput
+            defaultValue={loginWebsite}
+            onTextChanged={(event) => setLoginWebsite(event.text)}
+            placeholder={m(msg("Website (e.g. github.com)"))}
+            layout={{ minHeight: 34 }}
+          />
+          <TextInput
+            defaultValue={loginUsername}
+            onTextChanged={(event) => setLoginUsername(event.text)}
+            placeholder={m(msg("Username or email"))}
+            layout={{ minHeight: 34 }}
+          />
+          <TextInput
+            defaultValue={loginPassword}
+            onTextChanged={(event) => setLoginPassword(event.text)}
+            placeholder={m(msg("Password"))}
+            layout={{ minHeight: 34 }}
+          />
+          <TextInput
+            defaultValue={loginTwoStep}
+            onTextChanged={(event) => setLoginTwoStep(event.text)}
+            placeholder={m(msg("2FA TOTP secret key (optional)"))}
+            layout={{ minHeight: 34 }}
+          />
+          <Button
+            compact
+            tone="primary"
+            disabled={busy || !loginWebsite.trim() || !loginPassword.trim()}
+            label={m(msg("Save login"))}
+            onPress={() => void saveLogin()}
+          />
+        </View>
+      ) : null}
+
+      {csvOpen && canManage ? (
+        <View key={`csv-${formKey}`} layout={{ gap: 8 }}>
+          <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+            {m(msg("Import CSV"))}
+          </Text>
+          <TextInput
+            defaultValue={csvText}
+            onTextChanged={(event) => setCsvText(event.text)}
+            multiline
+            placeholder={m(msg("Paste password CSV (url,username,password,totp)…"))}
+            layout={{ minHeight: 84 }}
+          />
+          <Button
+            compact
+            tone="primary"
+            disabled={busy || !csvText.trim()}
+            label={m(msg("Import"))}
+            onPress={() => void handleImportCsv()}
+          />
+        </View>
+      ) : null}
+
       {snapshot.items.length === 0 ? (
         <Text color={theme.secondary} fontSize={14}>
           {m(msg("No items saved in the Vault yet."))}
         </Text>
       ) : null}
-      {snapshot.items.map((item) => (
-        <View key={item.id} layout={{ gap: 6 }}>
-          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <View layout={{ flex: 1, gap: 2 }}>
-              <Text color={theme.foreground} fontSize={15}>
-                {titleOf(item)}
-              </Text>
-              <Text color={theme.secondary} fontSize={12}>
-                {item.kind}
-              </Text>
+      {snapshot.items.map((item) => {
+        const expanded = expandedItemId === item.id;
+        const twoStepDraft = twoStepDrafts[item.id] ?? { key: "", remove: false };
+        const scopedAgents = item.agents ?? null;
+        return (
+          <View key={item.id} layout={{ gap: 6 }}>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <View layout={{ flex: 1, gap: 2 }}>
+                <Text color={theme.foreground} fontSize={15} numberOfLines={1}>
+                  {titleOf(item)}
+                </Text>
+                <Text color={theme.secondary} fontSize={12}>
+                  {[
+                    item.kind,
+                    item.kind === "login" && item.hasTwoStep ? "2FA" : null,
+                    scopedAgents ? `${scopedAgents.length} ${m(msg("bots"))}` : m(msg("All bots")),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Text>
+              </View>
+              {item.kind !== "contact" ? (
+                <Button
+                  compact
+                  tone="secondary"
+                  label={item.id in revealed ? m(msg("Hide")) : m(msg("Show"))}
+                  onPress={() => void reveal(item)}
+                />
+              ) : null}
+              {canManage ? (
+                <>
+                  <Button
+                    compact
+                    tone="secondary"
+                    label={expanded ? m(msg("Done")) : m(msg("Manage"))}
+                    onPress={() => setExpandedItemId(expanded ? null : item.id)}
+                  />
+                  <Button
+                    compact
+                    tone="danger"
+                    label={m(msg("Delete"))}
+                    onPress={() => void remove(item)}
+                  />
+                </>
+              ) : null}
             </View>
-            {item.kind !== "contact" ? (
+            {item.id in revealed ? (
+              <Text color={theme.foreground} fontSize={12}>
+                {revealed[item.id]}
+              </Text>
+            ) : null}
+            {expanded && canManage ? (
+              <View
+                key={`manage-${item.id}-${formKey}`}
+                layout={{ gap: 8, padding: 10 }}
+                style={{ background: theme.subtle, cornerRadius: 10 }}
+              >
+                {item.kind === "login" ? (
+                  <View layout={{ gap: 6 }}>
+                    <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                      {m(msg("Two-step verification (2FA)"))}
+                    </Text>
+                    <TextInput
+                      defaultValue={twoStepDraft.key}
+                      onTextChanged={(event) =>
+                        setTwoStepDrafts((prev) => ({
+                          ...prev,
+                          [item.id]: { key: event.text, remove: false },
+                        }))
+                      }
+                      placeholder={
+                        item.hasTwoStep
+                          ? m(msg("Replace 2FA TOTP key (optional)"))
+                          : m(msg("Add 2FA TOTP key"))
+                      }
+                      layout={{ minHeight: 34 }}
+                    />
+                    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      {item.hasTwoStep ? (
+                        <Button
+                          compact
+                          tone={twoStepDraft.remove ? "danger" : "secondary"}
+                          disabled={busy}
+                          label={
+                            twoStepDraft.remove
+                              ? m(msg("Keep 2FA (undo removal)"))
+                              : m(msg("Remove 2FA"))
+                          }
+                          onPress={() =>
+                            setTwoStepDrafts((prev) => ({
+                              ...prev,
+                              [item.id]: { key: "", remove: !twoStepDraft.remove },
+                            }))
+                          }
+                        />
+                      ) : null}
+                      {twoStepDraft.key.trim().length > 0 || twoStepDraft.remove ? (
+                        <Button
+                          compact
+                          tone="primary"
+                          disabled={busy}
+                          label={m(msg("Save 2FA"))}
+                          onPress={() => void saveLoginTwoStep(item)}
+                        />
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
+
+                <View layout={{ gap: 6 }}>
+                  <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
+                    {m(msg("Per-bot access scope"))}
+                  </Text>
+                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    <Button
+                      compact
+                      tone={scopedAgents === null ? "primary" : "secondary"}
+                      disabled={busy}
+                      label={m(msg("All bots"))}
+                      onPress={() => void updateItemAgents(item, null)}
+                    />
+                    {bots.map((bot) => {
+                      const allowed = scopedAgents !== null && scopedAgents.includes(bot.id);
+                      return (
+                        <Button
+                          key={bot.id}
+                          compact
+                          tone={allowed ? "primary" : "secondary"}
+                          disabled={busy}
+                          label={bot.name}
+                          onPress={() => {
+                            const base = scopedAgents ?? [];
+                            const next = base.includes(bot.id)
+                              ? base.filter((id) => id !== bot.id)
+                              : [...base, bot.id];
+                            void updateItemAgents(item, next);
+                          }}
+                        />
+                      );
+                    })}
+                  </View>
+                </View>
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+
+      <View
+        key={`bw-${formKey}`}
+        layout={{ gap: 6, padding: 10 }}
+        style={{ background: theme.subtle, cornerRadius: 10 }}
+      >
+        <Text color={theme.foreground} fontSize={13} fontWeight="medium">
+          {`${m(msg("Bitwarden"))}: ${
+            snapshot.bitwarden.connected
+              ? m(msg("Connected"))
+              : snapshot.bitwarden.connecting
+                ? m(msg("Connecting…"))
+                : m(msg("Disconnected"))
+          }`}
+        </Text>
+        {snapshot.bitwarden.error ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {snapshot.bitwarden.error}
+          </Text>
+        ) : null}
+        {canManage ? (
+          snapshot.bitwarden.connected ? (
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <Button
                 compact
                 tone="secondary"
-                label={item.id in revealed ? m(msg("Hide")) : m(msg("Show"))}
-                onPress={() => void reveal(item)}
+                disabled={busy}
+                label={m(msg("Refresh"))}
+                onPress={() =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                    environmentId,
+                    input: { _tag: "bitwardenRefresh" },
+                  })
+                }
               />
-            ) : null}
-            {canManage ? (
               <Button
                 compact
                 tone="danger"
-                label={m(msg("Delete"))}
-                onPress={() => void remove(item)}
+                disabled={busy}
+                label={m(msg("Disconnect"))}
+                onPress={() =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                    environmentId,
+                    input: { _tag: "bitwardenDisconnect" },
+                  })
+                }
               />
-            ) : null}
-          </View>
-          {item.id in revealed ? (
-            <Text color={theme.foreground} fontSize={12}>
-              {revealed[item.id]}
-            </Text>
-          ) : null}
-        </View>
-      ))}
+            </View>
+          ) : (
+            <View layout={{ gap: 6 }}>
+              <TextInput
+                defaultValue={bwServerUrl}
+                onTextChanged={(event) => setBwServerUrl(event.text)}
+                placeholder={m(msg("Server URL (optional, default bitwarden.com)"))}
+                layout={{ minHeight: 34 }}
+              />
+              <TextInput
+                defaultValue={bwClientId}
+                onTextChanged={(event) => setBwClientId(event.text)}
+                placeholder={m(msg("API Client ID"))}
+                layout={{ minHeight: 34 }}
+              />
+              <TextInput
+                defaultValue={bwClientSecret}
+                onTextChanged={(event) => setBwClientSecret(event.text)}
+                placeholder={m(msg("API Client Secret"))}
+                layout={{ minHeight: 34 }}
+              />
+              <TextInput
+                defaultValue={bwMasterPassword}
+                onTextChanged={(event) => setBwMasterPassword(event.text)}
+                placeholder={m(msg("Master Password"))}
+                layout={{ minHeight: 34 }}
+              />
+              <Button
+                compact
+                tone="primary"
+                disabled={busy || !bwClientId.trim() || !bwClientSecret.trim() || !bwMasterPassword}
+                label={m(msg("Connect Bitwarden"))}
+                onPress={() => void connectBitwarden()}
+              />
+            </View>
+          )
+        ) : null}
+      </View>
 
-      {!snapshot.onePassword?.connected &&
-      (!snapshot.onePassword?.cliAvailable || snapshot.onePasswordInstallHint) ? (
-        <View layout={{ gap: 6 }}>
-          <Text color={theme.foreground} fontSize={13} fontWeight="medium">
-            {`${m(msg("1Password CLI"))}: ${
-              snapshot.onePassword?.installingCli
-                ? m(msg("Installing CLI…"))
-                : snapshot.onePassword?.cliAvailable
-                  ? m(msg("CLI ready"))
-                  : m(msg("CLI missing"))
-            }`}
+      <View
+        key={`op-${formKey}`}
+        layout={{ gap: 6, padding: 10 }}
+        style={{ background: theme.subtle, cornerRadius: 10 }}
+      >
+        <Text color={theme.foreground} fontSize={13} fontWeight="medium">
+          {`${m(msg("1Password"))}: ${
+            snapshot.onePassword?.connected
+              ? m(msg("Connected"))
+              : snapshot.onePassword?.connecting
+                ? m(msg("Connecting…"))
+                : snapshot.onePassword?.installingCli
+                  ? m(msg("Installing CLI…"))
+                  : snapshot.onePassword?.cliAvailable
+                    ? m(msg("CLI ready"))
+                    : m(msg("CLI missing"))
+          }`}
+        </Text>
+        {snapshot.onePassword?.error ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {snapshot.onePassword.error}
           </Text>
-          {snapshot.onePassword?.error ? (
-            <Text color={theme.secondary} fontSize={12}>
-              {snapshot.onePassword.error}
-            </Text>
-          ) : snapshot.onePasswordInstallHint ? (
-            <Text color={theme.secondary} fontSize={12}>
-              {m(msg("Install 1Password CLI on host:"))} {snapshot.onePasswordInstallHint}
-            </Text>
-          ) : null}
-          {canManage ? (
-            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              {snapshot.onePassword?.canInstallCli && !snapshot.onePassword.cliAvailable ? (
+        ) : snapshot.onePasswordInstallHint && !snapshot.onePassword?.cliAvailable ? (
+          <Text color={theme.secondary} fontSize={12}>
+            {`${m(msg("Install 1Password CLI on host:"))} ${snapshot.onePasswordInstallHint}`}
+          </Text>
+        ) : null}
+        {canManage ? (
+          snapshot.onePassword?.connected ? (
+            <Button
+              compact
+              tone="danger"
+              disabled={busy}
+              label={m(msg("Disconnect"))}
+              onPress={() =>
+                void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                  environmentId,
+                  input: { _tag: "onePasswordDisconnect" },
+                })
+              }
+            />
+          ) : (
+            <View layout={{ gap: 6 }}>
+              <TextInput
+                defaultValue={opToken}
+                onTextChanged={(event) => setOpToken(event.text)}
+                placeholder={m(msg("1Password Service Account Token"))}
+                layout={{ minHeight: 34 }}
+              />
+              <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 <Button
                   compact
                   tone="primary"
-                  disabled={snapshot.onePassword.installingCli}
-                  label={
-                    snapshot.onePassword.installingCli
-                      ? m(msg("Installing…"))
-                      : m(msg("Install 1Password CLI"))
-                  }
-                  onPress={() => void installOnePasswordCli()}
+                  disabled={busy || !opToken.trim()}
+                  label={m(msg("Connect 1Password"))}
+                  onPress={() => void connectOnePassword()}
                 />
-              ) : null}
-              <Button
-                compact
-                tone="secondary"
-                disabled={snapshot.onePassword?.installingCli === true}
-                label={m(msg("Check CLI"))}
-                onPress={() => void checkOnePasswordCli()}
-              />
+                {snapshot.onePassword?.canInstallCli && !snapshot.onePassword.cliAvailable ? (
+                  <Button
+                    compact
+                    tone="secondary"
+                    disabled={snapshot.onePassword.installingCli}
+                    label={m(msg("Install 1Password CLI"))}
+                    onPress={() =>
+                      void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                        environmentId,
+                        input: { _tag: "onePasswordInstallCli" },
+                      })
+                    }
+                  />
+                ) : null}
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={snapshot.onePassword?.installingCli === true}
+                  label={m(msg("Check CLI"))}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                      environmentId,
+                      input: { _tag: "onePasswordInstallCheck" },
+                    })
+                  }
+                />
+              </View>
             </View>
-          ) : null}
-        </View>
-      ) : null}
+          )
+        ) : null}
+      </View>
 
-      <View layout={{ gap: 6 }}>
+      <View
+        key={`pp-${formKey}`}
+        layout={{ gap: 6, padding: 10 }}
+        style={{ background: theme.subtle, cornerRadius: 10 }}
+      >
         <Text color={theme.foreground} fontSize={13} fontWeight="medium">
           {`${m(msg("Proton Pass"))}: ${
             snapshot.protonPass.connected
@@ -518,40 +1153,100 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
               placeholder={snapshot.protonPass.vaultName ?? m(msg("Vault name (optional)"))}
               layout={{ minHeight: 34 }}
             />
-            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {!snapshot.protonPass.connected ? (
+              <>
+                <TextInput
+                  defaultValue={ppKey}
+                  onTextChanged={(event) => setPpKey(event.text)}
+                  placeholder={m(msg("Proton Pass key (optional)"))}
+                  layout={{ minHeight: 34 }}
+                />
+                <TextInput
+                  defaultValue={ppExtraPassword}
+                  onTextChanged={(event) => setPpExtraPassword(event.text)}
+                  placeholder={m(msg("Extra password (optional)"))}
+                  layout={{ minHeight: 34 }}
+                />
+              </>
+            ) : null}
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               {!snapshot.protonPass.cliAvailable && snapshot.protonPass.canInstallCli ? (
                 <Button
                   compact
                   tone="primary"
                   disabled={snapshot.protonPass.installingCli}
-                  label={
-                    snapshot.protonPass.installingCli
-                      ? m(msg("Installing…"))
-                      : m(msg("Install Proton Pass CLI"))
+                  label={m(msg("Install Proton Pass CLI"))}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                      environmentId,
+                      input: { _tag: "protonPassInstallCli" },
+                    })
                   }
-                  onPress={() => void installProtonPassCli()}
+                />
+              ) : null}
+              {!snapshot.protonPass.connected ? (
+                <Button
+                  compact
+                  tone="primary"
+                  disabled={busy}
+                  label={m(msg("Connect Proton Pass"))}
+                  onPress={() => void connectProtonPass()}
+                />
+              ) : null}
+              {snapshot.protonPass.signingIn ? (
+                <Button
+                  compact
+                  tone="secondary"
+                  disabled={busy}
+                  label={m(msg("Cancel sign-in"))}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                      environmentId,
+                      input: { _tag: "protonPassCancel" },
+                    })
+                  }
                 />
               ) : null}
               <Button
                 compact
                 tone="secondary"
-                label={m(msg("Save"))}
-                onPress={() => void configureProtonPass()}
+                disabled={busy}
+                label={m(msg("Save vault"))}
+                onPress={() =>
+                  void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                    environmentId,
+                    input: { _tag: "protonPassConfigure", vaultName: ppVaultName.trim() },
+                  })
+                }
               />
               {snapshot.protonPass.cliAvailable ? (
                 <Button
                   compact
-                  tone="primary"
+                  tone="secondary"
+                  disabled={busy}
                   label={m(msg("Sync"))}
-                  onPress={() => void syncProtonPass()}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                      environmentId,
+                      input: { _tag: "protonPassSync" },
+                    })
+                  }
                 />
               ) : null}
               {snapshot.protonPass.connected || snapshot.protonPass.vaultName ? (
                 <Button
                   compact
                   tone="danger"
+                  disabled={busy}
                   label={m(msg("Disconnect"))}
-                  onPress={() => void disconnectProtonPass()}
+                  onPress={() =>
+                    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotVaultAction, {
+                      environmentId,
+                      input: { _tag: "protonPassDisconnect" },
+                    }).then((res) => {
+                      if (res._tag === "Success") setPpVaultName("");
+                    })
+                  }
                 />
               ) : null}
             </View>

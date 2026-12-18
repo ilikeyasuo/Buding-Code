@@ -8,6 +8,8 @@ import { BotEmail } from "./BotEmail";
 import { BotTransfer } from "./BotTransfer";
 import { BotComputerUse } from "./BotComputerUse";
 import { BotExtensions } from "./BotExtensions";
+import { BotLibrary } from "./BotLibrary";
+import { BotAdminPolicies } from "./BotAdminPolicies";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -521,6 +523,12 @@ function EnvironmentOpenBotSection({
       <BotEmail environmentId={environmentId} />
       <BotTransfer environmentId={environmentId} />
       <BotComputerUse environmentId={environmentId} />
+      <BotLibrary environmentId={environmentId} />
+      <BotAdminPolicies
+        environmentId={environmentId}
+        bots={bots}
+        channels={channelList?.channels ?? []}
+      />
       <BotExtensions environmentId={environmentId} />
       {groups.folders.length > 0 || (layout && canEdit) ? (
         <SettingsSection title={gt`Folders`}>

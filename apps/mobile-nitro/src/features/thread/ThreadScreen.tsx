@@ -4,6 +4,7 @@ import {
   BotPins,
   BotSkillQuestion,
   BotWaits,
+  takePendingBotPinJump,
 } from "../openbot/BotMessageActions.tsx";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -1311,18 +1312,24 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   }, [worktreeSetupProps]);
 
   const [unreadMessage, setUnreadMessage] = useState<MessageId | null>(null);
+  const [pinJumpMessage, setPinJumpMessage] = useState<MessageId | null>(() =>
+    takePendingBotPinJump(environmentId, threadId),
+  );
+  const [pinJumpNonce, setPinJumpNonce] = useState(0);
+  const targetAnchorMessage = pinJumpMessage ?? unreadMessage;
   const unreadAnchor = useMemo(() => {
-    if (!unreadMessage) return;
+    if (!targetAnchorMessage) return;
     const row = items.find(
       ({ item }) =>
         (item.type == "assistant_message" || item.type == "user_message") &&
-        item.messageId == unreadMessage,
+        item.messageId == targetAnchorMessage,
     );
     if (!row) return;
     const type: EntryCellType =
       row.item.type == "user_message" ? "user-message" : "assistant-message";
-    return { type, key: unreadMessage };
-  }, [unreadMessage, items]);
+    const alignment = pinJumpMessage ? (pinJumpNonce % 2 === 0 ? 0.5 : 0.499) : 0;
+    return { type, key: targetAnchorMessage, alignment };
+  }, [targetAnchorMessage, pinJumpMessage, items, pinJumpNonce]);
   const requestedUnread = useRef<string | null>(null);
   // The native List owns its rows outside React; the feed builder reuses its unchanged prefix.
   useEffect(() => {
@@ -1342,7 +1349,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       feedCache,
       {
         toolCallVisibility,
-        revealedMessageId: unreadMessage,
+        revealedMessageId: targetAnchorMessage,
         windowsHost,
         hasSubagents,
         environmentId,
@@ -1405,17 +1412,21 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     };
 
     if (
-      unreadMessage &&
+      targetAnchorMessage &&
       !unreadAnchor &&
       hasMoreHistory &&
       !historyLoading &&
       !historyError &&
-      requestedUnread.current != unreadMessage
+      requestedUnread.current != targetAnchorMessage
     ) {
-      requestedUnread.current = unreadMessage;
+      requestedUnread.current = targetAnchorMessage;
       void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
         environmentId: threadRef.environmentId,
-        input: { threadId: threadRef.threadId, throughEntryId: unreadMessage, detach: true },
+        input: {
+          threadId: threadRef.threadId,
+          throughEntryId: targetAnchorMessage,
+          detach: true,
+        },
       });
     }
     const listed: Array<ListItem<Rows>> = [];
@@ -1603,7 +1614,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     toolCallVisibility,
     threadRef,
     unreadAnchor,
-    unreadMessage,
+    targetAnchorMessage,
     windowsDrivePaths,
     windowsHost,
     worktreeSetupProps,
@@ -1909,6 +1920,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                     title: "",
                     subtitle: "",
                   });
+              }}
+              onJump={(messageId) => {
+                setPinJumpMessage(messageId);
+                setPinJumpNonce((count) => count + 1);
               }}
             />
             {timeline}

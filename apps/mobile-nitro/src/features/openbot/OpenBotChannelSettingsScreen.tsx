@@ -1,9 +1,17 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
+import {
+  AuthAccessWriteScope,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX,
+  OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN,
+  type EnvironmentId,
+  type OpenBotChannel,
+  type OpenBotChannelRetryRule,
+} from "@t3tools/contracts";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { OpenBotMemoryText } from "./OpenBotMemoryText.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, OpenBotChannel } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -63,6 +71,9 @@ function ChannelSettingsForm({
   const navigation = useNavigation<Navigation>();
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const canSetRetry = useAtomValue(
+    serverEnvironment.setOpenBotChannelRetry.permissionAtom(environmentId),
+  );
   const bots = AsyncResult.getOrElse(botsResult, () => null)?.bots ?? [];
 
   const [name, setName] = useState(existing?.name ?? "");
@@ -71,8 +82,17 @@ function ChannelSettingsForm({
   const [memberIds, setMemberIds] = useState<string[]>(
     existing ? existing.members.map((member) => member.agentId) : [],
   );
+  const [memberSearch, setMemberSearch] = useState("");
   const [leadAgentId, setLeadAgentId] = useState<string | null>(existing?.leadAgentId ?? null);
   const [isolated, setIsolated] = useState(existing?.isolated ?? false);
+  const [decisionRoutingEnabled, setDecisionRoutingEnabled] = useState(
+    existing?.decisionRoutingEnabled !== false,
+  );
+  const [parallelLimit, setParallelLimit] = useState(
+    existing?.parallelLimit ?? OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT,
+  );
+  const [pendingRetryRule, setPendingRetryRule] = useState<OpenBotChannelRetryRule | null>(null);
+  const retryRule: OpenBotChannelRetryRule = pendingRetryRule ?? existing?.retryRule ?? "wait";
   const [browserKey, setBrowserKey] = useState(() => channelBrowserKey(existing?.browser));
   const browserOptions = [
     { value: "none", label: m(msg("No one")) },
@@ -114,6 +134,8 @@ function ChannelSettingsForm({
           members: memberIds.map((agentId) => ({ agentId })),
           leadAgentId: leadAgentId && memberIds.includes(leadAgentId) ? leadAgentId : memberIds[0]!,
           isolated,
+          decisionRoutingEnabled,
+          parallelLimit,
           browser: channelBrowserOf(browserKey),
           ...(existing ? { icon: existing.icon ?? null } : {}),
         },
@@ -143,6 +165,50 @@ function ChannelSettingsForm({
       { environmentId, input: { channelId, action } },
     );
     reportOpenBotFailure(m(msg("Action failed")), outcome, m);
+  };
+
+  const normalizedMemberSearch = memberSearch.trim().toLowerCase();
+  const visibleBots = bots.filter((bot) => {
+    if (!normalizedMemberSearch) return true;
+    return `${bot.name} ${bot.title}`.toLowerCase().includes(normalizedMemberSearch);
+  });
+  const hasLead = leadAgentId !== null && memberIds.includes(leadAgentId);
+  const parallelOptions = Array.from(
+    { length: OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX - OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN + 1 },
+    (_, index) => OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN + index,
+  );
+  const retryOptions: ReadonlyArray<{
+    readonly value: OpenBotChannelRetryRule;
+    readonly label: string;
+    readonly description: string;
+  }> = [
+    {
+      value: "wait",
+      label: m(msg("Wait for me")),
+      description: m(msg("Pause and let you retry or pick another bot.")),
+    },
+    {
+      value: "backup",
+      label: m(msg("Try backup model")),
+      description: m(msg("Automatically retry with the bot's fallback model.")),
+    },
+    {
+      value: "lead",
+      label: m(msg("Hand off to lead")),
+      description: m(msg("Automatically hand off failed work to the channel lead.")),
+    },
+  ];
+  const handleRetryRuleChange = async (value: OpenBotChannelRetryRule) => {
+    if (!channelId || !canSetRetry || pendingRetryRule !== null || value === retryRule) return;
+    if (value === "lead" && !hasLead) return;
+    setPendingRetryRule(value);
+    const outcome = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.setOpenBotChannelRetry,
+      { environmentId, input: { channelId, rule: value } },
+    );
+    setPendingRetryRule(null);
+    reportOpenBotFailure(m(msg("Could not update automatic retries.")), outcome, m);
   };
 
   return (
@@ -184,44 +250,156 @@ function ChannelSettingsForm({
             </Text>
           </View>
         ) : (
-          bots.map((bot) => {
-            const selected = memberIds.includes(bot.id);
-            const isLead = selected && leadAgentId === bot.id;
-            return (
+          <>
+            <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 8 }}>
+              <TextInput
+                defaultValue={memberSearch}
+                placeholder={m(msg("Search members…"))}
+                onTextChanged={(change) => setMemberSearch(change.text)}
+                layout={{ minHeight: 34 }}
+              />
+            </View>
+            {visibleBots.length === 0 ? (
               <View
-                key={bot.id}
-                layout={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  paddingLeft: 18,
-                  paddingRight: 18,
-                  paddingTop: 10,
-                  paddingBottom: 10,
-                }}
+                layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 8, paddingBottom: 12 }}
               >
-                <Pressable onPress={() => toggleMember(bot.id)} layout={{ flex: 1 }}>
-                  <Text
-                    fontSize={15}
-                    fontWeight="medium"
-                    color={selected ? theme.foreground : theme.secondary}
-                  >
-                    {`${selected ? "✓ " : ""}${bot.name}`}
-                  </Text>
-                </Pressable>
-                {selected ? (
-                  <Button
-                    compact
-                    tone={isLead ? "primary" : "secondary"}
-                    label={isLead ? m(msg("Lead")) : m(msg("Set lead"))}
-                    onPress={() => setLeadAgentId(bot.id)}
-                  />
-                ) : null}
+                <Text fontSize={13} color={theme.secondary}>
+                  {m(msg("No matching bots."))}
+                </Text>
               </View>
-            );
-          })
+            ) : (
+              visibleBots.map((bot) => {
+                const selected = memberIds.includes(bot.id);
+                const isLead = selected && leadAgentId === bot.id;
+                return (
+                  <View
+                    key={bot.id}
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      paddingLeft: 18,
+                      paddingRight: 18,
+                      paddingTop: 10,
+                      paddingBottom: 10,
+                    }}
+                  >
+                    <Pressable onPress={() => toggleMember(bot.id)} layout={{ flex: 1 }}>
+                      <Text
+                        fontSize={15}
+                        fontWeight="medium"
+                        color={selected ? theme.foreground : theme.secondary}
+                      >
+                        {`${selected ? "✓ " : ""}${bot.name}`}
+                      </Text>
+                    </Pressable>
+                    {selected ? (
+                      <Button
+                        compact
+                        tone={isLead ? "primary" : "secondary"}
+                        label={isLead ? m(msg("Lead")) : m(msg("Set lead"))}
+                        onPress={() => setLeadAgentId(bot.id)}
+                      />
+                    ) : null}
+                  </View>
+                );
+              })
+            )}
+          </>
         )}
+      </GroupedSection>
+
+      <GroupedSection title={m(msg("Routing & concurrency"))}>
+        <ToggleRow
+          title={m(msg("Decision routing"))}
+          description={m(
+            msg("Automatically choose which member handles messages without @mentions."),
+          )}
+          value={decisionRoutingEnabled}
+          onChange={setDecisionRoutingEnabled}
+        />
+        <View
+          layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 12 }}
+        >
+          <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
+            {m(msg("Max concurrent bots"))}
+          </Text>
+          <Text fontSize={12} color={theme.secondary}>
+            {m(
+              msg(
+                "How many bots can work at the same time in this channel. Extra bots queue until a slot frees up.",
+              ),
+            )}
+          </Text>
+          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {parallelOptions.map((option) => (
+              <Button
+                key={option}
+                compact
+                tone={parallelLimit === option ? "primary" : "secondary"}
+                label={
+                  option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                    ? `${option} (${m(msg("default"))})`
+                    : String(option)
+                }
+                onPress={() => setParallelLimit(option)}
+              />
+            ))}
+          </View>
+        </View>
+        {channelId ? (
+          <View
+            layout={{
+              gap: 8,
+              paddingLeft: 18,
+              paddingRight: 18,
+              paddingTop: 10,
+              paddingBottom: 12,
+            }}
+          >
+            <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
+              {m(msg("Automatic retries"))}
+            </Text>
+            <Text fontSize={12} color={theme.secondary}>
+              {m(msg("Choose what happens when a member hits a temporary error or rate limit."))}
+            </Text>
+            {retryOptions.map((option) => {
+              const disabled =
+                !canSetRetry || pendingRetryRule !== null || (option.value === "lead" && !hasLead);
+              const checked = retryRule === option.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  onPress={() => {
+                    if (!disabled) void handleRetryRuleChange(option.value);
+                  }}
+                >
+                  <View
+                    layout={{ gap: 2, padding: 10 }}
+                    style={{ background: theme.subtle, cornerRadius: 10 }}
+                  >
+                    <Text
+                      fontSize={14}
+                      fontWeight={checked ? "medium" : "regular"}
+                      color={checked ? theme.foreground : theme.secondary}
+                    >
+                      {`${checked ? "✓ " : ""}${option.label}`}
+                    </Text>
+                    <Text fontSize={12} color={theme.secondary}>
+                      {option.description}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+            {retryRule !== "wait" ? (
+              <Text fontSize={12} color={theme.secondary}>
+                {m(msg("Up to 3 retries. Only 1 if the turn cost more than $0.25."))}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
       </GroupedSection>
 
       <GroupedSection title={m(msg("Privacy & browser"))}>
@@ -393,12 +571,18 @@ function ChannelMemoriesSection({
   readonly channelId: string;
 }) {
   const m = useMessages();
+  const theme = useTheme();
   const result = useAtomValue(
     serverEnvironment.openbotChannelMemoriesLive({ environmentId, input: { channelId } }),
   );
   const [text, setText] = useState("");
+  const [search, setSearch] = useState("");
   const [resetKey, setResetKey] = useState(0);
   const memories = AsyncResult.getOrElse(result, () => null)?.memories ?? [];
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredMemories = memories.filter((memory) =>
+    normalizedSearch.length === 0 ? true : memory.text.toLowerCase().includes(normalizedSearch),
+  );
 
   const handleAdd = async () => {
     const trimmed = text.trim();
@@ -433,12 +617,30 @@ function ChannelMemoriesSection({
           disabled={text.trim().length === 0}
           onPress={() => void handleAdd()}
         />
+        {memories.length > 0 ? (
+          <TextInput
+            defaultValue={search}
+            placeholder={m(msg("Search memories…"))}
+            onTextChanged={(change) => setSearch(change.text)}
+            layout={{ minHeight: 34 }}
+          />
+        ) : null}
       </View>
-      {memories.map((memory) => (
+      {filteredMemories.map((memory) => (
         <View
           key={memory.id}
           layout={{ gap: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 10 }}
         >
+          <View
+            layout={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
+          >
+            <Text fontSize={12} fontWeight="medium" color={theme.primaryText}>
+              {memory.origin === "automatic" ? m(msg("Learned")) : m(msg("Added by you"))}
+            </Text>
+            <Text fontSize={12} color={theme.secondary}>
+              {formatMessageTimestamp(memory.updatedAt)}
+            </Text>
+          </View>
           <OpenBotMemoryText
             text={memory.text}
             kind="channel"

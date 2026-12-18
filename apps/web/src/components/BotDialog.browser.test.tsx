@@ -20,6 +20,8 @@ import { createWebHistory } from "../lib/webHistory";
 import { BotDialogHost, openBotDialog } from "./BotDialog";
 import { ChannelRoutines } from "./channels/ChannelRoutines";
 import { BotMarketplace } from "./settings/BotMarketplace";
+import { BotRoutineFeed } from "./settings/BotRoutineFeed";
+import { BotSharedTables } from "./settings/BotSharedTables";
 
 const environmentId = EnvironmentId.make("laptop");
 const dana: OpenBotBot = {
@@ -615,10 +617,8 @@ describe("BotDialog", () => {
   });
 
   it("filters the local calendar link to a single bot without saving changes", async () => {
-    state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
     state.update.mockClear();
-    await using screen = await render(<BotDialogHost />);
-    openBotDialog({ kind: "edit", environmentId, bot: dana });
+    await using screen = await render(<BotRoutineFeed environmentId={environmentId} />);
     await userEvent.click(screen.getByRole("button", { name: "Calendar feed" }));
     const url = screen.getByRole("textbox", { name: "Feed URL" });
     await expect.element(url).toHaveValue("http://127.0.0.1:54321/routines/test.ics");
@@ -631,10 +631,8 @@ describe("BotDialog", () => {
   });
 
   it("loads shared tables on demand without submitting the bot form", async () => {
-    state.read.mockReset().mockReturnValue(Effect.succeed(rules("# Dana\n")));
     state.update.mockClear();
-    await using screen = await render(<BotDialogHost />);
-    openBotDialog({ kind: "edit", environmentId, bot: dana });
+    await using screen = await render(<BotSharedTables environmentId={environmentId} />);
     const open = screen.getByRole("button", { name: "Shared tables" });
     await userEvent.click(open);
     await expect.element(screen.getByText("orders", { exact: true })).toBeVisible();

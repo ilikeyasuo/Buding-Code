@@ -6,6 +6,7 @@ import {
   type ChatAttachment,
   type EnvironmentId,
   type OpenBotBot,
+  type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
   type OpenBotChannelRoutineRunStatus,
   type ScopedThreadRef,
@@ -42,6 +43,7 @@ const MEDIA_WIDTH = 260;
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
+  readonly onJumpToMessage?: (messageId: string) => void;
 }
 
 export function useRunStatusLabel() {
@@ -66,112 +68,141 @@ export function useRunStatusLabel() {
   };
 }
 
-export function ChannelTimeline(props: {
+export function ChannelTimelineRow(props: {
   readonly threadRef: ScopedThreadRef;
-  readonly rows: ReadonlyArray<ChannelRow>;
+  readonly row: ChannelRow;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
-  readonly waits: ReadonlyMap<string, ReactNode[]>;
+  readonly waits: ReadonlyArray<ReactNode> | undefined;
+  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
   readonly unreadFromId: string | null;
   readonly archived: boolean;
   readonly actions: ChannelTimelineActions;
 }) {
   const m = useMessages();
   const theme = useTheme();
-  const { rows, bots } = props;
+  const { row, bots } = props;
   const canAdmin = useEnvironmentScope(props.threadRef.environmentId, AuthAccessWriteScope);
   const environmentId = props.threadRef.environmentId;
   const statusLabel = useRunStatusLabel();
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
   return (
-    <View layout={{ gap: 4 }}>
-      {rows.map((row) => (
-        <View key={row.key}>
-          {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
-          {row.kind === "day" ? (
-            <DaySeparator at={row.at} />
-          ) : row.kind === "routing" ? (
-            <View
-              layout={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-                paddingTop: 4,
-                paddingBottom: 4,
-              }}
-            >
-              <Text fontSize={12} color={theme.secondary}>
-                {row.routing.action === "assigned"
-                  ? m(msg({ context: "a channel request went to this bot" })`Assigned to`)
-                  : m(
-                      msg({
-                        context: "this bot keeps working on the channel request",
-                      })`Continuing with`,
-                    )}
+    <View layout={{ paddingBottom: 4 }}>
+      {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
+      {row.kind === "day" ? (
+        <DaySeparator at={row.at} />
+      ) : row.kind === "routing" ? (
+        <View
+          layout={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            paddingTop: 4,
+            paddingBottom: 4,
+          }}
+        >
+          <Text fontSize={12} color={theme.secondary}>
+            {row.routing.action === "assigned"
+              ? m(msg({ context: "a channel request went to this bot" })`Assigned to`)
+              : m(
+                  msg({
+                    context: "this bot keeps working on the channel request",
+                  })`Continuing with`,
+                )}
+          </Text>
+          {row.routing.agentIds.map((agentId) => (
+            <Fragment key={agentId}>
+              <MemberAvatar
+                environmentId={environmentId}
+                bots={bots}
+                id={agentId}
+                name={botName(agentId)}
+                size={16}
+              />
+              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                {botName(agentId)}
               </Text>
-              {row.routing.agentIds.map((agentId) => (
-                <Fragment key={agentId}>
-                  <MemberAvatar
-                    environmentId={environmentId}
-                    bots={bots}
-                    id={agentId}
-                    name={botName(agentId)}
-                    size={16}
-                  />
-                  <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-                    {botName(agentId)}
-                  </Text>
-                </Fragment>
-              ))}
-            </View>
-          ) : row.kind === "routine" ? (
-            <Folded
-              label={row.entry.author.name}
-              badge={statusLabel(row.status)}
-              tone={row.status}
-              text={expandChatTagReferences(row.entry.message.text)}
-            />
-          ) : row.kind === "reset" ? (
-            <Divider
-              label={m(
-                msg({ context: "divider: members forgot the messages above" })`New conversation`,
-              )}
-              color={theme.secondary}
-              line={theme.border}
-            />
-          ) : row.kind === "notice" ? (
-            <Text
-              fontSize={12}
-              color={theme.secondary}
-              numberOfLines={0}
-              layout={{ alignSelf: "center", paddingTop: 4, paddingBottom: 4 }}
-            >
-              {row.entry.message.text}
-            </Text>
-          ) : row.kind === "handoff" ? (
-            <Handoff
-              threadRef={props.threadRef}
-              entry={row.entry}
-              hue={lookOf(bots, row.entry.author.id).hue}
-            />
-          ) : row.kind === "commentary" ? (
-            <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
-          ) : (
-            <MessageRow
-              canAdmin={canAdmin}
-              threadRef={props.threadRef}
-              entry={row.entry}
-              continued={row.continued}
-              messages={props.messages}
-              bots={bots}
-              archived={props.archived}
-              actions={props.actions}
-            />
-          )}
-          {props.waits.get(row.key)}
+            </Fragment>
+          ))}
         </View>
+      ) : row.kind === "routine" ? (
+        <Folded
+          label={row.entry.author.name}
+          badge={statusLabel(row.status)}
+          tone={row.status}
+          text={expandChatTagReferences(row.entry.message.text)}
+        />
+      ) : row.kind === "reset" ? (
+        <Divider
+          label={m(
+            msg({ context: "divider: members forgot the messages above" })`New conversation`,
+          )}
+          color={theme.secondary}
+          line={theme.border}
+        />
+      ) : row.kind === "notice" ? (
+        <Text
+          fontSize={12}
+          color={theme.secondary}
+          numberOfLines={0}
+          layout={{ alignSelf: "center", paddingTop: 4, paddingBottom: 4 }}
+        >
+          {row.entry.message.text}
+        </Text>
+      ) : row.kind === "handoff" ? (
+        <Handoff
+          threadRef={props.threadRef}
+          entry={row.entry}
+          hue={lookOf(bots, row.entry.author.id).hue}
+        />
+      ) : row.kind === "commentary" ? (
+        <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
+      ) : (
+        <MessageRow
+          canAdmin={canAdmin}
+          threadRef={props.threadRef}
+          entry={row.entry}
+          continued={row.continued}
+          messages={props.messages}
+          bots={bots}
+          decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
+          archived={props.archived}
+          actions={props.actions}
+        />
+      )}
+      {props.waits}
+    </View>
+  );
+}
+
+export function ChannelTimeline(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly rows: ReadonlyArray<ChannelRow>;
+  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly waits: ReadonlyMap<string, ReactNode[]>;
+  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
+  readonly unreadFromId: string | null;
+  readonly archived: boolean;
+  readonly actions: ChannelTimelineActions;
+}) {
+  return (
+    <View>
+      {props.rows.map((row) => (
+        <ChannelTimelineRow
+          key={row.key}
+          threadRef={props.threadRef}
+          row={row}
+          messages={props.messages}
+          bots={props.bots}
+          waits={props.waits.get(row.key)}
+          decisionRoutes={props.decisionRoutes}
+          unreadFromId={props.unreadFromId}
+          archived={props.archived}
+          actions={props.actions}
+        />
       ))}
     </View>
   );
@@ -347,6 +378,39 @@ function Handoff({
   );
 }
 
+function DecisionRoutePill({
+  route,
+  bots,
+}: {
+  readonly route: OpenBotChannelDecisionRoute;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const names =
+    route.targetBotNames.length > 0
+      ? route.targetBotNames
+      : route.targetBotIds.map((id) => bots.find((bot) => bot.id === id)?.name ?? id);
+  if (names.length === 0) return null;
+  const targets = names.join(", ");
+  const confidence = Math.round(Math.min(100, Math.max(0, route.confidence)));
+  const detail = [route.reason, route.modelLabel].filter(Boolean).join(" · ");
+  const text =
+    route.mode === "fallback"
+      ? `${m(msg("Fallback route"))} · ${targets}`
+      : `${m(msg("Dispatched by decision model"))} · ${targets} (${confidence}%)`;
+  return (
+    <View
+      layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 3, paddingBottom: 3, marginTop: 4 }}
+      style={{ background: theme.subtle, cornerRadius: 12 }}
+    >
+      <Text fontSize={11} color={theme.secondary} numberOfLines={2}>
+        {detail ? `${text} · ${detail}` : text}
+      </Text>
+    </View>
+  );
+}
+
 function MessageRow(props: {
   readonly canAdmin: boolean;
   readonly threadRef: ScopedThreadRef;
@@ -354,6 +418,7 @@ function MessageRow(props: {
   readonly continued: boolean;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
   readonly archived: boolean;
   readonly actions: ChannelTimelineActions;
 }) {
@@ -407,12 +472,14 @@ function MessageRow(props: {
       </Text>
     ) : null;
   const quote = quoted ? (
-    <View layout={{ flexDirection: "row", gap: 8, marginBottom: 4 }}>
-      <View layout={{ width: 2 }} style={{ background: theme.border }} />
-      <Text fontSize={12} color={theme.secondary} numberOfLines={2} layout={{ flexShrink: 1 }}>
-        {`${quoted.author.name} ${openBotQuoteText(quoted.message.text)}`}
-      </Text>
-    </View>
+    <Pressable onPress={() => props.actions.onJumpToMessage?.(quoted.id)}>
+      <View layout={{ flexDirection: "row", gap: 8, marginBottom: 4 }}>
+        <View layout={{ width: 2 }} style={{ background: theme.border }} />
+        <Text fontSize={12} color={theme.secondary} numberOfLines={2} layout={{ flexShrink: 1 }}>
+          {`${quoted.author.name} ${openBotQuoteText(quoted.message.text)}`}
+        </Text>
+      </View>
+    </Pressable>
   ) : null;
   const attachments: ChatAttachment[] = (message.attachments ?? []).map((attachment) => ({
     type: attachment.kind,
@@ -471,6 +538,9 @@ function MessageRow(props: {
               {time}
             </Text>
           </View>
+          {props.decisionRoute ? (
+            <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+          ) : null}
         </View>
       </ContextMenu>
     );
@@ -529,6 +599,11 @@ function MessageRow(props: {
             </Pressable>
           ) : null}
           {attachmentViews}
+          {props.decisionRoute ? (
+            <View layout={{ alignSelf: "flex-start" }}>
+              <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+            </View>
+          ) : null}
           {entry.author.kind == "agent" && !streaming && message.text.trim() ? (
             <ReadAloudButton
               id={`${environmentId}:${props.threadRef.threadId}:${entry.id}`}

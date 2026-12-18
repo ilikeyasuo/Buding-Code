@@ -29,7 +29,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import { MemberAvatar } from "./channels/ChannelAvatar";
-import { BotIcon } from "lucide-react";
+import { BotIcon, StoreIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
 
@@ -44,9 +44,7 @@ import {
 } from "./BotModelFields";
 import { ChannelFolders } from "./channels/ChannelFolders";
 import { ChannelRoutines } from "./channels/ChannelRoutines";
-import { BotRoutineFeed } from "./settings/BotRoutineFeed";
-import { BotSharedTables } from "./settings/BotSharedTables";
-import { BotMarketplace } from "./settings/BotMarketplace";
+import { BotMarketplace, PublishAgentDialog } from "./settings/BotMarketplace";
 import { BotSkills } from "./settings/BotSkills";
 import { BotPictureEditor } from "./channels/BotPictureEditor";
 import { useEnvironmentBots } from "./channels/ChannelDialog";
@@ -143,6 +141,9 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const canManageRoutines = useAtomValue(
     serverEnvironment.changeOpenBotChannelRoutine.permissionAtom(environmentId),
   );
+  const canUseMarketplace = useAtomValue(
+    serverEnvironment.openBotMarketplace.permissionAtom(environmentId),
+  );
   const editing = request.kind === "edit" ? request.bot : null;
   const runtime = useBotRuntime(environmentId, editing);
   // The picture saves on its own, so show it as the server has it now.
@@ -179,6 +180,7 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
   const [stale, setStale] = useState(false);
   const [pickedBackups, setPickedBackups] = useState<OpenBotBackupModels | null>(null);
   const [busy, setBusy] = useState(editing !== null);
+  const [publishOpen, setPublishOpen] = useState(false);
 
   const fetchDuties = async (bot: OpenBotBot) => {
     const result = await readInstructions({ environmentId, input: { botId: bot.id } });
@@ -715,11 +717,21 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
               modelSelection={null}
               onInstall={close}
             />
-            <BotRoutineFeed environmentId={environmentId} />
-            <BotSharedTables environmentId={environmentId} />
           </div>
         </DialogPanel>
         <DialogFooter>
+          {canUseMarketplace ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="me-auto"
+              disabled={busy}
+              onClick={() => setPublishOpen(true)}
+            >
+              <StoreIcon aria-hidden />
+              <T>Publish to Marketplace</T>
+            </Button>
+          ) : null}
           <Button type="button" variant="outline" disabled={busy} onClick={close}>
             <T>Cancel</T>
           </Button>
@@ -733,6 +745,14 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           </Button>
         </DialogFooter>
       </DialogPopup>
+      {canUseMarketplace ? (
+        <PublishAgentDialog
+          environmentId={environmentId}
+          bot={liveBot ?? editing}
+          open={publishOpen}
+          onOpenChange={setPublishOpen}
+        />
+      ) : null}
     </Dialog>
   );
 }

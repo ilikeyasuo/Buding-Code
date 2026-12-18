@@ -7,6 +7,7 @@ const IslandPreference = Schema.Struct({
   haptics: Schema.Boolean,
   idle: Schema.Boolean,
   additionalDisplays: Schema.Boolean,
+  inlineReply: Schema.optionalKey(Schema.Boolean),
   width: Schema.Int.check(Schema.isBetween({ minimum: 20, maximum: 130 })),
   height: Schema.Int.check(Schema.isBetween({ minimum: 75, maximum: 125 })),
   environments: Schema.Record(Schema.String, Schema.Boolean),
@@ -54,6 +55,7 @@ const DEFAULT_ISLAND: IslandPreference = {
   idle: true,
   additionalDisplays: true,
   haptics: true,
+  inlineReply: true,
   width: 100,
   height: 100,
   environments: {},
@@ -123,6 +125,10 @@ export function useDockSeats(environmentId: EnvironmentId, defaults: readonly st
   );
   const save = (keys: readonly string[]) => set([...new Set(keys)].slice(0, 24));
   return { saved, save };
+}
+
+export function islandInlineReply(preference: IslandPreference) {
+  return preference.inlineReply ?? true;
 }
 
 export function islandVisible(preference: IslandPreference, id: EnvironmentId) {

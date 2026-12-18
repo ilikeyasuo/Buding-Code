@@ -8,6 +8,8 @@ import { BotEmail } from "./BotEmail.tsx";
 import { BotTransfer } from "./BotTransfer.tsx";
 import { BotComputerUse } from "./BotComputerUse.tsx";
 import { BotExtensions } from "./BotExtensions.tsx";
+import { BotLibrary } from "./BotLibrary.tsx";
+import { BotAdminPolicies } from "./BotAdminPolicies.tsx";
 import {
   openBotDirectThreads,
   openBotReadState,
@@ -564,6 +566,12 @@ function EnvironmentOpenBotSection({
       <BotEmail environmentId={environmentId} />
       <BotTransfer environmentId={environmentId} />
       <BotComputerUse environmentId={environmentId} />
+      <BotLibrary environmentId={environmentId} />
+      <BotAdminPolicies
+        environmentId={environmentId}
+        bots={bots}
+        channels={channelList?.channels ?? []}
+      />
       <BotExtensions environmentId={environmentId} />
       {groups.folders.length > 0 || (layout && canEdit) ? (
         <GroupedSection title={m(msg("Folders"))}>

@@ -243,7 +243,26 @@ function SkillQuestion({
   );
 }
 
-export function BotPins({ open }: { open: (id: ThreadId) => void }) {
+const pendingBotPinJumps = new Map<string, MessageId>();
+
+export function requestBotPinJump(environmentId: string, threadId: ThreadId, messageId: MessageId) {
+  pendingBotPinJumps.set(`${environmentId}:${threadId}`, messageId);
+}
+
+export function takePendingBotPinJump(environmentId: string, threadId: ThreadId): MessageId | null {
+  const key = `${environmentId}:${threadId}`;
+  const value = pendingBotPinJumps.get(key) ?? null;
+  if (value !== null) pendingBotPinJumps.delete(key);
+  return value;
+}
+
+export function BotPins({
+  open,
+  onJump,
+}: {
+  open: (id: ThreadId) => void;
+  onJump?: (messageId: MessageId) => void;
+}) {
   const chat = use(BotActions);
   const m = useMessages();
   const theme = useTheme();
@@ -255,14 +274,24 @@ export function BotPins({ open }: { open: (id: ThreadId) => void }) {
     if (!pin) return;
     const options = [{ title: m(msg("Cancel")), style: "cancel" as const }];
     const other = pin.threadId != chat.thread.threadId;
+    const canJumpHere = !other && onJump !== undefined;
+    const primaryLabel = other ? m(msg("Open thread")) : m(msg("Go to message"));
+    const hasPrimary = other || canJumpHere;
     const index = await showAlert(pin.threadTitle, pin.text, [
       ...options,
-      ...(other ? [{ title: m(msg("Open thread")) }] : []),
+      ...(hasPrimary ? [{ title: primaryLabel }] : []),
       ...(chat.canOperate ? [{ title: m(msg("Unpin message")) }] : []),
     ]);
-    if (index == 1 && other) open(pin.threadId);
-    else if (index == (other ? 2 : 1) && chat.canOperate)
+    if (index == 1 && hasPrimary) {
+      if (other) {
+        requestBotPinJump(chat.thread.environmentId, pin.threadId, pin.messageId);
+        open(pin.threadId);
+      } else {
+        onJump?.(pin.messageId);
+      }
+    } else if (index == (hasPrimary ? 2 : 1) && chat.canOperate) {
       await chat.apply(pin.messageId, { _tag: "pin", pinned: false }, pin.threadId);
+    }
   };
   return (
     <View layout={{ padding: 8 }}>

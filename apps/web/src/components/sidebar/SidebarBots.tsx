@@ -32,6 +32,7 @@ import {
   KeyRoundIcon,
   LayoutDashboardIcon,
   LayoutGridIcon,
+  ListTodoIcon,
   MailIcon,
   PlugIcon,
   SearchIcon,
@@ -1012,6 +1013,10 @@ export function BotsSidebar() {
                     <MenuItem onClick={() => setDashboard(true)}>
                       <LayoutDashboardIcon aria-hidden />
                       <T>Dashboard</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("tasks")}>
+                      <ListTodoIcon aria-hidden />
+                      <T>Tasks</T>
                     </MenuItem>
                     <MenuItem onClick={() => setSchedule(true)}>
                       <CalendarDaysIcon aria-hidden />

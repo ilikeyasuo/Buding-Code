@@ -75,6 +75,7 @@ function Panels({
               takeOver={setTakeover}
               hide={() => update({ enabled: false })}
               dismiss={(item) => setDismissed((previous) => [...previous.slice(-63), item.key])}
+              onToggleInlineReply={(inlineReply) => update({ inlineReply })}
             />
           ))}
       {request?.takeover && (
@@ -101,6 +102,7 @@ function Panels({
           aboveApps={aboveApps}
           preference={browserDockPreference}
           context={browserContext}
+          environments={ordered}
           teachingActive={teachSession != null}
           onStartTeach={setTeachSession}
           onStopTeach={() => setTeachSession(null)}
