@@ -34,14 +34,17 @@ import { BOT_ROLE_PRESETS, type BotRolePreset } from "./botRolePresets";
 
 interface FirstBotOnboardingState {
   readonly dismissed: boolean;
+  readonly requestedEnvironmentId: EnvironmentId | null;
   readonly dismiss: () => void;
-  readonly reopen: () => void;
+  readonly reopen: (environmentId?: EnvironmentId | null) => void;
 }
 
 export const useFirstBotOnboardingStore = create<FirstBotOnboardingState>((set) => ({
   dismissed: false,
-  dismiss: () => set({ dismissed: true }),
-  reopen: () => set({ dismissed: false }),
+  requestedEnvironmentId: null,
+  dismiss: () => set({ dismissed: true, requestedEnvironmentId: null }),
+  reopen: (environmentId = null) =>
+    set({ dismissed: false, requestedEnvironmentId: environmentId }),
 }));
 
 /**
@@ -51,11 +54,18 @@ export const useFirstBotOnboardingStore = create<FirstBotOnboardingState>((set) 
 export function useFirstBotOnboardingTarget(disabled: boolean): EnvironmentId | null {
   const { section } = useSidebarSection();
   const dismissed = useFirstBotOnboardingStore((state) => state.dismissed);
-  const environments = useOpenBotEnvironments();
-  if (disabled || dismissed || section !== "bots" || environments.length === 0) return null;
-  const hasLoading = environments.some(
-    (entry) => AsyncResult.isInitial(entry.bots) || entry.bots.waiting,
+  const requestedEnvironmentId = useFirstBotOnboardingStore(
+    (state) => state.requestedEnvironmentId,
   );
+  const environments = useOpenBotEnvironments();
+  if (disabled || section !== "bots" || environments.length === 0) return null;
+  if (requestedEnvironmentId !== null) {
+    const requested = environments.find((entry) => entry.environmentId === requestedEnvironmentId);
+    if (requested) return requested.environmentId;
+  }
+  if (dismissed) return null;
+  // Live stream subscriptions keep `waiting: true` while open; only initial results are still loading.
+  const hasLoading = environments.some((entry) => AsyncResult.isInitial(entry.bots));
   if (hasLoading) return null;
   const totalBots = environments.reduce(
     (sum, entry) => sum + (AsyncResult.getOrElse(entry.bots, () => null)?.bots.length ?? 0),
@@ -135,6 +145,7 @@ export function FirstBotOnboarding({ environmentId }: { readonly environmentId: 
       reportBotFailure(gt`Could not create ${{ bot: trimmedName }}`, result);
       return;
     }
+    dismiss();
     await openDm(environmentId, result.value, true);
   };
 

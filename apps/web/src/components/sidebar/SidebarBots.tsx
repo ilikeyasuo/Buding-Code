@@ -226,6 +226,7 @@ const BotEmail = lazy(() => import("./BotEmail.tsx"));
 export function BotsSidebar() {
   const gt = useGT();
   const messages = useMessages();
+  const navigate = useNavigate();
   const environments = useOpenBotEnvironments();
   const [envFilter, setEnvFilter] = useState<EnvironmentId | null>(null);
   const [listFilter, setListFilter] = useState<SidebarFilter>(EMPTY_FILTER);
@@ -1234,8 +1235,9 @@ export function BotsSidebar() {
                             size="xs"
                             variant="outline"
                             onClick={() => {
-                              useFirstBotOnboardingStore.getState().reopen();
+                              useFirstBotOnboardingStore.getState().reopen(createIn.environmentId);
                               if (isFiltered) setListFilter(EMPTY_FILTER);
+                              void navigate({ to: "/" });
                             }}
                           >
                             <T>Quick setup</T>
