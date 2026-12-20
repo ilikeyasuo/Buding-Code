@@ -2077,6 +2077,48 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    openbotFollowUps: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-follow-ups",
+      tag: WS_METHODS.openbotFollowUps,
+    }),
+    openbotFollowUpsAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-follow-ups.action",
+      tag: WS_METHODS.openbotFollowUpsAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotOutlook: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-outlook",
+      tag: WS_METHODS.openbotOutlook,
+    }),
+    openbotOutlookAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-outlook.action",
+      tag: WS_METHODS.openbotOutlookAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotArchivedThreads: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:openbot-archived-threads",
+      tag: WS_METHODS.openbotArchivedThreads,
+    }),
+    openbotArchivedThreadsAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-archived-threads.action",
+      tag: WS_METHODS.openbotArchivedThreadsAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotSpreadsheetAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-spreadsheet.action",
+      tag: WS_METHODS.openbotSpreadsheetAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    openbotMeetAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:openbot-meet.action",
+      tag: WS_METHODS.openbotMeetAction,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     remoteDesktop: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:remote-desktop",
       tag: WS_METHODS.remoteDesktopSnapshot,

@@ -31,6 +31,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OPENBOT_EXTRA_TOOLS } from "./extraTools.ts";
 import { OPENBOT_WAVE2_TOOLS } from "./wave2Tools.ts";
+import { OPENBOT_V92_TOOLS } from "./v92Tools.ts";
 
 const botTool = <Name extends string>(name: Name, tool: (typeof CHANNEL_TOOL_SCHEMAS)[number]) =>
   (
@@ -2071,4 +2072,5 @@ export const OpenBotBotToolkit = Toolkit.make(
   ReadImageTool,
   ...OPENBOT_EXTRA_TOOLS,
   ...OPENBOT_WAVE2_TOOLS,
+  ...OPENBOT_V92_TOOLS,
 );

@@ -1,3 +1,5 @@
+// oxlint-disable effecttsgo/node-builtin-import -- SHA-256 content deduplication for saved email attachments uses node:crypto.
+import * as NodeCrypto from "node:crypto";
 import {
   DEFAULT_SERVER_SETTINGS,
   OpenBotChannelError,
@@ -170,8 +172,140 @@ const runArrivalCallback = (
     return Effect.void;
   });
 
+export interface BotEmailLink {
+  readonly serverId: string;
+  readonly accountId: string;
+  readonly messageId: string;
+}
+
+const EMAIL_LINK_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/u;
+const EMAIL_BARE_MSG_ID_RE = /^[^<>\s]{1,998}$/u;
+const DEFAULT_EMAIL_SERVER_ID = "local";
+const DEFAULT_EMAIL_WEB_ORIGIN = "https://app.openbot.run";
+const MAX_SAVED_ATTACHMENT_FILES = 10;
+const MAX_SAVED_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+
+const bareMessageIdOf = (messageId: string): string | null => {
+  const trimmed = messageId.trim();
+  const bare = trimmed.startsWith("<") && trimmed.endsWith(">") ? trimmed.slice(1, -1) : trimmed;
+  return EMAIL_BARE_MSG_ID_RE.test(bare) ? bare : null;
+};
+
+export function createOpenBotEmailDeepLink(link: BotEmailLink): string | null {
+  const bare = bareMessageIdOf(link.messageId);
+  if (!EMAIL_LINK_ID_RE.test(link.serverId) || !EMAIL_LINK_ID_RE.test(link.accountId) || !bare) {
+    return null;
+  }
+  const params = new URLSearchParams({ message: bare });
+  return `openbot://email/${link.serverId}/${link.accountId}?${params.toString()}`;
+}
+
+export function createWebEmailDeepLink(
+  link: BotEmailLink,
+  origin: string = DEFAULT_EMAIL_WEB_ORIGIN,
+): string | null {
+  const bare = bareMessageIdOf(link.messageId);
+  if (!EMAIL_LINK_ID_RE.test(link.serverId) || !EMAIL_LINK_ID_RE.test(link.accountId) || !bare) {
+    return null;
+  }
+  const params = new URLSearchParams({
+    email: link.serverId,
+    emailAccount: link.accountId,
+    emailMessage: bare,
+  });
+  return `${origin.replace(/\/+$/u, "")}/app?${params.toString()}`;
+}
+
+export function parseEmailDeepLink(value: string): BotEmailLink | null {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol === "openbot:" && url.hostname === "email" && url.hash === "") {
+    const [serverId, accountId, ...extra] = url.pathname.replace(/^\//u, "").split("/");
+    const bare = url.searchParams.get("message");
+    if (
+      !serverId ||
+      !accountId ||
+      extra.length > 0 ||
+      !bare ||
+      !EMAIL_LINK_ID_RE.test(serverId) ||
+      !EMAIL_LINK_ID_RE.test(accountId) ||
+      !EMAIL_BARE_MSG_ID_RE.test(bare)
+    ) {
+      return null;
+    }
+    return { serverId, accountId, messageId: `<${bare}>` };
+  }
+  if ((url.protocol === "https:" || url.protocol === "http:") && url.pathname === "/app") {
+    const serverId = url.searchParams.get("email");
+    const accountId = url.searchParams.get("emailAccount");
+    const bare = url.searchParams.get("emailMessage");
+    if (
+      !serverId ||
+      !accountId ||
+      !bare ||
+      !EMAIL_LINK_ID_RE.test(serverId) ||
+      !EMAIL_LINK_ID_RE.test(accountId) ||
+      !EMAIL_BARE_MSG_ID_RE.test(bare)
+    ) {
+      return null;
+    }
+    return { serverId, accountId, messageId: `<${bare}>` };
+  }
+  return null;
+}
+
+const sanitizeAttachmentFileName = (raw: string): string => {
+  const base = raw.split(/[/\\]/u).pop() ?? "attachment";
+  const cleaned = base.replace(/[^A-Za-z0-9._ -]/gu, "_").trim();
+  if (!cleaned || cleaned === "." || cleaned === "..") return "attachment";
+  return cleaned.slice(0, 180);
+};
+
+interface GmailPartPayload {
+  mimeType?: string | undefined;
+  filename?: string | undefined;
+  body?:
+    | { attachmentId?: string | undefined; size?: number | undefined; data?: string | undefined }
+    | undefined;
+  parts?: GmailPartPayload[] | undefined;
+}
+
+const collectGmailParts = (
+  part: GmailPartPayload,
+  messageId: string,
+  found: Array<{
+    messageId: string;
+    name: string;
+    size: number;
+    attachmentId?: string | undefined;
+    data?: string | undefined;
+  }>,
+) => {
+  const body = part.body;
+  if (part.filename && body && (body.attachmentId !== undefined || body.data !== undefined)) {
+    found.push({
+      messageId,
+      name: part.filename,
+      size: body.size ?? 0,
+      attachmentId: body.attachmentId,
+      data: body.data,
+    });
+  }
+  for (const child of part.parts ?? []) collectGmailParts(child, messageId, found);
+};
+
 export interface BotEmailOptions {
+  readonly serverId?: string;
+  readonly webOrigin?: string;
   readonly agentIds?: () => readonly string[];
+  readonly resolveAgentWorkspace?: (agentId: string) => string | null;
+  readonly gmailTokens?: (agentId: string) => Effect.Effect<readonly { readonly token: string }[]>;
+  readonly httpFetch?: typeof fetch;
   readonly onEmailArrival?: BotEmailArrivalCallback;
   readonly onSendConfirmationCreated?: (
     confirmation: OpenBotEmailPendingConfirmation,
@@ -817,6 +951,294 @@ export const makeBotEmail = Effect.fn("OpenBot.email")(function* (
           ...(input.editedBody !== undefined ? { editedBody: input.editedBody } : {}),
         });
         return { _tag: "snapshot" as const, snapshot: yield* snapshot() };
+      }
+      case "messageLink": {
+        const result = yield* service
+          .messageLink({ accountId: input.accountId, ref: input.ref })
+          .pipe(Effect.mapError(emailFailure));
+        if (!result.messageId) {
+          return {
+            _tag: "messageLink" as const,
+            ok: false,
+            error: "missing",
+          };
+        }
+        const serverId = options?.serverId ?? DEFAULT_EMAIL_SERVER_ID;
+        const link: BotEmailLink = {
+          serverId,
+          accountId: input.accountId,
+          messageId: result.messageId,
+        };
+        const openbotUrl = createOpenBotEmailDeepLink(link);
+        const webUrl = createWebEmailDeepLink(
+          link,
+          input.webOrigin ?? options?.webOrigin ?? DEFAULT_EMAIL_WEB_ORIGIN,
+        );
+        return {
+          _tag: "messageLink" as const,
+          ok: true,
+          serverId,
+          accountId: input.accountId,
+          messageId: result.messageId,
+          ...(openbotUrl ? { openbotUrl } : {}),
+          ...(webUrl ? { webUrl } : {}),
+        };
+      }
+      case "resolveDeepLink": {
+        const parsed = input.url ? parseEmailDeepLink(input.url) : null;
+        const accountId = parsed?.accountId ?? input.accountId;
+        const rawMessageId = parsed?.messageId ?? input.messageId;
+        const serverId = parsed?.serverId ?? options?.serverId ?? DEFAULT_EMAIL_SERVER_ID;
+        if (!accountId || !rawMessageId) {
+          return {
+            _tag: "deepLink" as const,
+            ok: false,
+            error: "Invalid email deep link or missing accountId/messageId.",
+          };
+        }
+        const bare = bareMessageIdOf(rawMessageId);
+        const messageId = bare ? `<${bare}>` : rawMessageId;
+        const located = yield* service
+          .locate({ accountId, messageId })
+          .pipe(Effect.mapError(emailFailure));
+        if (!located.thread) {
+          return {
+            _tag: "deepLink" as const,
+            ok: false,
+            serverId,
+            accountId,
+            messageId,
+            error: "missing",
+          };
+        }
+        const firstRef = located.thread.refs[0];
+        return {
+          _tag: "deepLink" as const,
+          ok: true,
+          serverId,
+          accountId,
+          messageId,
+          ...(firstRef ? { ref: firstRef } : {}),
+          threadRefs: located.thread.refs,
+        };
+      }
+      case "saveAttachmentToWorkspace": {
+        const workspace = options?.resolveAgentWorkspace?.(input.agentId) ?? null;
+        if (!workspace) {
+          return {
+            _tag: "savedAttachments" as const,
+            ok: false,
+            saved: [],
+            notSaved: [],
+            error: `Workspace for agent "${input.agentId}" is not available.`,
+          };
+        }
+        const root = path.resolve(workspace);
+        const rawSubdir = (input.subdir?.trim() || "attachments").replace(/^\/+/u, "");
+        if (rawSubdir.includes("\u0000") || path.isAbsolute(rawSubdir)) {
+          return {
+            _tag: "savedAttachments" as const,
+            ok: false,
+            saved: [],
+            notSaved: [],
+            error: "Invalid destination subdirectory.",
+          };
+        }
+        const targetDir = path.resolve(root, rawSubdir);
+        const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+        if (targetDir !== root && !targetDir.startsWith(rootWithSep)) {
+          return {
+            _tag: "savedAttachments" as const,
+            ok: false,
+            saved: [],
+            notSaved: [],
+            error: "Destination directory escapes agent workspace.",
+          };
+        }
+        yield* fs.makeDirectory(targetDir, { recursive: true }).pipe(Effect.mapError(emailFailure));
+
+        const saveOneFile = Effect.fn("OpenBot.emailSaveOneAttachment")(function* (
+          rawName: string,
+          bytes: Uint8Array,
+        ) {
+          const safe = sanitizeAttachmentFileName(rawName);
+          const ext = path.extname(safe);
+          const stem = ext ? safe.slice(0, -ext.length) : safe;
+          let candidate = path.join(targetDir, safe);
+          let suffix = 1;
+          while (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+            candidate = path.join(targetDir, `${stem}-${suffix}${ext}`);
+            suffix += 1;
+          }
+          yield* fs.writeFile(candidate, bytes).pipe(Effect.mapError(emailFailure));
+          return path.relative(root, candidate);
+        });
+
+        // Mode A: IMAP attachment save
+        if (input.accountId && input.ref && input.part) {
+          const file = yield* service
+            .attachment({
+              accountId: input.accountId,
+              ref: input.ref,
+              part: input.part,
+            })
+            .pipe(Effect.mapError(emailFailure));
+          if (file.bytes.byteLength > MAX_SAVED_ATTACHMENT_BYTES) {
+            return {
+              _tag: "savedAttachments" as const,
+              ok: false,
+              saved: [],
+              notSaved: [file.name],
+              error: "Attachment exceeds the 50 MB workspace save limit.",
+            };
+          }
+          const relativePath = yield* saveOneFile(file.name, file.bytes);
+          return {
+            _tag: "savedAttachments" as const,
+            ok: true,
+            saved: [relativePath],
+            notSaved: [],
+          };
+        }
+
+        // Gmail thread/message attachments save via connected Google account tokens.
+        if (input.gmailId) {
+          const tokens = options?.gmailTokens ? yield* options.gmailTokens(input.agentId) : [];
+          if (tokens.length === 0) {
+            return {
+              _tag: "savedAttachments" as const,
+              ok: false,
+              saved: [],
+              notSaved: [],
+              error: "No connected Gmail account is available for this agent.",
+            };
+          }
+          const httpFetch = options?.httpFetch ?? fetch;
+          const encodedId = encodeURIComponent(input.gmailId.trim());
+          for (const { token } of tokens) {
+            const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+            const threadRes = yield* Effect.tryPromise({
+              try: () =>
+                httpFetch(`${GMAIL_API_BASE}/threads/${encodedId}?format=full`, { headers }),
+              catch: () => null,
+            }).pipe(Effect.orElseSucceed(() => null));
+            let messages: Array<{ id?: string; payload?: GmailPartPayload }> | null = null;
+            if (threadRes?.ok) {
+              const parsed = (yield* Effect.tryPromise({
+                try: () => threadRes.json(),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null))) as {
+                messages?: Array<{ id?: string; payload?: GmailPartPayload }>;
+              } | null;
+              messages = Array.isArray(parsed?.messages) ? parsed.messages : null;
+            } else {
+              const msgRes = yield* Effect.tryPromise({
+                try: () =>
+                  httpFetch(`${GMAIL_API_BASE}/messages/${encodedId}?format=full`, { headers }),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null));
+              if (msgRes?.ok) {
+                const parsed = (yield* Effect.tryPromise({
+                  try: () => msgRes.json(),
+                  catch: () => null,
+                }).pipe(Effect.orElseSucceed(() => null))) as {
+                  id?: string;
+                  payload?: GmailPartPayload;
+                } | null;
+                if (parsed) messages = [parsed];
+              }
+            }
+            if (!messages) continue;
+            const found: Array<{
+              messageId: string;
+              name: string;
+              size: number;
+              attachmentId?: string | undefined;
+              data?: string | undefined;
+            }> = [];
+            for (const msg of [...messages].reverse()) {
+              if (msg.payload && msg.id) collectGmailParts(msg.payload, msg.id, found);
+            }
+            if (found.length === 0) {
+              return {
+                _tag: "savedAttachments" as const,
+                ok: true,
+                saved: [],
+                notSaved: [],
+              };
+            }
+            const saved: string[] = [];
+            const notSaved: string[] = [];
+            const seenHashes = new Set<string>();
+            let bytesLeft = MAX_SAVED_ATTACHMENT_BYTES;
+            let requestsLeft = MAX_SAVED_ATTACHMENT_FILES;
+            for (const item of found) {
+              const needsDownload = item.attachmentId !== undefined;
+              if (
+                saved.length >= MAX_SAVED_ATTACHMENT_FILES ||
+                item.size > bytesLeft ||
+                (needsDownload && requestsLeft <= 0)
+              ) {
+                notSaved.push(item.name);
+                continue;
+              }
+              let bytes: Uint8Array | null = null;
+              if (needsDownload) {
+                requestsLeft -= 1;
+                const attRes = yield* Effect.tryPromise({
+                  try: () =>
+                    httpFetch(
+                      `${GMAIL_API_BASE}/messages/${encodeURIComponent(item.messageId)}/attachments/${encodeURIComponent(item.attachmentId!)}`,
+                      { headers },
+                    ),
+                  catch: () => null,
+                }).pipe(Effect.orElseSucceed(() => null));
+                if (attRes?.ok) {
+                  const attJson = (yield* Effect.tryPromise({
+                    try: () => attRes.json(),
+                    catch: () => null,
+                  }).pipe(Effect.orElseSucceed(() => null))) as { data?: string } | null;
+                  if (typeof attJson?.data === "string") {
+                    bytes = Buffer.from(attJson.data, "base64url");
+                  }
+                }
+              } else if (item.data !== undefined) {
+                bytes = Buffer.from(item.data, "base64url");
+              }
+              if (!bytes || bytes.byteLength > bytesLeft) {
+                notSaved.push(item.name);
+                continue;
+              }
+              const hashKey = `${item.name}\u0000${NodeCrypto.createHash("sha256").update(bytes).digest("hex")}`;
+              if (seenHashes.has(hashKey)) continue;
+              const relPath = yield* saveOneFile(item.name, bytes);
+              seenHashes.add(hashKey);
+              bytesLeft -= bytes.byteLength;
+              saved.push(relPath);
+            }
+            return {
+              _tag: "savedAttachments" as const,
+              ok: true,
+              saved,
+              notSaved,
+            };
+          }
+          return {
+            _tag: "savedAttachments" as const,
+            ok: false,
+            saved: [],
+            notSaved: [],
+            error: "Gmail message or thread not found.",
+          };
+        }
+
+        return {
+          _tag: "savedAttachments" as const,
+          ok: false,
+          saved: [],
+          notSaved: [],
+          error: "Specify either (accountId, ref, part) or gmailId.",
+        };
       }
     }
   });

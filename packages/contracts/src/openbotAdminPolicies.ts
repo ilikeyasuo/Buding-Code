@@ -46,6 +46,8 @@ export const OpenBotHostAdminPolicies = Schema.Struct({
   maxTurnsPerRun: Schema.NullOr(Schema.Int),
   maxAgents: Schema.NullOr(Schema.Int),
   browsingMemoryEnabled: Schema.Boolean,
+  showAcpNotes: Schema.optionalKey(Schema.Boolean),
+  defaultLocale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
   notificationDefaults: OpenBotNotificationRule,
   notificationExceptions: Schema.Record(Schema.String, OpenBotNotificationRule),
   agentAccessMatrix: Schema.Record(Schema.String, OpenBotAgentPolicyOverrides),
@@ -89,6 +91,8 @@ export const OpenBotAdminPoliciesPatch = Schema.Struct({
   maxTurnsPerRun: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   maxAgents: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   browsingMemoryEnabled: Schema.optionalKey(Schema.Boolean),
+  showAcpNotes: Schema.optionalKey(Schema.Boolean),
+  defaultLocale: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(32)))),
   notificationDefaults: Schema.optionalKey(OpenBotNotificationRule),
 });
 export type OpenBotAdminPoliciesPatch = typeof OpenBotAdminPoliciesPatch.Type;

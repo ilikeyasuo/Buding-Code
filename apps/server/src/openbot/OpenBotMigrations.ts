@@ -80,6 +80,30 @@ const MIGRATIONS: ReadonlyArray<OpenBotMigration> = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "0004_agent_memory_local_hindsight",
+    up: (db) => {
+      const existing = new Set(
+        (
+          db.prepare("PRAGMA table_info(t3_openbot_agent_memory_settings)").all() as Array<{
+            name?: unknown;
+          }>
+        )
+          .map((col) => (typeof col.name === "string" ? col.name : ""))
+          .filter(Boolean),
+      );
+      if (!existing.has("local_hindsight_url")) {
+        db.exec("ALTER TABLE t3_openbot_agent_memory_settings ADD COLUMN local_hindsight_url TEXT");
+      }
+      if (!existing.has("bank_id")) {
+        db.exec("ALTER TABLE t3_openbot_agent_memory_settings ADD COLUMN bank_id TEXT");
+      }
+      if (!existing.has("encrypted_api_key")) {
+        db.exec("ALTER TABLE t3_openbot_agent_memory_settings ADD COLUMN encrypted_api_key TEXT");
+      }
+    },
+  },
 ];
 
 export interface OpenBotMigrationRecord {

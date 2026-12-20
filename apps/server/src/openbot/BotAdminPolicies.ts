@@ -71,6 +71,8 @@ const DEFAULT_POLICIES: OpenBotHostAdminPolicies = {
   maxTurnsPerRun: null,
   maxAgents: null,
   browsingMemoryEnabled: true,
+  showAcpNotes: false,
+  defaultLocale: null,
   notificationDefaults: { mode: "all", sound: true },
   notificationExceptions: {},
   agentAccessMatrix: {},
@@ -123,6 +125,8 @@ const clonePolicies = (policies: OpenBotHostAdminPolicies): OpenBotHostAdminPoli
   maxTurnsPerRun: policies.maxTurnsPerRun,
   maxAgents: policies.maxAgents,
   browsingMemoryEnabled: policies.browsingMemoryEnabled,
+  showAcpNotes: policies.showAcpNotes ?? false,
+  defaultLocale: policies.defaultLocale ?? null,
   notificationDefaults: { ...policies.notificationDefaults },
   notificationExceptions: Object.fromEntries(
     Object.entries(policies.notificationExceptions).map(([key, rule]) => [key, { ...rule }]),
@@ -416,6 +420,18 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
           changedFields.push("browsingMemoryEnabled");
         }
         if (
+          patch.showAcpNotes !== undefined &&
+          patch.showAcpNotes !== (next.showAcpNotes ?? false)
+        ) {
+          changedFields.push("showAcpNotes");
+        }
+        if (
+          patch.defaultLocale !== undefined &&
+          patch.defaultLocale !== (next.defaultLocale ?? null)
+        ) {
+          changedFields.push("defaultLocale");
+        }
+        if (
           patch.notificationDefaults !== undefined &&
           (patch.notificationDefaults.mode !== next.notificationDefaults.mode ||
             patch.notificationDefaults.sound !== next.notificationDefaults.sound)
@@ -431,6 +447,12 @@ export const makeBotAdminPolicies = Effect.fn("OpenBot.adminPolicies")(function*
             patch.maxTurnsPerRun !== undefined ? patch.maxTurnsPerRun : next.maxTurnsPerRun,
           maxAgents: patch.maxAgents !== undefined ? patch.maxAgents : next.maxAgents,
           browsingMemoryEnabled: patch.browsingMemoryEnabled ?? next.browsingMemoryEnabled,
+          showAcpNotes:
+            patch.showAcpNotes !== undefined ? patch.showAcpNotes : (next.showAcpNotes ?? false),
+          defaultLocale:
+            patch.defaultLocale !== undefined
+              ? patch.defaultLocale?.trim() || null
+              : (next.defaultLocale ?? null),
           notificationDefaults: patch.notificationDefaults
             ? { ...patch.notificationDefaults }
             : next.notificationDefaults,

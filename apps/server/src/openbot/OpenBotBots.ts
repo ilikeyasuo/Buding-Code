@@ -58,6 +58,7 @@ import * as ServerConfig from "../config.ts";
 import { OrchestrationEventStore } from "../persistence/OrchestrationEventStore.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { isValidLocalHindsightUrl } from "./ExternalMemory.ts";
 import { BOT_ESSENTIAL_MEMORY_BUDGET_BYTES } from "./BotMemories.ts";
 import type { Bot, BotProfile } from "./BotRegistry.ts";
 import { copyBotWorkspace, seedBotWorkspace, reviewedBotRules } from "./BotWorkspace.ts";
@@ -880,11 +881,17 @@ const make = Effect.gen(function* () {
       const read = known(botId).pipe(
         Effect.andThen(
           Effect.try({
-            try: (): OpenBotBotMemories => ({
-              memories: channels.botMemories.listWithSelection(botId),
-              essentialBytes: channels.botMemories.essentialBytes(botId),
-              essentialBudgetBytes: BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
-            }),
+            try: (): OpenBotBotMemories => {
+              const archivedMemories = channels.botMemories.listArchivedMemories(botId);
+              return {
+                memories: channels.botMemories.listWithSelection(botId),
+                essentialBytes: channels.botMemories.essentialBytes(botId),
+                essentialBudgetBytes: BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
+                archivedMemories,
+                archivedCount: archivedMemories.length,
+                memorySettings: channels.agentMemorySettingsView(botId),
+              };
+            },
             catch: failed("Could not read the bot's memories"),
           }),
         ),
@@ -917,6 +924,39 @@ const make = Effect.gen(function* () {
               change.inclusion,
               change.expectedRevision,
             );
+          } else if (change._tag == "archive") {
+            if (!channels.botMemories.archiveMemory(botId, change.memoryId)) {
+              throw new Error("That memory could not be archived or is already archived.");
+            }
+          } else if (change._tag == "restore") {
+            const outcome = channels.botMemories.restoreMemory(botId, change.memoryId);
+            if (outcome === "missing") {
+              throw new Error("That archived memory no longer exists.");
+            }
+            if (outcome === "full") {
+              throw new Error("Memory limit reached; delete or archive another memory first.");
+            }
+          } else if (change._tag == "update-settings") {
+            if (
+              change.localHindsightUrl !== undefined &&
+              change.localHindsightUrl !== null &&
+              change.localHindsightUrl.trim().length > 0 &&
+              !isValidLocalHindsightUrl(change.localHindsightUrl)
+            ) {
+              throw new Error(
+                "Local Hindsight URL must be a valid http(s) URL without credentials.",
+              );
+            }
+            channels.setAgentMemorySetting(botId, {
+              mode: change.mode,
+              ...(change.mcpServerId !== undefined ? { mcpServerId: change.mcpServerId } : {}),
+              ...(change.localHindsightUrl !== undefined
+                ? { localHindsightUrl: change.localHindsightUrl }
+                : {}),
+              ...(change.bankId !== undefined ? { bankId: change.bankId } : {}),
+              ...(change.apiKey !== undefined ? { apiKey: change.apiKey } : {}),
+            });
+            return;
           } else if (change._tag == "delete") {
             channels.botMemories.delete(botId, change.memoryId);
           } else {
@@ -926,7 +966,7 @@ const make = Effect.gen(function* () {
         },
         catch: failed("Could not update the bot's memories"),
       });
-      if (change._tag != "clear")
+      if (change._tag != "clear" && change._tag != "update-settings")
         yield* PubSub.publish(channels.events, { type: "botMemories", botId });
     }),
   };

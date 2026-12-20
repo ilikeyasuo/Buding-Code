@@ -53,6 +53,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.openbotRoutineFeedChange,
       WS_METHODS.openbotRoutineAutomation,
       WS_METHODS.openbotGoogleAppsAction,
+      WS_METHODS.openbotOutlookAction,
       WS_METHODS.openbotApprovalAutomationAction,
       WS_METHODS.openbotAccessAction,
       WS_METHODS.openbotClientBrowserAction,
@@ -86,6 +87,9 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.openbotAccess,
       WS_METHODS.openbotClientBrowser,
       WS_METHODS.openbotMobileBridge,
+      WS_METHODS.openbotFollowUps,
+      WS_METHODS.openbotOutlook,
+      WS_METHODS.openbotArchivedThreads,
     ]) {
       expect(clientRpcRequiredScopes(method, {})).toEqual([]);
     }

@@ -66,6 +66,10 @@ export type ChannelEvent =
   | { readonly type: "access" }
   | { readonly type: "clientBrowser" }
   | { readonly type: "mobileBridge" }
+  | { readonly type: "followUps" }
+  | { readonly type: "outlook" }
+  | { readonly type: "archivedThreads" }
+  | { readonly type: "meet" }
   | { readonly type: "routineFlows"; readonly botIds: readonly string[] }
   | { readonly type: "routineFeed" }
   | { readonly type: "sharedTables" }

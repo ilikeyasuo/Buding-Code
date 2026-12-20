@@ -1,4 +1,7 @@
-import { OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES } from "@t3tools/contracts";
+import {
+  OPENBOT_BOT_ESSENTIAL_MEMORY_BUDGET_BYTES,
+  type OpenBotArchivedMemory,
+} from "@t3tools/contracts";
 import {
   AgentMemories,
   AgentMemoryStore,
@@ -47,6 +50,27 @@ export class BotMemoryStore extends AgentMemoryStore {
         revision: selection.revision,
       };
     });
+  }
+
+  listArchivedMemories(botId: string): OpenBotArchivedMemory[] {
+    return this.listArchived(botId).map((memory) => ({
+      id: memory.id,
+      text: memory.text,
+      origin: memory.origin,
+      sourceTurnId: memory.sourceTurnId,
+      ...(memory.site !== undefined ? { site: memory.site } : {}),
+      createdAt: memory.createdAt,
+      updatedAt: memory.updatedAt,
+      archivedAt: memory.archivedAt,
+    }));
+  }
+
+  archiveMemory(botId: string, memoryId: string): boolean {
+    return this.archive(botId, memoryId);
+  }
+
+  restoreMemory(botId: string, memoryId: string): "restored" | "missing" | "full" {
+    return this.restore(botId, memoryId);
   }
 
   essentialBytes(botId: string) {

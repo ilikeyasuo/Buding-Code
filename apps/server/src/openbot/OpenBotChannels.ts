@@ -103,6 +103,12 @@ import { makeBotLibrary } from "./BotLibrary.ts";
 import { makeBotAdminPolicies, type AppendAuditInput } from "./BotAdminPolicies.ts";
 import { makeBotBrowserProfiles } from "./BotBrowserProfiles.ts";
 import { makeBotGoogleApps } from "./BotGoogleApps.ts";
+import { makeBotFollowUps } from "./BotFollowUps.ts";
+import { makeBotOutlook } from "./BotOutlook.ts";
+import { makeBotArchivedThreads } from "./BotArchivedThreads.ts";
+import { makeBotSpreadsheet } from "./BotSpreadsheet.ts";
+import { makeBotMeet } from "./BotMeet.ts";
+import { routineCipher } from "./routineCipher.ts";
 import {
   FinishCheckResult,
   finishCheckGap,
@@ -187,6 +193,11 @@ export class OpenBotChannels extends Context.Service<
     readonly queueControls: Effect.Success<ReturnType<typeof makeBotQueueControls>>;
     readonly clientBrowser: Effect.Success<ReturnType<typeof makeBotClientBrowser>>;
     readonly mobileBridge: Effect.Success<ReturnType<typeof makeBotMobileDeviceBridge>>;
+    readonly followUps: Effect.Success<ReturnType<typeof makeBotFollowUps>>;
+    readonly outlook: Effect.Success<ReturnType<typeof makeBotOutlook>>;
+    readonly archivedThreads: Effect.Success<ReturnType<typeof makeBotArchivedThreads>>;
+    readonly spreadsheet: Effect.Success<ReturnType<typeof makeBotSpreadsheet>>;
+    readonly meet: Effect.Success<ReturnType<typeof makeBotMeet>>;
     readonly externalImBridge: ExternalImBridge;
     readonly agentAccess: AgentAccessStoreHandle;
     readonly safeMode: ServerSafeModeHandle;
@@ -286,10 +297,23 @@ export class OpenBotChannels extends Context.Service<
     readonly isTurnActive: (turnId: string) => boolean;
     readonly isAgentMemoryEnabled: (agentId: string) => boolean;
     readonly agentMemoryChoice: (agentId: string) => AgentMemoryMode;
+    readonly agentMemorySettingsView: (agentId: string) => {
+      readonly mode: AgentMemoryMode;
+      readonly mcpServerId: string | null;
+      readonly localHindsightUrl: string | null;
+      readonly bankId: string | null;
+      readonly hasApiKey: boolean;
+    };
     readonly agentExternalMemory: (agentId: string) => ExternalMemorySource | null;
     readonly setAgentMemorySetting: (
       agentId: string,
-      setting: { readonly mode: AgentMemoryMode; readonly mcpServerId?: string | null },
+      setting: {
+        readonly mode: AgentMemoryMode;
+        readonly mcpServerId?: string | null;
+        readonly localHindsightUrl?: string | null;
+        readonly bankId?: string | null;
+        readonly apiKey?: string | null;
+      },
     ) => void;
     readonly callExternalMemoryTool: (input: {
       readonly tool: string;
@@ -816,12 +840,19 @@ const make = Effect.gen(function* () {
     runSync(PubSub.publish(events, { type: "github" })),
   );
   let externalImBridgeHandle: ExternalImBridge | null = null;
+  let googleAppsHandle: Effect.Success<ReturnType<typeof makeBotGoogleApps>> | null = null;
   let emailHandle: Effect.Success<ReturnType<typeof makeBotEmail>> | null = null;
   const email = yield* makeBotEmail(
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "email" })),
     {
       agentIds: () => ["code", ...bots.all().map((bot) => bot.id)],
+      resolveAgentWorkspace: (agentId) => {
+        const bot = bots.get(agentId);
+        return bot ? bot.workspacePath : null;
+      },
+      gmailTokens: (agentId) =>
+        googleAppsHandle ? googleAppsHandle.gmailTokensForAgent(agentId) : Effect.succeed([]),
       onSendConfirmationCreated: (confirmation) =>
         externalImBridgeHandle && confirmation.agentId
           ? externalImBridgeHandle
@@ -868,6 +899,7 @@ const make = Effect.gen(function* () {
     changed: () => runSync(PubSub.publish(events, { type: "messaging" })),
     isAgentExternalMessagingAllowed: (agentId) =>
       adminPolicies.agentOverrides(agentId).allowExternalMessaging !== false,
+    resolveLocale: () => adminPolicies.snapshot().policies.defaultLocale ?? "system",
     onAudit: auditAdmin,
     prepareImportedAttachments: (existing, attachments) =>
       mailbox.prepareImportedAttachments(existing, attachments).pipe(
@@ -2697,59 +2729,173 @@ const make = Effect.gen(function* () {
   const isTurnActive = (turnId: string): boolean =>
     turnId.length > 0 && !finishedTurnIds.has(turnId);
 
+  const memorySecrets = yield* ServerSecretStore.ServerSecretStore;
+  const memoryKey = yield* memorySecrets.getOrCreateRandom("openbot-memory-key", 32);
+  const memoryCipher = routineCipher(memoryKey);
+
   const stmtReadAgentMemorySetting = database.connection.prepare(
-    `SELECT mode, mcp_server_id FROM t3_openbot_agent_memory_settings WHERE agent_id = ?`,
+    `SELECT mode, mcp_server_id, local_hindsight_url, bank_id, encrypted_api_key
+     FROM t3_openbot_agent_memory_settings WHERE agent_id = ?`,
   );
   const stmtUpsertAgentMemorySetting = database.connection.prepare(
-    `INSERT INTO t3_openbot_agent_memory_settings (agent_id, mode, mcp_server_id, updated_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO t3_openbot_agent_memory_settings
+       (agent_id, mode, mcp_server_id, local_hindsight_url, bank_id, encrypted_api_key, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(agent_id) DO UPDATE SET
        mode = excluded.mode,
        mcp_server_id = excluded.mcp_server_id,
+       local_hindsight_url = excluded.local_hindsight_url,
+       bank_id = excluded.bank_id,
+       encrypted_api_key = excluded.encrypted_api_key,
        updated_at = excluded.updated_at`,
   );
   const parseMemoryMode = (raw: unknown): AgentMemoryMode =>
     raw === "off" || raw === "hindsight" || raw === "mem0" ? raw : "openbot";
   const readAgentMemorySetting = (
     agentId: string,
-  ): { readonly mode: AgentMemoryMode; readonly mcpServerId: string | null } => {
+  ): {
+    readonly mode: AgentMemoryMode;
+    readonly mcpServerId: string | null;
+    readonly localHindsightUrl: string | null;
+    readonly bankId: string | null;
+    readonly apiKey: string | null;
+    readonly hasApiKey: boolean;
+  } => {
     try {
       const row = stmtReadAgentMemorySetting.get(agentId) as
-        | { mode?: unknown; mcp_server_id?: unknown }
+        | {
+            mode?: unknown;
+            mcp_server_id?: unknown;
+            local_hindsight_url?: unknown;
+            bank_id?: unknown;
+            encrypted_api_key?: unknown;
+          }
         | undefined;
-      if (!row) return { mode: "openbot", mcpServerId: null };
+      if (!row) {
+        return {
+          mode: "openbot",
+          mcpServerId: null,
+          localHindsightUrl: null,
+          bankId: null,
+          apiKey: null,
+          hasApiKey: false,
+        };
+      }
       const mode = parseMemoryMode(row.mode);
       const mcpServerId =
         typeof row.mcp_server_id === "string" && row.mcp_server_id.trim().length > 0
           ? row.mcp_server_id.trim()
           : null;
-      return { mode, mcpServerId };
+      const localHindsightUrl =
+        typeof row.local_hindsight_url === "string" && row.local_hindsight_url.trim().length > 0
+          ? row.local_hindsight_url.trim()
+          : null;
+      const bankId =
+        typeof row.bank_id === "string" && row.bank_id.trim().length > 0
+          ? row.bank_id.trim()
+          : null;
+      let apiKey: string | null = null;
+      if (typeof row.encrypted_api_key === "string" && row.encrypted_api_key.length > 0) {
+        try {
+          apiKey = memoryCipher.decrypt(Buffer.from(row.encrypted_api_key, "base64"));
+        } catch {
+          apiKey = null;
+        }
+      }
+      return {
+        mode,
+        mcpServerId,
+        localHindsightUrl,
+        bankId,
+        apiKey,
+        hasApiKey: apiKey !== null,
+      };
     } catch {
-      return { mode: "openbot", mcpServerId: null };
+      return {
+        mode: "openbot",
+        mcpServerId: null,
+        localHindsightUrl: null,
+        bankId: null,
+        apiKey: null,
+        hasApiKey: false,
+      };
     }
+  };
+  const agentMemorySettingsView = (agentId: string) => {
+    const setting = readAgentMemorySetting(agentId);
+    return {
+      mode: setting.mode,
+      mcpServerId: setting.mcpServerId,
+      localHindsightUrl: setting.localHindsightUrl,
+      bankId: setting.bankId,
+      hasApiKey: setting.hasApiKey,
+    };
   };
   const agentMemoryChoice = (agentId: string): AgentMemoryMode =>
     readAgentMemorySetting(agentId).mode;
   const isAgentMemoryEnabled = (agentId: string): boolean => agentMemoryChoice(agentId) !== "off";
   const agentExternalMemory = (agentId: string): ExternalMemorySource | null => {
     const setting = readAgentMemorySetting(agentId);
-    if ((setting.mode === "hindsight" || setting.mode === "mem0") && setting.mcpServerId) {
-      return { app: setting.mode, mcpServerId: setting.mcpServerId };
+    if (setting.mode === "hindsight" && (setting.mcpServerId || setting.localHindsightUrl)) {
+      return {
+        app: "hindsight",
+        mcpServerId: setting.mcpServerId ?? `memory-hindsight-${agentId}`,
+        localHindsightUrl: setting.localHindsightUrl,
+        bankId: setting.bankId,
+        apiKey: setting.apiKey,
+      };
+    }
+    if (setting.mode === "mem0" && setting.mcpServerId) {
+      return { app: "mem0", mcpServerId: setting.mcpServerId };
     }
     return null;
   };
   const setAgentMemorySetting = (
     agentId: string,
-    setting: { readonly mode: AgentMemoryMode; readonly mcpServerId?: string | null },
+    setting: {
+      readonly mode: AgentMemoryMode;
+      readonly mcpServerId?: string | null;
+      readonly localHindsightUrl?: string | null;
+      readonly bankId?: string | null;
+      readonly apiKey?: string | null;
+    },
   ): void => {
+    const existing = readAgentMemorySetting(agentId);
     const mcpServerId =
       setting.mode === "hindsight" || setting.mode === "mem0"
-        ? setting.mcpServerId?.trim() || null
+        ? setting.mcpServerId !== undefined
+          ? setting.mcpServerId?.trim() || null
+          : existing.mcpServerId
         : null;
+    const localHindsightUrl =
+      setting.mode === "hindsight"
+        ? setting.localHindsightUrl !== undefined
+          ? setting.localHindsightUrl?.trim() || null
+          : existing.localHindsightUrl
+        : null;
+    const bankId =
+      setting.mode === "hindsight"
+        ? setting.bankId !== undefined
+          ? setting.bankId?.trim() || null
+          : existing.bankId
+        : null;
+    let encryptedApiKey: string | null =
+      setting.mode === "hindsight" && existing.apiKey
+        ? memoryCipher.encrypt(existing.apiKey).toString("base64")
+        : null;
+    if (setting.mode !== "hindsight") {
+      encryptedApiKey = null;
+    } else if (setting.apiKey !== undefined) {
+      const trimmed = setting.apiKey?.trim() || null;
+      encryptedApiKey = trimmed ? memoryCipher.encrypt(trimmed).toString("base64") : null;
+    }
     stmtUpsertAgentMemorySetting.run(
       agentId,
       setting.mode,
       mcpServerId,
+      localHindsightUrl,
+      bankId,
+      encryptedApiKey,
       DateTime.formatIso(DateTime.nowUnsafe()),
     );
     runSync(PubSub.publish(events, { type: "botMemories", botId: agentId }));
@@ -2759,17 +2905,19 @@ const make = Effect.gen(function* () {
   const httpClientOpt = yield* Effect.serviceOption(HttpClient.HttpClient);
   const defaultExternalMemoryInvoker: ExternalMemoryMcpInvoker = Effect.fn(
     "OpenBot.defaultExternalMemoryInvoker",
-  )(function* ({ mcpServerId, tool, arguments: toolArgs }) {
+  )(function* ({ mcpServerId, tool, arguments: toolArgs, overrideUrl, overrideApiKey }) {
     const serverConfig = (settings.mcpServers as Record<string, unknown> | undefined)?.[
       mcpServerId
     ];
-    if (
-      !serverConfig ||
-      typeof serverConfig !== "object" ||
-      !("url" in serverConfig) ||
-      typeof serverConfig.url !== "string" ||
-      serverConfig.url.trim().length === 0
-    ) {
+    const targetUrl =
+      overrideUrl?.trim() ||
+      (serverConfig &&
+      typeof serverConfig === "object" &&
+      "url" in serverConfig &&
+      typeof serverConfig.url === "string"
+        ? serverConfig.url.trim()
+        : "");
+    if (!targetUrl) {
       return {
         error: `External memory MCP server "${mcpServerId}" is not configured or signed in.`,
       };
@@ -2782,6 +2930,8 @@ const make = Effect.gen(function* () {
       accept: "application/json, text/event-stream",
     };
     if (
+      serverConfig &&
+      typeof serverConfig === "object" &&
       "headers" in serverConfig &&
       serverConfig.headers &&
       typeof serverConfig.headers === "object"
@@ -2790,13 +2940,16 @@ const make = Effect.gen(function* () {
         if (typeof v === "string") headers[k] = v;
       }
     }
+    if (overrideApiKey) {
+      headers.authorization = `Bearer ${overrideApiKey}`;
+    }
     const body = yield* encodeUnknownJson({
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
       params: { name: tool, arguments: toolArgs },
     }).pipe(Effect.orElseSucceed(() => "{}"));
-    const request = HttpClientRequest.post(serverConfig.url).pipe(
+    const request = HttpClientRequest.post(targetUrl).pipe(
       HttpClientRequest.setHeaders(headers),
       HttpClientRequest.bodyText(body, "application/json"),
     );
@@ -2977,6 +3130,32 @@ const make = Effect.gen(function* () {
     config.stateDir,
     () => runSync(PubSub.publish(events, { type: "googleApps" })),
     { onAudit: auditAdmin },
+  );
+  googleAppsHandle = googleApps;
+  const followUps = yield* makeBotFollowUps(database, {
+    changed: () => runSync(PubSub.publish(events, { type: "followUps" })),
+    listAgents: () => [
+      { id: "code", name: "Code" },
+      ...bots.all().map((bot) => ({ id: bot.id, name: bot.name })),
+    ],
+    listMailboxes: () => email.service.followUpMailboxes() ?? [],
+    githubAvailable: () => github.snapshot().connected,
+  });
+  const outlook = yield* makeBotOutlook(config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "outlook" })),
+  );
+  const archivedThreads = yield* makeBotArchivedThreads(database, {
+    changed: () => {
+      runSync(PubSub.publish(events, { type: "archivedThreads" }));
+      runSync(PubSub.publish(events, { type: "agentTasks" }));
+    },
+  });
+  const spreadsheet = yield* makeBotSpreadsheet({
+    resolveAgentWorkspace: (agentId) => bots.get(agentId)?.workspacePath ?? null,
+    sharedRoot: () => folders.sharedRoot,
+  });
+  const meet = yield* makeBotMeet(config.stateDir, () =>
+    runSync(PubSub.publish(events, { type: "meet" })),
   );
   const approvalAutomation = yield* makeBotApprovalAutomation(
     config.stateDir,
@@ -3340,6 +3519,11 @@ const make = Effect.gen(function* () {
     queueControls,
     clientBrowser,
     mobileBridge,
+    followUps,
+    outlook,
+    archivedThreads,
+    spreadsheet,
+    meet,
     externalImBridge,
     agentAccess,
     safeMode,
@@ -3413,6 +3597,7 @@ const make = Effect.gen(function* () {
     isTurnActive,
     isAgentMemoryEnabled,
     agentMemoryChoice,
+    agentMemorySettingsView,
     agentExternalMemory,
     setAgentMemorySetting,
     callExternalMemoryTool,

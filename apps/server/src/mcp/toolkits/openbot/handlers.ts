@@ -75,6 +75,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { createChannel, sendToChannel, showChannel } from "../../../openbot/OpenBotAdmin.ts";
 import { openBotExtraHandlers } from "./extraTools.ts";
 import { openBotWave2Handlers } from "./wave2Tools.ts";
+import { openBotV92Handlers } from "./v92Tools.ts";
 import {
   NoUpdateInput,
   MemoryRecall,
@@ -5397,4 +5398,5 @@ export const botLayer = McpToolAccess.toLayer(OpenBotBotToolkit, {
   ),
   ...openBotExtraHandlers,
   ...openBotWave2Handlers,
+  ...openBotV92Handlers,
 });
