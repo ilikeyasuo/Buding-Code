@@ -56,6 +56,8 @@ export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
   readonly onCite?: (entry: OpenBotChannelMessage, citation: AssistantCitation) => void;
   readonly onDelete: (entry: OpenBotChannelMessage) => void;
+  readonly onTogglePin?: (entry: OpenBotChannelMessage) => void;
+  readonly pinnedIds?: ReadonlySet<string>;
   readonly onJumpToMessage?: (messageId: string) => void;
 }
 
@@ -462,6 +464,17 @@ function MessageRow(props: {
       ? [{ id: "quote", title: m(msg("Quote passage")), systemImage: "text.quote" }]
       : []),
     ...(text.length > 0 ? [{ id: "copy", title: m(msg("Copy")), systemImage: "doc.on.doc" }] : []),
+    ...(props.actions.onTogglePin
+      ? [
+          {
+            id: "pin",
+            title: props.actions.pinnedIds?.has(entry.id)
+              ? m(msg("Unpin message"))
+              : m(msg("Pin message")),
+            systemImage: props.actions.pinnedIds?.has(entry.id) ? "pin.slash" : "pin",
+          },
+        ]
+      : []),
     ...(props.archived || streaming || (!own && !props.canAdmin)
       ? []
       : [
@@ -484,6 +497,7 @@ function MessageRow(props: {
         onCite: (citation) => props.actions.onCite?.(entry, citation),
       });
     } else if (id === "copy") copyText(displayText);
+    else if (id === "pin") props.actions.onTogglePin?.(entry);
     else if (id === "delete") props.actions.onDelete(entry);
   };
   const time = formatMessageTimestamp(message.createdAt);

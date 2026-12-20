@@ -131,6 +131,15 @@ import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConver
 import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
+import {
+  loadChannelPinIds,
+  openChannelPinsSheet,
+  openChannelQueueSheet,
+  openChannelThinkingSheet,
+  saveChannelPinIds,
+} from "./OpenBotChannelOverlays.tsx";
+import { syncOpenBotLiveActivity } from "../notifications/openbotLiveActivity.ts";
+import { pendingOpenBotVoiceLaunchAtom } from "../intents/intentsRuntime.ts";
 import { ChannelTimelineRow, type ChannelTimelineActions } from "./OpenBotChannelTimeline.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
@@ -318,6 +327,9 @@ function ChannelView(props: {
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
+  const [pinIds, setPinIds] = useState<string[]>(() =>
+    loadChannelPinIds(environmentId, channel.id),
+  );
   const [awaitingOpen, setAwaitingOpen] = useState(false);
   const [stoppedOpen, setStoppedOpen] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<{
@@ -427,6 +439,14 @@ function ChannelView(props: {
     if (result._tag !== "Success") return false;
     setReplyTo(null);
     setJumpTarget(null);
+    void syncOpenBotLiveActivity({
+      environmentId,
+      kind: "channel",
+      targetId: channel.id,
+      targetName: channel.name,
+      statusText: m(msg`Working in #${{ channel: channel.name }}`),
+      phase: "starting",
+    });
     return true;
   };
   const onTask = async (
@@ -497,6 +517,81 @@ function ChannelView(props: {
   const workingSteps: readonly OpenBotChannelWorkStep[] = channel.archived
     ? []
     : (page.workingSteps ?? []);
+  const queuedTasks = useMemo(
+    () =>
+      channel.archived
+        ? []
+        : page.tasks.filter(
+            (task) =>
+              task.state === "queued" || task.state === "waiting" || task.state === "paused",
+          ),
+    [channel.archived, page.tasks],
+  );
+  const commentaryMessages = useMemo(
+    () =>
+      allMessages.filter(
+        (entry) =>
+          entry.message.itemType === "commentary" ||
+          entry.message.itemType === "plan" ||
+          entry.message.itemType === "subagents",
+      ),
+    [allMessages],
+  );
+  const pinnedIdSet = useMemo(() => new Set(pinIds), [pinIds]);
+  const pinnedMessages = useMemo(
+    () => allMessages.filter((entry) => pinnedIdSet.has(entry.id)),
+    [allMessages, pinnedIdSet],
+  );
+  const togglePin = (entry: OpenBotChannelMessage) => {
+    setPinIds((prev) => {
+      const next = prev.includes(entry.id)
+        ? prev.filter((id) => id !== entry.id)
+        : [entry.id, ...prev];
+      saveChannelPinIds(environmentId, channel.id, next);
+      return next;
+    });
+  };
+  const unpinMessage = (messageId: string) => {
+    setPinIds((prev) => {
+      const next = prev.filter((id) => id !== messageId);
+      saveChannelPinIds(environmentId, channel.id, next);
+      return next;
+    });
+  };
+
+  const liveActivityWorkingCount = working.length;
+  const liveActivityStepLabel = workingSteps.at(-1)?.label ?? "";
+  useEffect(() => {
+    if (channel.archived) return;
+    if (liveActivityWorkingCount > 0 || activeRuns.length > 0) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "channel",
+        targetId: channel.id,
+        targetName: channel.name,
+        statusText: liveActivityStepLabel || m(msg`Working in #${{ channel: channel.name }}`),
+        phase: "running",
+      });
+    } else {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "channel",
+        targetId: channel.id,
+        targetName: channel.name,
+        statusText: m(msg("Done")),
+        phase: "completed",
+      });
+    }
+  }, [
+    channel.archived,
+    channel.id,
+    channel.name,
+    environmentId,
+    liveActivityWorkingCount,
+    liveActivityStepLabel,
+    activeRuns.length,
+    m,
+  ]);
   const showSteps = stepsOpen && workingSteps.length > 0;
   const latestStep = workingSteps.at(-1) ?? null;
   let latestRunningStepId: string | null = null;
@@ -577,6 +672,7 @@ function ChannelView(props: {
     onReply: handleReply,
     onCite: handleCite,
     onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
+    onTogglePin: togglePin,
     onJumpToMessage: jumpToMessage,
     loadOlder: () => void loadOlder(),
   });
@@ -585,6 +681,7 @@ function ChannelView(props: {
       onReply: handleReply,
       onCite: handleCite,
       onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
+      onTogglePin: togglePin,
       onJumpToMessage: jumpToMessage,
       loadOlder: () => void loadOlder(),
     };
@@ -594,9 +691,11 @@ function ChannelView(props: {
       onReply: (entry) => timelineHandlersRef.current.onReply(entry),
       onCite: (entry, citation) => timelineHandlersRef.current.onCite(entry, citation),
       onDelete: (entry) => timelineHandlersRef.current.onDelete(entry),
+      onTogglePin: (entry) => timelineHandlersRef.current.onTogglePin(entry),
+      pinnedIds: pinnedIdSet,
       onJumpToMessage: (messageId) => timelineHandlersRef.current.onJumpToMessage(messageId),
     }),
-    [],
+    [pinnedIdSet],
   );
 
   const [listDataSource] = useState(
@@ -1074,6 +1173,63 @@ function ChannelView(props: {
             : null}
         </View>
       ) : null}
+      {workingSteps.length > 0 ||
+      commentaryMessages.length > 0 ||
+      queuedTasks.length > 0 ||
+      pinnedMessages.length > 0 ? (
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {workingSteps.length > 0 || commentaryMessages.length > 0 ? (
+            <Button
+              compact
+              tone="secondary"
+              label={
+                workingSteps.length > 0
+                  ? m(msg`Thinking (${{ count: workingSteps.length }})`)
+                  : m(msg("Thinking"))
+              }
+              onPress={() =>
+                openChannelThinkingSheet({
+                  steps: workingSteps,
+                  commentary: commentaryMessages,
+                  nameOf,
+                })
+              }
+            />
+          ) : null}
+          {queuedTasks.length > 0 ? (
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg`Queue (${{ count: queuedTasks.length }})`)}
+              onPress={() =>
+                openChannelQueueSheet({
+                  tasks: queuedTasks,
+                  waits: page.waits ?? [],
+                  nameOf,
+                  stopping,
+                  onStopTask: (taskId) => void stop([taskId]),
+                  onContinueTask: (taskId) => void onTask(taskId, "resume"),
+                  onJumpToMessage: jumpToMessage,
+                })
+              }
+            />
+          ) : null}
+          {pinnedMessages.length > 0 ? (
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg`Pinned (${{ count: pinnedMessages.length }})`)}
+              onPress={() =>
+                openChannelPinsSheet({
+                  pinnedMessages,
+                  onJumpToMessage: jumpToMessage,
+                  onUnpin: unpinMessage,
+                })
+              }
+            />
+          ) : null}
+        </View>
+      ) : null}
       <OpenBotChannelRequests
         environmentId={environmentId}
         channelId={channel.id}
@@ -1456,6 +1612,49 @@ function ChannelComposer(props: {
     `${environmentId}:openbot-channel:${channel.id}:`,
     async (text) => ((await props.onSend(text, [])) ? replySource() : null),
   );
+  const pendingVoiceLaunch = useAtomValue(pendingOpenBotVoiceLaunchAtom);
+  useEffect(() => {
+    if (
+      !pendingVoiceLaunch ||
+      pendingVoiceLaunch.environmentId !== environmentId ||
+      pendingVoiceLaunch.channelId !== channel.id ||
+      Date.now() - pendingVoiceLaunch.requestedAt > 15_000
+    ) {
+      return;
+    }
+    appAtomRegistry.set(pendingOpenBotVoiceLaunchAtom, null);
+    if (conversation.available && !conversation.open) {
+      void conversation.start();
+    }
+  }, [pendingVoiceLaunch, environmentId, channel.id, conversation]);
+
+  useEffect(() => {
+    if (!conversation.open) {
+      void syncOpenBotLiveActivity({
+        environmentId,
+        kind: "voice",
+        targetId: channel.id,
+        targetName: channel.name,
+        statusText: m(msg("Voice ended")),
+        phase: "completed",
+      });
+      return;
+    }
+    const statusText =
+      conversation.state.phase === "starting"
+        ? m(msg("Connecting voice…"))
+        : conversation.state.phase === "speaking"
+          ? m(msg("Speaking"))
+          : m(msg("Listening"));
+    void syncOpenBotLiveActivity({
+      environmentId,
+      kind: "voice",
+      targetId: channel.id,
+      targetName: channel.name,
+      statusText,
+      phase: conversation.state.phase === "starting" ? "starting" : "running",
+    });
+  }, [conversation.open, conversation.state.phase, environmentId, channel.id, channel.name, m]);
   const [sending, setSending] = useState(false);
   const attachments = useDraftAttachments(draftKey);
   const uploadStatuses = useAttachmentUploadStatuses();

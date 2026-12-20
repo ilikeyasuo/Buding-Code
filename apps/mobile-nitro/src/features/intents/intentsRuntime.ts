@@ -25,18 +25,56 @@ import { buildIntentCatalog, type IntentCatalogSource } from "./intentCatalog.ts
 
 const CATALOG_PUBLISH_DELAY_MS = 1_000;
 
+export interface PendingOpenBotVoiceLaunch {
+  readonly environmentId: EnvironmentId;
+  readonly channelId?: string;
+  readonly botId?: string;
+  readonly requestedAt: number;
+}
+
+export const pendingOpenBotVoiceLaunchAtom = Atom.make<PendingOpenBotVoiceLaunch | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:pending-openbot-voice-launch"),
+);
+
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 
 const catalogSourceAtom = Atom.make((get): IntentCatalogSource => {
   const labels = new Map<EnvironmentId, string>();
   const scheduledTasks: Array<IntentCatalogSource["scheduledTasks"][number]> = [];
+  const openbotBots: Array<NonNullable<IntentCatalogSource["openbotBots"]>[number]> = [];
+  const openbotChannels: Array<NonNullable<IntentCatalogSource["openbotChannels"]>[number]> = [];
   for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
     labels.set(environmentId, presentation.entry.target.label);
     if (presentation.connection.phase !== "connected") continue;
     const tasks = get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
-    if (!AsyncResult.isSuccess(tasks)) continue;
-    for (const task of tasks.value.tasks) {
-      scheduledTasks.push({ environmentId, id: task.id, title: task.title });
+    if (AsyncResult.isSuccess(tasks)) {
+      for (const task of tasks.value.tasks) {
+        scheduledTasks.push({ environmentId, id: task.id, title: task.title });
+      }
+    }
+    const bots = get(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
+    if (AsyncResult.isSuccess(bots)) {
+      for (const bot of bots.value.bots) {
+        openbotBots.push({
+          environmentId,
+          id: bot.id,
+          name: bot.name,
+          hidden: bot.hiddenAt != null,
+        });
+      }
+    }
+    const channels = get(serverEnvironment.openbotChannelsLive({ environmentId, input: {} }));
+    if (AsyncResult.isSuccess(channels)) {
+      for (const channel of channels.value.channels) {
+        openbotChannels.push({
+          environmentId,
+          id: channel.id,
+          name: channel.name,
+          title: channel.title,
+          archived: channel.archived,
+        });
+      }
     }
   }
   return {
@@ -44,6 +82,8 @@ const catalogSourceAtom = Atom.make((get): IntentCatalogSource => {
     threads: get(environmentThreadShells.threadShellsAtom),
     projects: get(environmentProjects.projectsAtom),
     scheduledTasks,
+    openbotBots,
+    openbotChannels,
   };
 }).pipe(Atom.withLabel("nitro:intent-catalog-source"));
 
@@ -69,6 +109,29 @@ const IntentRequest = Schema.Union([
     action: Schema.Literal("runScheduledTask"),
     environmentId: EnvironmentId,
     taskId: ScheduledTaskId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("openOpenBotChannel"),
+    environmentId: EnvironmentId,
+    channelId: Schema.NonEmptyString,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("openOpenBotBot"),
+    environmentId: EnvironmentId,
+    botId: Schema.NonEmptyString,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("sendOpenBotChannelMessage"),
+    environmentId: EnvironmentId,
+    channelId: Schema.NonEmptyString,
+    text: Schema.String,
+    recipientAgentId: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("startOpenBotVoice"),
+    environmentId: EnvironmentId,
+    channelId: Schema.optionalKey(Schema.NonEmptyString),
+    botId: Schema.optionalKey(Schema.NonEmptyString),
   }),
 ]);
 type IntentRequest = typeof IntentRequest.Type;
@@ -212,6 +275,75 @@ async function perform(request: IntentRequest, expiresAt: number | undefined): P
         return { ok: false, message: String(squashAtomCommandFailure(outcome)) };
       }
       return { ok: true, message: m(msg`Started ${{ title: outcome.value.task.title }}.`) };
+    }
+    case "openOpenBotChannel": {
+      openAppLink({
+        kind: "openbot-channel",
+        environmentId: request.environmentId,
+        channelId: request.channelId,
+      });
+      return { ok: true };
+    }
+    case "openOpenBotBot": {
+      openAppLink({
+        kind: "openbot-bot",
+        environmentId: request.environmentId,
+        botId: request.botId,
+      });
+      return { ok: true };
+    }
+    case "sendOpenBotChannelMessage": {
+      if (expired()) return expiredReply();
+      const text = request.text.trim();
+      if (text.length === 0) {
+        return { ok: false, message: m(msg("Message text cannot be empty.")) };
+      }
+      const outcome = await runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.sendOpenBotChannelMessage,
+        {
+          environmentId: request.environmentId,
+          input: {
+            channelId: request.channelId,
+            text,
+            recipientAgentId: request.recipientAgentId ?? null,
+            replyToMessageId: null,
+            attachments: [],
+          },
+        },
+        { reportFailure: false },
+      );
+      if (outcome._tag === "Failure") {
+        return { ok: false, message: String(squashAtomCommandFailure(outcome)) };
+      }
+      openAppLink({
+        kind: "openbot-channel",
+        environmentId: request.environmentId,
+        channelId: request.channelId,
+      });
+      return { ok: true, message: m(msg("Sent to OpenBot channel.")) };
+    }
+    case "startOpenBotVoice": {
+      appAtomRegistry.set(pendingOpenBotVoiceLaunchAtom, {
+        environmentId: request.environmentId,
+        ...(request.channelId ? { channelId: request.channelId } : {}),
+        ...(request.botId ? { botId: request.botId } : {}),
+        requestedAt: Date.now(),
+      });
+      if (request.channelId) {
+        openAppLink({
+          kind: "openbot-channel",
+          environmentId: request.environmentId,
+          channelId: request.channelId,
+        });
+      } else if (request.botId) {
+        openAppLink({
+          kind: "openbot-bot",
+          environmentId: request.environmentId,
+          botId: request.botId,
+        });
+      }
+      return { ok: true, message: m(msg("Starting OpenBot voice.")) };
     }
   }
 }

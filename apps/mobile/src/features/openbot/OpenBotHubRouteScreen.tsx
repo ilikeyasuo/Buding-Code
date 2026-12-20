@@ -78,6 +78,7 @@ import {
   type OpenBotHubSection,
 } from "./OpenBotSectionRouteScreen";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import { OpenBotLockGate } from "./OpenBotAppLock";
 
 type InboxSortOrder = "manual" | "recent" | "unread-group" | "unread-first";
 
@@ -177,7 +178,11 @@ export function OpenBotHubRouteScreen(props: OpenBotHubProps) {
   }
 
   const preview = openBotMarketLink(props.route?.params?.openbot);
-  return <OpenBotHubContent workspaceRoot={workspaceRoot} title={title} preview={preview} />;
+  return (
+    <OpenBotLockGate scope="hub">
+      <OpenBotHubContent workspaceRoot={workspaceRoot} title={title} preview={preview} />
+    </OpenBotLockGate>
+  );
 }
 
 function OpenBotHubContent({

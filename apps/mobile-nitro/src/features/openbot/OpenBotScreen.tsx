@@ -58,6 +58,7 @@ import { BotMarketplace } from "./BotMarketplace.tsx";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { OPENBOT_HUB_SECTION_GROUPS, type OpenBotHubSection } from "./OpenBotSectionScreen.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+import { OpenBotLockGate } from "./OpenBotAppLock.tsx";
 
 const PINNED_COLUMNS = 4;
 
@@ -143,6 +144,14 @@ function toMenuEntries(actions: readonly Action[]): readonly MenuEntry[] {
 }
 
 export function OpenBotScreen() {
+  return (
+    <OpenBotLockGate scope="hub">
+      <OpenBotScreenContent />
+    </OpenBotLockGate>
+  );
+}
+
+function OpenBotScreenContent() {
   const m = useMessages();
   const theme = useTheme();
   const targets = useAtomValue(settingsTargetsAtom);

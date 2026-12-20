@@ -33,7 +33,8 @@ import { environmentThreadDetails } from "../../state/threads";
 import { reportOpenBotFailure } from "./openbotHelpers";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { msg, useGT, useMessages } from "gt-react-native";
-import { Alert, Platform, Pressable, View } from "react-native";
+import { Alert, Platform, Pressable, TextInput, View } from "react-native";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { IconButton } from "../../components/ui/IconButton";
 import { ListSection } from "../../components/ui/ListSection";
@@ -337,10 +338,20 @@ export function BotPins() {
   const openLinkedThread = useOpenLinkedThread();
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<PinnedMessagesScopeFilter>("current");
+  const [query, setQuery] = useState("");
   const allPins = chat?.state.pins ?? [];
   if (!chat || !allPins.length) return null;
   const currentPins = allPins.filter((pin) => pin.threadId === chat.thread.threadId);
-  const visiblePins = scope === "current" ? currentPins : allPins;
+  const scopedPins = scope === "current" ? currentPins : allPins;
+  const trimmed = query.trim().toLocaleLowerCase();
+  const visiblePins =
+    trimmed.length === 0
+      ? scopedPins
+      : scopedPins.filter(
+          (pin) =>
+            pin.text.toLocaleLowerCase().includes(trimmed) ||
+            (pin.threadTitle ?? "").toLocaleLowerCase().includes(trimmed),
+        );
   const title = gt`Pinned messages`;
   const triggerLabel =
     currentPins.length > 0 ? gt`Pinned messages (${{ count: currentPins.length }})` : title;
@@ -392,6 +403,17 @@ export function BotPins() {
               selected={scope}
               onSelect={setScope}
             />
+            {scopedPins.length > 2 ? (
+              <TextInput
+                accessibilityLabel={gt`Filter pinned messages`}
+                placeholder={gt`Filter pinned messages…`}
+                value={query}
+                onChangeText={setQuery}
+                autoCapitalize="none"
+                autoCorrect={false}
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+              />
+            ) : null}
             {visiblePins.length === 0 ? (
               <EmptyState
                 variant="plain"
@@ -437,6 +459,12 @@ export function BotPins() {
                             {pin.text}
                           </Text>
                         </RowPressable>
+                        <IconButton
+                          accessibilityLabel={gt`Copy message`}
+                          icon="doc.on.doc"
+                          tintColorClassName="accent-foreground-muted"
+                          onPress={() => void copyTextWithHaptic(pin.text)}
+                        />
                         {chat.canOperate ? (
                           <IconButton
                             accessibilityLabel={gt`Unpin message`}

@@ -5,7 +5,11 @@ import {
   runAtomCommand,
   atomCommandFailureMessage,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type HomeWidget } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type HomeWidget,
+  type OpenBotCustomWidget,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -63,13 +67,36 @@ function widgetSummary(widget: HomeWidget): string {
   return widget.elements.map(label).join(" · ");
 }
 
+function openbotWidgetSummary(widget: OpenBotCustomWidget): string {
+  switch (widget.body.layout) {
+    case "number":
+      return [widget.body.value, widget.body.caption].filter(Boolean).join(" · ");
+    case "progress":
+      return [`${widget.body.value}/${widget.body.max}`, widget.body.caption]
+        .filter(Boolean)
+        .join(" · ");
+    case "list":
+      return widget.body.items
+        .map((item) => (item.value ? `${item.label}: ${item.value}` : item.label))
+        .join(" · ");
+    case "text":
+      return widget.body.text;
+    case "design":
+      return widget.name;
+  }
+}
+
 function EnvironmentWidgets(props: { readonly target: SettingsTarget }) {
   const m = useMessages();
   const theme = useTheme();
   const environmentId = props.target.environmentId;
   const result = useAtomValue(serverEnvironment.homeWidgetsLive({ environmentId, input: {} }));
+  const openbotWidgetsResult = useAtomValue(
+    serverEnvironment.openbotWidgets({ environmentId, input: {} }),
+  );
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const widgets = AsyncResult.getOrElse(result, () => null)?.widgets ?? [];
+  const openbotWidgets = AsyncResult.getOrElse(openbotWidgetsResult, () => null)?.widgets ?? [];
   const status =
     result._tag === "Failure"
       ? Cause.hasInterruptsOnly(result.cause)
@@ -79,7 +106,7 @@ function EnvironmentWidgets(props: { readonly target: SettingsTarget }) {
           : (errorDisplayMessage(Cause.squash(result.cause), m) ?? m(msg("An error occurred.")))
       : result._tag === "Initial"
         ? m(msg("Loading widgets…"))
-        : widgets.length === 0
+        : widgets.length === 0 && openbotWidgets.length === 0
           ? m(msg("No widgets yet."))
           : null;
 
@@ -96,6 +123,30 @@ function EnvironmentWidgets(props: { readonly target: SettingsTarget }) {
     const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.deleteHomeWidget, {
       environmentId,
       input: { id: widget.id },
+    });
+    if (outcome._tag === "Failure" && !isAtomCommandInterrupted(outcome)) {
+      void showAlert(m(msg("Could not delete widget")), atomCommandFailureMessage(outcome, mNow));
+    }
+  };
+
+  const refreshOpenBotWidget = async (widget: OpenBotCustomWidget) => {
+    const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotWidgetsAction, {
+      environmentId,
+      input: { _tag: "refresh", widgetId: widget.id },
+    });
+    if (outcome._tag === "Failure" && !isAtomCommandInterrupted(outcome)) {
+      void showAlert(m(msg("Could not refresh widget")), atomCommandFailureMessage(outcome, mNow));
+    }
+  };
+  const removeOpenBotWidget = async (widget: OpenBotCustomWidget) => {
+    const choice = await showAlert(m(msg("Delete widget?")), widget.name, [
+      { title: m(msg("Cancel")), style: "cancel" },
+      { title: m(msg("Delete")), style: "destructive" },
+    ]);
+    if (choice !== 1) return;
+    const outcome = await runAtomCommand(appAtomRegistry, serverEnvironment.openbotWidgetsAction, {
+      environmentId,
+      input: { _tag: "remove", widgetId: widget.id },
     });
     if (outcome._tag === "Failure" && !isAtomCommandInterrupted(outcome)) {
       void showAlert(m(msg("Could not delete widget")), atomCommandFailureMessage(outcome, mNow));
@@ -145,6 +196,59 @@ function EnvironmentWidgets(props: { readonly target: SettingsTarget }) {
               if (id === "add") addHomeWidgetToHomeScreen(m, environmentId, widget);
               else if (id === "thread") openThread(widget);
               else if (id === "delete") void remove(widget);
+            }}
+          />
+        </View>
+      ))}
+      {openbotWidgets.map((widget) => (
+        <View
+          key={`openbot:${widget.id}`}
+          layout={{
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 4,
+            paddingLeft: 18,
+            paddingRight: 10,
+            paddingTop: 12,
+            paddingBottom: 12,
+          }}
+        >
+          <Pressable
+            onPress={() =>
+              openAppLink({
+                kind: "openbot-bot",
+                environmentId,
+                botId: widget.agentId,
+              })
+            }
+            layout={{ flex: 1, gap: 4 }}
+          >
+            <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
+              {widget.name}
+            </Text>
+            <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
+              {openbotWidgetSummary(widget)}
+            </Text>
+          </Pressable>
+          <EllipsisMenu
+            accessibilityTitle={m(msg`Actions for ${{ title: widget.name }}`)}
+            items={[
+              { id: "open", title: m(msg("Open bot")) },
+              { id: "refresh", title: m(msg("Refresh")), disabled: !canOperate },
+              { id: "delete", title: m(msg("Delete")), destructive: true, disabled: !canOperate },
+            ]}
+            onSelect={(id) => {
+              if (id === "open") {
+                openAppLink({
+                  kind: "openbot-bot",
+                  environmentId,
+                  botId: widget.agentId,
+                });
+              } else if (id === "refresh") {
+                void refreshOpenBotWidget(widget);
+              } else if (id === "delete") {
+                void removeOpenBotWidget(widget);
+              }
             }}
           />
         </View>

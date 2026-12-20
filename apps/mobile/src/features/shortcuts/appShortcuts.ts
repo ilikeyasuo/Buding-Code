@@ -6,6 +6,7 @@ import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contract
 import type { RecentThreadShortcut } from "../../persistence/imperative";
 
 const MAX_RECENT_THREAD_SHORTCUTS = 3;
+const MAX_OPENBOT_SHORTCUTS = 2;
 
 const NEW_TASK_SHORTCUT_ID = "new-task";
 const NEW_TASK_SHORTCUT_HREF = "/new";
@@ -13,9 +14,23 @@ const NEW_TASK_SHORTCUT_HREF = "/new";
 const SHORTCUT_ICON = "shortcut_icon";
 
 const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
+const OPENBOT_SHORTCUT_HREF_PATTERN =
+  /^\/settings\/bots\/(?:channel|bot|section)\/[^/?#]+\/[^/?#]+$/;
+
+export interface OpenBotShortcutTarget {
+  readonly kind: "channel" | "bot";
+  readonly environmentId: EnvironmentId;
+  readonly id: string;
+  readonly title: string;
+}
 
 function threadShortcutHref(thread: RecentThreadShortcut): string {
   return `/threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
+}
+
+export function openbotShortcutHref(target: OpenBotShortcutTarget): string {
+  const segment = target.kind === "channel" ? "channel" : "bot";
+  return `/settings/bots/${segment}/${encodeURIComponent(target.environmentId)}/${encodeURIComponent(target.id)}`;
 }
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
@@ -69,7 +84,11 @@ export function shortcutHref(action: Action): string | null {
     return null;
   }
 
-  return href === NEW_TASK_SHORTCUT_HREF || THREAD_SHORTCUT_HREF_PATTERN.test(href) ? href : null;
+  return href === NEW_TASK_SHORTCUT_HREF ||
+    THREAD_SHORTCUT_HREF_PATTERN.test(href) ||
+    OPENBOT_SHORTCUT_HREF_PATTERN.test(href)
+    ? href
+    : null;
 }
 
 export function withRecentThreadShortcut(
@@ -91,7 +110,18 @@ export function withRecentThreadShortcut(
   ].slice(0, MAX_RECENT_THREAD_SHORTCUTS);
 }
 
-export function buildShortcutActions(recents: ReadonlyArray<RecentThreadShortcut>, m: M): Action[] {
+export function buildShortcutActions(
+  recents: ReadonlyArray<RecentThreadShortcut>,
+  m: M,
+  openbotTargets: ReadonlyArray<OpenBotShortcutTarget> = [],
+): Action[] {
+  const openbotActions = openbotTargets.slice(0, MAX_OPENBOT_SHORTCUTS).map((target): Action => ({
+    id: `openbot:${openbotShortcutHref(target)}`,
+    title: target.kind === "channel" ? `#${target.title}` : target.title,
+    icon: SHORTCUT_ICON,
+    params: { href: openbotShortcutHref(target) },
+  }));
+  const maxThreads = Math.max(1, MAX_RECENT_THREAD_SHORTCUTS - openbotActions.length);
   return [
     {
       id: NEW_TASK_SHORTCUT_ID,
@@ -99,12 +129,13 @@ export function buildShortcutActions(recents: ReadonlyArray<RecentThreadShortcut
       icon: SHORTCUT_ICON,
       params: { href: NEW_TASK_SHORTCUT_HREF },
     },
-    ...recents.slice(0, MAX_RECENT_THREAD_SHORTCUTS).map((thread): Action => ({
+    ...recents.slice(0, maxThreads).map((thread): Action => ({
       // URI-encoded hrefs avoid env/thread id collisions that plain hyphen joins allow.
       id: `thread:${threadShortcutHref(thread)}`,
       title: threadShortcutLabel(thread, m),
       icon: SHORTCUT_ICON,
       params: { href: threadShortcutHref(thread) },
     })),
+    ...openbotActions,
   ];
 }

@@ -23,6 +23,11 @@ import {
   parseIncomingSharePayloads,
   type ParsedIncomingShare,
 } from "./incomingShareModel.ts";
+import {
+  collectOpenBotShareTargets,
+  deliverShareToOpenBotTarget,
+  formatOpenBotShareTargetTitle,
+} from "./openbotShareTargets.ts";
 
 const INITIAL_SHARE_CHECK_DELAY_MS = 350;
 
@@ -71,17 +76,41 @@ async function cleanupShareFiles(uris: ReadonlyArray<string>): Promise<void> {
 
 async function presentShare(share: ParsedIncomingShare): Promise<boolean> {
   const activeRoute = appAtomRegistry.get(activeNavigationRouteAtom);
-  // If an existing thread is currently open on screen, let the user pick current thread vs new chat.
-  if (activeRoute.name === "Thread" && activeRoute.threadRef !== null) {
-    const choice = await chooseOption(m(msg("Add shared content")), [
-      { title: m(msg("Current thread")), selected: false },
-      { title: m(msg("New chat")), selected: false },
-    ]);
-    if (choice === 0) {
+  const openbotTargets = collectOpenBotShareTargets();
+  const hasCurrentThread = activeRoute.name === "Thread" && activeRoute.threadRef !== null;
+
+  if (hasCurrentThread || openbotTargets.length > 0) {
+    const options: Array<{ readonly id: "current" | "new" | "openbot"; readonly title: string }> = [
+      ...(hasCurrentThread ? [{ id: "current" as const, title: m(msg("Current thread")) }] : []),
+      { id: "new", title: m(msg("New chat")) },
+      ...(openbotTargets.length > 0
+        ? [{ id: "openbot" as const, title: m(msg("OpenBot Bot or Channel")) }]
+        : []),
+    ];
+    const choice = await chooseOption(
+      m(msg("Add shared content")),
+      options.map((option) => ({ title: option.title, selected: false })),
+    );
+    if (choice < 0) return false;
+    const picked = options[choice];
+    if (picked?.id === "current" && activeRoute.threadRef !== null) {
       await applyShareToTarget(share, activeRoute.threadRef);
       return true;
     }
-    if (choice < 0) return false;
+    if (picked?.id === "openbot") {
+      const envIds = new Set(openbotTargets.map((target) => target.environmentId));
+      const includeEnv = envIds.size > 1;
+      const targetIndex = await chooseOption(
+        m(msg("Send to OpenBot")),
+        openbotTargets.map((target) => ({
+          title: formatOpenBotShareTargetTitle(target, includeEnv),
+          selected: false,
+        })),
+      );
+      const selectedTarget = targetIndex >= 0 ? openbotTargets[targetIndex] : undefined;
+      if (!selectedTarget) return false;
+      return deliverShareToOpenBotTarget(share, selectedTarget, applyShareToTarget);
+    }
   }
 
   const sending = activeRoute.name === "NewChat" ? appAtomRegistry.get(newChatDraftAtom) : null;

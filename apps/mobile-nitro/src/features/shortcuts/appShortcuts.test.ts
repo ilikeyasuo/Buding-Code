@@ -17,9 +17,13 @@ function thread(env: string, id: string, title: string): RecentThreadShortcut {
 }
 
 describe("appShortcuts", () => {
-  it("allowlists only /new and /threads/:env/:id destinations", () => {
+  it("allowlists /new, /threads/:env/:id, and OpenBot bot/channel destinations", () => {
     expect(shortcutHref("/new")).toBe("/new");
     expect(shortcutHref("/threads/env-1/thread-1")).toBe("/threads/env-1/thread-1");
+    expect(shortcutHref("/settings/bots/channel/env-1/ch-9")).toBe(
+      "/settings/bots/channel/env-1/ch-9",
+    );
+    expect(shortcutHref("/settings/bots/bot/env-1/bot-2")).toBe("/settings/bots/bot/env-1/bot-2");
     expect(shortcutHref("/threads/env-1/thread-1?prompt=bad")).toBeNull();
     expect(shortcutHref("/settings/labs")).toBeNull();
     expect(shortcutHref("https://evil.example")).toBeNull();
@@ -83,5 +87,29 @@ describe("appShortcuts", () => {
     manager.retainEnvironments(new Set(["env-1"]));
     await manager.saved();
     expect(published.at(-1)?.map((t) => t.threadId)).toEqual(["t-new", "t-old"]);
+  });
+
+  it("builds shortcut items including OpenBot channels and bots", () => {
+    const items = buildAppShortcutItems([thread("env-1", "t-1", "Main")], undefined, [
+      {
+        kind: "channel",
+        environmentId: EnvironmentId.make("env-1"),
+        id: "ch-1",
+        title: "general",
+        subtitle: "Team",
+      },
+      {
+        kind: "bot",
+        environmentId: EnvironmentId.make("env-1"),
+        id: "bot-1",
+        title: "Helper",
+      },
+    ]);
+    expect(items.map((item) => item.href)).toEqual([
+      "/new",
+      "/threads/env-1/t-1",
+      "/settings/bots/channel/env-1/ch-1",
+      "/settings/bots/bot/env-1/bot-1",
+    ]);
   });
 });

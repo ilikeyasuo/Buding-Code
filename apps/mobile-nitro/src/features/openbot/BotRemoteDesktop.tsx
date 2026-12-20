@@ -27,6 +27,7 @@ import { confirmAlert } from "../../ui/uikit.ts";
 import { type PostToPage, WebView } from "../../ui/WebView.tsx";
 import { Switch } from "../settings/controls.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+import { OpenBotLockGate } from "./OpenBotAppLock.tsx";
 
 const AUTH_MODES: readonly RemoteDesktopAuthMode[] = [
   "temp_only",
@@ -122,6 +123,14 @@ applyTransform();
 }
 
 export function BotRemoteDesktop({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  return (
+    <OpenBotLockGate scope="remoteDesktop">
+      <BotRemoteDesktopContent environmentId={environmentId} />
+    </OpenBotLockGate>
+  );
+}
+
+function BotRemoteDesktopContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   const theme = useTheme();
   const snapshotResult = useAtomValue(

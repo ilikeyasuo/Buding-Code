@@ -1,17 +1,20 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
+import { m } from "../../i18n/messages.ts";
 import { parseAppLink } from "../../navigation/appLinks.ts";
 import { activeNavigationRouteAtom, openAppLink } from "../../navigation/rootNavigation.ts";
 import { t3Platform } from "../../platform/native.ts";
-import { environmentCatalog } from "../../state/environments.ts";
+import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
 import {
   buildAppShortcutItems,
   createRecentThreadShortcuts,
   shortcutHref,
+  type OpenBotShortcutTarget,
   type RecentThreadShortcut,
 } from "./appShortcuts.ts";
 
@@ -68,6 +71,46 @@ const activeThreadShortcutAtom = Atom.make((get): RecentThreadShortcut | null =>
   ),
 );
 
+function readOpenBotShortcutTargets(): ReadonlyArray<OpenBotShortcutTarget> {
+  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+  const targets: OpenBotShortcutTarget[] = [];
+  for (const [environmentId, presentation] of presentations) {
+    if (presentation.connection.phase !== "connected") continue;
+    const channels = appAtomRegistry.get(
+      serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
+    );
+    if (AsyncResult.isSuccess(channels)) {
+      for (const channel of channels.value.channels) {
+        if (channel.archived) continue;
+        targets.push({
+          kind: "channel",
+          environmentId,
+          id: channel.id,
+          title: channel.name,
+          subtitle: channel.title,
+        });
+        if (targets.length >= 2) return targets;
+      }
+    }
+    const bots = appAtomRegistry.get(
+      serverEnvironment.openbotBotsLive({ environmentId, input: {} }),
+    );
+    if (AsyncResult.isSuccess(bots)) {
+      for (const bot of bots.value.bots) {
+        if (bot.hiddenAt != null) continue;
+        targets.push({
+          kind: "bot",
+          environmentId,
+          id: bot.id,
+          title: bot.name,
+        });
+        if (targets.length >= 2) return targets;
+      }
+    }
+  }
+  return targets;
+}
+
 /**
  * Installs app-lifetime quick action handling (cold & warm start) and deferred dynamic shortcut
  * publishing for both iOS and Android.
@@ -94,7 +137,7 @@ export function installAppShortcuts(): () => void {
       save: saveRecentThreadShortcuts,
       publish: (list) => {
         try {
-          platform.setAppShortcuts(buildAppShortcutItems(list));
+          platform.setAppShortcuts(buildAppShortcutItems(list, m, readOpenBotShortcutTargets()));
         } catch {}
       },
     });

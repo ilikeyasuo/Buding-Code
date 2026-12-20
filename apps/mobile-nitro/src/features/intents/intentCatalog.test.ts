@@ -23,4 +23,27 @@ describe("buildIntentCatalog", () => {
 
     expect(catalog.projects.map((project) => project.projectId)).toEqual(["active", "legacy"]);
   });
+
+  it("includes visible OpenBot bots and unarchived channels in the intent catalog", () => {
+    const catalog = buildIntentCatalog(
+      {
+        labels: new Map([[environmentId, "Laptop"]]),
+        threads: [],
+        projects: [],
+        scheduledTasks: [],
+        openbotBots: [
+          { environmentId, id: "bot-1", name: "Planner", hidden: false },
+          { environmentId, id: "bot-2", name: "Hidden", hidden: true },
+        ],
+        openbotChannels: [
+          { environmentId, id: "ch-1", name: "ops", title: "Ops", archived: false },
+          { environmentId, id: "ch-2", name: "old", title: "Old", archived: true },
+        ],
+      },
+      new Date("2026-01-02T00:00:00Z"),
+    );
+
+    expect(catalog.openbotBots.map((bot) => bot.botId)).toEqual(["bot-1"]);
+    expect(catalog.openbotChannels.map((ch) => ch.channelId)).toEqual(["ch-1"]);
+  });
 });

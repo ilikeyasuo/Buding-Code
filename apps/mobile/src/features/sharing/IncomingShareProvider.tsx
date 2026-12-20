@@ -51,6 +51,12 @@ import {
   removeIncomingShareDraft,
   writeIncomingShareDraft,
 } from "./incoming-share-storage";
+import {
+  collectOpenBotShareTargets,
+  deliverIncomingShareToOpenBotTarget,
+  formatOpenBotShareTargetTitle,
+  type OpenBotShareTarget,
+} from "./openbotShareTargets";
 
 function receiveSharingEnabled(): boolean {
   if (Platform.OS === "android") {
@@ -322,12 +328,56 @@ export function presentPendingIncomingShare(): void {
   });
   presentation = transition.state;
   if (!transition.shareIdToPresent) return;
+  const openbotTargets = collectOpenBotShareTargets();
+  const shareToPresent = snapshot.drafts.find((draft) => draft.id === transition.shareIdToPresent);
+  if (openbotTargets.length > 0 && shareToPresent) {
+    void promptIncomingShareDestination(shareToPresent, openbotTargets);
+    return;
+  }
   rootNavigationRef.dispatch(
     selectWorkspaceDetail({
       name: "Thread",
       params: { draft: { incomingShareId: transition.shareIdToPresent } },
     }),
   );
+}
+
+async function promptIncomingShareDestination(
+  share: IncomingShareDraft,
+  targets: ReadonlyArray<OpenBotShareTarget>,
+): Promise<void> {
+  const m = await getMessages();
+  const envIds = new Set(targets.map((target) => target.environmentId));
+  const includeEnv = envIds.size > 1;
+  const openThreadDraft = () => {
+    if (!rootNavigationRef.isReady()) return;
+    rootNavigationRef.dispatch(
+      selectWorkspaceDetail({
+        name: "Thread",
+        params: { draft: { incomingShareId: share.id } },
+      }),
+    );
+  };
+  const topTargets = targets.slice(0, 6);
+  Dialog.alert(m(msg("Share to Bud Code")), m(msg("Choose where to send the shared content.")), [
+    { text: m(msg("New task")), onPress: openThreadDraft },
+    ...topTargets.map((target) => ({
+      text: formatOpenBotShareTargetTitle(target, includeEnv),
+      onPress: () => {
+        void deliverIncomingShareToOpenBotTarget(share, target, consumeShare);
+      },
+    })),
+    { text: m(msg("Cancel")), style: "cancel" as const },
+  ]);
+}
+
+export async function sendPendingShareToOpenBotTarget(
+  shareId: string,
+  target: OpenBotShareTarget,
+): Promise<boolean> {
+  const share = snapshot.drafts.find((draft) => draft.id === shareId);
+  if (!share) return false;
+  return deliverIncomingShareToOpenBotTarget(share, target, consumeShare);
 }
 
 /** App-lifetime: loads the inbox and re-ingests native handoffs on every resume. */

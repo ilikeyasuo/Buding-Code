@@ -18,6 +18,7 @@ import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { OpenBotAppLockSettings, OpenBotLockGate } from "./OpenBotAppLock";
 import { reportOpenBotFailure } from "./openbotHelpers";
 import {
   formatGroupedTotpCode,
@@ -139,11 +140,14 @@ function formatTotpCode(code: string): string {
 export function BotVault({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   return (
-    <SettingsSection title={m(msg("Vault"))}>
-      <View className="gap-3 px-4 py-3">
-        <VaultContent environmentId={environmentId} />
-      </View>
-    </SettingsSection>
+    <OpenBotLockGate scope="vault">
+      <SettingsSection title={m(msg("Vault"))}>
+        <View className="gap-3 px-4 py-3">
+          <VaultContent environmentId={environmentId} />
+        </View>
+      </SettingsSection>
+      <OpenBotAppLockSettings />
+    </OpenBotLockGate>
   );
 }
 

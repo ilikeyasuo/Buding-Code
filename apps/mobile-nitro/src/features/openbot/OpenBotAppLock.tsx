@@ -1,0 +1,367 @@
+import { useAtomValue } from "@effect/atom-react";
+import { msg } from "gt-i18n";
+import { Text, TextInput, View } from "nitro-ui-renderer";
+import { useState, type ReactNode } from "react";
+
+import { useMessages } from "../../i18n/messages.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { Button } from "../../ui/Button.tsx";
+import { GroupedSection } from "../../ui/Grouped.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { useTheme } from "../../ui/theme.ts";
+import {
+  hashOpenBotPin,
+  isOpenBotScopeLocked,
+  lockOpenBotNow,
+  openbotAppLockAtom,
+  openbotPinBlockedUntil,
+  persistOpenBotLockConfig,
+  verifyOpenBotPin,
+  type OpenBotLockScope,
+} from "./openbotAppLockStore.ts";
+
+const PIN_KEYS = [
+  { id: "d1", label: "1" },
+  { id: "d2", label: "2" },
+  { id: "d3", label: "3" },
+  { id: "d4", label: "4" },
+  { id: "d5", label: "5" },
+  { id: "d6", label: "6" },
+  { id: "d7", label: "7" },
+  { id: "d8", label: "8" },
+  { id: "d9", label: "9" },
+  { id: "spacer", label: "" },
+  { id: "d0", label: "0" },
+  { id: "del", label: "⌫" },
+] as const;
+const LOCK_TIMEOUTS = [
+  { ms: 0, label: msg("On lock only") },
+  { ms: 60_000, label: msg("1 min") },
+  { ms: 5 * 60_000, label: msg("5 min") },
+  { ms: 15 * 60_000, label: msg("15 min") },
+] as const;
+
+export function OpenBotLockGate({
+  scope,
+  children,
+}: {
+  readonly scope: OpenBotLockScope;
+  readonly children: ReactNode;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const state = useAtomValue(openbotAppLockAtom);
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  const locked = isOpenBotScopeLocked(state, scope, now);
+  if (!locked) return <>{children}</>;
+
+  const blockedUntil = openbotPinBlockedUntil(state.attempts, now);
+  const remainingSec = blockedUntil ? Math.max(1, Math.ceil((blockedUntil - now) / 1000)) : 0;
+
+  const handleDigit = (digit: string) => {
+    if (digit === "") return;
+    setNow(Date.now());
+    setError(null);
+    if (digit === "⌫") {
+      setPin((prev) => prev.slice(0, -1));
+      return;
+    }
+    const next = (pin + digit).slice(0, 6);
+    setPin(next);
+    if (next.length >= 4) {
+      const outcome = verifyOpenBotPin(appAtomRegistry, next);
+      if (outcome === "unlocked") {
+        setPin("");
+        setError(null);
+      } else if (outcome === "blocked") {
+        setPin("");
+        setError(m(msg("Too many incorrect PIN attempts. Try again shortly.")));
+      } else if (next.length === 6) {
+        setPin("");
+        setError(m(msg("Incorrect PIN.")));
+      }
+    }
+  };
+
+  const handleSubmitPin = () => {
+    if (pin.length < 4) {
+      setError(m(msg("Enter at least 4 digits.")));
+      return;
+    }
+    const outcome = verifyOpenBotPin(appAtomRegistry, pin);
+    setPin("");
+    if (outcome === "wrong") setError(m(msg("Incorrect PIN.")));
+    else if (outcome === "blocked") {
+      setError(m(msg("Too many incorrect PIN attempts. Try again shortly.")));
+    }
+  };
+
+  const scopeLabel =
+    scope === "vault"
+      ? m(msg("Vault"))
+      : scope === "remoteDesktop"
+        ? m(msg("Remote Desktop"))
+        : m(msg("OpenBot Hub"));
+
+  return (
+    <View layout={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <View
+        layout={{ width: "100%", maxWidth: 340, gap: 12, padding: 20, borderWidth: 1 }}
+        style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 16 }}
+      >
+        <Text fontSize={16} fontWeight="semibold" color={theme.foreground}>
+          {m(msg`${{ scope: scopeLabel }} is locked`)}
+        </Text>
+        <Text fontSize={13} color={theme.secondary} numberOfLines={0}>
+          {m(msg("Enter your OpenBot PIN to continue."))}
+        </Text>
+        <View
+          layout={{
+            flexDirection: "row",
+            justifyContent: "center",
+            gap: 8,
+            paddingTop: 6,
+            paddingBottom: 6,
+          }}
+        >
+          {[0, 1, 2, 3, 4, 5].map((idx) => (
+            <View
+              key={idx}
+              layout={{ width: 12, height: 12, borderWidth: 1 }}
+              style={{
+                background: idx < pin.length ? theme.primary : theme.subtle,
+                borderColor: idx < pin.length ? theme.primary : theme.border,
+                cornerRadius: 6,
+              }}
+            />
+          ))}
+        </View>
+        {blockedUntil ? (
+          <Text fontSize={12} color={theme.danger}>
+            {m(msg`Try again in ${{ seconds: remainingSec }}s.`)}
+          </Text>
+        ) : error ? (
+          <Text fontSize={12} color={theme.danger}>
+            {error}
+          </Text>
+        ) : null}
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
+          {PIN_KEYS.map((key) => (
+            <Pressable
+              key={key.id}
+              disabled={key.label === "" || blockedUntil !== null}
+              onPress={() => handleDigit(key.label)}
+              layout={{
+                width: 84,
+                height: 44,
+                alignItems: "center",
+                justifyContent: "center",
+                borderWidth: key.label === "" ? 0 : 1,
+              }}
+              style={
+                key.label === ""
+                  ? undefined
+                  : { background: theme.subtle, borderColor: theme.border, cornerRadius: 12 }
+              }
+            >
+              <Text fontSize={17} fontWeight="semibold" color={theme.foreground}>
+                {key.label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        <View layout={{ flexDirection: "row", justifyContent: "center", paddingTop: 4 }}>
+          <Button
+            compact
+            tone="primary"
+            disabled={pin.length < 4 || blockedUntil !== null}
+            label={m(msg("Unlock"))}
+            onPress={handleSubmitPin}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+export function OpenBotAppLockSettings() {
+  const m = useMessages();
+  const theme = useTheme();
+  const state = useAtomValue(openbotAppLockAtom);
+  const [configuringPin, setConfiguringPin] = useState(false);
+  const [pinDraft, setPinDraft] = useState("");
+  const [confirmDraft, setConfirmDraft] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  const { config } = state;
+
+  const savePin = () => {
+    const clean = pinDraft.trim();
+    if (!/^\d{4,6}$/.test(clean)) {
+      setPinError(m(msg("PIN must be 4 to 6 digits.")));
+      return;
+    }
+    if (clean !== confirmDraft.trim()) {
+      setPinError(m(msg("PINs do not match.")));
+      return;
+    }
+    persistOpenBotLockConfig(appAtomRegistry, {
+      ...config,
+      enabled: true,
+      pinHash: hashOpenBotPin(clean),
+    });
+    setConfiguringPin(false);
+    setPinDraft("");
+    setConfirmDraft("");
+    setPinError(null);
+  };
+
+  return (
+    <GroupedSection title={m(msg("App Lock"))}>
+      <View layout={{ padding: 16, gap: 12 }}>
+        <Text fontSize={13} color={theme.secondary} numberOfLines={0}>
+          {m(msg("Optionally require a PIN before opening sensitive OpenBot views."))}
+        </Text>
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <Button
+            compact
+            tone={config.enabled ? "primary" : "secondary"}
+            label={config.enabled ? m(msg("Disable lock")) : m(msg("Enable lock"))}
+            onPress={() => {
+              if (config.enabled) {
+                persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: false });
+              } else if (config.pinHash) {
+                persistOpenBotLockConfig(appAtomRegistry, { ...config, enabled: true });
+              } else {
+                setConfiguringPin(true);
+              }
+            }}
+          />
+          <Button
+            compact
+            tone="secondary"
+            label={config.pinHash ? m(msg("Change PIN")) : m(msg("Set PIN"))}
+            onPress={() => setConfiguringPin((open) => !open)}
+          />
+          {config.enabled ? (
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg("Lock now"))}
+              onPress={() => lockOpenBotNow(appAtomRegistry)}
+            />
+          ) : null}
+        </View>
+
+        {configuringPin ? (
+          <View
+            layout={{ gap: 8, padding: 12, borderWidth: 1 }}
+            style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 12 }}
+          >
+            <View layout={{ padding: 8 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
+              <TextInput
+                defaultValue={pinDraft}
+                placeholder={m(msg("4–6 digit PIN"))}
+                onTextChanged={(event) => setPinDraft(event.text)}
+                layout={{ minHeight: 28 }}
+              />
+            </View>
+            <View layout={{ padding: 8 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
+              <TextInput
+                defaultValue={confirmDraft}
+                placeholder={m(msg("Confirm PIN"))}
+                onTextChanged={(event) => setConfirmDraft(event.text)}
+                layout={{ minHeight: 28 }}
+              />
+            </View>
+            {pinError ? (
+              <Text fontSize={12} color={theme.danger}>
+                {pinError}
+              </Text>
+            ) : null}
+            <View layout={{ flexDirection: "row", gap: 8 }}>
+              <Button compact tone="primary" label={m(msg("Save PIN"))} onPress={savePin} />
+              <Button
+                compact
+                tone="text"
+                label={m(msg("Cancel"))}
+                onPress={() => {
+                  setConfiguringPin(false);
+                  setPinDraft("");
+                  setConfirmDraft("");
+                  setPinError(null);
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
+
+        {config.enabled ? (
+          <View layout={{ gap: 8 }}>
+            <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+              {m(msg("Protected views"))}
+            </Text>
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Button
+                compact
+                tone={config.protectVault ? "primary" : "secondary"}
+                label={m(msg("Vault"))}
+                onPress={() =>
+                  persistOpenBotLockConfig(appAtomRegistry, {
+                    ...config,
+                    protectVault: !config.protectVault,
+                  })
+                }
+              />
+              <Button
+                compact
+                tone={config.protectRemoteDesktop ? "primary" : "secondary"}
+                label={m(msg("Remote Desktop"))}
+                onPress={() =>
+                  persistOpenBotLockConfig(appAtomRegistry, {
+                    ...config,
+                    protectRemoteDesktop: !config.protectRemoteDesktop,
+                  })
+                }
+              />
+              <Button
+                compact
+                tone={config.protectHub ? "primary" : "secondary"}
+                label={m(msg("OpenBot Hub"))}
+                onPress={() =>
+                  persistOpenBotLockConfig(appAtomRegistry, {
+                    ...config,
+                    protectHub: !config.protectHub,
+                  })
+                }
+              />
+            </View>
+
+            <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+              {m(msg("Auto-lock timeout"))}
+            </Text>
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {LOCK_TIMEOUTS.map((entry) => (
+                <Button
+                  key={entry.ms}
+                  compact
+                  tone={config.lockAfterMs === entry.ms ? "primary" : "secondary"}
+                  label={m(entry.label)}
+                  onPress={() =>
+                    persistOpenBotLockConfig(appAtomRegistry, {
+                      ...config,
+                      lockAfterMs: entry.ms,
+                    })
+                  }
+                />
+              ))}
+            </View>
+          </View>
+        ) : null}
+      </View>
+    </GroupedSection>
+  );
+}
