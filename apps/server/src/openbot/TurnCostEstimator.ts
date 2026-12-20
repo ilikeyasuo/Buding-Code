@@ -222,9 +222,8 @@ export function estimateProviderTurnsCostUsd(
     pricedAny = true;
   }
 
-  if (pricedAny && !sawUnpricedUsage) return totalCostUsd;
-  if (pricedAny) return totalCostUsd;
-  return null;
+  if (sawUnpricedUsage || !pricedAny) return null;
+  return totalCostUsd;
 }
 
 export const makeTurnCostEstimator = Effect.fn("OpenBot.makeTurnCostEstimator")(function* () {

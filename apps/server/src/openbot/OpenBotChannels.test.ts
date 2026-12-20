@@ -1195,6 +1195,36 @@ describe("OpenBotChannels", () => {
           ),
         ).toBeNull();
 
+        // Mixed priced + unpriced turns in one run must fail closed to null so budgetUsd cannot undercount.
+        expect(
+          estimateProviderTurnsCostUsd(
+            [
+              {
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "complete",
+                  inputTokens: 1_000,
+                  outputTokens: 500,
+                  hasSubagents: false,
+                  models: ["claude-sonnet-4-6"],
+                },
+              },
+              {
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "complete",
+                  inputTokens: 500,
+                  outputTokens: 100,
+                  hasSubagents: false,
+                  models: ["unknown-unpriced-xyz"],
+                },
+              },
+            ],
+            "claude-sonnet-4-6",
+            rateTable,
+          ),
+        ).toBeNull();
+
         // 2. AgentAccessStore RBAC + optimistic concurrency + ServerSafeMode marker persistence.
         const accessStore = yield* makeAgentAccessStore({
           filePath: path.join(baseDir, "agent-access.json"),

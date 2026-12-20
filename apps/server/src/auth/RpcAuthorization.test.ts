@@ -1031,6 +1031,7 @@ it.effect(
         WS_METHODS.openbotMcpAccess,
         WS_METHODS.openbotAdminPolicies,
         WS_METHODS.openbotWebhooks,
+        WS_METHODS.openbotRoutineFeed,
         WS_METHODS.openbotBrowserProfilesAction,
         WS_METHODS.openbotVaultAction,
       ] as const;
@@ -1048,6 +1049,7 @@ it.effect(
         group.toLayerHandler(WS_METHODS.openbotMcpAccess, () => Stream.empty),
         group.toLayerHandler(WS_METHODS.openbotAdminPolicies, () => Stream.empty),
         group.toLayerHandler(WS_METHODS.openbotWebhooks, () => Stream.empty),
+        group.toLayerHandler(WS_METHODS.openbotRoutineFeed, () => Stream.empty),
         group.toLayerHandler(WS_METHODS.openbotBrowserProfilesAction, () => Effect.never),
         group.toLayerHandler(WS_METHODS.openbotVaultAction, () => Effect.never),
       );
@@ -1085,6 +1087,9 @@ it.effect(
         yield* Stream.runCollect(
           accessReader[WS_METHODS.openbotWebhooks]({ target: { botId: "bot-1" } }),
         ).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      expect(
+        yield* Stream.runCollect(accessReader[WS_METHODS.openbotRoutineFeed]({})).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
       expect(
         yield* accessReader[WS_METHODS.openbotVaultAction]({ _tag: "reload" }).pipe(Effect.flip),
