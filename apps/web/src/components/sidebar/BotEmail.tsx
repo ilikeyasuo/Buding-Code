@@ -27,8 +27,10 @@ import {
   CheckIcon,
   CodeIcon,
   FileTextIcon,
+  FolderDownIcon,
   FolderPlusIcon,
   ImageIcon,
+  Link2Icon,
   MailIcon,
   MailOpenIcon,
   PaperclipIcon,
@@ -48,11 +50,12 @@ import {
   Wand2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
+import { subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { serverEnvironment } from "../../state/server";
@@ -75,6 +78,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
@@ -521,6 +525,11 @@ export function BotEmailPanel({
   const [suggestInstruction, setSuggestInstruction] = useState("");
   const [suggesting, setSuggesting] = useState(false);
 
+  // Email deep link & save-attachment state
+  const [deepLinkModalOpen, setDeepLinkModalOpen] = useState(false);
+  const [deepLinkUrl, setDeepLinkUrl] = useState("");
+  const [saveTargetBotId, setSaveTargetBotId] = useState("");
+
   // Add account modal state
   const [addingAccount, setAddingAccount] = useState(false);
   const [accAddress, setAccAddress] = useState("");
@@ -857,6 +866,152 @@ export function BotEmailPanel({
         });
       }
     }
+  };
+
+  const effectiveSaveBotId = saveTargetBotId || bots[0]?.id || "";
+
+  const copyMessageLink = async (accountId: string, ref: OpenBotEmailMessageRef) => {
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "messageLink",
+        accountId,
+        ref,
+        webOrigin: window.location.origin,
+      },
+    });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "messageLink" && res.value.ok) {
+      const targetUrl = res.value.openbotUrl ?? res.value.webUrl ?? "";
+      if (targetUrl) {
+        void navigator.clipboard.writeText(targetUrl);
+        toastManager.add({
+          type: "success",
+          title: gt`Email deep link copied`,
+          description: targetUrl,
+        });
+        return;
+      }
+    }
+    toastManager.add({
+      type: "error",
+      title: gt`Could not generate email deep link`,
+    });
+  };
+
+  const resolveAndOpenDeepLink = async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: { _tag: "resolveDeepLink", url: trimmed },
+    });
+    setBusy(false);
+    if (
+      res._tag === "Success" &&
+      res.value._tag === "deepLink" &&
+      res.value.ok &&
+      res.value.accountId &&
+      res.value.ref
+    ) {
+      const accountId = res.value.accountId;
+      const refs =
+        res.value.threadRefs && res.value.threadRefs.length > 0
+          ? res.value.threadRefs
+          : [res.value.ref];
+      setTab("mail");
+      setSelectedAccountId(accountId);
+      setSelectedFolder(res.value.ref.folderPath);
+      setDeepLinkModalOpen(false);
+      setDeepLinkUrl("");
+      setBusy(true);
+      const loaded = await runAction({
+        environmentId,
+        input: { _tag: "thread", accountId, refs: [...refs], drafts: true },
+      });
+      setBusy(false);
+      if (loaded._tag === "Success" && loaded.value._tag === "thread") {
+        const first = loaded.value.messages[0];
+        const last = loaded.value.messages.at(-1);
+        setSelectedThread({
+          id: `deep:${res.value.ref.folderPath}:${res.value.ref.uid}`,
+          accountId,
+          folderPath: res.value.ref.folderPath,
+          subject: first?.subject ?? "",
+          from: first?.from ?? { name: "", address: "" },
+          preview: last?.text.slice(0, 120) ?? "",
+          at: last?.at ?? "",
+          unread: false,
+          starred: Boolean(first?.starred),
+          attachments: loaded.value.messages.some((m) => m.attachments.length > 0),
+          noReply: false,
+          tagIds: [],
+          count: loaded.value.messages.length,
+          refs: [...refs],
+        });
+        setThreadMessages(loaded.value.messages);
+        void fetchInlineImages(accountId, loaded.value.messages);
+        toastManager.add({ type: "success", title: gt`Opened email deep link` });
+        return;
+      }
+    }
+    toastManager.add({
+      type: "error",
+      title: gt`Could not resolve email deep link`,
+    });
+  };
+
+  const handleIncomingEmailDeepLink = useEffectEvent((url: string) => {
+    void resolveAndOpenDeepLink(url);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to openbot://email deep links delivered through the external deep-link store.
+  useEffect(() => {
+    return subscribeOpenBotDeepLink("email", (entry) => {
+      handleIncomingEmailDeepLink(entry.url);
+    });
+  }, []);
+
+  const saveAttachmentToWorkspace = async (
+    accountId: string,
+    ref: OpenBotEmailMessageRef,
+    part: string,
+  ) => {
+    if (!effectiveSaveBotId) {
+      toastManager.add({
+        type: "error",
+        title: gt`Create a bot first to save attachments to a workspace`,
+      });
+      return;
+    }
+    setBusy(true);
+    const res = await runAction({
+      environmentId,
+      input: {
+        _tag: "saveAttachmentToWorkspace",
+        agentId: effectiveSaveBotId,
+        accountId,
+        ref,
+        part,
+      },
+    });
+    setBusy(false);
+    if (res._tag === "Success" && res.value._tag === "savedAttachments" && res.value.ok) {
+      const savedList = res.value.saved;
+      toastManager.add({
+        type: "success",
+        title:
+          savedList.length > 0 ? gt`Saved attachment to workspace` : gt`Attachment already saved`,
+        description: savedList.join(", ") || undefined,
+      });
+      return;
+    }
+    toastManager.add({
+      type: "error",
+      title: gt`Could not save attachment to workspace`,
+    });
   };
 
   const replyToSelectedThread = (replyAll = false) => {
@@ -1717,6 +1872,10 @@ export function BotEmailPanel({
                       <SendIcon className="size-3.5" />
                       <T>Compose</T>
                     </Button>
+                    <Button size="xs" variant="outline" onClick={() => setDeepLinkModalOpen(true)}>
+                      <Link2Icon className="size-3.5" />
+                      <T>Open link</T>
+                    </Button>
                     {!isAllInboxes && defaultAccountId !== activeAccount.id ? (
                       <Button
                         size="xs"
@@ -2289,6 +2448,17 @@ export function BotEmailPanel({
                                         {showPlain ? <T>HTML</T> : <T>Plain text</T>}
                                       </Button>
                                     ) : null}
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={gt`Copy message deep link`}
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void copyMessageLink(selectedThread.accountId, entry.ref)
+                                      }
+                                    >
+                                      <Link2Icon className="size-3" />
+                                    </Button>
                                   </div>
                                 </div>
 
@@ -2301,50 +2471,113 @@ export function BotEmailPanel({
                                 )}
 
                                 {entry.attachments.length > 0 || (entry.inline?.length ?? 0) > 0 ? (
-                                  <div className="flex flex-wrap gap-1 pt-1">
-                                    {entry.attachments.map((att) => (
-                                      <Button
-                                        key={`${att.part ?? att.name}-${att.size}`}
-                                        size="xs"
-                                        variant="outline"
-                                        disabled={!att.part}
-                                        onClick={() => {
-                                          if (att.part) {
+                                  <div className="space-y-1.5 pt-1">
+                                    {canManage &&
+                                    bots.length > 1 &&
+                                    entry.attachments.length > 0 ? (
+                                      <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                                        <span>
+                                          <T>Save attachments to bot:</T>
+                                        </span>
+                                        <div className="w-36">
+                                          <Select
+                                            value={effectiveSaveBotId}
+                                            onValueChange={(value) => {
+                                              if (typeof value === "string") {
+                                                setSaveTargetBotId(value);
+                                              }
+                                            }}
+                                          >
+                                            <SelectTrigger
+                                              size="xs"
+                                              aria-label={gt`Target bot workspace for attachments`}
+                                            >
+                                              <SelectValue>
+                                                {(value: string) =>
+                                                  bots.find((b) => b.id === value)?.name ?? value
+                                                }
+                                              </SelectValue>
+                                            </SelectTrigger>
+                                            <SelectPopup>
+                                              {bots.map((bot) => (
+                                                <SelectItem key={bot.id} value={bot.id}>
+                                                  {bot.name}
+                                                </SelectItem>
+                                              ))}
+                                            </SelectPopup>
+                                          </Select>
+                                        </div>
+                                      </div>
+                                    ) : null}
+                                    <div className="flex flex-wrap gap-1">
+                                      {entry.attachments.map((att) => (
+                                        <div
+                                          key={`${att.part ?? att.name}-${att.size}`}
+                                          className="flex items-center gap-0.5"
+                                        >
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            disabled={!att.part}
+                                            onClick={() => {
+                                              if (att.part) {
+                                                void downloadAttachment(
+                                                  selectedThread.accountId,
+                                                  entry.ref,
+                                                  att.part,
+                                                  att.name,
+                                                );
+                                              }
+                                            }}
+                                          >
+                                            <PaperclipIcon className="size-3" />
+                                            <span>
+                                              {att.name} ({formatBytes(att.size)})
+                                            </span>
+                                          </Button>
+                                          {canManage && att.part && bots.length > 0 ? (
+                                            <Button
+                                              size="xs"
+                                              variant="ghost"
+                                              disabled={busy}
+                                              aria-label={gt`Save ${{ name: att.name }} to bot workspace`}
+                                              onClick={() => {
+                                                if (att.part) {
+                                                  void saveAttachmentToWorkspace(
+                                                    selectedThread.accountId,
+                                                    entry.ref,
+                                                    att.part,
+                                                  );
+                                                }
+                                              }}
+                                            >
+                                              <FolderDownIcon className="size-3" />
+                                              <T>Save to workspace</T>
+                                            </Button>
+                                          ) : null}
+                                        </div>
+                                      ))}
+                                      {(entry.inline ?? []).map((inlineItem) => (
+                                        <Button
+                                          key={`${inlineItem.part}:${inlineItem.contentId}`}
+                                          size="xs"
+                                          variant="ghost"
+                                          onClick={() =>
                                             void downloadAttachment(
                                               selectedThread.accountId,
                                               entry.ref,
-                                              att.part,
-                                              att.name,
-                                            );
+                                              inlineItem.part,
+                                              inlineItem.contentId,
+                                            )
                                           }
-                                        }}
-                                      >
-                                        <PaperclipIcon className="size-3" />
-                                        <span>
-                                          {att.name} ({formatBytes(att.size)})
-                                        </span>
-                                      </Button>
-                                    ))}
-                                    {(entry.inline ?? []).map((inlineItem) => (
-                                      <Button
-                                        key={`${inlineItem.part}:${inlineItem.contentId}`}
-                                        size="xs"
-                                        variant="ghost"
-                                        onClick={() =>
-                                          void downloadAttachment(
-                                            selectedThread.accountId,
-                                            entry.ref,
-                                            inlineItem.part,
-                                            inlineItem.contentId,
-                                          )
-                                        }
-                                      >
-                                        <ImageIcon className="size-3" />
-                                        <span>
-                                          {inlineItem.contentId} ({formatBytes(inlineItem.size)})
-                                        </span>
-                                      </Button>
-                                    ))}
+                                        >
+                                          <ImageIcon className="size-3" />
+                                          <span>
+                                            {inlineItem.contentId} ({formatBytes(inlineItem.size)})
+                                          </span>
+                                        </Button>
+                                      ))}
+                                    </div>
                                   </div>
                                 ) : null}
                               </div>
@@ -3809,6 +4042,52 @@ export function BotEmailPanel({
                 onClick={() => void sendOrDraft(false)}
               >
                 <T>Send</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+
+      {deepLinkModalOpen ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setDeepLinkModalOpen(false);
+          }}
+        >
+          <DialogPopup className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                <T>Open email deep link</T>
+              </DialogTitle>
+              <DialogDescription>
+                <T>
+                  Paste an openbot://email/… or web email link to jump straight to that message.
+                </T>
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <Input
+                value={deepLinkUrl}
+                placeholder={gt`openbot://email/…`}
+                onChange={(event) => setDeepLinkUrl(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && deepLinkUrl.trim()) {
+                    event.preventDefault();
+                    void resolveAndOpenDeepLink(deepLinkUrl);
+                  }
+                }}
+              />
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeepLinkModalOpen(false)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                disabled={busy || !deepLinkUrl.trim()}
+                onClick={() => void resolveAndOpenDeepLink(deepLinkUrl)}
+              >
+                <T>Open</T>
               </Button>
             </DialogFooter>
           </DialogPopup>

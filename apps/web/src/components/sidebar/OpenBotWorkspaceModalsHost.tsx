@@ -1,3 +1,4 @@
+import type { OpenBotSpreadsheetFile } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T } from "gt-react";
@@ -5,6 +6,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { create } from "zustand";
 
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
+import type { BotIntegrationsTab } from "./BotIntegrations";
 import {
   Dialog,
   DialogDescription,
@@ -17,6 +19,10 @@ import {
 export type OpenBotWorkspaceModal =
   | "dashboard"
   | "tasks"
+  | "followUps"
+  | "archivedThreads"
+  | "spreadsheet"
+  | "meet"
   | "search"
   | "schedule"
   | "workflows"
@@ -32,6 +38,10 @@ export type OpenBotWorkspaceModal =
 const VALID_WORKSPACE_MODALS = new Set<OpenBotWorkspaceModal>([
   "dashboard",
   "tasks",
+  "followUps",
+  "archivedThreads",
+  "spreadsheet",
+  "meet",
   "search",
   "schedule",
   "workflows",
@@ -50,7 +60,8 @@ const WORKSPACE_TOOL_QUERY_PARAM = "tool";
 export interface OpenBotWorkspaceModalOptions {
   readonly tab?: "live" | "agent-threads";
   readonly taskId?: string | null;
-  readonly integrationsTab?: "github" | "messaging" | "google-apps";
+  readonly integrationsTab?: BotIntegrationsTab;
+  readonly spreadsheetFile?: OpenBotSpreadsheetFile | null;
 }
 
 interface OpenBotWorkspaceModalRequest {
@@ -90,6 +101,10 @@ export function closeOpenBotWorkspaceModal() {
 
 const BotDashboard = lazy(() => import("./BotDashboard.tsx"));
 const BotTasksPage = lazy(() => import("./BotTasksPage.tsx"));
+const BotFollowUps = lazy(() => import("./BotFollowUps.tsx"));
+const BotArchivedThreads = lazy(() => import("./BotArchivedThreads.tsx"));
+const BotSpreadsheetEditor = lazy(() => import("./BotSpreadsheetEditor.tsx"));
+const BotMeet = lazy(() => import("./BotMeetPanel.tsx"));
 const OpenBotGlobalSearchModal = lazy(() => import("../channels/OpenBotGlobalSearchModal.tsx"));
 const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
 const BotWorkflows = lazy(() => import("./BotWorkflows.tsx"));
@@ -301,6 +316,27 @@ export function OpenBotWorkspaceModalsHost() {
           initialTab={options?.tab}
           focusTaskId={options?.taskId ?? null}
         />
+      ) : modal === "followUps" ? (
+        <BotFollowUps
+          key={session}
+          environments={environments}
+          close={closeOpenBotWorkspaceModal}
+        />
+      ) : modal === "archivedThreads" ? (
+        <BotArchivedThreads
+          key={session}
+          environments={environments}
+          close={closeOpenBotWorkspaceModal}
+        />
+      ) : modal === "spreadsheet" ? (
+        <BotSpreadsheetEditor
+          key={session}
+          environments={environments}
+          close={closeOpenBotWorkspaceModal}
+          initialFile={options?.spreadsheetFile ?? null}
+        />
+      ) : modal === "meet" ? (
+        <BotMeet key={session} environments={environments} close={closeOpenBotWorkspaceModal} />
       ) : modal === "search" ? (
         <OpenBotGlobalSearchModal
           key={session}

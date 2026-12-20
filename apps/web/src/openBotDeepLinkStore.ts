@@ -28,6 +28,7 @@ export type OpenBotDeepLinkPayload =
     }
   | { readonly kind: "plugin"; readonly slug: string; readonly url: string }
   | { readonly kind: "invite"; readonly token: string; readonly url: string }
+  | { readonly kind: "email"; readonly url: string }
   | { readonly kind: "agent-template"; readonly url: string }
   | { readonly kind: "marketplace"; readonly url: string };
 
@@ -178,8 +179,23 @@ export function parseOpenBotWebDeepLink(rawUrl: string): OpenBotDeepLinkPayload 
     return { kind: "invite", token: extractInviteToken(parsed), url: value };
   }
 
+  if (
+    (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+    parsed.searchParams.get("email") &&
+    parsed.searchParams.get("emailAccount") &&
+    parsed.searchParams.get("emailMessage")
+  ) {
+    return { kind: "email", url: value };
+  }
+
   if (parsed.protocol !== "openbot:") return null;
   const host = parsed.hostname.toLowerCase();
+
+  if (host === "email") {
+    const message = parsed.searchParams.get("message")?.trim() ?? "";
+    const parts = parsed.pathname.replace(/^\/+/u, "").split("/").filter(Boolean);
+    return parts.length === 2 && message ? { kind: "email", url: value } : null;
+  }
 
   if (host === "mcp-auth") {
     const code = parsed.searchParams.get("code")?.trim() ?? "";

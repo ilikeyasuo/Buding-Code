@@ -24,6 +24,8 @@ import {
 } from "lucide-react";
 
 import { useBotDirectMessages } from "../sidebar/botDirectMessages";
+import { BotArchivedThreadsPanel } from "../sidebar/BotArchivedThreads";
+import { BotFollowUpsPanel } from "../sidebar/BotFollowUps";
 import BotPanelSettings from "../desktop/bots/BotPanelSettings";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -77,11 +79,45 @@ export function BotsSettingsPanel({
   return (
     <SettingsPageContainer>
       {connected ? (
-        <EnvironmentBots
-          key={environment.environmentId}
-          environment={environment}
-          preview={effectivePreview}
-        />
+        <>
+          <EnvironmentBots
+            key={environment.environmentId}
+            environment={environment}
+            preview={effectivePreview}
+          />
+          <SettingsSection
+            {...setting("follow-ups")}
+            description={
+              <T>
+                Review commitments, watched pull requests, proactive assistance offers, and
+                follow-up preferences.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotFollowUpsPanel
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+              />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            {...setting("bot-archived-threads")}
+            description={
+              <T>
+                Configure idle thread auto-archiving, run manual sweeps, and restore or delete
+                archived bot threads.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotArchivedThreadsPanel
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+              />
+            </div>
+          </SettingsSection>
+        </>
       ) : (
         <SettingsSection {...setting("bots")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">

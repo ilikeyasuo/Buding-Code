@@ -59,6 +59,8 @@ export interface OpenBotAdminPoliciesValue {
   readonly maxTurnsPerRun: number;
   readonly maxAgents: number | null;
   readonly browsingMemoryEnabled: boolean;
+  readonly showAcpNotes: boolean;
+  readonly defaultLocale: string;
   readonly notificationDefault: OpenBotNotificationDefault;
   readonly notificationSound: boolean;
 }
@@ -70,6 +72,8 @@ const DEFAULT_OPENBOT_ADMIN_POLICIES: OpenBotAdminPoliciesValue = {
   maxTurnsPerRun: 25,
   maxAgents: null,
   browsingMemoryEnabled: true,
+  showAcpNotes: false,
+  defaultLocale: "",
   notificationDefault: "all",
   notificationSound: true,
 };
@@ -198,6 +202,8 @@ function samePolicies(left: OpenBotAdminPoliciesValue, right: OpenBotAdminPolici
     left.maxTurnsPerRun === right.maxTurnsPerRun &&
     left.maxAgents === right.maxAgents &&
     left.browsingMemoryEnabled === right.browsingMemoryEnabled &&
+    left.showAcpNotes === right.showAcpNotes &&
+    left.defaultLocale === right.defaultLocale &&
     left.notificationDefault === right.notificationDefault &&
     left.notificationSound === right.notificationSound
   );
@@ -633,6 +639,7 @@ function OpenBotAdminPoliciesSettings({
       sharedPersonality: current.sharedPersonality.trim(),
       sharedInstructions: current.sharedInstructions.trim(),
       timezoneOverride: current.timezoneOverride.trim(),
+      defaultLocale: current.defaultLocale.trim(),
       maxTurnsPerRun: Math.min(
         MAX_TURNS_PER_RUN,
         Math.max(MIN_TURNS_PER_RUN, Math.round(current.maxTurnsPerRun)),
@@ -958,6 +965,46 @@ function OpenBotAdminPoliciesSettings({
               disabled={controlsDisabled}
               onCheckedChange={(checked) => updateDraft({ browsingMemoryEnabled: checked })}
             />
+          }
+        />
+
+        <SettingsRow
+          title={<T>Show ACP Notes</T>}
+          description={
+            <T>
+              Display internal ACP status notes in bot chats and channel timelines on this host.
+            </T>
+          }
+          control={
+            <Switch
+              checked={current.showAcpNotes}
+              disabled={controlsDisabled}
+              aria-label={gt`Show ACP Notes`}
+              onCheckedChange={(checked) => updateDraft({ showAcpNotes: checked })}
+            />
+          }
+        />
+
+        <SettingsRow
+          title={<T>Default Locale</T>}
+          description={
+            <T>
+              Default language tag for external messaging status notices (e.g. en, es, fr, ja).
+              Leave blank to use automatic detection.
+            </T>
+          }
+          control={
+            <div className="w-44">
+              <Input
+                size="sm"
+                maxLength={32}
+                value={current.defaultLocale}
+                disabled={controlsDisabled}
+                aria-label={gt`Default Locale`}
+                placeholder={gt`Auto (e.g. en)`}
+                onChange={(event) => updateDraft({ defaultLocale: event.target.value })}
+              />
+            </div>
           }
         />
       </SettingsSection>
@@ -1470,6 +1517,8 @@ function mapSnapshotPolicies(snapshot: OpenBotAdminPoliciesSnapshot): OpenBotAdm
       snapshot.policies.maxTurnsPerRun ?? DEFAULT_OPENBOT_ADMIN_POLICIES.maxTurnsPerRun,
     maxAgents: snapshot.policies.maxAgents,
     browsingMemoryEnabled: snapshot.policies.browsingMemoryEnabled,
+    showAcpNotes: snapshot.policies.showAcpNotes ?? false,
+    defaultLocale: snapshot.policies.defaultLocale ?? "",
     notificationDefault: snapshot.policies.notificationDefaults.mode,
     notificationSound: snapshot.policies.notificationDefaults.sound,
   };
@@ -1555,6 +1604,8 @@ function ConnectedOpenBotAdminPoliciesSettings({
           maxTurnsPerRun: next.maxTurnsPerRun,
           maxAgents: next.maxAgents,
           browsingMemoryEnabled: next.browsingMemoryEnabled,
+          showAcpNotes: next.showAcpNotes,
+          defaultLocale: next.defaultLocale.length > 0 ? next.defaultLocale : null,
           notificationDefaults: {
             mode: next.notificationDefault,
             sound: next.notificationSound,

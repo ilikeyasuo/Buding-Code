@@ -278,6 +278,9 @@ export function DesktopWebLinkCoordinator() {
             title: gt`Received NEAR wallet signature callback`,
           });
           return;
+        case "email":
+          openOpenBotWorkspaceModal("email");
+          return;
       }
     }
     const appPath = promptLinkAppPath(url);

@@ -1615,6 +1615,29 @@ export function ChatSettingsPanel() {
             />
           }
         />
+        <SettingsRow
+          {...setting("show-acp-notes")}
+          description={gt`Display ACP status notes in chat timelines when available.`}
+          resetAction={
+            settings.showAcpNotes !== DEFAULT_UNIFIED_SETTINGS.showAcpNotes ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset show ACP notes to default`}
+                onClick={() =>
+                  updateSettings({
+                    showAcpNotes: DEFAULT_UNIFIED_SETTINGS.showAcpNotes,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.showAcpNotes}
+              onCheckedChange={(checked) => updateSettings({ showAcpNotes: Boolean(checked) })}
+              aria-label={gt`Show ACP notes`}
+            />
+          }
+        />
       </SettingsSection>
 
       <SettingsSection id="activity" title={gt`Activity`}>

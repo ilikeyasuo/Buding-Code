@@ -1,16 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  ModelSelection,
-  OpenBotDiscordRole,
-  OpenBotMessagingAttachment,
-  OpenBotMessagingConnection,
-  OpenBotMessagingHistoryEntry,
-  OpenBotMessagingLiveStatus,
-  OpenBotMessagingPlatform,
-  OpenBotMessagingState,
-  OpenBotWhatsAppGroup,
-  OpenBotWhatsAppMode,
+import {
+  OPENBOT_MAX_GITHUB_ACCOUNTS,
+  OPENBOT_MESSAGING_STATUS_KEYS,
+  OPENBOT_MESSAGING_STATUS_LIMIT,
+  type EnvironmentId,
+  type ModelSelection,
+  type OpenBotDiscordRole,
+  type OpenBotMessagingAttachment,
+  type OpenBotMessagingConnection,
+  type OpenBotMessagingHistoryEntry,
+  type OpenBotMessagingLiveStatus,
+  type OpenBotMessagingPlatform,
+  type OpenBotMessagingState,
+  type OpenBotMessagingStatusKey,
+  type OpenBotMessagingStatusTexts,
+  type OpenBotWhatsAppGroup,
+  type OpenBotWhatsAppMode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -24,7 +29,9 @@ import {
   GlobeIcon,
   HistoryIcon,
   KeyRoundIcon,
+  MailIcon,
   MessageCircleIcon,
+  MessageSquareTextIcon,
   PaperclipIcon,
   PencilIcon,
   PlusIcon,
@@ -32,8 +39,10 @@ import {
   RefreshCwIcon,
   SendIcon,
   ShieldIcon,
+  StarIcon,
   Trash2Icon,
   UsersIcon,
+  VideoIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -46,7 +55,9 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { BotGoogleAppsPanel } from "./BotGoogleAppsPanel";
+import { BotMeetPanel } from "./BotMeetPanel";
 import { BotMobileBridgePanel } from "./BotMobileBridgePanel";
+import { BotOutlookPanel } from "./BotOutlookPanel";
 import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
 import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { Badge } from "../ui/badge";
@@ -96,6 +107,18 @@ const LIVE_STATUS_LABELS = {
   disconnected: msg("disconnected"),
   error: msg("error"),
 } as const satisfies Record<OpenBotMessagingLiveStatus, string>;
+
+const STATUS_TEXT_KEY_LABELS = {
+  working: msg("Working"),
+  queued: msg("Queued"),
+  busy: msg("Busy"),
+  delegated: msg("Delegated"),
+  stopped: msg("Stopped"),
+  failed: msg("Failed"),
+  noAnswer: msg("No answer"),
+} as const satisfies Record<OpenBotMessagingStatusKey, string>;
+
+export type BotIntegrationsTab = "github" | "messaging" | "google-apps" | "outlook" | "meet";
 
 const NONE_SELECT_VALUE = "__none__";
 const AUTO_MODEL_SELECT_VALUE = "__auto_model__";
@@ -258,7 +281,7 @@ export default function BotIntegrations({
 }: {
   readonly environments: readonly OpenBotEnvironment[];
   readonly close: () => void;
-  readonly defaultTab?: "github" | "messaging" | "google-apps";
+  readonly defaultTab?: BotIntegrationsTab;
 }) {
   return (
     <Dialog
@@ -274,8 +297,8 @@ export default function BotIntegrations({
           </DialogTitle>
           <DialogDescription>
             <T>
-              Connect Google Apps (Gmail, Calendar, Drive), GitHub workflows, or Telegram, Discord,
-              Slack, and WhatsApp bots.
+              Connect Google Apps, Outlook Mail &amp; Calendar, Google Meet, GitHub accounts, or
+              Telegram, Discord, Slack, and WhatsApp bots.
             </T>
           </DialogDescription>
         </DialogHeader>
@@ -303,7 +326,7 @@ export function BotIntegrationsPanel({
 }: {
   readonly environmentId: EnvironmentId;
   readonly label?: string | null;
-  readonly defaultTab?: "github" | "messaging" | "google-apps";
+  readonly defaultTab?: BotIntegrationsTab;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -330,11 +353,13 @@ export function BotIntegrationsPanel({
   const runMessaging = useAtomCommand(serverEnvironment.openbotMessagingAction);
   const updateBot = useAtomCommand(serverEnvironment.updateOpenBotBot, { reportFailure: false });
 
-  const [tab, setTab] = useState<"github" | "messaging" | "google-apps">(defaultTab);
+  const [tab, setTab] = useState<BotIntegrationsTab>(defaultTab);
   const [ghToken, setGhToken] = useState("");
   const [ghWebhookSecret, setGhWebhookSecret] = useState("");
   const [ghClientId, setGhClientId] = useState("");
   const [ghRepoFilter, setGhRepoFilter] = useState("");
+  const [ghAddToken, setGhAddToken] = useState("");
+  const [ghAddMakeDefault, setGhAddMakeDefault] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
 
@@ -372,6 +397,7 @@ export function BotIntegrationsPanel({
   const [connDefaultChat, setConnDefaultChat] = useState("");
   const [connChannelId, setConnChannelId] = useState("");
   const [connBotId, setConnBotId] = useState("");
+  const [connLocale, setConnLocale] = useState("");
 
   const [editing, setEditing] = useState<OpenBotMessagingConnection | null>(null);
   const [editName, setEditName] = useState("");
@@ -388,9 +414,22 @@ export function BotIntegrationsPanel({
   const [editReadOnly, setEditReadOnly] = useState(false);
   const [editStatusReactions, setEditStatusReactions] = useState(true);
   const [editWorkingMessage, setEditWorkingMessage] = useState(true);
+  const [editLocale, setEditLocale] = useState("");
+  const [editWaNoticePrivateGroups, setEditWaNoticePrivateGroups] = useState(false);
+  const [editWaNoticeLanguage, setEditWaNoticeLanguage] = useState("");
   const [editDefaultChat, setEditDefaultChat] = useState("");
   const [editChannelId, setEditChannelId] = useState("");
   const [editBotId, setEditBotId] = useState("");
+
+  const [statusTextsTarget, setStatusTextsTarget] = useState<OpenBotMessagingConnection | null>(
+    null,
+  );
+  const [statusTextsDraft, setStatusTextsDraft] = useState<OpenBotMessagingStatusTexts | null>(
+    null,
+  );
+  const [statusTextsDefaults, setStatusTextsDefaults] =
+    useState<OpenBotMessagingStatusTexts | null>(null);
+  const [statusTextsLoading, setStatusTextsLoading] = useState(false);
   const [pairingPhones, setPairingPhones] = useState<Record<string, string>>({});
   const [newSenderKind, setNewSenderKind] = useState<Record<string, "contact" | "group">>({});
   const [newSenderId, setNewSenderId] = useState<Record<string, string>>({});
@@ -506,6 +545,68 @@ export function BotIntegrationsPanel({
       .finally(() => setBusy(false));
   };
 
+  const handleAddGitHubAccount = () => {
+    if (!ghAddToken.trim()) return;
+    setBusy(true);
+    void runGitHub({
+      environmentId,
+      input: {
+        _tag: "addAccount",
+        token: ghAddToken.trim(),
+        makeDefault: ghAddMakeDefault,
+      },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          setGhAddToken("");
+          setGhAddMakeDefault(false);
+          toastManager.add({ type: "success", title: gt`GitHub account added` });
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleSetDefaultGitHubAccount = (login: string) => {
+    setBusy(true);
+    void runGitHub({
+      environmentId,
+      input: { _tag: "setDefaultAccount", login },
+    })
+      .then((res) => {
+        if (res._tag === "Success") {
+          toastManager.add({
+            type: "success",
+            title: gt`Default GitHub account set to @${{ login }}`,
+          });
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const handleRemoveGitHubAccount = (login: string) => {
+    void Promise.resolve(
+      requestConfirmDialog(gt`Remove GitHub account "@${{ login }}"?`, {
+        variant: "destructive",
+      }),
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      setBusy(true);
+      void runGitHub({
+        environmentId,
+        input: { _tag: "removeAccount", login },
+      })
+        .then((res) => {
+          if (res._tag === "Success") {
+            toastManager.add({
+              type: "info",
+              title: gt`GitHub account @${{ login }} removed`,
+            });
+          }
+        })
+        .finally(() => setBusy(false));
+    });
+  };
+
   const handleStartGitHubDeviceFlow = () => {
     setBusy(true);
     void runGitHub({
@@ -577,6 +678,7 @@ export function BotIntegrationsPanel({
     setConnDefaultChat("");
     setConnChannelId("");
     setConnBotId("");
+    setConnLocale("");
   };
 
   const handleOpenExternalUrl = (url: string) => {
@@ -637,6 +739,7 @@ export function BotIntegrationsPanel({
         ...(connDefaultChat.trim() ? { defaultChatId: connDefaultChat.trim() } : {}),
         ...(connChannelId ? { channelId: connChannelId } : {}),
         ...(connBotId ? { botId: connBotId } : {}),
+        ...(connLocale.trim() ? { locale: connLocale.trim() } : {}),
       },
     })
       .then((res) => {
@@ -677,9 +780,56 @@ export function BotIntegrationsPanel({
     setEditReadOnly(conn.readOnly ?? false);
     setEditStatusReactions(conn.statusReactions !== false);
     setEditWorkingMessage(conn.workingMessage !== false);
+    setEditLocale(conn.locale ?? "");
+    setEditWaNoticePrivateGroups(conn.whatsappFailureNotices?.privateGroups ?? false);
+    setEditWaNoticeLanguage(conn.whatsappFailureNotices?.language ?? "");
     setEditDefaultChat(conn.defaultChatId ?? "");
     setEditChannelId(conn.channelId ?? "");
     setEditBotId(conn.botId ?? "");
+  };
+
+  const openStatusTextsDialog = async (conn: OpenBotMessagingConnection) => {
+    setStatusTextsTarget(conn);
+    setStatusTextsLoading(true);
+    const res = await runMessaging({
+      environmentId,
+      input: { _tag: "getStatusTexts", connectionId: conn.id },
+    });
+    setStatusTextsLoading(false);
+    if (res._tag === "Success" && res.value._tag === "statusTexts") {
+      setStatusTextsDraft(res.value.texts);
+      setStatusTextsDefaults(res.value.defaults);
+      return;
+    }
+    const fallback: OpenBotMessagingStatusTexts = conn.statusTexts ?? {
+      working: "",
+      queued: "",
+      busy: "",
+      delegated: "",
+      stopped: "",
+      failed: "",
+      noAnswer: "",
+    };
+    setStatusTextsDraft(fallback);
+    setStatusTextsDefaults(fallback);
+  };
+
+  const handleSaveStatusTexts = async () => {
+    if (!statusTextsTarget || !statusTextsDraft) return;
+    setBusy(true);
+    const res = await runMessaging({
+      environmentId,
+      input: {
+        _tag: "setStatusTexts",
+        connectionId: statusTextsTarget.id,
+        texts: statusTextsDraft,
+      },
+    });
+    setBusy(false);
+    if (res._tag === "Success") {
+      setStatusTextsTarget(null);
+      toastManager.add({ type: "success", title: gt`Custom status texts saved` });
+    }
   };
 
   const handleSaveEdit = () => {
@@ -733,6 +883,15 @@ export function BotIntegrationsPanel({
         defaultChatId: editDefaultChat.trim() || null,
         channelId: editChannelId || null,
         botId: editBotId || null,
+        locale: editLocale.trim() || null,
+        ...(editing.platform === "whatsapp" || editing.platform === "whatsapp-agent"
+          ? {
+              whatsappFailureNotices: {
+                privateGroups: editWaNoticePrivateGroups,
+                language: editWaNoticeLanguage.trim(),
+              },
+            }
+          : {}),
       },
     })
       .then((res) => {
@@ -1091,6 +1250,22 @@ export function BotIntegrationsPanel({
             <GlobeIcon className="size-3" aria-hidden />
             <T>Google Apps</T>
           </Button>
+          <Button
+            size="xs"
+            variant={tab === "outlook" ? "secondary" : "ghost"}
+            onClick={() => setTab("outlook")}
+          >
+            <MailIcon className="size-3" aria-hidden />
+            <T>Outlook</T>
+          </Button>
+          <Button
+            size="xs"
+            variant={tab === "meet" ? "secondary" : "ghost"}
+            onClick={() => setTab("meet")}
+          >
+            <VideoIcon className="size-3" aria-hidden />
+            <T>Google Meet</T>
+          </Button>
         </div>
         <div className="flex items-center gap-1.5">
           {!canManageMessaging && !canManageGitHub ? (
@@ -1110,6 +1285,10 @@ export function BotIntegrationsPanel({
           <BotGoogleAppsPanel environmentId={environmentId} />
           <BotMobileBridgePanel environmentId={environmentId} />
         </div>
+      ) : tab === "outlook" ? (
+        <BotOutlookPanel environmentId={environmentId} />
+      ) : tab === "meet" ? (
+        <BotMeetPanel environmentId={environmentId} />
       ) : tab === "github" ? (
         AsyncResult.isFailure(githubResult) ? (
           <WorkspaceQueryFailure cause={githubResult.cause} />
@@ -1222,7 +1401,7 @@ export function BotIntegrationsPanel({
                       onClick={() => void runGitHub({ environmentId, input: { _tag: "refresh" } })}
                     >
                       <RefreshCwIcon className="size-3" aria-hidden />
-                      <T>Refresh</T>
+                      <T>Refresh all</T>
                     </Button>
                     <Button
                       size="xs"
@@ -1232,10 +1411,167 @@ export function BotIntegrationsPanel({
                         void runGitHub({ environmentId, input: { _tag: "disconnect" } })
                       }
                     >
-                      <T>Disconnect</T>
+                      <T>Disconnect all</T>
                     </Button>
                   </div>
                 </div>
+
+                {(() => {
+                  const accounts =
+                    githubResult.value.accounts && githubResult.value.accounts.length > 0
+                      ? githubResult.value.accounts
+                      : githubResult.value.login
+                        ? [
+                            {
+                              login: githubResult.value.login,
+                              avatarUrl: githubResult.value.avatarUrl,
+                              state:
+                                githubResult.value.state === "expired"
+                                  ? ("expired" as const)
+                                  : ("connected" as const),
+                              isDefault: true,
+                              repositories: githubResult.value.repositories,
+                            },
+                          ]
+                        : [];
+                  const defaultLogin =
+                    githubResult.value.defaultLogin ?? githubResult.value.login ?? null;
+                  const canAddMore = accounts.length < OPENBOT_MAX_GITHUB_ACCOUNTS;
+                  return (
+                    <div className="space-y-2.5 border-t border-border/60 pt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-medium">
+                          <T>
+                            Connected GitHub accounts (<Var>{accounts.length}</Var>/
+                            <Var>{OPENBOT_MAX_GITHUB_ACCOUNTS}</Var>)
+                          </T>
+                        </div>
+                        {canManageGitHub && canAddMore ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={handleStartGitHubDeviceFlow}
+                          >
+                            <GitBranchIcon className="size-3" aria-hidden />
+                            <T>Add via Device Flow</T>
+                          </Button>
+                        ) : null}
+                      </div>
+                      <div className="divide-y rounded-md border">
+                        {accounts.map((account) => {
+                          const isDefault =
+                            account.isDefault ||
+                            (defaultLogin !== null && account.login === defaultLogin);
+                          const repoCount = account.repositories?.length ?? 0;
+                          return (
+                            <div
+                              key={account.login}
+                              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">
+                                  @{account.login}
+                                </span>
+                                {isDefault ? (
+                                  <Badge size="sm" variant="default">
+                                    <StarIcon className="size-3" aria-hidden />
+                                    <T>Default</T>
+                                  </Badge>
+                                ) : null}
+                                <Badge
+                                  size="sm"
+                                  variant={account.state === "expired" ? "warning" : "secondary"}
+                                >
+                                  {account.state === "expired" ? <T>Expired</T> : <T>Connected</T>}
+                                </Badge>
+                                {repoCount > 0 ? (
+                                  <span className="text-2xs text-muted-foreground">
+                                    <T>
+                                      <Var>{repoCount}</Var> repos
+                                    </T>
+                                  </span>
+                                ) : null}
+                              </div>
+                              {canManageGitHub ? (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {!isDefault ? (
+                                    <Button
+                                      size="xs"
+                                      variant="outline"
+                                      disabled={busy}
+                                      onClick={() => handleSetDefaultGitHubAccount(account.login)}
+                                    >
+                                      <T>Set default</T>
+                                    </Button>
+                                  ) : null}
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void runGitHub({
+                                        environmentId,
+                                        input: { _tag: "refresh", login: account.login },
+                                      })
+                                    }
+                                  >
+                                    <RefreshCwIcon className="size-3" aria-hidden />
+                                    <T>Refresh</T>
+                                  </Button>
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => handleRemoveGitHubAccount(account.login)}
+                                  >
+                                    <Trash2Icon className="size-3" aria-hidden />
+                                    <T>Remove</T>
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {canManageGitHub && canAddMore ? (
+                        <details className="rounded-md border border-border/70 px-3 py-2 text-xs">
+                          <summary className="cursor-pointer font-medium text-muted-foreground">
+                            <T>Add another GitHub account by token</T>
+                          </summary>
+                          <div className="mt-2 space-y-2">
+                            <Input
+                              size="sm"
+                              type="password"
+                              value={ghAddToken}
+                              onChange={(event) => setGhAddToken(event.target.value)}
+                              placeholder={gt`GitHub personal access token (ghp_… or github_pat_…)`}
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <Switch
+                                  checked={ghAddMakeDefault}
+                                  onCheckedChange={setGhAddMakeDefault}
+                                />
+                                <span>
+                                  <T>Set as default account</T>
+                                </span>
+                              </div>
+                              <Button
+                                size="xs"
+                                disabled={busy || !ghAddToken.trim()}
+                                onClick={handleAddGitHubAccount}
+                              >
+                                <PlusIcon className="size-3" aria-hidden />
+                                <T>Add account</T>
+                              </Button>
+                            </div>
+                          </div>
+                        </details>
+                      ) : null}
+                    </div>
+                  );
+                })()}
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/50 px-2.5 py-2 text-xs">
                     <span className="font-mono break-all">
@@ -1605,6 +1941,13 @@ export function BotIntegrationsPanel({
                                 <T>Two-way auto-reply</T>
                               </Badge>
                             ) : null}
+                            {conn.locale ? (
+                              <Badge variant="outline">
+                                <T>
+                                  Locale: <Var>{conn.locale}</Var>
+                                </T>
+                              </Badge>
+                            ) : null}
                           </div>
                           <p className="text-xs text-muted-foreground">
                             {[
@@ -1750,6 +2093,15 @@ export function BotIntegrationsPanel({
                               })
                             }
                           />
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canManageMessaging || busy}
+                            onClick={() => void openStatusTextsDialog(conn)}
+                          >
+                            <MessageSquareTextIcon className="size-3" aria-hidden />
+                            <T>Status texts</T>
+                          </Button>
                           <Button
                             size="icon-xs"
                             variant="ghost"
@@ -2709,6 +3061,12 @@ export function BotIntegrationsPanel({
                       onChange={(event) => setConnDefaultChat(event.target.value)}
                       placeholder={gt`Default chat / channel ID (optional)`}
                     />
+                    <Input
+                      value={connLocale}
+                      maxLength={32}
+                      onChange={(event) => setConnLocale(event.target.value)}
+                      placeholder={gt`Connection locale override (e.g. en, es, fr, ja, optional)`}
+                    />
                     {channels.length > 0 ? (
                       <Select
                         value={connChannelId || NONE_SELECT_VALUE}
@@ -3030,6 +3388,35 @@ export function BotIntegrationsPanel({
                   onChange={(event) => setEditDefaultChat(event.target.value)}
                   placeholder={gt`Default chat / channel ID (optional)`}
                 />
+                <Input
+                  value={editLocale}
+                  maxLength={32}
+                  onChange={(event) => setEditLocale(event.target.value)}
+                  placeholder={gt`Connection locale override (e.g. en, es, fr, ja, leave blank for default)`}
+                />
+                {editing.platform === "whatsapp" || editing.platform === "whatsapp-agent" ? (
+                  <div className="space-y-2 rounded-md border p-2.5 text-xs">
+                    <div className="font-medium text-foreground">
+                      <T>WhatsApp failure notices</T>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">
+                        <T>Send failure notices in private groups</T>
+                      </span>
+                      <Switch
+                        checked={editWaNoticePrivateGroups}
+                        onCheckedChange={setEditWaNoticePrivateGroups}
+                      />
+                    </div>
+                    <Input
+                      size="sm"
+                      maxLength={32}
+                      value={editWaNoticeLanguage}
+                      onChange={(event) => setEditWaNoticeLanguage(event.target.value)}
+                      placeholder={gt`Failure notice language (e.g. auto, en, es)`}
+                    />
+                  </div>
+                ) : null}
                 {channels.length > 0 ? (
                   <Select
                     value={editChannelId || NONE_SELECT_VALUE}
@@ -3290,6 +3677,83 @@ export function BotIntegrationsPanel({
             <DialogFooter>
               <Button variant="ghost" onClick={() => setHistoryTarget(null)}>
                 <T>Close</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+
+      {statusTextsTarget ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setStatusTextsTarget(null);
+          }}
+        >
+          <DialogPopup className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                <T>
+                  Custom chat status texts: <Var>{statusTextsTarget.name}</Var>
+                </T>
+              </DialogTitle>
+              <DialogDescription>
+                <T>
+                  Customize automated status messages sent to users on this channel. Leave a field
+                  blank to use the default message.
+                </T>
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              {statusTextsLoading || !statusTextsDraft ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>Loading status texts…</T>
+                </p>
+              ) : (
+                <div className="space-y-2.5 text-xs">
+                  {OPENBOT_MESSAGING_STATUS_KEYS.map((key) => (
+                    <div key={key} className="space-y-1">
+                      <div className="text-2xs font-medium text-muted-foreground">
+                        {messages(STATUS_TEXT_KEY_LABELS[key])}
+                      </div>
+                      <Input
+                        size="sm"
+                        maxLength={OPENBOT_MESSAGING_STATUS_LIMIT}
+                        value={statusTextsDraft[key]}
+                        placeholder={statusTextsDefaults?.[key] || ""}
+                        onChange={(event) =>
+                          setStatusTextsDraft({
+                            ...statusTextsDraft,
+                            [key]: event.target.value,
+                          })
+                        }
+                      />
+                    </div>
+                  ))}
+                  {statusTextsDefaults ? (
+                    <div className="pt-1">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => setStatusTextsDraft({ ...statusTextsDefaults })}
+                      >
+                        <T>Reset to defaults</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setStatusTextsTarget(null)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                disabled={busy || statusTextsLoading || !statusTextsDraft}
+                onClick={() => void handleSaveStatusTexts()}
+              >
+                <T>Save status texts</T>
               </Button>
             </DialogFooter>
           </DialogPopup>

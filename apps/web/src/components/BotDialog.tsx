@@ -30,7 +30,7 @@ import { AsyncResult } from "effect/reactivity";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import { MemberAvatar } from "./channels/ChannelAvatar";
 import { openOpenBotShareCard } from "./sidebar/OpenBotShareCard";
-import { BotIcon, Share2Icon, StoreIcon } from "lucide-react";
+import { BotIcon, BrainIcon, Share2Icon, StoreIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
 
@@ -51,7 +51,7 @@ import { BotPictureEditor } from "./channels/BotPictureEditor";
 import { useEnvironmentBots } from "./channels/ChannelDialog";
 import { BOT_ROLE_PRESETS, type BotRolePreset } from "./bots/botRolePresets";
 import { useBotDirectMessages } from "./sidebar/botDirectMessages";
-import { BotMemoriesDialogHost } from "./settings/BotMemoriesDialog";
+import { BotMemoriesDialogHost, openBotMemoriesDialog } from "./settings/BotMemoriesDialog";
 import { Button } from "./ui/button";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
 import {
@@ -733,6 +733,15 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
                 <T>Publish to Marketplace</T>
               </Button>
             ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => openBotMemoriesDialog({ environmentId, bot: liveBot ?? editing })}
+            >
+              <BrainIcon aria-hidden />
+              <T>Memories</T>
+            </Button>
             <Button
               type="button"
               variant="outline"

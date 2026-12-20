@@ -12,6 +12,7 @@ import {
   type OpenBotLibraryFileSource,
   type OpenBotLibrarySnapshot,
   type OpenBotLibraryStorageBreakdown,
+  type OpenBotSpreadsheetFile,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { Plural, T, useGT, useMessages, Var } from "gt-react";
@@ -73,6 +74,7 @@ import {
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { useBotDirectMessages } from "./botDirectMessages";
+import { BotSpreadsheetEditorPanel } from "./BotSpreadsheetEditor";
 
 export interface BotLibraryItem {
   readonly id: string;
@@ -385,6 +387,10 @@ function ConnectedBotLibraryPanel({
   const { open: openBotDm } = useBotDirectMessages();
   const [actionBusy, setActionBusy] = useState(false);
   const [preview, setPreview] = useState<OpenBotLibraryFilePreview | null>(null);
+  const [editingSpreadsheet, setEditingSpreadsheet] = useState<{
+    readonly name: string;
+    readonly file: OpenBotSpreadsheetFile;
+  } | null>(null);
   const [refreshedStorage, setRefreshedStorage] = useState<OpenBotLibraryStorageBreakdown | null>(
     null,
   );
@@ -545,6 +551,14 @@ function ConnectedBotLibraryPanel({
   };
 
   const handleOpenFile = async (item: BotLibraryItem) => {
+    if (item.name.toLowerCase().endsWith(".xlsx") && item.path) {
+      const spreadsheetFile: OpenBotSpreadsheetFile =
+        item.ownerId !== null
+          ? { kind: "workspace", agentId: item.ownerId, path: item.path }
+          : { kind: "shared", path: item.path };
+      setEditingSpreadsheet({ name: item.name, file: spreadsheetFile });
+      return;
+    }
     setActionBusy(true);
     const result = await runAction({
       environmentId,
@@ -636,6 +650,34 @@ function ConnectedBotLibraryPanel({
                 <T>Download</T>
               </Button>
               <Button variant="outline" onClick={() => setPreview(null)}>
+                <T>Close</T>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+      {editingSpreadsheet ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditingSpreadsheet(null);
+          }}
+        >
+          <DialogPopup className="sm:max-w-5xl">
+            <DialogHeader>
+              <DialogTitle>{editingSpreadsheet.name}</DialogTitle>
+              <DialogDescription>
+                <T>Interactive spreadsheet viewer and cell editor.</T>
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <BotSpreadsheetEditorPanel
+                environmentId={environmentId}
+                initialFile={editingSpreadsheet.file}
+              />
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setEditingSpreadsheet(null)}>
                 <T>Close</T>
               </Button>
             </DialogFooter>
