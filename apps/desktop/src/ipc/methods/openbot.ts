@@ -34,6 +34,14 @@ import {
   type ScreenAskCapturePayload,
   setScreenAskShortcut,
 } from "../../openbot/screenAskWindow.ts";
+import {
+  applySelectionSpeechShortcut,
+  disposeSelectionSpeech,
+  getSelectionSpeechState,
+  readSelectionSpeechConfig,
+  type SelectionSpeechTriggerPayload,
+  writeSelectionSpeechConfig,
+} from "../../openbot/selectionSpeech.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
@@ -171,14 +179,114 @@ export const backgroundTraySet = DesktopIpc.makeIpcMethod({
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.openbot.backgroundTraySet")(function* (enabled) {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const controller = getActiveBackgroundTray();
+    const current = yield* readBackgroundTrayPreference(environment.stateDir);
+    const showInDock = controller ? controller.getShowInDock() : current.showInDock !== false;
     yield* writeBackgroundTrayPreference(environment.stateDir, {
       keepRunningInBackground: enabled,
+      showInDock,
     });
-    const controller = getActiveBackgroundTray();
     if (controller) {
       controller.setKeepRunningInBackground(enabled, { persist: false });
     }
     return enabled;
+  }),
+});
+
+export const showInDockGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SHOW_IN_DOCK_GET_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.showInDockGet")(function* () {
+    const controller = getActiveBackgroundTray();
+    if (controller) {
+      return controller.getShowInDock();
+    }
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const preference = yield* readBackgroundTrayPreference(environment.stateDir);
+    return preference.showInDock !== false;
+  }),
+});
+
+export const showInDockSet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SHOW_IN_DOCK_SET_CHANNEL,
+  payload: Schema.Boolean,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.showInDockSet")(function* (enabled) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const controller = getActiveBackgroundTray();
+    const current = yield* readBackgroundTrayPreference(environment.stateDir);
+    const keepRunningInBackground = controller
+      ? controller.getKeepRunningInBackground()
+      : current.keepRunningInBackground;
+    yield* writeBackgroundTrayPreference(environment.stateDir, {
+      keepRunningInBackground,
+      showInDock: enabled,
+    });
+    if (controller) {
+      controller.setShowInDock(enabled, { persist: false });
+    }
+    return enabled;
+  }),
+});
+
+const SelectionSpeechConfigPayloadSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  accelerator: Schema.NullOr(Schema.String),
+});
+
+const SelectionSpeechStateResultSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  accelerator: Schema.NullOr(Schema.String),
+  registered: Schema.Boolean,
+});
+
+function broadcastSelectionSpeechPayload(
+  targetWindow: Electron.BrowserWindow | null,
+  payload: SelectionSpeechTriggerPayload,
+): void {
+  const candidates =
+    targetWindow && !targetWindow.isDestroyed()
+      ? [targetWindow]
+      : Electron.BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+  const main = candidates[0] ?? null;
+  if (!main || main.webContents.isDestroyed()) return;
+  main.webContents.send(IpcChannels.OPENBOT_SELECTION_SPEECH_TRIGGER_CHANNEL, payload);
+}
+
+export const selectionSpeechGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SELECTION_SPEECH_GET_CHANNEL,
+  payload: Schema.Void,
+  result: SelectionSpeechStateResultSchema,
+  handler: Effect.fn("desktop.ipc.openbot.selectionSpeechGet")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const saved = yield* readSelectionSpeechConfig(environment.stateDir);
+    const current = getSelectionSpeechState();
+    return {
+      enabled: saved.enabled,
+      accelerator: saved.accelerator,
+      registered: current.registered,
+    };
+  }),
+});
+
+export const selectionSpeechSet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_SELECTION_SPEECH_SET_CHANNEL,
+  payload: SelectionSpeechConfigPayloadSchema,
+  result: SelectionSpeechStateResultSchema,
+  handler: Effect.fn("desktop.ipc.openbot.selectionSpeechSet")(function* (config) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const platform = yield* HostProcess.Platform;
+    const windowOption = yield* (yield* ElectronWindow.ElectronWindow).currentMainOrFirst;
+    const targetWindow = Option.isSome(windowOption) ? windowOption.value : null;
+    const state = applySelectionSpeechShortcut(config, platform, (payload) => {
+      broadcastSelectionSpeechPayload(targetWindow, payload);
+    });
+    yield* writeSelectionSpeechConfig(environment.stateDir, {
+      enabled: state.enabled,
+      accelerator: state.accelerator,
+    });
+    return state;
   }),
 });
 
@@ -358,10 +466,19 @@ export const browserWindowGetState = DesktopIpc.makeIpcMethod({
 
 export const installOpenBotDesktopCleanup = Effect.fn("desktop.ipc.openbot.installCleanup")(
   function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const platform = yield* HostProcess.Platform;
+    const savedSelectionSpeech = yield* readSelectionSpeechConfig(environment.stateDir);
+    if (savedSelectionSpeech.enabled && savedSelectionSpeech.accelerator) {
+      applySelectionSpeechShortcut(savedSelectionSpeech, platform, (payload) => {
+        broadcastSelectionSpeechPayload(null, payload);
+      });
+    }
     yield* Effect.sync(() => {
       Electron.app.once("will-quit", () => {
         disposeOpenBotBrowserWindows();
         disposeScreenAsk();
+        disposeSelectionSpeech();
         void disposeClientComputerRunner();
       });
     });

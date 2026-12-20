@@ -22,6 +22,8 @@ interface ComposerPendingApprovalActionsProps {
   isResponding: boolean;
   canRespond: boolean;
   disabled?: boolean;
+  /** Promote one-request scoped approval to a direct button on app tool approval cards. */
+  allowForRequest?: boolean | undefined;
   options?: ReadonlyArray<ProviderApprovalOption> | undefined;
   onRespondToApproval: (
     requestId: RuntimeRequestId,
@@ -51,6 +53,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   isResponding,
   canRespond,
   disabled = false,
+  allowForRequest = false,
   options: providerOptions,
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
@@ -61,13 +64,20 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const options: ReadonlyArray<ProviderApprovalOption> =
     providerOptions ??
     DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+  const requestScopeOption = allowForRequest
+    ? options.find((option) => option.decision === "acceptForSession" && option.scope !== "project")
+    : undefined;
   const primaryOptions = options.filter(
-    (option) => option.decision === "decline" || option.decision === "accept",
+    (option) =>
+      option.decision === "decline" ||
+      option.decision === "accept" ||
+      option === requestScopeOption,
   );
   const moreOptions = options.filter(
     (option) =>
       option.decision !== "decline" &&
       option.decision !== "accept" &&
+      option !== requestScopeOption &&
       (option.scope !== "project" || canRememberApproval),
   );
 
@@ -83,10 +93,11 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
             }
           },
         };
+        const labelText = option === requestScopeOption ? gt`Allow for this request` : option.label;
         const content = (
           <>
             {option.warning ? <TriangleAlertIcon className="size-3 shrink-0" /> : null}
-            <span>{option.label}</span>
+            <span>{labelText}</span>
           </>
         );
         const button = (

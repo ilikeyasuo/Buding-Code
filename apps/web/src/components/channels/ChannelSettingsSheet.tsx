@@ -17,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChannelPresentation";
 import { Link } from "@tanstack/react-router";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
@@ -122,7 +122,9 @@ function ChannelSettingsForm(props: {
   readonly bots: ReadonlyArray<OpenBotBot>;
 }) {
   const gt = useGT();
+  const locale = useLocale();
   const m = useMessages();
+  const numberFormat = new Intl.NumberFormat(locale);
   const { environmentId, channel, bots } = props;
   const settings = useEnvironmentSettings(environmentId);
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
@@ -342,53 +344,60 @@ function ChannelSettingsForm(props: {
           onCheckedChange={(checked) => void commit({ decisionRoutingEnabled: checked })}
         />
       </div>
-      <div className="flex items-start justify-between gap-4">
-        <div className="grid gap-0.5">
-          <span className="text-sm font-medium">
-            <T>Max concurrent bots</T>
-          </span>
-          <p className="text-xs text-muted-foreground">
-            <T>
-              How many bots can work at the same time in this channel. Extra bots queue until a slot
-              frees up.
-            </T>
-          </p>
-        </div>
-        <Select
-          value={String(parallelLimit)}
-          disabled={!canSave}
-          onValueChange={(value) => {
-            const parsed = Number(value);
-            if (
-              Number.isInteger(parsed) &&
-              parsed >= OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN &&
-              parsed <= OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX &&
-              parsed !== parallelLimit
-            ) {
-              void commit({ parallelLimit: parsed });
-            }
-          }}
-        >
-          <SelectTrigger size="sm" className="w-28" aria-label={gt`Max concurrent bots`}>
-            <SelectValue>
-              {(value: string) =>
-                Number(value) === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
-                  ? gt`${{ count: value }} (default)`
-                  : value
+      {channel.archived ? null : (
+        <div className="flex items-start justify-between gap-4">
+          <div className="grid gap-0.5">
+            <span className="text-sm font-medium">
+              <T>Max concurrent bots</T>
+            </span>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                How many bots can work at the same time in this channel. Extra bots queue until a
+                slot frees up.
+              </T>
+            </p>
+          </div>
+          <Select
+            value={String(parallelLimit)}
+            disabled={!canSave}
+            onValueChange={(value) => {
+              const parsed = Number(value);
+              if (
+                Number.isInteger(parsed) &&
+                parsed >= OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN &&
+                parsed <= OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX &&
+                parsed !== parallelLimit
+              ) {
+                void commit({ parallelLimit: parsed });
               }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {PARALLEL_LIMIT_OPTIONS.map((option) => (
-              <SelectItem key={option} value={String(option)}>
-                {option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
-                  ? gt`${{ count: String(option) }} (default)`
-                  : String(option)}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      </div>
+            }}
+          >
+            <SelectTrigger size="sm" className="w-28" aria-label={gt`Max concurrent bots`}>
+              <SelectValue>
+                {(value: string) => {
+                  const num = Number(value);
+                  const formatted = Number.isFinite(num) ? numberFormat.format(num) : value;
+                  return num === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                    ? gt`${{ count: formatted }} (default)`
+                    : formatted;
+                }}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {PARALLEL_LIMIT_OPTIONS.map((option) => {
+                const formatted = numberFormat.format(option);
+                return (
+                  <SelectItem key={option} value={String(option)}>
+                    {option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                      ? gt`${{ count: formatted }} (default)`
+                      : formatted}
+                  </SelectItem>
+                );
+              })}
+            </SelectPopup>
+          </Select>
+        </div>
+      )}
       <div className="flex items-start justify-between gap-4">
         <div className="grid gap-0.5">
           <Label htmlFor={isolatedId}>

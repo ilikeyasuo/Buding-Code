@@ -14,7 +14,7 @@ import {
   MessageSquareWarningIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -42,6 +42,29 @@ const EMPTY_DRAFT: AskUiDraft = {
 };
 
 const EMPTY_SELECT_VALUE = "__empty__";
+const REQUEST_ALLOWANCE_TTL_MS = 120_000;
+
+interface RequestAllowanceEntry {
+  readonly actionId: string;
+  readonly expiresAt: number;
+}
+
+function askUiAllowanceKey(
+  environmentId: EnvironmentId,
+  request: OpenBotAskUiRequest,
+): string | null {
+  if (request.danger || request.fields.some((field) => field.required)) return null;
+  const scope = request.threadId ?? request.agentId;
+  const title = request.title.trim().toLowerCase();
+  if (!title) return null;
+  return `${environmentId}:${request.agentId}:${scope}:${title}`;
+}
+
+function primaryConfirmAction(request: OpenBotAskUiRequest): OpenBotAskUiButton | null {
+  return (
+    request.actions.find((action) => !isCancelAction(action) && action.style !== "danger") ?? null
+  );
+}
 
 function filterAskUiRequests(
   requests: ReadonlyArray<OpenBotAskUiRequest>,
@@ -123,15 +146,45 @@ export function BotAskUiCard({
   const [drafts, setDrafts] = useState<Readonly<Record<string, AskUiDraft>>>({});
   const [validationErrors, setValidationErrors] = useState<Readonly<Record<string, string>>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [requestAllowances, setRequestAllowances] = useState<
+    Readonly<Record<string, RequestAllowanceEntry>>
+  >({});
+  const autoApprovedIds = useRef(new Set<string>());
+
+  const pending = AsyncResult.isSuccess(snapshotResult)
+    ? filterAskUiRequests(snapshotResult.value.pendingRequests, {
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(channelId !== undefined ? { channelId } : {}),
+        ...(threadIds !== undefined ? { threadIds } : {}),
+        ...(agentIds !== undefined ? { agentIds } : {}),
+      })
+    : [];
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-approve repeated identical AskUI tool prompts when the user chose "Allow for this request".
+  useEffect(() => {
+    if (!canRespond || pending.length === 0) return;
+    const now = Date.now();
+    for (const req of pending) {
+      if (autoApprovedIds.current.has(req.requestId)) continue;
+      const key = askUiAllowanceKey(environmentId, req);
+      if (!key) continue;
+      const allowance = requestAllowances[key];
+      if (!allowance || allowance.expiresAt <= now) continue;
+      const matched = req.actions.find((action) => action.id === allowance.actionId);
+      if (!matched || isCancelAction(matched)) continue;
+      autoApprovedIds.current.add(req.requestId);
+      void runAction({
+        environmentId,
+        input: {
+          _tag: "respond",
+          requestId: req.requestId,
+          actionId: matched.id,
+        },
+      });
+    }
+  }, [canRespond, environmentId, pending, requestAllowances, runAction]);
 
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
-
-  const pending = filterAskUiRequests(snapshotResult.value.pendingRequests, {
-    ...(threadId !== undefined ? { threadId } : {}),
-    ...(channelId !== undefined ? { channelId } : {}),
-    ...(threadIds !== undefined ? { threadIds } : {}),
-    ...(agentIds !== undefined ? { agentIds } : {}),
-  });
   if (pending.length === 0) return null;
 
   const hasDanger = pending.some((request) => request.danger);
@@ -183,7 +236,11 @@ export function BotAskUiCard({
     });
   };
 
-  const respond = async (req: OpenBotAskUiRequest, action: OpenBotAskUiButton) => {
+  const respond = async (
+    req: OpenBotAskUiRequest,
+    action: OpenBotAskUiButton,
+    options?: { readonly allowForRequest?: boolean },
+  ) => {
     const draft = draftFor(req.requestId);
     if (!isCancelAction(action)) {
       const missingField = req.fields.find(
@@ -225,6 +282,15 @@ export function BotAskUiCard({
         title: gt`Could not respond to the confirmation request`,
       });
       return;
+    }
+    if (options?.allowForRequest) {
+      const key = askUiAllowanceKey(environmentId, req);
+      if (key) {
+        setRequestAllowances((current) => ({
+          ...current,
+          [key]: { actionId: action.id, expiresAt: Date.now() + REQUEST_ALLOWANCE_TTL_MS },
+        }));
+      }
     }
     clearRequestState(req.requestId);
   };
@@ -434,6 +500,24 @@ export function BotAskUiCard({
                 >
                   <T>Skip</T>
                 </Button>
+                {(() => {
+                  const confirmAction =
+                    askUiAllowanceKey(environmentId, req) !== null
+                      ? primaryConfirmAction(req)
+                      : null;
+                  if (!confirmAction) return null;
+                  return (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={!canRespond || busy}
+                      onClick={() => void respond(req, confirmAction, { allowForRequest: true })}
+                    >
+                      <T>Allow for this request</T>
+                    </Button>
+                  );
+                })()}
                 {req.actions.map((action, index) => (
                   <Button
                     key={action.id}

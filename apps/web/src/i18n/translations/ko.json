@@ -272,6 +272,7 @@
   "024ec064a9f0b185": "가이드",
   "0252b24c45880c93": "릴레이 실시간 현황를 등록할 수 없습니다.",
   "025538a612b475ea": "건너뛰기",
+  "9ad1962d028c5c08": "Allow for this request",
   "02580e4a29a07979": "열림",
   "025dcc42eb22e58a": "마지막 메시지에서 스레드 열기",
   "026237597d7cf82d": "모니터 대기 중",
@@ -395,6 +396,11 @@
   "0359226e01475e50": "11월",
   "035b7343f23df8b2": "이 빌드에서는 T3 Connect를 사용할 수 없습니다.",
   "036c18c60c7bc7af": ["Delete folder \"", ["_gt_1"], "\" and its contents?"],
+  "4158dce23d51b1b6": "Add recipients…",
+  "db43238f0144b840": "Cc",
+  "f1eaca4e3de7b30b": "Add Cc recipients…",
+  "9f174b73369abe15": "Bcc",
+  "7cb1b3edf9d5f129": "Add Bcc recipients…",
   "03728d59d210ff9e": "브라우저 기기 도구 모음",
   "0379c50b189c248a": "브라우저 뷰포트",
   "037a4916bf2b0460": ["로컬 연결 카탈로그를 디코딩할 수 없습니다: ", ["cause"]],
@@ -1202,6 +1208,33 @@
   "0ad343123a7c449b": "제공자 로그인 링크를 복사하는 중 클립보드 API를 사용할 수 없습니다.",
   "0add2129da5668a3": "Username or email",
   "0ae6282b8624e9c1": "New conversation",
+  "a9a91eb02c97f636": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " routine run"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " consecutive routine runs"
+        ]
+      },
+      "t": "p"
+    }
+  },
   "0aec0587f838a979": ["연결 사용 여부를 설정할 수 없습니다: ", ["cause"]],
   "0aed6e958d5fffcd": "그룹화 규칙을 저장할 수 없습니다",
   "0af5347acc9ee0af": "Expo 호스트 편집",
@@ -2327,6 +2360,9 @@
   "15c3625e1fb38d6f": "탭 왼쪽으로 스크롤",
   "15c880499b66f931": "로켓",
   "15cf1e5f6faf65ee": "일치하는 음성이 없습니다.",
+  "8a99d69dbf01f3ba": "Global shortcut could not be registered. Choose another accelerator below so another app does not conflict with it.",
+  "642776d83743170d": "Press the global shortcut in any app to read your currently selected text aloud using your Read Aloud voice. Press again to stop.",
+  "05e245c500b50fd2": "Electron accelerator format, such as CommandOrControl+Shift+R or Alt+Shift+S.",
   "15cf3d003cde7ed7": [
     {
       "i": 1,
@@ -2338,7 +2374,6 @@
   "15d3e7167dfd5d77": "1Password service account token (ops_…)",
   "15d6b137becbec62": "이용 불가",
   "15dd6ee655517763": "읽기를 다시 시작할 수 없습니다.",
-  "15e0f848242303f1": "Add Bcc",
   "15e7a1936d3cab03": "No memories yet. The bots save what they learn in this channel here.",
   "15eb78d09462585e": "변경 사항을 살펴보고 자세히 읽어야 할 부분을 안내합니다.",
   "15ee8bc75c1646fe": "먼저 풀 리퀘스트를 선택하세요",
@@ -3623,6 +3658,33 @@
   "224e9839195b63b2": "취소",
   "2251f0d3881496b8": "스냅샷 단축키 변경",
   "2257dfe26873e24f": "No files in this folder yet.",
+  "45ff5da3edbbf30d": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " file"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " files"
+        ]
+      },
+      "t": "p"
+    }
+  },
   "225e23812ccb1c74": "Platform & Workspace",
   "226262f481b2a7c7": "Host-wide operating instructions and compliance rules appended to every bot run.",
   "226888126dc34606": "Could not load Home Screen Widgets.",
@@ -4501,7 +4563,6 @@
     "에서 관리합니다."
   ],
   "2a5a8df8e48a6371": "Progress",
-  "2a5f10414a0f681d": "To (comma-separated)",
   "2a61b633ec5035a5": "아직 에이전트 없음",
   "2a620f110cd844fd": "호스트 컴퓨터에서 구독하면 앞으로 30일간의 실행 일정을 볼 수 있습니다. 일시 중지된 루틴은 숨겨집니다.",
   "2a69e5a7c987613a": "컴퓨터 사용",
@@ -4936,6 +4997,7 @@
   "2e109cbe2e177777": "사이드바에 대한 간단한 질문",
   "2e169f0eee115b89": "Loading 2FA codes…",
   "2e197a009bb232c8": "Compose email",
+  "bfc4cfdeefc581f7": "Fix or remove invalid email addresses before sending.",
   "2e27dde274c005b2": "보고된 검사 없음",
   "2e281fa90f45f417": "상태를 변경할 수 없습니다",
   "2e2d1910c9859536": "일치하는 저장소 없음",
@@ -6816,6 +6878,7 @@
   "3d5a80b3632103bb": "에디터용 커뮤니티 색 테마입니다.",
   "3d5b9f9cfd475dd8": "종료 단축키 동작",
   "3842cf7f1da52541": "Keep running in background",
+  "3b4f4766c06a8593": "Show in Dock",
   "3d6039f3e56f6448": "호스트 상태 대기 중",
   "3d6868c98d7d9bc1": "접힘 펼침 접기 펼치기 파일 풀 리퀘스트 PR 코드 탭",
   "3d6d8e586fa21d85": "도구 모음 테두리",
@@ -7173,6 +7236,8 @@
   "3fbf44d30a514d17": "Approve & Fill",
   "3fc130f1e8170073": "길게 누르기 모드에서도 빠르게 두 번 누르면 종료됩니다.",
   "c8d0d2b3e5442b21": "Keep the app active in the system tray when closing the main window so bots, schedules, and external channels stay online.",
+  "9f0f669edb709b56": "When off, the Dock icon hides after you close the main window and the app stays accessible from the menu bar.",
+  "ed5c31aaea80d8b1": "Turn on Keep running in background first so the app remains reachable from the menu bar when hidden from the Dock.",
   "3fc19bfee09f966f": "Removed notification exception",
   "3fc4fa1f4a620f24": "이미지 복사",
   "3fc68f501cc416c3": "steps",
@@ -8429,7 +8494,6 @@
     ]
   ],
   "48e6bdb566eb0932": "/repository/name 같은 JSON 포인터를 입력하세요. 비워 두면 전체 이벤트 데이터를 비교합니다.",
-  "49067d05f28c2fbd": "Add Cc",
   "490be4c634be6a14": "업로드 실패",
   "490e920fc6f42605": ["Copied ", ["address"]],
   "491653697c4e2e32": "필터 삭제",
@@ -8438,6 +8502,7 @@
   "491887c4084c9d9a": "서버 연결을 끊을 수 없습니다",
   "492a438bf9dbd45d": "이 사이드 채팅은 삭제되었습니다.",
   "492e983fffbd2d95": "스레드 알림",
+  "cb82c7412b377512": "Only my agents",
   "c6f267a3911cf4d5": "Bot & channel notification rules",
   "9af2e060a4dbb94a": "Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.",
   "604f981c3cf90f10": ["Muted (", ["minutes"], "m)"],
@@ -8457,6 +8522,8 @@
     },
     ")"
   ],
+  "cb4d963add82e80f": "Other member",
+  "c2d0da879985fbf0": "My agent",
   "e27f68ed7052ab79": [
     "Channels (",
     {
@@ -8465,7 +8532,11 @@
     },
     ")"
   ],
+  "3c4374b192ed146e": "Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots. Messages in channels you joined still notify you.",
   "492f76ba8db526cd": "사용자 지정 위젯이 아직 없습니다. 봇에게 위젯 생성을 요청하면 여기에 표시됩니다.",
+  "b03b458bb4b76891": ["Invalid email address: ", ["address"]],
+  "8e660d5a06d07f5f": ["Edit recipient ", ["address"]],
+  "230aa2480586048b": ["Remove recipient ", ["address"]],
   "0339578b6769f187": ["Bridged to ", ["platform"], " (", ["status"], "). Open connectors"],
   "08ab66c39fe23872": [["count"], " more bridged channels"],
   "32696f67bdc7779a": [
@@ -8485,6 +8556,16 @@
     }
   ],
   "b4e0e625ecdbf2a1": "Automated runs and privileged bot tools are paused until Safe Mode is exited.",
+  "df686d069edfd2c7": "Summary copied",
+  "bfcec8b4d55fa8ba": "Could not render share card image",
+  "847a8fc1363ecc29": "Share card image copied",
+  "acf4e5ffad075de3": "Could not copy share card image",
+  "35ec6db65a8470e5": "Image clipboard is not supported in this browser",
+  "6db1a5098b3778b6": "Share card preview",
+  "c8d211d43840e700": "Export a clean summary card to share with your team without exposing private prompts or instructions.",
+  "eaed43a6432d2420": "Copy summary",
+  "7bd0b4e85c75c8ae": "Copy image",
+  "49d29fd5095c1bc6": "Download PNG",
   "49318e1b23f9a511": [["count"], " new message"],
   "49336f518559291d": "전역 기본값 사용",
   "493685e264877b13": "액세스 표시 대상",
@@ -13645,6 +13726,8 @@
   "778771cda9fabf61": "머신",
   "77890f0fabaebe46": "Folders every member can change files and run commands in.",
   "778974ab6b1dfd1e": "NEAR 지갑 서명 콜백을 수신했습니다",
+  "ba27d6f23812c0b9": "No selected text found to read aloud",
+  "0d8694914b819514": "Could not read selected text aloud",
   "778996e87f60995b": "기기 컨트롤",
   "778f3284af2b6990": "This file is not a picture we can use.",
   "7791742364cd45b9": [
@@ -15320,6 +15403,7 @@
   "86a2917f997a6e61": "허용",
   "86a54b5fcb1e78e9": [["count"], " members"],
   "5bd3a6003b025c1c": "Side question",
+  "3d80cdac15d22d05": "Share card",
   "86ae93641ba184ad": [
     {
       "i": 1,
@@ -15581,6 +15665,8 @@
   "8875da1dd20012e8": "응답 스트리밍 기본값으로 재설정",
   "887c46ae45aa6f39": "No bots found in this environment.",
   "887e8539c28d9150": "GPT Live 음성",
+  "61b9a2b64c6a3639": "Read selected text aloud",
+  "823721b59119f30b": "Selection read-aloud shortcut",
   "887fed5de9d3348f": "기기 펼치기",
   "88800e359e197493": ["새 ", ["tracker"], " 계정용입니다."],
   "8884cc0b9558c120": [
@@ -15766,6 +15852,7 @@
   "8a0d63098b57730b": "기본 작업 영역",
   "8a0ee30310422da0": "Apple Speech가 무음을 자체적으로 처리합니다.",
   "8a135e63b19b5636": "Settings",
+  "91a9a9ac4ad4d609": "All Inboxes",
   "8a14edbbeff4ced8": ["환경 클라우드 기본 설정을 업데이트할 수 없습니다: ", ["detail"]],
   "8a180a194cd718f9": "방향",
   "8a1f9bbe21d7c3c8": "이전",
@@ -18393,6 +18480,7 @@
   "a32bedfa7112003e": "선택기에 표시되는 선택적 표시입니다.",
   "a338ec1b5745c745": [["count"], "초"],
   "a33947f17a81a235": "승인",
+  "d906a857bc7314bf": "Allow for this request",
   "a33b873abd6964bd": "Custom scope key…",
   "a33cdfb565a4cde6": "bot activity approvals questions replies displays haptics",
   "a34017c7bb90d72b": "명령 팔레트의 스냅샷 찍기를 사용해 창을 선택하세요.",
@@ -19325,6 +19413,18 @@
   "aa2bccb8210fafaa": "연결 시간이 초과되었습니다",
   "aa2ce9df34ac4c58": "Device name",
   "aa30e856573729b0": "코드 블록, 변경 사항, 파일 미리 보기, 터미널입니다.",
+  "e19cbdef13dea1a7": "Text weight",
+  "886d7d40b92a5b9f": "Adjust the stroke weight of body text across the app.",
+  "f951672e98aa51a1": "Reset text weight to default",
+  "12e72bb6c7bdd471": "Letter spacing",
+  "d4c35b9a78e9f75e": "Adjust spacing between characters in interface and chat prose.",
+  "7f9d8bc2c1af4d4d": "Reset letter spacing to default",
+  "b41023e9f5c4f28a": "Chat text size",
+  "2d3b9f72a048a400": "Scale message text and inline code in chats and channels.",
+  "51883c3e7dc9e015": "Reset chat text size to default",
+  "fd424d1bcb5888a8": "Chat line spacing",
+  "2b1b59e942ac9643": "Adjust line height for messages in chats and channels.",
+  "60d42f1936e1d8c3": "Reset chat line spacing to default",
   "aa32886149a65e0e": "기본값",
   "aa33f1bf18961089": "검토 요청됨",
   "aa39617918698ec0": [
@@ -20470,7 +20570,6 @@
       }
     ]
   ],
-  "b4f234009d78cf31": "Cc (comma-separated)",
   "b4f2e68371e5be85": [["provider"], " 기본 URL"],
   "b4f559305d53abfa": "레이블",
   "b4f7b1026cc9d789": "저장소 불러오는 중...",
@@ -21379,7 +21478,6 @@
   "bd43ef78050fc7b2": [["hours"], "시간 ", ["minutes"], "분"],
   "bd4f319919f61b8c": "실행 중단됨",
   "bd53877ec7b77c03": "Backup model",
-  "bd54f73080ec02af": "Cc",
   "bd552766bcbbe3b3": "데스크톱 앱",
   "bd5b049b93e60696": "호스트가 잠기면 일시 중지",
   "bd65c3908eec3568": "Browser takeover requested",
@@ -25277,7 +25375,6 @@
       }
     ]
   ],
-  "dfd8290f2963d1a6": "Bcc (comma-separated)",
   "dfdca07d37c3e27b": [
     ["label"],
     "은(는) Bud Code ",
@@ -25894,7 +25991,6 @@
   ],
   "e67452f247cc5272": "확장 사용 안 함",
   "e67ee465aa5f4640": "클라이언트 저전력 시 일시 중지",
-  "e6803f5e38930d4f": "Add Cc",
   "e680f3baa388d993": "이슈 검색",
   "e68324912c65361b": "Enterprise Edition",
   "e68641b96cc3941d": [
@@ -27449,6 +27545,7 @@
   "f2e505be20625869": "Pick what the bot runs on, then who it is. It gets its own project, and its duties go into the rules file there.",
   "f2e60853b738f9df": "시뮬레이터 및 에뮬레이터 목록 조회",
   "f2f37e7938ea2ed7": "Publish to Marketplace",
+  "caba814f204b40ac": "Share card",
   "f2fa64d0e10aef83": "시간",
   "f2fb5b61a63f3149": "수락됨",
   "f2fd6e03515d9abc": "참여로 필터",
@@ -28248,6 +28345,19 @@
   "fa542920632a5a63": "Send test message",
   "fa5a58bf48e9107b": "Terminal output copied",
   "fa5c248366807681": "추가",
+  "5c6ac8a876a32c07": "Light",
+  "a7628bd52300e168": "Regular",
+  "dfe57fb00c099496": "Medium",
+  "aabaae13c6e26d5e": "Tight",
+  "77b9b79874b55c1e": "Regular",
+  "37fc38306fb5f8d9": "Wide",
+  "9d88cdb847731c6b": "Small",
+  "9ea42f09193d06b4": "Regular",
+  "831cb163084bd062": "Large",
+  "13422cec31580df6": "Larger",
+  "16349f3171ae9a55": "Compact",
+  "f22665bf04babcd5": "Regular",
+  "6929453a7e43daf0": "Relaxed",
   "fa5e7cd6b78fa81f": "해당 확장 패키지가 선택한 Open VSX 테마와 일치하지 않습니다.",
   "fa6acf99c39dab2a": "Notification Defaults",
   "fa6f16ce77941aee": [

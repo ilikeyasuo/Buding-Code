@@ -14,7 +14,7 @@ import {
   type OpenBotLibraryStorageBreakdown,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
   DownloadIcon,
@@ -1437,164 +1437,244 @@ function BotLibraryPanel({
           ) : null}
 
           {/* File list / grid */}
-          {busy && items.length === 0 ? (
-            <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
-              <T>Loading files…</T>
-            </div>
-          ) : visibleItems.length === 0 ? (
-            <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-              {searchQuery.trim() || fileTypeFilter !== "all" ? (
-                <T>No files match your filters.</T>
-              ) : selection === "starred" ? (
-                <T>No starred files yet.</T>
-              ) : (
-                <T>No files in this folder yet.</T>
-              )}
-            </div>
-          ) : viewMode === "grid" ? (
-            <div className="grid max-h-[26rem] gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
-              {visibleItems.map((item) => {
-                const owner = ownerDisplayName(item);
-                const folder = item.folderId ? folderById.get(item.folderId) : undefined;
-                return (
-                  <div
-                    key={item.id}
-                    className="flex flex-col justify-between gap-2 rounded-lg border p-2.5 transition-colors hover:bg-accent/25"
-                  >
-                    <div className="flex items-start justify-between gap-1.5">
+          {(() => {
+            const visibleChildFolders =
+              viewMode === "grid" &&
+              selection !== "starred" &&
+              !searchQuery.trim() &&
+              fileTypeFilter === "all"
+                ? folders.filter((folder) => (folder.parentId ?? null) === selectedFolderId)
+                : [];
+            if (busy && items.length === 0) {
+              return (
+                <div className="rounded-lg border p-6 text-center text-sm text-muted-foreground">
+                  <T>Loading files…</T>
+                </div>
+              );
+            }
+            if (visibleItems.length === 0 && visibleChildFolders.length === 0) {
+              return (
+                <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+                  {searchQuery.trim() || fileTypeFilter !== "all" ? (
+                    <T>No files match your filters.</T>
+                  ) : selection === "starred" ? (
+                    <T>No starred files yet.</T>
+                  ) : (
+                    <T>No files in this folder yet.</T>
+                  )}
+                </div>
+              );
+            }
+            if (viewMode === "grid") {
+              return (
+                <div className="grid max-h-[26rem] gap-3 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+                  {visibleChildFolders.map((folder) => {
+                    const branch = collectFolderBranch(folders, folder.id);
+                    const folderItems = items.filter(
+                      (item) =>
+                        item.folderId !== null &&
+                        item.folderId !== undefined &&
+                        branch.has(item.folderId),
+                    );
+                    const previewSheets = folderItems.slice(0, 3);
+                    return (
+                      <button
+                        key={`folder-card:${folder.id}`}
+                        type="button"
+                        onClick={() => setSelection({ folderId: folder.id })}
+                        className="library-folder-card group relative flex h-36 flex-col justify-end overflow-hidden rounded-xl border border-border/80 bg-muted/35 text-left transition-colors hover:border-primary/45 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                      >
+                        <div className="pointer-events-none absolute inset-x-0 top-0 bottom-8">
+                          {previewSheets.length > 0 ? (
+                            previewSheets.map((previewItem) => (
+                              <div
+                                key={previewItem.id}
+                                className="library-folder-card-sheet flex flex-col items-center justify-center gap-1 rounded-lg border border-border/80 bg-card/95 p-2 shadow-sm"
+                              >
+                                <FileTypeIcon item={previewItem} />
+                                <span className="max-w-full truncate text-3xs text-muted-foreground">
+                                  {previewItem.name}
+                                </span>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="library-folder-card-sheet flex items-center justify-center rounded-lg border border-dashed border-border/70 bg-card/70">
+                              <FolderIcon className="size-4 text-muted-foreground/60" aria-hidden />
+                            </div>
+                          )}
+                        </div>
+                        <div className="library-folder-card-front flex h-16 items-center gap-2.5 rounded-b-xl px-3">
+                          <FolderIcon className="size-4 shrink-0 text-primary" aria-hidden />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-semibold text-foreground">
+                              {folder.name}
+                            </div>
+                            <div className="text-2xs text-muted-foreground tabular-nums">
+                              <T>
+                                <Plural
+                                  n={folderItems.length}
+                                  one={
+                                    <>
+                                      <Var>{folderItems.length}</Var> file
+                                    </>
+                                  }
+                                >
+                                  <Var>{folderItems.length}</Var> files
+                                </Plural>
+                              </T>
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {visibleItems.map((item) => {
+                    const owner = ownerDisplayName(item);
+                    const folder = item.folderId ? folderById.get(item.folderId) : undefined;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex flex-col justify-between gap-2 rounded-lg border p-2.5 transition-colors hover:bg-accent/25"
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          {canManage ? (
+                            <Checkbox
+                              checked={selectedFileSet.has(item.id)}
+                              disabled={busy || batchBusy}
+                              aria-label={gt`Select ${{ name: item.name }}`}
+                              onCheckedChange={() => toggleFileSelected(item.id)}
+                            />
+                          ) : null}
+                          <button
+                            type="button"
+                            disabled={!onOpenFile}
+                            onClick={() => void onOpenFile?.(item)}
+                            className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:cursor-default"
+                          >
+                            <FileTypeIcon item={item} />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-medium">{item.name}</div>
+                              {item.path ? (
+                                <div className="truncate text-2xs text-muted-foreground">
+                                  {item.path}
+                                </div>
+                              ) : null}
+                            </div>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {onToggleStar ? (
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                disabled={busy}
+                                aria-label={item.starred ? gt`Unstar file` : gt`Star file`}
+                                onClick={() => void onToggleStar(item.id, !item.starred)}
+                              >
+                                <StarIcon
+                                  className={`size-3.5 ${
+                                    item.starred
+                                      ? "fill-current text-warning"
+                                      : "text-muted-foreground"
+                                  }`}
+                                  aria-hidden
+                                />
+                              </Button>
+                            ) : null}
+                            {renderFileActionsMenu(item)}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-2xs text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge variant={item.ownerId ? "secondary" : "outline"} size="sm">
+                              {owner}
+                            </Badge>
+                            {folder && selectedFolderId === null ? (
+                              <Badge variant="outline" size="sm">
+                                {folder.name}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <span>{formatBytes(item.sizeBytes)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            }
+            return (
+              <div className="max-h-[26rem] divide-y overflow-y-auto rounded-lg border">
+                {visibleItems.map((item) => {
+                  const owner = ownerDisplayName(item);
+                  const folder = item.folderId ? folderById.get(item.folderId) : undefined;
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center gap-1 pr-2 transition-colors hover:bg-accent/25"
+                    >
                       {canManage ? (
-                        <Checkbox
-                          checked={selectedFileSet.has(item.id)}
-                          disabled={busy || batchBusy}
-                          aria-label={gt`Select ${{ name: item.name }}`}
-                          onCheckedChange={() => toggleFileSelected(item.id)}
-                        />
+                        <div className="pl-2.5">
+                          <Checkbox
+                            checked={selectedFileSet.has(item.id)}
+                            disabled={busy || batchBusy}
+                            aria-label={gt`Select ${{ name: item.name }}`}
+                            onCheckedChange={() => toggleFileSelected(item.id)}
+                          />
+                        </div>
                       ) : null}
                       <button
                         type="button"
                         disabled={!onOpenFile}
                         onClick={() => void onOpenFile?.(item)}
-                        className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:cursor-default"
+                        className="flex min-w-0 flex-1 items-center gap-2.5 p-2.5 text-left disabled:cursor-default"
                       >
                         <FileTypeIcon item={item} />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium">{item.name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-medium">{item.name}</span>
+                            <Badge variant={item.ownerId ? "secondary" : "outline"} size="sm">
+                              {owner}
+                            </Badge>
+                            {folder && selectedFolderId === null ? (
+                              <Badge variant="outline" size="sm">
+                                {folder.name}
+                              </Badge>
+                            ) : null}
+                          </div>
                           {item.path ? (
-                            <div className="truncate text-2xs text-muted-foreground">
-                              {item.path}
-                            </div>
+                            <p className="truncate text-2xs text-muted-foreground">{item.path}</p>
                           ) : null}
+                        </div>
+                        <div className="shrink-0 text-right text-2xs text-muted-foreground">
+                          <div className="font-medium text-foreground">
+                            {formatBytes(item.sizeBytes)}
+                          </div>
+                          {item.updatedAt ? <div>{item.updatedAt.slice(0, 10)}</div> : null}
                         </div>
                       </button>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        {onToggleStar ? (
-                          <Button
-                            size="icon-xs"
-                            variant="ghost"
-                            disabled={busy}
-                            aria-label={item.starred ? gt`Unstar file` : gt`Star file`}
-                            onClick={() => void onToggleStar(item.id, !item.starred)}
-                          >
-                            <StarIcon
-                              className={`size-3.5 ${
-                                item.starred ? "fill-current text-warning" : "text-muted-foreground"
-                              }`}
-                              aria-hidden
-                            />
-                          </Button>
-                        ) : null}
-                        {renderFileActionsMenu(item)}
-                      </div>
+                      {onToggleStar ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={busy}
+                          aria-label={item.starred ? gt`Unstar file` : gt`Star file`}
+                          onClick={() => void onToggleStar(item.id, !item.starred)}
+                        >
+                          <StarIcon
+                            className={`size-3.5 ${
+                              item.starred ? "fill-current text-warning" : "text-muted-foreground"
+                            }`}
+                            aria-hidden
+                          />
+                        </Button>
+                      ) : null}
+                      {renderFileActionsMenu(item)}
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-2xs text-muted-foreground">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant={item.ownerId ? "secondary" : "outline"} size="sm">
-                          {owner}
-                        </Badge>
-                        {folder && selectedFolderId === null ? (
-                          <Badge variant="outline" size="sm">
-                            {folder.name}
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <span>{formatBytes(item.sizeBytes)}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="max-h-[26rem] divide-y overflow-y-auto rounded-lg border">
-              {visibleItems.map((item) => {
-                const owner = ownerDisplayName(item);
-                const folder = item.folderId ? folderById.get(item.folderId) : undefined;
-                return (
-                  <div
-                    key={item.id}
-                    className="flex items-center gap-1 pr-2 transition-colors hover:bg-accent/25"
-                  >
-                    {canManage ? (
-                      <div className="pl-2.5">
-                        <Checkbox
-                          checked={selectedFileSet.has(item.id)}
-                          disabled={busy || batchBusy}
-                          aria-label={gt`Select ${{ name: item.name }}`}
-                          onCheckedChange={() => toggleFileSelected(item.id)}
-                        />
-                      </div>
-                    ) : null}
-                    <button
-                      type="button"
-                      disabled={!onOpenFile}
-                      onClick={() => void onOpenFile?.(item)}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 p-2.5 text-left disabled:cursor-default"
-                    >
-                      <FileTypeIcon item={item} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-medium">{item.name}</span>
-                          <Badge variant={item.ownerId ? "secondary" : "outline"} size="sm">
-                            {owner}
-                          </Badge>
-                          {folder && selectedFolderId === null ? (
-                            <Badge variant="outline" size="sm">
-                              {folder.name}
-                            </Badge>
-                          ) : null}
-                        </div>
-                        {item.path ? (
-                          <p className="truncate text-2xs text-muted-foreground">{item.path}</p>
-                        ) : null}
-                      </div>
-                      <div className="shrink-0 text-right text-2xs text-muted-foreground">
-                        <div className="font-medium text-foreground">
-                          {formatBytes(item.sizeBytes)}
-                        </div>
-                        {item.updatedAt ? <div>{item.updatedAt.slice(0, 10)}</div> : null}
-                      </div>
-                    </button>
-                    {onToggleStar ? (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        disabled={busy}
-                        aria-label={item.starred ? gt`Unstar file` : gt`Star file`}
-                        onClick={() => void onToggleStar(item.id, !item.starred)}
-                      >
-                        <StarIcon
-                          className={`size-3.5 ${
-                            item.starred ? "fill-current text-warning" : "text-muted-foreground"
-                          }`}
-                          aria-hidden
-                        />
-                      </Button>
-                    ) : null}
-                    {renderFileActionsMenu(item)}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {/* Storage usage summary bar per owner */}
           <div className="space-y-2 rounded-lg border p-3">

@@ -12,8 +12,16 @@ import {
   MIN_TERMINAL_FONT_SIZE,
 } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import {
+  DEFAULT_TEXT_STYLE,
+  setTextStyle,
+  TEXT_STYLE_OPTIONS,
+  useTextStyle,
+  type TextStyleOption,
+  type TextStyleSetting,
+} from "../../textStylePreference";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { isMacPlatform } from "../../lib/utils";
 import { Input } from "../ui/input";
@@ -352,6 +360,123 @@ function SimpleFontRows() {
   );
 }
 
+const TEXT_WEIGHT_LABELS: Record<TextStyleOption<"textWeight">, string | Msg> = {
+  light: msg({ context: "text weight" })`Light`,
+  regular: msg({ context: "text weight" })`Regular`,
+  medium: msg({ context: "text weight" })`Medium`,
+};
+
+const LETTER_SPACING_LABELS: Record<TextStyleOption<"letterSpacing">, string | Msg> = {
+  tight: msg({ context: "letter spacing" })`Tight`,
+  regular: msg({ context: "letter spacing" })`Regular`,
+  wide: msg({ context: "letter spacing" })`Wide`,
+};
+
+const CHAT_TEXT_SIZE_LABELS: Record<TextStyleOption<"chatTextSize">, string | Msg> = {
+  small: msg({ context: "chat text size" })`Small`,
+  regular: msg({ context: "chat text size" })`Regular`,
+  large: msg({ context: "chat text size" })`Large`,
+  larger: msg({ context: "chat text size" })`Larger`,
+};
+
+const CHAT_LINE_SPACING_LABELS: Record<TextStyleOption<"chatLineSpacing">, string | Msg> = {
+  compact: msg({ context: "chat line spacing" })`Compact`,
+  regular: msg({ context: "chat line spacing" })`Regular`,
+  relaxed: msg({ context: "chat line spacing" })`Relaxed`,
+};
+
+function TextStyleSelectRow<Setting extends TextStyleSetting>({
+  setting,
+  title,
+  description,
+  resetLabel,
+  labels,
+}: {
+  readonly setting: Setting;
+  readonly title: string;
+  readonly description: string;
+  readonly resetLabel: string;
+  readonly labels: Record<TextStyleOption<Setting>, string | Msg>;
+}) {
+  const m = useMessages();
+  const textStyle = useTextStyle();
+  const value = textStyle[setting];
+  const defaultValue = DEFAULT_TEXT_STYLE[setting];
+  const options = TEXT_STYLE_OPTIONS[setting] as readonly TextStyleOption<Setting>[];
+  return (
+    <SettingsRow
+      title={title}
+      description={description}
+      devicePreference
+      resetAction={
+        value !== defaultValue ? (
+          <SettingResetButton
+            ariaLabel={resetLabel}
+            onClick={() => setTextStyle({ [setting]: defaultValue })}
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={value}
+          onValueChange={(next) => {
+            if (options.some((option) => option === next)) {
+              setTextStyle({ [setting]: next as TextStyleOption<Setting> });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-36" aria-label={title}>
+            <SelectValue>{m(labels[value])}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {options.map((option) => (
+              <SelectItem hideIndicator key={option} value={option}>
+                {m(labels[option])}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+function TextStyleRows() {
+  const gt = useGT();
+  return (
+    <>
+      <TextStyleSelectRow
+        setting="textWeight"
+        title={gt`Text weight`}
+        description={gt`Adjust the stroke weight of body text across the app.`}
+        resetLabel={gt`Reset text weight to default`}
+        labels={TEXT_WEIGHT_LABELS}
+      />
+      <TextStyleSelectRow
+        setting="letterSpacing"
+        title={gt`Letter spacing`}
+        description={gt`Adjust spacing between characters in interface and chat prose.`}
+        resetLabel={gt`Reset letter spacing to default`}
+        labels={LETTER_SPACING_LABELS}
+      />
+      <TextStyleSelectRow
+        setting="chatTextSize"
+        title={gt`Chat text size`}
+        description={gt`Scale message text and inline code in chats and channels.`}
+        resetLabel={gt`Reset chat text size to default`}
+        labels={CHAT_TEXT_SIZE_LABELS}
+      />
+      <TextStyleSelectRow
+        setting="chatLineSpacing"
+        title={gt`Chat line spacing`}
+        description={gt`Adjust line height for messages in chats and channels.`}
+        resetLabel={gt`Reset chat line spacing to default`}
+        labels={CHAT_LINE_SPACING_LABELS}
+      />
+    </>
+  );
+}
+
 export function TypographySection() {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
@@ -373,6 +498,7 @@ export function TypographySection() {
   return (
     <SettingsSection id="typography" title={gt`Typography`}>
       {showAdvanced ? <FontSettingsGroup /> : <SimpleFontRows />}
+      <TextStyleRows />
       <WordWrapRow />
       <AdvancedSettings
         targetIds={[searchableSetting("separate-fonts").id, searchableSetting("font-smoothing").id]}

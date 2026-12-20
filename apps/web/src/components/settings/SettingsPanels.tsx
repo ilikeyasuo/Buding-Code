@@ -2,7 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
-import { useKeepRunningInBackground } from "../../openbotDesktopBridge";
+import { useKeepRunningInBackground, useShowInDock } from "../../openbotDesktopBridge";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -876,6 +876,7 @@ export function GeneralSettingsPanel() {
   const settingsScope = useOptionalSettingsScope();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const backgroundTray = useKeepRunningInBackground();
+  const showInDock = useShowInDock();
   const botPanelsEnvironmentId =
     settingsScope?.environment?.environmentId ?? primaryEnvironmentId ?? undefined;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
@@ -1184,6 +1185,35 @@ export function GeneralSettingsPanel() {
                 aria-label={gt`Keep running in background`}
                 onCheckedChange={(checked) => {
                   void backgroundTray.setKeepRunningInBackground(Boolean(checked));
+                }}
+              />
+            }
+          />
+        ) : null}
+        {backgroundTray.supported && showInDock.supported && isMacPlatform(navigator.platform) ? (
+          <SettingsRow
+            title={gt`Show in Dock`}
+            description={
+              backgroundTray.enabled ? (
+                <T>
+                  When off, the Dock icon hides after you close the main window and the app stays
+                  accessible from the menu bar.
+                </T>
+              ) : (
+                <T>
+                  Turn on Keep running in background first so the app remains reachable from the
+                  menu bar when hidden from the Dock.
+                </T>
+              )
+            }
+            devicePreference
+            control={
+              <Switch
+                checked={showInDock.enabled}
+                disabled={!backgroundTray.enabled || !showInDock.loaded || showInDock.saving}
+                aria-label={gt`Show in Dock`}
+                onCheckedChange={(checked) => {
+                  void showInDock.setShowInDock(Boolean(checked));
                 }}
               />
             }

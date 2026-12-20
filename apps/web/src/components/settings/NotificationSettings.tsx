@@ -27,6 +27,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -168,6 +169,9 @@ function EnvironmentNotificationMatrix({
   const runPolicyAction = useAtomCommand(serverEnvironment.openbotAdminPoliciesAction, {
     reportFailure: false,
   });
+  const onlyMyAgents = useBotNotificationMatrixStore((state) => state.onlyMyAgents);
+  const otherAgentKeys = useBotNotificationMatrixStore((state) => state.otherAgentKeys);
+  const setBotOtherMember = useBotNotificationMatrixStore((state) => state.setBotOtherMember);
   const botLevels = useBotNotificationMatrixStore((state) => state.botLevels);
   const setBotLevel = useBotNotificationMatrixStore((state) => state.setBotLevel);
   const channelLevels = useBotNotificationMatrixStore((state) => state.channelLevels);
@@ -240,6 +244,7 @@ function EnvironmentNotificationMatrix({
           <div className="divide-y divide-border/60 rounded-md border border-border/60 bg-background/70">
             {bots.map((bot) => {
               const key = botMuteKey(environmentId, bot.id);
+              const isOtherMember = otherAgentKeys.includes(key) || bot.hiddenAt != null;
               const effectiveLevel: NotificationMatrixLevel =
                 botLevels[key] ??
                 bot.notificationLevel ??
@@ -262,6 +267,17 @@ function EnvironmentNotificationMatrix({
                     <span className="truncate text-xs font-medium text-foreground">{bot.name}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {onlyMyAgents ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={isOtherMember ? "outline" : "secondary"}
+                        aria-pressed={!isOtherMember}
+                        onClick={() => setBotOtherMember(environmentId, bot.id, !isOtherMember)}
+                      >
+                        {isOtherMember ? <T>Other member</T> : <T>My agent</T>}
+                      </Button>
+                    ) : null}
                     <MuteMenuButton name={bot.name} muteKey={key} />
                     <LevelSelector
                       ariaLabel={gt`Notification level for ${{ name: bot.name }}`}
@@ -328,6 +344,8 @@ export function NotificationSettings() {
   const mode = useScopedSettings((settings) => settings.notificationMode);
   const updateSettings = useUpdateScopedSettings();
   const openBotEnvironments = useOpenBotEnvironments();
+  const onlyMyAgents = useBotNotificationMatrixStore((state) => state.onlyMyAgents);
+  const setOnlyMyAgents = useBotNotificationMatrixStore((state) => state.setOnlyMyAgents);
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
 
@@ -397,20 +415,39 @@ export function NotificationSettings() {
         }
       />
       {openBotEnvironments.length > 0 ? (
-        <SettingsRow
-          title={gt`Bot & channel notification rules`}
-          description={gt`Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.`}
-        >
-          <div className="space-y-3 pt-1">
-            {openBotEnvironments.map((environment) => (
-              <EnvironmentNotificationMatrix
-                key={environment.environmentId}
-                environment={environment}
-                showEnvironmentLabel={openBotEnvironments.length > 1}
+        <>
+          <SettingsRow
+            title={gt`Only my agents`}
+            description={
+              <T>
+                Silence direct notifications, questions, and approvals from agents belonging to
+                other members or hidden bots. Messages in channels you joined still notify you.
+              </T>
+            }
+            devicePreference
+            control={
+              <Switch
+                checked={onlyMyAgents}
+                onCheckedChange={(checked) => setOnlyMyAgents(Boolean(checked))}
+                aria-label={gt`Only my agents`}
               />
-            ))}
-          </div>
-        </SettingsRow>
+            }
+          />
+          <SettingsRow
+            title={gt`Bot & channel notification rules`}
+            description={gt`Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.`}
+          >
+            <div className="space-y-3 pt-1">
+              {openBotEnvironments.map((environment) => (
+                <EnvironmentNotificationMatrix
+                  key={environment.environmentId}
+                  environment={environment}
+                  showEnvironmentLabel={openBotEnvironments.length > 1}
+                />
+              ))}
+            </div>
+          </SettingsRow>
+        </>
       ) : null}
     </>
   );

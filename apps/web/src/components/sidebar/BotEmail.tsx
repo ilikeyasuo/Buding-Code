@@ -78,6 +78,16 @@ import { Kbd } from "../ui/kbd";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import {
+  createRecipientValue,
+  EmailRecipientField,
+  type EmailRecipientValue,
+  hasInvalidRecipientChips,
+  recipientsOf,
+  recipientsValid,
+} from "./EmailRecipientField";
+
+const ALL_INBOXES_ACCOUNT_ID = "__all_inboxes__";
 
 const SECURITY_OPTIONS = [
   { value: "tls", label: msg("TLS") },
@@ -114,13 +124,6 @@ const ADDRESS_PATTERN = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",
 const URL_SCHEME = /^(?:(?:mailto|tel):|[a-z][a-z0-9+.-]*:\/\/)/iu;
 const SIMPLE_EMAIL = /^[^\s@]+@[^\s@]+$/u;
 const SIMPLE_PHONE = /^\+?\(?[0-9][0-9 ().-]*$/u;
-
-function parseAddressList(value: string): string[] {
-  return value
-    .split(/[,;\s]+/u)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
 
 function sameAddress(left: string, right: string): boolean {
   return left.trim().toLowerCase() === right.trim().toLowerCase();
@@ -549,12 +552,11 @@ export function BotEmailPanel({
 
   // Compose modal state
   const [composing, setComposing] = useState(false);
+  const [composeAccountId, setComposeAccountId] = useState<string>("");
   const [composeFrom, setComposeFrom] = useState("");
-  const [composeTo, setComposeTo] = useState("");
-  const [composeCc, setComposeCc] = useState("");
-  const [composeCcShown, setComposeCcShown] = useState(false);
-  const [composeBcc, setComposeBcc] = useState("");
-  const [composeBccShown, setComposeBccShown] = useState(false);
+  const [composeTo, setComposeTo] = useState<EmailRecipientValue>(() => createRecipientValue());
+  const [composeCc, setComposeCc] = useState<EmailRecipientValue>(() => createRecipientValue());
+  const [composeBcc, setComposeBcc] = useState<EmailRecipientValue>(() => createRecipientValue());
   const [composeSubject, setComposeSubject] = useState("");
   const [composeText, setComposeText] = useState("");
   const [composeUndoText, setComposeUndoText] = useState<string | null>(null);
@@ -581,8 +583,6 @@ export function BotEmailPanel({
     disabled: !composing || aiPolishing,
   });
   const composeFileInputRef = useRef<HTMLInputElement | null>(null);
-  const composeCcInputRef = useRef<HTMLInputElement | null>(null);
-  const composeBccInputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -620,19 +620,24 @@ export function BotEmailPanel({
 
   const snapshot = AsyncResult.getOrElse(emailResult, () => null);
   const accounts = snapshot?.overview.accounts ?? [];
-  const activeAccount: OpenBotEmailAccount | null =
-    accounts.find((a) => a.id === selectedAccountId) ??
-    accounts.find((a) => a.id === snapshot?.overview.defaultAccountId) ??
-    accounts[0] ??
-    null;
+  const accountsById = new Map(accounts.map((account) => [account.id, account]));
+  const isAllInboxes = selectedAccountId === ALL_INBOXES_ACCOUNT_ID && accounts.length > 1;
+  const defaultAccount: OpenBotEmailAccount | null =
+    accounts.find((a) => a.id === snapshot?.overview.defaultAccountId) ?? accounts[0] ?? null;
+  const activeAccount: OpenBotEmailAccount | null = isAllInboxes
+    ? defaultAccount
+    : (accounts.find((a) => a.id === selectedAccountId) ?? defaultAccount);
+  const composeAccount: OpenBotEmailAccount | null =
+    accounts.find((a) => a.id === composeAccountId) ?? activeAccount;
 
-  const accountFolders = activeAccount
-    ? sortFoldersForAccount(
-        snapshot?.overview.folders ?? [],
-        activeAccount.id,
-        snapshot?.overview.order?.folders,
-      )
-    : [];
+  const accountFolders =
+    activeAccount && !isAllInboxes
+      ? sortFoldersForAccount(
+          snapshot?.overview.folders ?? [],
+          activeAccount.id,
+          snapshot?.overview.order?.folders,
+        )
+      : [];
 
   const signatureCardsById = new Map(
     (snapshot?.signatureCards ?? []).map((entry) => [entry.signatureId, entry.card]),
@@ -723,6 +728,69 @@ export function BotEmailPanel({
       setThreads((prev) => (opts?.before !== undefined ? [...prev, ...incoming] : incoming));
       setNextCursor(res.value.next);
     }
+  };
+
+  const loadAllInboxes = async (opts?: {
+    query?: string | undefined;
+    flag?: "starred" | "unread" | undefined;
+    tagId?: string | undefined;
+  }) => {
+    if (accounts.length === 0) return;
+    setBusy(true);
+    const results = await Promise.all(
+      accounts.map((account) =>
+        runAction({
+          environmentId,
+          input: {
+            _tag: "list",
+            accountId: account.id,
+            folderPath: "INBOX",
+            ...(opts?.query ? { query: opts.query } : {}),
+            ...(opts?.flag ? { flag: opts.flag } : {}),
+            ...(opts?.tagId ? { tagId: opts.tagId } : {}),
+          },
+        }),
+      ),
+    );
+    setBusy(false);
+    const merged: OpenBotEmailThreadSummary[] = [];
+    const seen = new Set<string>();
+    for (const res of results) {
+      if (res._tag !== "Success" || res.value._tag !== "listed") continue;
+      for (const thread of res.value.threads) {
+        const key = `${thread.accountId}:${thread.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(thread);
+      }
+    }
+    merged.sort((left, right) => {
+      const rightTs = Date.parse(right.at);
+      const leftTs = Date.parse(left.at);
+      return (Number.isFinite(rightTs) ? rightTs : 0) - (Number.isFinite(leftTs) ? leftTs : 0);
+    });
+    setThreads(merged);
+    setNextCursor(null);
+  };
+
+  const loadCurrentMailbox = (
+    folderPath: string,
+    opts?: {
+      query?: string | undefined;
+      before?: number | undefined;
+      flag?: "starred" | "unread" | undefined;
+      tagId?: string | undefined;
+    },
+  ) => {
+    if (isAllInboxes) {
+      return loadAllInboxes({
+        query: opts?.query,
+        flag: opts?.flag,
+        tagId: opts?.tagId,
+      });
+    }
+    if (!activeAccount) return Promise.resolve();
+    return loadFolder(activeAccount.id, folderPath, opts);
   };
 
   const fetchInlineImages = async (accountId: string, loaded: readonly OpenBotEmailMessage[]) => {
@@ -1004,18 +1072,21 @@ export function BotEmailPanel({
     readonly threadRefs?: readonly OpenBotEmailMessageRef[];
     readonly messages?: readonly OpenBotEmailMessage[];
   }) => {
-    if (!activeAccount) return;
+    const targetAccount =
+      (opts?.replyTo && selectedThread
+        ? accounts.find((a) => a.id === selectedThread.accountId)
+        : undefined) ?? activeAccount;
+    if (!targetAccount) return;
+    setComposeAccountId(targetAccount.id);
     const draft = opts?.draft;
     const replyTo = opts?.replyTo;
     if (draft) {
-      setComposeFrom(draft.from.address || activeAccount.address);
-      setComposeTo(draft.to.map((p) => p.address).join(", "));
+      setComposeFrom(draft.from.address || targetAccount.address);
+      setComposeTo(createRecipientValue(draft.to.map((p) => p.address)));
       const draftCc = draft.cc.map((p) => p.address);
       const draftBcc = (draft.bcc ?? []).map((p) => p.address);
-      setComposeCc(draftCc.join(", "));
-      setComposeCcShown(draftCc.length > 0);
-      setComposeBcc(draftBcc.join(", "));
-      setComposeBccShown(draftBcc.length > 0);
+      setComposeCc(createRecipientValue(draftCc));
+      setComposeBcc(createRecipientValue(draftBcc));
       setComposeSubject(draft.subject);
       setComposeText(draft.text);
       setComposeReplyTo(null);
@@ -1023,28 +1094,21 @@ export function BotEmailPanel({
       setComposeReplyAllCandidates([]);
       setComposeDraftRef(draft.ref);
     } else if (replyTo) {
-      const fromAddr = activeAccount.address;
+      const fromAddr = targetAccount.address;
       setComposeFrom(fromAddr);
       const sourceMessages = opts?.messages && opts.messages.length > 0 ? opts.messages : [replyTo];
       const incoming = [...sourceMessages].reverse().find((entry) => !entry.outgoing);
       const primaryTo = incoming
         ? incoming.from.address
         : (replyTo.to[0]?.address ?? replyTo.from.address);
-      const candidates = computeReplyAllCcAddresses(activeAccount, sourceMessages, [
+      const candidates = computeReplyAllCcAddresses(targetAccount, sourceMessages, [
         primaryTo,
         fromAddr,
       ]);
-      setComposeTo(primaryTo);
+      setComposeTo(createRecipientValue(primaryTo ? [primaryTo] : []));
       setComposeReplyAllCandidates(candidates);
-      if (opts?.replyAll && candidates.length > 0) {
-        setComposeCc(candidates.join(", "));
-        setComposeCcShown(true);
-      } else {
-        setComposeCc("");
-        setComposeCcShown(false);
-      }
-      setComposeBcc("");
-      setComposeBccShown(false);
+      setComposeCc(createRecipientValue(opts?.replyAll ? candidates : []));
+      setComposeBcc(createRecipientValue());
       setComposeSubject(
         replyTo.subject.toLowerCase().startsWith("re:")
           ? replyTo.subject
@@ -1055,12 +1119,10 @@ export function BotEmailPanel({
       setComposeReplyRefs(opts?.threadRefs ? [...opts.threadRefs] : [replyTo.ref]);
       setComposeDraftRef(null);
     } else {
-      setComposeFrom(activeAccount.address);
-      setComposeTo("");
-      setComposeCc("");
-      setComposeCcShown(false);
-      setComposeBcc("");
-      setComposeBccShown(false);
+      setComposeFrom(targetAccount.address);
+      setComposeTo(createRecipientValue());
+      setComposeCc(createRecipientValue());
+      setComposeBcc(createRecipientValue());
       setComposeSubject("");
       setComposeText(opts?.prefillText ?? "");
       setComposeReplyTo(null);
@@ -1072,26 +1134,18 @@ export function BotEmailPanel({
     setComposeTemplate(undefined);
     setComposeAttachments([]);
     const defSigId = snapshot?.templates.defaults.find(
-      (d) => d.accountId === activeAccount.id,
+      (d) => d.accountId === targetAccount.id,
     )?.signatureId;
     setComposeSignature(draft ? "" : (defSigId ?? ""));
     setComposing(true);
   };
 
-  const currentComposeCcList = composeCcShown ? parseAddressList(composeCc) : [];
+  const currentComposeToList = recipientsOf(composeTo);
+  const currentComposeCcList = recipientsOf(composeCc);
+  const currentComposeBccList = recipientsOf(composeBcc);
   const replyAllAdded =
     composeReplyAllCandidates.length > 0 &&
     composeReplyAllCandidates.every((address) => hasAddress(currentComposeCcList, address));
-
-  const showComposeCc = () => {
-    setComposeCcShown(true);
-    queueMicrotask(() => composeCcInputRef.current?.focus());
-  };
-
-  const showComposeBcc = () => {
-    setComposeBccShown(true);
-    queueMicrotask(() => composeBccInputRef.current?.focus());
-  };
 
   const toggleComposeReplyAll = () => {
     if (composeReplyAllCandidates.length === 0) return;
@@ -1099,8 +1153,7 @@ export function BotEmailPanel({
       const kept = currentComposeCcList.filter(
         (address) => !hasAddress(composeReplyAllCandidates, address),
       );
-      setComposeCc(kept.join(", "));
-      setComposeCcShown(kept.length > 0);
+      setComposeCc(createRecipientValue(kept));
     } else {
       const added = [
         ...currentComposeCcList,
@@ -1108,16 +1161,19 @@ export function BotEmailPanel({
           (address) => !hasAddress(currentComposeCcList, address),
         ),
       ];
-      setComposeCc(added.join(", "));
-      setComposeCcShown(true);
+      setComposeCc(createRecipientValue(added));
     }
   };
 
   const composeRecipientCount =
-    parseAddressList(composeTo).length +
-    (composeCcShown ? parseAddressList(composeCc).length : 0) +
-    (composeBccShown ? parseAddressList(composeBcc).length : 0);
+    currentComposeToList.length + currentComposeCcList.length + currentComposeBccList.length;
   const tooManyComposeRecipients = composeRecipientCount > MAX_SEND_RECIPIENTS;
+  const hasInvalidComposeRecipients =
+    hasInvalidRecipientChips(composeTo) ||
+    hasInvalidRecipientChips(composeCc) ||
+    hasInvalidRecipientChips(composeBcc);
+  const allComposeRecipientsValid =
+    recipientsValid(composeTo) && recipientsValid(composeCc) && recipientsValid(composeBcc);
 
   const attachComposeFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -1193,10 +1249,11 @@ export function BotEmailPanel({
   };
 
   const sendOrDraft = async (asDraft: boolean) => {
-    if (!activeAccount) return;
-    const to = parseAddressList(composeTo);
-    const cc = composeCcShown ? parseAddressList(composeCc) : [];
-    const bcc = composeBccShown ? parseAddressList(composeBcc) : [];
+    const targetAccount = composeAccount;
+    if (!targetAccount) return;
+    const to = recipientsOf(composeTo);
+    const cc = recipientsOf(composeCc);
+    const bcc = recipientsOf(composeBcc);
     const selectedSig = snapshot?.templates.signatures.find((s) => s.id === composeSignature);
     const textWithSignature =
       !asDraft && selectedSig && !composeText.includes(selectedSig.text)
@@ -1208,8 +1265,8 @@ export function BotEmailPanel({
       input: asDraft
         ? {
             _tag: "saveDraft",
-            accountId: activeAccount.id,
-            from: composeFrom || activeAccount.address,
+            accountId: targetAccount.id,
+            from: composeFrom || targetAccount.address,
             to,
             cc,
             ...(bcc.length > 0 ? { bcc } : {}),
@@ -1220,8 +1277,8 @@ export function BotEmailPanel({
           }
         : {
             _tag: "send",
-            accountId: activeAccount.id,
-            from: composeFrom || activeAccount.address,
+            accountId: targetAccount.id,
+            from: composeFrom || targetAccount.address,
             to,
             cc,
             ...(bcc.length > 0 ? { bcc } : {}),
@@ -1611,11 +1668,33 @@ export function BotEmailPanel({
             </div>
             {accounts.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5">
+                {accounts.length > 1 ? (
+                  <Button
+                    size="xs"
+                    variant={isAllInboxes ? "secondary" : "outline"}
+                    onClick={() => {
+                      setSelectedAccountId(ALL_INBOXES_ACCOUNT_ID);
+                      setSelectedFolder("INBOX");
+                      setFilterFlag(undefined);
+                      setFilterTagId(undefined);
+                      setThreads([]);
+                      setSelectedThread(null);
+                      setThreadMessages([]);
+                      setSuggestions([]);
+                      void loadAllInboxes();
+                    }}
+                  >
+                    <MailIcon className="size-3.5" aria-hidden />
+                    <T>All Inboxes</T>
+                  </Button>
+                ) : null}
                 {accounts.map((acc) => (
                   <Button
                     key={acc.id}
                     size="xs"
-                    variant={activeAccount?.id === acc.id ? "secondary" : "outline"}
+                    variant={
+                      !isAllInboxes && activeAccount?.id === acc.id ? "secondary" : "outline"
+                    }
                     onClick={() => {
                       setSelectedAccountId(acc.id);
                       setThreads([]);
@@ -1638,7 +1717,7 @@ export function BotEmailPanel({
                       <SendIcon className="size-3.5" />
                       <T>Compose</T>
                     </Button>
-                    {defaultAccountId !== activeAccount.id ? (
+                    {!isAllInboxes && defaultAccountId !== activeAccount.id ? (
                       <Button
                         size="xs"
                         variant="outline"
@@ -1656,38 +1735,42 @@ export function BotEmailPanel({
                         <T>Set default</T>
                       </Button>
                     ) : null}
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={gt`Rename mailbox`}
-                      onClick={() => {
-                        setRenamingAccount(activeAccount);
-                        setRenameAccountValue(activeAccount.name);
-                      }}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={gt`Manage aliases`}
-                      onClick={() => {
-                        setAliasesAccount(activeAccount);
-                        setAliasesList([...activeAccount.aliases]);
-                        setAliasDraft("");
-                        setAliasesCatchAll(activeAccount.catchAll);
-                      }}
-                    >
-                      <AtSignIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={gt`Disconnect mailbox`}
-                      onClick={() => void removeAccount(activeAccount)}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
+                    {!isAllInboxes ? (
+                      <>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Rename mailbox`}
+                          onClick={() => {
+                            setRenamingAccount(activeAccount);
+                            setRenameAccountValue(activeAccount.name);
+                          }}
+                        >
+                          <PencilIcon className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Manage aliases`}
+                          onClick={() => {
+                            setAliasesAccount(activeAccount);
+                            setAliasesList([...activeAccount.aliases]);
+                            setAliasDraft("");
+                            setAliasesCatchAll(activeAccount.catchAll);
+                          }}
+                        >
+                          <AtSignIcon className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Disconnect mailbox`}
+                          onClick={() => void removeAccount(activeAccount)}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      </>
+                    ) : null}
                   </>
                 ) : null}
               </div>
@@ -1717,10 +1800,10 @@ export function BotEmailPanel({
                           setFilterFlag(undefined);
                           setFilterTagId(undefined);
                           setSelectedFolder("INBOX");
-                          void loadFolder(activeAccount.id, "INBOX");
+                          void loadCurrentMailbox("INBOX");
                         }}
                       >
-                        <T>Inbox</T>
+                        {isAllInboxes ? <T>All Inboxes</T> : <T>Inbox</T>}
                       </Button>
                       <Button
                         size="xs"
@@ -1729,7 +1812,7 @@ export function BotEmailPanel({
                         onClick={() => {
                           setFilterFlag("unread");
                           setFilterTagId(undefined);
-                          void loadFolder(activeAccount.id, "INBOX", { flag: "unread" });
+                          void loadCurrentMailbox("INBOX", { flag: "unread" });
                         }}
                       >
                         <T>Unread</T>
@@ -1741,7 +1824,7 @@ export function BotEmailPanel({
                         onClick={() => {
                           setFilterFlag("starred");
                           setFilterTagId(undefined);
-                          void loadFolder(activeAccount.id, "INBOX", { flag: "starred" });
+                          void loadCurrentMailbox("INBOX", { flag: "starred" });
                         }}
                       >
                         <T>Starred</T>
@@ -1820,7 +1903,7 @@ export function BotEmailPanel({
                             onClick={() => {
                               setFilterFlag(undefined);
                               setFilterTagId(tag.id);
-                              void loadFolder(activeAccount.id, "INBOX", { tagId: tag.id });
+                              void loadCurrentMailbox("INBOX", { tagId: tag.id });
                             }}
                           >
                             <TagIcon className="size-3" />
@@ -1829,7 +1912,7 @@ export function BotEmailPanel({
                         ))}
                       </div>
                     ) : null}
-                    {canManage ? (
+                    {canManage && !isAllInboxes ? (
                       <div className="flex gap-1 border-t border-border pt-2">
                         <Input
                           value={newFolderName}
@@ -1875,7 +1958,7 @@ export function BotEmailPanel({
                         className="h-7"
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
-                            void loadFolder(activeAccount.id, selectedFolder, {
+                            void loadCurrentMailbox(selectedFolder, {
                               query: searchQuery.trim() || undefined,
                               flag: filterFlag,
                               tagId: filterTagId,
@@ -1889,7 +1972,7 @@ export function BotEmailPanel({
                         aria-label={gt`Refresh mail`}
                         disabled={busy}
                         onClick={() =>
-                          void loadFolder(activeAccount.id, selectedFolder, {
+                          void loadCurrentMailbox(selectedFolder, {
                             query: searchQuery.trim() || undefined,
                             flag: filterFlag,
                             tagId: filterTagId,
@@ -1909,34 +1992,47 @@ export function BotEmailPanel({
                           <T>Select a folder or click refresh to load messages.</T>
                         </p>
                       ) : (
-                        threads.map((thread) => (
-                          <button
-                            key={thread.id}
-                            type="button"
-                            onClick={() => void openThread(thread)}
-                            className={`w-full rounded-md border p-2 text-left text-xs transition ${
-                              selectedThread?.id === thread.id
-                                ? "border-primary bg-accent/60"
-                                : "border-transparent hover:bg-accent/30"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className={`truncate ${thread.unread ? "font-semibold" : ""}`}>
-                                {thread.from.name || thread.from.address}
-                              </span>
-                              <div className="flex shrink-0 items-center gap-1">
-                                {thread.attachments ? <PaperclipIcon className="size-3" /> : null}
-                                {thread.starred ? <StarIcon className="size-3" /> : null}
+                        threads.map((thread) => {
+                          const threadAccount = isAllInboxes
+                            ? accountsById.get(thread.accountId)
+                            : undefined;
+                          return (
+                            <button
+                              key={`${thread.accountId}:${thread.id}`}
+                              type="button"
+                              onClick={() => void openThread(thread)}
+                              className={`w-full rounded-md border p-2 text-left text-xs transition ${
+                                selectedThread?.id === thread.id &&
+                                selectedThread?.accountId === thread.accountId
+                                  ? "border-primary bg-accent/60"
+                                  : "border-transparent hover:bg-accent/30"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className={`truncate ${thread.unread ? "font-semibold" : ""}`}
+                                >
+                                  {thread.from.name || thread.from.address}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {threadAccount ? (
+                                    <span className="max-w-24 truncate text-3xs text-muted-foreground">
+                                      {threadAccount.name || threadAccount.address}
+                                    </span>
+                                  ) : null}
+                                  {thread.attachments ? <PaperclipIcon className="size-3" /> : null}
+                                  {thread.starred ? <StarIcon className="size-3" /> : null}
+                                </div>
                               </div>
-                            </div>
-                            <div className={`truncate ${thread.unread ? "font-medium" : ""}`}>
-                              {thread.subject || gt`(No subject)`}
-                            </div>
-                            <div className="truncate text-2xs text-muted-foreground">
-                              {thread.preview}
-                            </div>
-                          </button>
-                        ))
+                              <div className={`truncate ${thread.unread ? "font-medium" : ""}`}>
+                                {thread.subject || gt`(No subject)`}
+                              </div>
+                              <div className="truncate text-2xs text-muted-foreground">
+                                {thread.preview}
+                              </div>
+                            </button>
+                          );
+                        })
                       )}
                       {nextCursor !== null ? (
                         <Button
@@ -3486,9 +3582,9 @@ export function BotEmailPanel({
                   onChange={(e) => setComposeFrom(e.target.value)}
                   placeholder={gt`From`}
                 />
-                {activeAccount.aliases.length > 0 ? (
+                {composeAccount && composeAccount.aliases.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1">
-                    {[activeAccount.address, ...activeAccount.aliases].map((address) => (
+                    {[composeAccount.address, ...composeAccount.aliases].map((address) => (
                       <Button
                         key={address}
                         size="xs"
@@ -3500,49 +3596,31 @@ export function BotEmailPanel({
                     ))}
                   </div>
                 ) : null}
-                <div className="flex items-center gap-1.5">
-                  <div className="min-w-0 flex-1">
-                    <Input
-                      value={composeTo}
-                      onChange={(e) => setComposeTo(e.target.value)}
-                      placeholder={gt`To (comma-separated)`}
-                    />
-                  </div>
-                  {!composeReplyTo && !composeCcShown ? (
-                    <Button size="xs" variant="ghost" onClick={showComposeCc}>
-                      <T>Add Cc</T>
-                    </Button>
-                  ) : null}
-                  {!composeReplyTo && !composeBccShown ? (
-                    <Button size="xs" variant="ghost" onClick={showComposeBcc}>
-                      <T>Add Bcc</T>
-                    </Button>
-                  ) : null}
-                </div>
-                {composeCcShown ? (
-                  <div className="flex items-center gap-1.5">
-                    <div className="min-w-0 flex-1">
-                      <Input
-                        ref={composeCcInputRef}
-                        value={composeCc}
-                        onChange={(e) => setComposeCc(e.target.value)}
-                        placeholder={gt`Cc (comma-separated)`}
-                      />
-                    </div>
-                    {composeReplyTo && !composeBccShown ? (
-                      <Button size="xs" variant="ghost" onClick={showComposeBcc}>
-                        <T>Add Bcc</T>
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : null}
-                {composeBccShown ? (
-                  <Input
-                    ref={composeBccInputRef}
-                    value={composeBcc}
-                    onChange={(e) => setComposeBcc(e.target.value)}
-                    placeholder={gt`Bcc (comma-separated)`}
-                  />
+                <EmailRecipientField
+                  label={gt`To`}
+                  value={composeTo}
+                  placeholder={gt`Add recipients…`}
+                  disabled={busy}
+                  onChange={setComposeTo}
+                />
+                <EmailRecipientField
+                  label={gt`Cc`}
+                  value={composeCc}
+                  placeholder={gt`Add Cc recipients…`}
+                  disabled={busy}
+                  onChange={setComposeCc}
+                />
+                <EmailRecipientField
+                  label={gt`Bcc`}
+                  value={composeBcc}
+                  placeholder={gt`Add Bcc recipients…`}
+                  disabled={busy}
+                  onChange={setComposeBcc}
+                />
+                {hasInvalidComposeRecipients ? (
+                  <p className="text-xs text-destructive" role="alert">
+                    <T>Fix or remove invalid email addresses before sending.</T>
+                  </p>
                 ) : null}
                 {tooManyComposeRecipients ? (
                   <p className="text-xs text-destructive" role="alert">
@@ -3578,21 +3656,6 @@ export function BotEmailPanel({
                     >
                       <ReplyAllIcon className="size-3.5" />
                       <T>Reply all</T>
-                    </Button>
-                  ) : null}
-                  {composeReplyTo && !composeCcShown ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      aria-label={gt`Add Cc`}
-                      onClick={showComposeCc}
-                    >
-                      <T>Cc</T>
-                    </Button>
-                  ) : null}
-                  {composeReplyTo && !composeBccShown ? (
-                    <Button size="xs" variant="ghost" onClick={showComposeBcc}>
-                      <T>Add Bcc</T>
                     </Button>
                   ) : null}
                   <Button
@@ -3737,7 +3800,12 @@ export function BotEmailPanel({
                 <T>Save draft</T>
               </Button>
               <Button
-                disabled={busy || !composeTo.trim() || tooManyComposeRecipients}
+                disabled={
+                  busy ||
+                  currentComposeToList.length === 0 ||
+                  tooManyComposeRecipients ||
+                  !allComposeRecipientsValid
+                }
                 onClick={() => void sendOrDraft(false)}
               >
                 <T>Send</T>
