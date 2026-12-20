@@ -77,6 +77,15 @@ describe("OpenBotMessageCards", () => {
         command: "curl -fsSL https://openbot.run/install.sh | sh",
         step: "waiting",
       },
+      {
+        kind: "google-apps-stop",
+        stop: "limit",
+        app: "gmail",
+        message: "Monthly Gmail allowance reached.",
+        limitCredits: 25,
+        callsUsed: 250,
+        allowance: 250,
+      },
     ];
 
     await using screen = await render(
@@ -100,6 +109,7 @@ describe("OpenBotMessageCards", () => {
     await expect
       .element(page.getByText("curl -fsSL https://openbot.run/install.sh | sh"))
       .toBeVisible();
+    await expect.element(page.getByText("Monthly Gmail allowance reached.")).toBeVisible();
 
     // Sandboxed visual preview defaults to static mode and switches to interactive on click.
     const iframe = document.querySelector<HTMLIFrameElement>('iframe[title="Revenue Chart"]');

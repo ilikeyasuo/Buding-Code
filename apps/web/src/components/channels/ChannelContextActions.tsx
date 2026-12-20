@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
+  OpenBotBot,
   OpenBotChannel,
   OpenBotChannelContextAction,
 } from "@t3tools/contracts";
@@ -10,6 +11,7 @@ import { useState, type ReactNode } from "react";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { OpenBotContextControls } from "../chat/openbot/OpenBotContextMenuButton";
 import { Button } from "../ui/button";
 import { reportChannelFailure } from "./ChannelDialog";
 
@@ -33,6 +35,7 @@ function ContextRow(props: {
 export function ChannelContextActions(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: OpenBotChannel;
+  readonly memberBots?: ReadonlyArray<Pick<OpenBotBot, "id" | "name">>;
 }) {
   const gt = useGT();
   const canChange = useAtomValue(
@@ -120,6 +123,16 @@ export function ChannelContextActions(props: {
           <T>Delete</T>
         </Button>
       </ContextRow>
+      {props.memberBots && props.memberBots.length > 0 ? (
+        <div className="border-t pt-4">
+          <OpenBotContextControls
+            environmentId={props.environmentId}
+            bots={props.memberBots}
+            defaultAgentId={props.channel.leadAgentId ?? props.memberBots[0]?.id ?? null}
+            channelId={props.channel.id}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -487,7 +487,11 @@ function ChannelSettingsForm(props: {
         ) : null}
       </div>
       {channel.archived ? null : (
-        <ChannelContextActions environmentId={environmentId} channel={channel} />
+        <ChannelContextActions
+          environmentId={environmentId}
+          channel={channel}
+          memberBots={memberBots}
+        />
       )}
       {canAdmin && !channel.archived ? (
         <div className="grid gap-2 border-t pt-5">

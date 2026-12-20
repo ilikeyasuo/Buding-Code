@@ -1692,6 +1692,16 @@
   "0e95b259c43cb22a": "Import from T3 Code",
   "0e9bcadb0926d4dd": "No se puede abrir Ajustes del Sistema.",
   "0eab238e81bbea44": "Reconnecting",
+  "f01db56cced43567": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tabs"
+  ],
+  "2c6c92b430258b1f": "Open tab",
+  "b3907ba6ced5d902": "No shared tabs reported by this client browser.",
+  "cb1b46ff6a9c8651": "Go",
   "0eb20c05c6f7254f": "Se alcanzó el límite de adjuntos.",
   "0eb5358cf6e3e45c": "Failed",
   "0eb6b4d6d8d550e8": ["El relay no puede aprovisionar el endpoint gestionado (", ["reason"], ")."],
@@ -1759,6 +1769,44 @@
   "0f9749e966e8230f": "Sin cambios",
   "0f9de8001f153304": "Automático (mixto)",
   "0f9ee33c83dbc5da": "Steer now",
+  "5ef904d60435bedd": "Promote queued message to task",
+  "a74fb74aeb55c19c": "Promote to task",
+  "7566f56ca0c89f26": "Cancel queued message",
+  "0f7d8be53e7854c4": "Edit queued message text",
+  "75ec802a4eef0f25": "Queued messages",
+  "03497d60e5b1f708": ["Queued messages for ", ["name"]],
+  "bc6034679238026b": "Loading queued messages…",
+  "77fd46110d35df5b": "No queued messages waiting for this bot.",
+  "0b5ad49aaf551d78": "Steering",
+  "4daf5c5d03e6ca77": "Editing",
+  "7499a3bd8f987e23": "Queued messages",
+  "ebc635784082ede9": [
+    "Edit, reorder, steer, promote to task, or cancel pending messages for",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "45d191bff0be7b34": "Could not answer the side question.",
+  "0b143af1fb0b02e9": "Select bot for side question",
+  "41eefa9664feb838": "Ask a side question",
+  "1ee28609d26eeb40": "Ask a side question…",
+  "0de731a852eb50cd": "Send side question",
+  "a2c5d0a207f52f3e": "Ask a quick contextual question without adding it to the main conversation history.",
+  "d408728b085d7e20": "Ask bot",
+  "4259f9fa184aa5a5": "Ephemeral side Q&A",
+  "cb44b5c39778f69d": [
+    "Ask ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " something about this conversation. Your side question stays out of the main thread."
+  ],
+  "ee1856e62ae1fdd4": "Select a bot to ask a quick side question.",
+  "76c7db717571ae61": "Thinking…",
   "0fa863f605dc23f5": "Activar notificaciones del bot",
   "0faf99576edf98ea": "Añadir un generador de texto",
   "0fafcbae1614f445": "Could not upload the recorded task.",
@@ -2117,6 +2165,31 @@
   "13d078f8b571281a": "Eliminar ahora",
   "13d102953829974d": "No se pudo copiar el archivo",
   "13d8effa14a8dda9": "Asignaciones de perfiles por bot",
+  "8b5af21b507edfba": "Inspect connected client browsers, manage shared tabs, and control client browser relay sessions.",
+  "55ed4b3d6e2f2aa6": "Opened tab in client browser",
+  "c5b467593284f754": "Closed client browser tab",
+  "547ffd8643973927": ["Disconnect client browser session \"", ["id"], "\"?"],
+  "3b8dee7660fba5b1": "Client browser session disconnected",
+  "23776f1ea5cffa36": "Refresh client browsers",
+  "643861d6d3928603": ["Disconnect session ", ["id"]],
+  "5d91785b1e127e81": "Open URL in client browser",
+  "25e380fa8a9744a9": "Open URL in new tab (https://…)",
+  "9c9b21ab4341485c": "Navigate back",
+  "173d5bb710ec8225": "Navigate forward",
+  "7f5346790f858a38": "Forward",
+  "b91ce108d5e55e06": "Reload tab",
+  "fde4e843d123ffe2": "Close tab",
+  "838ca0e7d7a51f7d": ["Navigate tab ", ["tab"], " to URL"],
+  "53280fd55f86d429": "Navigate tab to URL…",
+  "9c29f2e87e12b2b0": "Connected client browsers",
+  "f1fedc98dad705f4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pending"
+  ],
+  "d433be33fc415c47": "No client browsers connected. Share tabs from a desktop browser or extension relay to let bots inspect and navigate live tabs.",
   "13d9dcabbd8e5af3": ["Edit ", ["routine"]],
   "13de75e54231d1f7": "Live",
   "13e193600720c760": "Chat lateral no iniciado",
@@ -3443,6 +3516,32 @@
   "2039a182936c952f": "Escrita antes del último push.",
   "203b0c7de6b8a59b": ["¿Cambiar a ", ["label"], "?"],
   "204167c06dc9fb6e": "Status",
+  "74a0f1ea4330f00f": "Compaction state",
+  "c28b55e20cc3213c": [
+    "Last compacted: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4d64a5dbcca933dd": "Click Status to inspect token usage, or compact/reset the bot context directly.",
+  "501a0179e7fe4420": "Reset context",
+  "ef36df80ec50cd4b": "Compact on cache expiry",
+  "9f5da2750052fbb5": "Automatically compact idle context before prompt cache expires.",
+  "08b73ad10d22eff9": "Idle delay",
+  "bac4c58bb0bb6b5d": "Queued message updated",
+  "2175b2119debf0bd": "Promoted queued message to independent task",
+  "01ad9c4cd320612b": "Queued message steered into active turn",
+  "78d649311bd1c4e2": "Active turn could not be steered; message remains queued",
+  "47d771b2b2f2a850": "Steer request sent",
+  "25e6386fecd56a54": "This queued message is currently being edited elsewhere. Cancel it anyway?",
+  "f659aad8747375d0": "Queued message cancelled",
+  "4154f5c8bf043bb9": "Bot queue",
+  "80f451f8438d6000": "Refresh queued messages",
+  "3149bfc3f25265fe": "(attachment only)",
+  "99a4ccbc084128e9": "Move queued message up",
+  "7ecc73db24514296": "Move queued message down",
+  "34298c59831792b4": "Steer active turn with queued message",
   "2047a3b7ca77f365": "No se pudo cargar la clave de prueba DPoP del relay.",
   "2050943fd5ae5fc9": ["Revoked key ", ["name"]],
   "20525f6b98953c6a": ["Linked server ", ["name"]],
@@ -5446,6 +5545,39 @@
     ". Puede que lo esté usando otra aplicación."
   ],
   "3193808810f8b986": "No stored files yet.",
+  "399464912a7a0d71": "Mobile device request declined",
+  "980b89b1e12ab019": "Loading mobile device requests…",
+  "a2599fafc4282f07": "Pending mobile device requests",
+  "ea4ff50fead9ad06": "No pending location or health bridge requests. When a bot asks for device location or Apple Health / Health Connect data, fulfill it on your mobile device or decline it here.",
+  "3af2ade82accd529": "Location",
+  "2fe9e59fabb85463": "Read health",
+  "d88c4775156a8cec": "Write health",
+  "348dd7d9c610d484": [
+    "Metrics: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " –",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")"
+  ],
+  "0f2a24befe87a264": [
+    "Samples to save: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "31951cb0a84889e1": "Inicio",
   "3199a26428645db5": "Mantén pulsado para hablar",
   "31a5d0d40a2acad4": "Primero ponle nombre a tu tema.",
@@ -6482,6 +6614,7 @@
     ]
   ],
   "3a1d47b378ad63ca": "Quick URL jump",
+  "6b76ebd2ceff7a37": "Client browsers",
   "3a213909e52af774": "Cada 6 horas",
   "3a22d6e521b377c5": "Se inicia a mano",
   "3a274eb447a7dc3c": "Tira TIFF no válida.",
@@ -6512,6 +6645,14 @@
   "3a4bf0c4eac11d59": "Shell connected",
   "3a5a0fec59ad0d3d": "hizo referencia a esta issue",
   "3a5d514c08247446": "telegram discord slack whatsapp github connectors email imap smtp",
+  "a16b74c239efd66c": "Google Apps",
+  "51cb57f2ad6ece12": "google apps gmail calendar drive oauth allowance credits limits permissions connector",
+  "e64b156c48841d0e": "Approval automation & finish check",
+  "2416993438c1f0b5": "auto approve finish check plan continuation openbot agent automation",
+  "dc34528452f7a539": "Agent RBAC & Server Safe Mode",
+  "12c4e8582667909b": "rbac roles member access safe mode emergency lockdown openbot",
+  "a56889c127ae54f9": "Client browser hub",
+  "028dfa3ab94137a0": "client browser relay extension tabs remote chrome openbot",
   "3a600ee918d705fb": [["every"], " · since ", ["date"]],
   "3a622c2424143466": "Update the app to open this workflow.",
   "3a630343c380cc91": "La salida de la terminal no se puede añadir a la respuesta de una pregunta.",
@@ -7828,6 +7969,33 @@
   "7791768e3ca19b03": "Workspace page",
   "920ceec895b32142": "Password protected",
   "42f440b943e4ec3b": "Open link",
+  "761a0f01f2b4b61f": "Google Apps limit raised",
+  "99213abfcd15dbf7": ["Please try the ", ["app"], " step again."],
+  "47a53e7b5077fc6f": [["app"], " is ready again."],
+  "6e75942d25cc5a1b": ["Out of Google Apps credits. Allowance resets on ", ["date"], "."],
+  "09806bf30c79da2b": "Out of Google Apps credits.",
+  "c67a3ff8d9028bdb": ["Allowance resets on ", ["date"], "."],
+  "1957f9d1caf9942c": "Raise the monthly or daily allowance to continue.",
+  "13899a2008e4290b": "Google Apps allowance",
+  "5aedc20286989879": "Allowance updated",
+  "3b9dae28246a3ea0": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " paused at allowance limit"
+  ],
+  "c8c78409c1a2fd36": [
+    "Cap: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " credits"
+  ],
+  "e48a70e8870e81ab": "Calls used",
+  "857d90d7d423d952": "OK",
+  "76d8f2f84ec55d50": "Raise limit",
   "dd2e8736d4c906e5": ["Installed \"", ["name"], "\""],
   "d4d4f87269e6786a": "Could not install from marketplace.",
   "f5dae2d920c2638c": ["Installed skill \"", ["name"], "\""],
@@ -7881,6 +8049,15 @@
   "163b33299ccbcde3": "Sound on",
   "5e83b990df0df96c": "Silent",
   "08a2243c3c606df8": "Open",
+  "8c438036fc6ba568": "Reset runtime context for this bot? Earlier session context will be cleared.",
+  "e41f5f887c593371": "Runtime context reset",
+  "f2aaf3215926e07a": "Updated cache-expiry compaction policy",
+  "cde57b29bb4db42d": "Refresh context status",
+  "043ee0b7cf6d943f": "Bot context target",
+  "fa724c659adb9d98": "Auto-compact on cache expiry",
+  "dcb739c7d53f59d3": "Cache expiry delay",
+  "24c5048a1ff46265": "Context & compaction",
+  "5d66af87a00a0afe": "Context & compaction",
   "96a7658a7f6baac3": "Routine enabled",
   "08dcb3e5ec36c4dc": "Could not update routine status.",
   "494b5f49dfc88d10": "Triggering routine…",
@@ -8056,6 +8233,7 @@
   "454bb336dd9f898e": "Volver",
   "455002c606a67b6d": "Selecciona un servidor local activo para abrirlo en esta pestaña del navegador.",
   "455919ad97c180a4": "Connectors & External Channels",
+  "95b6e4c7fdf9eb2e": "Connect Google Apps (Gmail, Calendar, Drive), GitHub workflows, or Telegram, Discord, Slack, and WhatsApp bots.",
   "455a49ba1fb24aef": "Nueva terminal",
   "455cb08bf8dff9c6": "Valor",
   "4567f447ab644255": "El host lo rechazó. Comprueba que tienes acceso de escritura y que la rama base no ha divergido de una forma que el host no puede fusionar.",
@@ -8597,6 +8775,23 @@
   "492f76ba8db526cd": "Aún no hay widgets personalizados. Pídele a un bot que cree uno para mostrarlo aquí.",
   "0339578b6769f187": ["Bridged to ", ["platform"], " (", ["status"], "). Open connectors"],
   "08ab66c39fe23872": [["count"], " more bridged channels"],
+  "32696f67bdc7779a": [
+    "Safe Mode active (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "86481fa966ff8320": "Server Safe Mode active",
+  "aee4cf53cd1103ac": [
+    "Automated runs and privileged bot tools are paused: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b4e0e625ecdbf2a1": "Automated runs and privileged bot tools are paused until Safe Mode is exited.",
   "49318e1b23f9a511": [["count"], " new message"],
   "49336f518559291d": "Usar el valor global predeterminado",
   "493685e264877b13": "Mostrando el acceso de",
@@ -11253,6 +11448,7 @@
     },
     " a través de un entorno vinculado."
   ],
+  "7964edbaf70caff7": "Side question",
   "618b3551410eea8b": [
     [
       "failed",
@@ -14710,6 +14906,7 @@
   "7c9ec5cf59c9dbda": "Por encima del ritmo: gastas más rápido de lo que avanza la ventana",
   "7ca97056e5a14fad": "Sin conexión",
   "7ca9c9a15764489d": "GitHub",
+  "8fb1b8393d28f906": "Google Apps",
   "8063a64d44d525de": "Password managers (Vault)",
   "7ca9cbe91f1deb2c": "No se pudo completar la configuración de captura",
   "7caa0727e1cf8198": "Este hilo supera el límite de tamaño de los adjuntos. Prueba con un hilo más corto.",
@@ -15741,6 +15938,7 @@
   "869dabc664b54820": "Could not delete the history.",
   "86a2917f997a6e61": "Permitir",
   "86a54b5fcb1e78e9": [["count"], " members"],
+  "5bd3a6003b025c1c": "Side question",
   "86ae93641ba184ad": [
     {
       "i": 1,
@@ -16542,6 +16740,7 @@
   "8dabcdb67e306bd5": "Aquí no se puede asignar a nadie.",
   "8daf99417e8bf8ee": "Los valores confidenciales se guardan aparte y nunca se devuelven a la app.",
   "8db02b98d4297404": ["Acciones del hilo ", ["title"]],
+  "380b1bf7266a50ba": ["Side question for ", ["name"]],
   "8dbf2dcb39fe9180": ["Duplicar ", ["label"]],
   "8dc01c69f37e07bb": "Restaurar rama",
   "8dc600b820d672ed": "New channel",
@@ -17860,7 +18059,6 @@
   "9a4b206f464e2a69": "Buscar en la página",
   "9a5225a72baf4935": ["Rename ", ["title"]],
   "9a577bea56c3d52c": "GPT Live envía el audio directamente a OpenAI. Elige una cuenta de Codex para empezar.",
-  "9a5e1486bd6b06bc": "Connect GitHub for workflow triggers and actions, or link Telegram, Discord, Slack, and WhatsApp bots.",
   "9a64a16a019cbf63": "Thick",
   "9a712ec1c8c27f88": "Status Reactions",
   "9a7160012020a576": "Memoria",
@@ -19262,6 +19460,78 @@
   "a64b88f40d61fcbb": "Esto borra de forma permanente su historial de conversación.",
   "a64bf8a49e0b84ca": "Trabajando",
   "a64cd4ce499fb678": "Activado",
+  "870561906726e7b1": "No access",
+  "86a99c2fdac34df7": "Manage",
+  "5c695edfd5abe2bf": "Updated plan continuation limit",
+  "aaf6a20479e58b21": "Auto-approve",
+  "eae9326573d40595": "Always ask",
+  "4e984f598857d816": "Default auto-approve",
+  "5d77d23d823eb263": "Updated default auto-approve policy",
+  "c95e1c9edcbd8faf": "Enable finish check",
+  "7d080a1fe60994e6": "Updated finish check setting",
+  "f139639e3db639d3": "Plan continuation limit",
+  "733c2e872fb38d3e": ["Updated approval override for ", ["agent"]],
+  "533f11908c18ef5a": ["Auto-approve override for ", ["agent"]],
+  "84848c5ba52dc71c": "Saved agent access matrix",
+  "278635872a79a50a": "Manual emergency lockdown",
+  "eb0b51a600b4bced": "Enter Server Safe Mode? Automated bot runs and privileged actions will be paused until you exit Safe Mode.",
+  "47e7a7004f744a20": "Entered Server Safe Mode",
+  "11e024e8500bc5ac": "Exited Server Safe Mode",
+  "6358b0b1f56a4016": "Safe Mode reason",
+  "a5811ade1b5ecd41": "Reason (e.g. Investigating runaway routine)",
+  "80e7b9232956ac8d": "Safe Mode details",
+  "b4983864fc3ddcc6": "Details (optional)",
+  "f6f9f9556fa5f5ff": ["Everyone access for ", ["agent"]],
+  "4ddb83675b9c7bee": "New role name",
+  "e3f4865adc1a786f": "Role name (e.g. Ops)",
+  "d8737db80fb59ca3": "Role member IDs",
+  "d56bdd1a30203c51": "Member IDs (comma-separated)",
+  "3d336c95dd5041d6": ["Remove role ", ["role"]],
+  "6e1fc31c8c49d1da": ["Members for role ", ["role"]],
+  "310f3baa18dbaca9": [["role"], " access for ", ["agent"]],
+  "52d3b3ba39c1535a": "Configure automatic approval defaults, per-bot overrides, post-turn finish checks, and automatic plan continuation limits.",
+  "921c95b222572086": "Default auto-approve",
+  "03cf9af13e0e6dad": "Automatically approve routine tool requests unless overridden for a specific bot.",
+  "9ee9ab3a82b75221": "Finish check",
+  "2ccda6a96482fa66": "Verify that requested deliverables are complete before a bot finishes its turn.",
+  "a90705e66e2a19b3": "Plan continuation limit",
+  "c944868e2efa3f43": "Maximum automatic continuation steps when executing a multi-step plan (0 disables auto-continuation, max 20).",
+  "194ccb95f17282a7": "Per-bot approval overrides",
+  "2b65f5744273d0f2": "Manage per-member and per-role agent access (No access, Chat, Manage) and trigger emergency Server Safe Mode.",
+  "ead11928a8dd250e": "Server Safe Mode",
+  "17462be01f94ec2c": "Safe Mode is active. Privileged automation and background runs are paused.",
+  "967cb302dc9227d3": "Normal operation. Enter Safe Mode to immediately pause automated bot runs.",
+  "dd413279460a67a9": "Safe Mode active",
+  "1de192980f824cce": "Normal",
+  "1b05b20f77a4479c": [
+    "Reason: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "312a24ed04701185": [
+    "Entered at",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "94f11e0f385bcc07": "Exit Safe Mode",
+  "0c608758f10acaa2": "Enter Safe Mode",
+  "80379ee4f53879cd": "Agent access control (RBAC)",
+  "0e511eb05994146f": [
+    "rev ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7ebc0dae25ba66dc": "Save access",
+  "ba0bfbde996c10de": "Default access (Everyone)",
+  "1dd405c70138af0a": "No bots registered on this host yet.",
+  "1c8eefd575c16fc5": "Custom roles & member access",
   "a64fc1719e73c34e": "Leer desde aquí",
   "a6526961eef63011": "Account ID (e.g. alice.testnet)",
   "a6528cf818473317": [["environment"], " se está reconectando"],
@@ -20740,6 +21010,8 @@
   "b2278352631abb42": "Cambios solicitados",
   "b2343e2cb2022cae": "Fallidas",
   "b236308383121d8f": "Hide Browser Dock",
+  "f1a8c01f07d4ec33": "Close client browser hub",
+  "1d8e06620291f12a": "Operator",
   "b23aea4e2a403d43": "External Messaging",
   "b248f0d328e78d43": "Cargando hilos archivados",
   "b249c84b9e937927": "No se pudo terminar el inicio de sesión en este equipo. Vuelve a intentarlo.",
@@ -22733,6 +23005,7 @@
   ],
   "c45431083208136c": ["Ejecutar ", ["title"], " ahora"],
   "c45458479459e3f9": "Chat",
+  "5b5057b6c32c2ab2": "Client browser hub",
   "c45575c537bfaa12": ["Descargando actualización (", ["percent"], " %)"],
   "c459cc9399f5b0c1": "Elige una carpeta de este equipo para este bot.",
   "c45f2f8634fb58ba": "Filter chats",
@@ -23707,6 +23980,13 @@
   "cc532498e9cd3042": "Mail.app",
   "cc542f625db37f50": "Finalizar llamada",
   "cc56385c4822c684": "Expirado",
+  "2cb642e2e59cfbd8": "OAuth client setup",
+  "5d1bc73490353837": "Save OAuth config",
+  "0ac228730de25894": "Connect with access token",
+  "028894d03ffaf162": "Connect token",
+  "1fb5158134777bdf": "Per-bot Google Apps permissions",
+  "b72aa2cc3ed8038f": "Control Gmail, Google Calendar, and Google Drive access (No access, Read, or Read & write) individually for each bot.",
+  "b6497041bf06a484": "Create a bot first to configure per-bot Google Apps permissions.",
   "cc563f6e2a0129a4": "Este directorio ZIP está dañado.",
   "cc5c1e55d947a0aa": "Este enlace está abierto",
   "cc60f718e80871cf": "Eliminar los worktrees fusionados",
@@ -24695,6 +24975,65 @@
       "v": "v"
     }
   ],
+  "a9538006e2f0e066": [
+    "Paid credits used: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "195d03acf5a56313": "Out of credits",
+  "10b61ae8794df8cb": "Limit reached",
+  "ba71d1dc26c4268b": "Daily calls",
+  "c2e91d89e532bb21": [
+    "UTC day: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ae7a1f7fe55c3c1c": "Monthly credit cap",
+  "c778b874a5ffe457": "Stop Google Apps calls after this many paid credits.",
+  "38aa062cb51a2a09": "Daily call limit",
+  "9c5992f099be8321": "Maximum combined Google API calls per UTC day.",
+  "0df1ac21d11c5530": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " calls"
+  ],
+  "07acb0ec46272c3a": "Loading Google Apps status…",
+  "502614774a088711": "Google Apps paused: out of credits",
+  "002e83ed29bc86f4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " paused: allowance limit reached"
+  ],
+  "bbee71505ba9ae7b": [
+    "Used ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " calls"
+  ],
+  "4144989ca6d3ebaf": "Raise limit (+50 credits)",
+  "22f5d6254f006da0": "Connected Google accounts",
+  "6c4deaa03094e0e8": "Connect with Google",
+  "8ab1f59724a0f6ac": "Finish Google OAuth sign-in",
+  "73b438dde4db1233": "Reopen Google consent",
+  "e1f1894dafaa21b0": "If the callback does not finish automatically, paste the authorization code returned by Google below.",
+  "04cfc0a0f896cfa6": "Complete",
+  "5c62d92fd018ced8": "No Google accounts connected yet. Configure your Google OAuth client or paste an access token below to enable Gmail, Calendar, and Drive tools for your bots.",
   "d4471bc42477dbff": "Se buscó en la web",
   "d459596e0fa5420f": "Go to URL",
   "d45aa3e45e1f98e3": [
@@ -25101,6 +25440,7 @@
   "d74d5325a3450db5": "No se pudo restaurar el borrador",
   "d75009ff8e9d41d5": "Personalizado",
   "d75261886088bf8c": "Connect Telegram, Discord, Slack, WhatsApp, and GitHub workflows directly to this host.",
+  "221fa02e30ab100f": "Connect Google accounts, set per-bot Gmail, Calendar, and Drive permissions, and manage daily and monthly call allowances.",
   "d756b352c0ab8b98": "Incompatible",
   "d7577da004121503": "Clave exprés de Gemini o Vertex AI. Se guarda por separado en el host.",
   "d758f1dee7bbea5f": "Cambiar tamaño",
@@ -25712,6 +26052,7 @@
   "dcb66ca96253d444": "Citar selección en el cuadro de mensaje",
   "dcbb63960222cddf": "voz habla vad silero pausas ruido",
   "dcbc3335a0af62ca": "Add role",
+  "ff242f98d28d6a35": "No custom roles configured. Add a role to grant specific members chat or manage access per bot.",
   "7f7a3df3aa017172": "Localhost URLs cannot receive external webhooks. Use a public tunnel or T3 Connect origin.",
   "f1a1219888f4b5d2": "app.t3.codes does not proxy inbound webhooks. Use your host server's public HTTPS origin.",
   "dcc1b9236fc4f330": "Este archivo está dañado o no es un documento de Office válido.",
@@ -26866,6 +27207,101 @@
   "e8766012098c8432": "Stripe sync complete",
   "e89641b1ab544173": "No se pudo abrir esta hoja.",
   "e896a4499ae6a3ea": "Save draft",
+  "59d4f2401f511965": "Gmail",
+  "71e5ad3449d0d518": "Google Calendar",
+  "006608e2b70e5173": "Google Drive",
+  "09f725ea71b7b7f5": "Read & write",
+  "872032a131a161bb": "Monthly Google Apps calls",
+  "e9a0dfb4a02a1eeb": "Daily Google Apps calls",
+  "7dc2fc8cf714106e": "Enable monthly credit cap",
+  "2551c0a8344dd46f": "Monthly credit limit",
+  "cf9c7762c7a980e2": "Daily call limit",
+  "c5d30f49bed8af8d": ["Enable Google Apps for ", ["agent"]],
+  "bf39a14476897b28": ["Daily call limit for ", ["agent"]],
+  "bb9e26e2b0902c51": ["Reset Google Apps policy for ", ["agent"]],
+  "796f5f9d48af619f": [["app"], " permission for ", ["agent"]],
+  "f91a531244cd3e00": "Google OAuth configuration saved",
+  "04d1862fb6619d29": "Google authorization opened in browser",
+  "8406da80de40a471": "Google account connected",
+  "b05f4dbd258fc74d": ["Disconnect Google account \"", ["email"], "\"?"],
+  "c78c08c86203d8f7": "Google account disconnected",
+  "950d18db077d72e6": "Updated Google Apps monthly limit",
+  "424a9724ec1b1bb5": "Updated Google Apps daily limit",
+  "90cc484dcd2f073d": "Reset Google Apps call usage counters for this host?",
+  "cd00ef393db3cda8": "Google Apps usage counters reset",
+  "181d39c03833f218": "Updated Google Apps bot permissions",
+  "3159a9c788d7c47d": "Reset Google Apps bot permissions",
+  "cbc27652e9435482": "Google OAuth authorization code",
+  "e938c362d78ecdf9": "Paste authorization code",
+  "c8d476dbd8f6071e": ["Disconnect ", ["email"]],
+  "b4434dccd246c12d": "Google OAuth Client ID",
+  "2115f811928b2af0": "Google OAuth Client Secret",
+  "2d93591745318be0": "Client secret saved (enter to replace)",
+  "4bd05052c9037297": "Google OAuth Client Secret (optional for PKCE)",
+  "bd3bf8ec60659c9e": "OAuth Redirect URI",
+  "bc4fa585c4dcc271": "Redirect URI (optional)",
+  "3aec35fab6a47f7c": "Google account email",
+  "bbbd99805d0b1b08": "Account email (e.g. user@gmail.com)",
+  "77e42e0f1420c75f": "Google OAuth access token",
+  "c61194b9c8e81790": "Google OAuth refresh token",
+  "9350ac1481e09ee0": "Refresh token (optional)",
+  "2a097c52150f7974": "Usage & allowance limits",
+  "4982e8e8e67cb339": [
+    "Month ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " free calls ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " calls/credit · Resets ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "11d6261233f7dd3c": [
+    "Month ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " free calls ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " calls/credit"
+  ],
+  "da256a85f19f54d8": "Reset usage",
+  "6342835e8578eb0c": "Monthly calls",
+  "bc8ae7aa09e42b53": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " free (unlimited cap)"
+  ],
   "e89974d6fdbe5552": "Quitar de este hilo",
   "e899a947a2091ee6": "Nombre de la clave",
   "e89afe2b96507dd3": "Carpetas excluidas",

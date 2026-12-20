@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { BookOpenIcon, ChevronDownIcon } from "lucide-react";
+import { BookOpenIcon, ChevronDownIcon, MessageCircleQuestionIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -58,6 +58,9 @@ import { openBotDialog } from "../BotDialog";
 import { MemberAvatar } from "../channels/ChannelAvatar";
 import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
 import { BotPinnedMessagesButton } from "./BotMessageActions";
+import { OpenBotContextMenuButton } from "./openbot/OpenBotContextMenuButton";
+import { OpenBotQueueHeaderButton } from "./openbot/OpenBotQueueBar";
+import { OpenBotSideQuestionSheet } from "./openbot/OpenBotSideQuestionSheet";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
@@ -117,6 +120,7 @@ export const ChatHeader = memo(function ChatHeader({
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
+  const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
@@ -528,26 +532,62 @@ export const ChatHeader = memo(function ChatHeader({
         />
       ) : null}
       {bot ? (
-        <SharedTooltipTrigger
-          render={
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Memories for ${{ name: bot.name }}`}
-              onClick={() =>
-                openBotMemoriesDialog({ environmentId: activeThreadEnvironmentId, bot })
-              }
-            />
-          }
-          label={
-            <>
-              <T>Memories</T>
-            </>
-          }
-        >
-          <BookOpenIcon aria-hidden />
-        </SharedTooltipTrigger>
+        <>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Side question for ${{ name: bot.name }}`}
+                aria-pressed={sideQuestionOpen}
+                onClick={() => setSideQuestionOpen(true)}
+              />
+            }
+            label={
+              <>
+                <T>Side question</T>
+              </>
+            }
+          >
+            <MessageCircleQuestionIcon aria-hidden />
+          </SharedTooltipTrigger>
+          <OpenBotQueueHeaderButton environmentId={activeThreadEnvironmentId} bot={bot} />
+          <OpenBotContextMenuButton
+            environmentId={activeThreadEnvironmentId}
+            bots={[bot]}
+            defaultAgentId={bot.id}
+            size="icon-xs"
+          />
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Memories for ${{ name: bot.name }}`}
+                onClick={() =>
+                  openBotMemoriesDialog({ environmentId: activeThreadEnvironmentId, bot })
+                }
+              />
+            }
+            label={
+              <>
+                <T>Memories</T>
+              </>
+            }
+          >
+            <BookOpenIcon aria-hidden />
+          </SharedTooltipTrigger>
+          <OpenBotSideQuestionSheet
+            open={sideQuestionOpen}
+            onOpenChange={setSideQuestionOpen}
+            environmentId={activeThreadEnvironmentId}
+            bots={[bot]}
+            defaultAgentId={bot.id}
+            threadId={activeThreadId}
+          />
+        </>
       ) : null}
       {isServerThread ? (
         <BotPinnedMessagesButton

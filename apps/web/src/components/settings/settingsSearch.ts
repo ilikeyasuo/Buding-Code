@@ -1779,6 +1779,36 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("telegram discord slack whatsapp github connectors email imap smtp")],
   },
   {
+    id: "google-apps",
+    title: msg("Google Apps"),
+    to: "/settings/channels",
+    targetId: "google-apps",
+    searchTerms: [
+      msg("google apps gmail calendar drive oauth allowance credits limits permissions connector"),
+    ],
+  },
+  {
+    id: "approval-automation",
+    title: msg("Approval automation & finish check"),
+    to: "/settings/platform",
+    targetId: "approval-automation",
+    searchTerms: [msg("auto approve finish check plan continuation openbot agent automation")],
+  },
+  {
+    id: "server-safe-mode",
+    title: msg("Agent RBAC & Server Safe Mode"),
+    to: "/settings/platform",
+    targetId: "server-safe-mode",
+    searchTerms: [msg("rbac roles member access safe mode emergency lockdown openbot")],
+  },
+  {
+    id: "client-browser-hub",
+    title: msg("Client browser hub"),
+    to: "/settings/browser",
+    targetId: "client-browser-hub",
+    searchTerms: [msg("client browser relay extension tabs remote chrome openbot")],
+  },
+  {
     id: "skills",
     title: msg("Skills"),
     to: "/settings/skills",

@@ -43,6 +43,7 @@ import {
   LinkIcon,
   MailIcon,
   MessageSquareIcon,
+  MonitorIcon,
   PictureInPicture2Icon,
   PlusIcon,
   ShieldAlertIcon,
@@ -102,6 +103,7 @@ import { BotVaultApprovalCard } from "../../chat/BotVaultApprovalCard";
 import { ComposerSpeechControls } from "../../chat/ComposerSpeechButton";
 import { openPreviewSession } from "../../preview/openPreviewSession";
 import { previewBridge } from "../../preview/previewBridge";
+import { OpenBotClientBrowserHubPanel } from "../../settings/OpenBotClientBrowserHubPanel";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../../ui/dialog";
@@ -1260,6 +1262,7 @@ export function BrowserDock({
   const [composerDraft, setComposerDraft] = useState("");
   const [composerFocused, setComposerFocused] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [clientBrowsersOpen, setClientBrowsersOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [selectedBotKey, setSelectedBotKey] = useState<string | null>(null);
   const [expandedCard, setExpandedCard] = useState<"vault" | "email" | "request" | null>(null);
@@ -1291,6 +1294,15 @@ export function BrowserDock({
     null;
 
   const targetEnvId = selectedSeat?.environmentId ?? context.threadRef?.environmentId ?? null;
+  const clientBrowserResult = useAtomValue(
+    targetEnvId
+      ? serverEnvironment.openbotClientBrowser({ environmentId: targetEnvId, input: {} })
+      : EMPTY_NULL_ATOM,
+  );
+  const clientBrowserSessions =
+    clientBrowserResult !== null
+      ? (AsyncResult.getOrElse(clientBrowserResult, () => null)?.sessions ?? [])
+      : [];
   const targetBot = selectedSeat?.bot ?? context.bot;
   const isOverriddenBot = Boolean(
     selectedSeat && context.bot && selectedSeat.bot.id !== context.bot.id,
@@ -2084,6 +2096,9 @@ export function BrowserDock({
           if (urlOpen) {
             event.preventDefault();
             setUrlOpen(false);
+          } else if (clientBrowsersOpen) {
+            event.preventDefault();
+            setClientBrowsersOpen(false);
           } else if (notesOpen) {
             event.preventDefault();
             setNotesOpen(false);
@@ -2135,6 +2150,33 @@ export function BrowserDock({
       }}
     >
       {composerStack}
+      {!collapsed && clientBrowsersOpen && targetEnvId ? (
+        <div
+          data-dock-region
+          className="surface-glass w-[min(24rem,92vw)] rounded-2xl border bg-background/95 p-3 shadow-lg"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              <T>Client browser hub</T>
+            </span>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Close client browser hub`}
+              onClick={() => setClientBrowsersOpen(false)}
+            >
+              <XIcon aria-hidden />
+            </Button>
+          </div>
+          <OpenBotClientBrowserHubPanel
+            environmentId={targetEnvId}
+            agentId={targetBot?.id ?? "user"}
+            agentName={targetBot?.name ?? gt`Operator`}
+            compact
+          />
+        </div>
+      ) : null}
       {vertical && urlForm}
       {collapsed ? (
         <button
@@ -2320,6 +2362,22 @@ export function BrowserDock({
                 <LinkIcon aria-hidden />
               </Button>
 
+              {targetEnvId ? (
+                <Button
+                  size={clientBrowserSessions.length > 0 && !vertical ? "xs" : "icon-xs"}
+                  variant={clientBrowsersOpen ? "secondary" : "ghost"}
+                  aria-label={gt`Client browsers`}
+                  title={gt`Client browsers`}
+                  aria-pressed={clientBrowsersOpen}
+                  onClick={() => setClientBrowsersOpen((value) => !value)}
+                >
+                  <MonitorIcon aria-hidden />
+                  {!vertical && clientBrowserSessions.length > 0 ? (
+                    <span className="tabular-nums">{clientBrowserSessions.length}</span>
+                  ) : null}
+                </Button>
+              ) : null}
+
               <Button
                 size={vertical ? "icon-xs" : teachingActive ? "xs" : "icon-xs"}
                 variant={teachingActive ? "destructive" : "ghost"}
@@ -2400,6 +2458,7 @@ export function BrowserDock({
               title={gt`Collapse Browser Dock`}
               onClick={() => {
                 setUrlOpen(false);
+                setClientBrowsersOpen(false);
                 setNotesOpen(false);
                 setExpandedCard(null);
                 setCollapsed(true);
@@ -2423,7 +2482,12 @@ export function BrowserDock({
   );
 
   const needsKeyboard =
-    urlOpen || notesOpen || composerFocused || expandedCard != null || (!collapsed && composerOpen);
+    urlOpen ||
+    clientBrowsersOpen ||
+    notesOpen ||
+    composerFocused ||
+    expandedCard != null ||
+    (!collapsed && composerOpen);
 
   if (aboveApps && display) {
     return (

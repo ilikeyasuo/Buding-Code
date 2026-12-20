@@ -27,8 +27,10 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
+import { OpenBotClientBrowserHubPanel } from "./OpenBotClientBrowserHubPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { useSearchableSetting } from "./settingsSearch";
 
 const PROFILE_HUES = [210, 150, 35, 280, 340, 190] as const;
 
@@ -639,9 +641,28 @@ function ConnectedHostBrowserProfiles({
 }
 
 export function OpenBotBrowserProfilesSettings() {
+  const setting = useSearchableSetting();
   const { environment } = useSettingsScope();
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
   if (!connected) return null;
-  return <ConnectedHostBrowserProfiles environmentId={environment.environmentId} />;
+  return (
+    <div className="space-y-6">
+      <ConnectedHostBrowserProfiles environmentId={environment.environmentId} />
+      <SettingsSection
+        {...setting("client-browser-hub")}
+        id="client-browser-hub"
+        description={
+          <T>
+            Inspect connected client browsers, manage shared tabs, and control client browser relay
+            sessions.
+          </T>
+        }
+      >
+        <div className="p-4">
+          <OpenBotClientBrowserHubPanel environmentId={environment.environmentId} />
+        </div>
+      </SettingsSection>
+    </div>
+  );
 }

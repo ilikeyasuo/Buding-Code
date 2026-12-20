@@ -118,6 +118,14 @@ function resolveSettingTarget(
         path: [settingsRoot, gt`Channels`],
         route: "/settings/channels",
       };
+    case "google-apps":
+    case "google.apps":
+    case "google_apps":
+      return {
+        title: gt`Google Apps`,
+        path: [settingsRoot, gt`Channels`, gt`Google Apps`],
+        route: "/settings/channels",
+      };
     case "voice":
     case "speech":
       return {

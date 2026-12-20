@@ -31,7 +31,13 @@ import {
 import { expandChatTagReferences, leadingAddress } from "@t3tools/shared/chat-tag-references";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
-import { PaperclipIcon, SearchIcon, Settings2Icon, UsersRoundIcon } from "lucide-react";
+import {
+  MessageCircleQuestionIcon,
+  PaperclipIcon,
+  SearchIcon,
+  Settings2Icon,
+  UsersRoundIcon,
+} from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { formatAssistantCitationForComposer } from "../../composer-logic";
@@ -57,8 +63,12 @@ import { AssistantCitationClickContext } from "../chat/AssistantCitationChip";
 import { revealCitationTarget } from "../chat/AssistantCitationSource";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
+import { OpenBotContextMenuButton } from "../chat/openbot/OpenBotContextMenuButton";
+import { OpenBotQueueBar } from "../chat/openbot/OpenBotQueueBar";
+import { OpenBotSideQuestionSheet } from "../chat/openbot/OpenBotSideQuestionSheet";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
 import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
+import { OpenBotSafeModeBanner } from "../sidebar/OpenBotSafeModeBanner";
 import { ChannelActivityBar } from "./ChannelActivityBar";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { channelCitationThreadId, isChannelCitation } from "./channelCitations";
@@ -357,6 +367,7 @@ function ChannelView(props: {
     () => new Set(),
   );
   const [searchOpen, setSearchOpen] = useState(false);
+  const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
   const [searchFocusRequestId, setSearchFocusRequestId] = useState(0);
@@ -1453,6 +1464,27 @@ function ChannelView(props: {
                 }}
               />
             ) : null}
+            {!channel.archived && members.length > 0 ? (
+              <>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt`Side question`}
+                  aria-pressed={sideQuestionOpen}
+                  title={gt`Side question`}
+                  onClick={() => setSideQuestionOpen(true)}
+                >
+                  <MessageCircleQuestionIcon aria-hidden />
+                </Button>
+                <OpenBotContextMenuButton
+                  environmentId={environmentId}
+                  bots={members}
+                  defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
+                  channelId={channel.id}
+                  size="icon-sm"
+                />
+              </>
+            ) : null}
             <Button
               size="icon-sm"
               variant="ghost"
@@ -1473,6 +1505,8 @@ function ChannelView(props: {
             </Button>
           </div>
         </WorkspacePageHeader>
+
+        <OpenBotSafeModeBanner environmentId={environmentId} />
 
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ChannelSearchBar
@@ -1622,6 +1656,13 @@ function ChannelView(props: {
             stopping={stopping}
             onStop={() => void stop(activeRuns)}
           />
+          {!channel.archived && members.length > 0 ? (
+            <OpenBotQueueBar
+              environmentId={environmentId}
+              bots={members}
+              defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
+            />
+          ) : null}
           {[...notes].map((note) => (
             <p key={note} role="status" className="text-xs text-muted-foreground">
               {note}
@@ -1762,6 +1803,16 @@ function ChannelView(props: {
           channel={channel}
           bots={bots}
         />
+        {!channel.archived && members.length > 0 ? (
+          <OpenBotSideQuestionSheet
+            open={sideQuestionOpen}
+            onOpenChange={setSideQuestionOpen}
+            environmentId={environmentId}
+            bots={members}
+            defaultAgentId={channel.leadAgentId ?? members[0]?.id ?? null}
+            channelId={channel.id}
+          />
+        ) : null}
       </div>
     </AssistantCitationClickContext>
   );

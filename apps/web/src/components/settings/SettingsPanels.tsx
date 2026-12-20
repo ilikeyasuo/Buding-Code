@@ -133,8 +133,8 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
-import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
-import { SUPPORTED_LOCALES } from "../../i18n/locales";
+import { SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
+import { SUPPORTED_LOCALES, webNativeLanguageName } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
@@ -1250,7 +1250,7 @@ export function GeneralSettingsPanel() {
                 <SelectValue>
                   {languageValue === SYSTEM_LANGUAGE
                     ? m(TIMESTAMP_FORMAT_LABELS.locale)
-                    : nativeLanguageName(languageValue)}
+                    : webNativeLanguageName(languageValue)}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -1259,7 +1259,7 @@ export function GeneralSettingsPanel() {
                 </SelectItem>
                 {SUPPORTED_LOCALES.map((locale) => (
                   <SelectItem hideIndicator key={locale} value={locale}>
-                    {nativeLanguageName(locale)}
+                    {webNativeLanguageName(locale)}
                   </SelectItem>
                 ))}
               </SelectPopup>
