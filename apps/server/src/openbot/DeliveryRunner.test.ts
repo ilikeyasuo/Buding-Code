@@ -2276,7 +2276,9 @@ describe("DeliveryRunner", () => {
             yield* TestClock.adjust("50 millis");
 
             expect(sentTelegramMessages).toEqual([
+              { chatId: "1001", text: "Dana is working…" },
               { chatId: "1001", text: "Reply for Alice" },
+              { chatId: "2002", text: "Dana is working…" },
               { chatId: "2002", text: "Reply for Bob" },
             ]);
           }).pipe(

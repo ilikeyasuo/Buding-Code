@@ -30,12 +30,13 @@ import {
   openChannel,
   startRunner,
 } from "../../../openbot/OpenBotChannels.testkit.ts";
+import { advertisedJsonSchema } from "../../advertisedJsonSchema.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import { botLayer, callBotRoutineOutcome, callChannelTool } from "./handlers.ts";
-import { OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
+import { OpenBotAdminToolkit, OpenBotBotToolkit, OpenBotToolkit } from "./tools.ts";
 
 const encodeUnknownJson = Schema.encodeSync(Schema.toCodecJson(Schema.Unknown));
 
@@ -2433,4 +2434,22 @@ echo '{"wakeAgent": false}'
         }).pipe(Effect.provide(ServerSettingsService.layerTest())),
       ),
   );
+
+  it("constructs valid McpSchema.Tool descriptors for every OpenBot MCP tool", () => {
+    const allTools = [
+      ...Object.values(OpenBotToolkit.tools),
+      ...Object.values(OpenBotAdminToolkit.tools),
+      ...Object.values(OpenBotBotToolkit.tools),
+    ];
+    expect(allTools.length).toBeGreaterThan(0);
+    for (const tool of allTools) {
+      const inputSchema = advertisedJsonSchema(tool);
+      const descriptor = new McpSchema.Tool({
+        name: tool.name,
+        ...(tool.description !== undefined ? { description: tool.description } : {}),
+        inputSchema,
+      });
+      expect(descriptor.inputSchema.type, tool.name).toBe("object");
+    }
+  });
 });

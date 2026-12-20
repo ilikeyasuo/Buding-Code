@@ -210,6 +210,18 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
+    method == WS_METHODS.openbotBotsMemory &&
+    input != null &&
+    typeof input == "object" &&
+    "change" in input &&
+    input.change != null &&
+    typeof input.change == "object" &&
+    "_tag" in input.change &&
+    input.change._tag == "update-settings"
+  ) {
+    return [AuthAccessWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (
     method == WS_METHODS.openbotWorkflowAction &&
     input != null &&
     typeof input == "object" &&

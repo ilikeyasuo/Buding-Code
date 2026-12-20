@@ -1,6 +1,6 @@
 import type { OpenBotSideQuestionInput, OpenBotSideQuestionTurn } from "@t3tools/contracts";
 
-export const SIDE_QUESTION_CHAT_MESSAGES = 60;
+const SIDE_QUESTION_CHAT_MESSAGES = 60;
 export const SIDE_QUESTION_TEXT_LIMIT = 16_000;
 const MESSAGE_CHARACTERS = 4_000;
 const CHAT_CHARACTERS = 60_000;
@@ -33,7 +33,7 @@ const IGNORED_ITEM_TYPES = new Set([
 
 const tagSafe = (text: string): string => text.replace(/<\//gu, "<\\/");
 
-export function promptJson(value: unknown): string {
+function promptJson(value: unknown): string {
   return tagSafe(JSON.stringify(value));
 }
 

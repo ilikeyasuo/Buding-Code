@@ -7,7 +7,9 @@ import {
 } from "@t3tools/contracts";
 import type { DeliveryContext, MailboxStore, OpenBotDatabase } from "@t3tools/openbot-vendor";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import type { BotAgentTasks } from "./BotAgentTasks.ts";
 
@@ -28,6 +30,9 @@ export interface BotQueueControlsDeps {
   readonly agentTasks: BotAgentTasks;
   readonly isChannelDelivery: (deliveryId: string) => boolean;
   readonly scheduleDrain: (agentId: string) => void;
+  readonly enforceAgentCapacity?: (
+    agentId: string,
+  ) => Effect.Effect<readonly string[], OpenBotChannelError>;
   readonly steerRunningTurn: (input: {
     readonly agentId: string;
     readonly deliveryId: string;
@@ -45,7 +50,55 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
   deps: BotQueueControlsDeps,
 ) {
   const clock = yield* Clock.Clock;
+  const scope = yield* Effect.scope;
   const editHolds = new Map<string, EditHold>();
+  const holdTimers = new Map<string, Fiber.Fiber<void, never>>();
+
+  const cancelHoldTimer = (deliveryId: string) => {
+    const timer = holdTimers.get(deliveryId);
+    if (!timer) return Effect.void;
+    holdTimers.delete(deliveryId);
+    return Fiber.interrupt(timer).pipe(Effect.ignore);
+  };
+
+  const clearHold = (deliveryId: string) => {
+    editHolds.delete(deliveryId);
+    return cancelHoldTimer(deliveryId);
+  };
+
+  const scheduleHoldTimer = Effect.fn("BotQueueControls.scheduleHoldTimer")(function* (
+    deliveryId: string,
+    editId: string,
+    agentId: string,
+  ) {
+    yield* cancelHoldTimer(deliveryId);
+    const fiber = yield* Effect.forkIn(
+      Effect.sleep(Duration.millis(QUEUE_EDIT_HOLD_MS)).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            const active = editHolds.get(deliveryId);
+            if (active?.editId !== editId) return;
+            editHolds.delete(deliveryId);
+            holdTimers.delete(deliveryId);
+            deps.changed();
+            deps.scheduleDrain(agentId);
+          }),
+        ),
+      ),
+      scope,
+    );
+    holdTimers.set(deliveryId, fiber);
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(
+      [...holdTimers.values()],
+      (fiber) => Fiber.interrupt(fiber).pipe(Effect.ignore),
+      {
+        discard: true,
+      },
+    ).pipe(Effect.andThen(Effect.sync(() => holdTimers.clear()))),
+  );
 
   const pruneExpiredHolds = (nowMs: number) => {
     for (const [deliveryId, hold] of editHolds) {
@@ -147,6 +200,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
           editId: input.editId,
           expiresAt: nowMs + QUEUE_EDIT_HOLD_MS,
         });
+        yield* scheduleHoldTimer(input.deliveryId, input.editId, input.agentId);
         deps.changed();
         return { _tag: "snapshot" as const, snapshot: listQueue(input.agentId, nowMs) };
       }
@@ -157,7 +211,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
           return yield* refused("Another edit session holds this queued message.");
         }
         yield* updateStoredDeliveryText(input.agentId, input.deliveryId, input.text);
-        editHolds.delete(input.deliveryId);
+        yield* clearHold(input.deliveryId);
         deps.changed();
         deps.scheduleDrain(input.agentId);
         return { _tag: "snapshot" as const, snapshot: listQueue(input.agentId, nowMs) };
@@ -166,7 +220,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
       case "cancelEdit": {
         const hold = editHolds.get(input.deliveryId);
         if (hold && hold.editId === input.editId) {
-          editHolds.delete(input.deliveryId);
+          yield* clearHold(input.deliveryId);
           deps.changed();
           deps.scheduleDrain(input.agentId);
         }
@@ -175,7 +229,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
 
       case "update": {
         yield* updateStoredDeliveryText(input.agentId, input.deliveryId, input.text);
-        editHolds.delete(input.deliveryId);
+        yield* clearHold(input.deliveryId);
         deps.changed();
         deps.scheduleDrain(input.agentId);
         return { _tag: "snapshot" as const, snapshot: listQueue(input.agentId, nowMs) };
@@ -196,7 +250,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
         if (deps.isChannelDelivery(input.deliveryId)) {
           return yield* refused("Use channel task controls for channel deliveries.");
         }
-        editHolds.delete(input.deliveryId);
+        yield* clearHold(input.deliveryId);
         yield* deps.mailbox
           .cancel(input.agentId, input.deliveryId)
           .pipe(Effect.mapError((error) => refused(String(error.cause ?? error))));
@@ -223,7 +277,7 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
           ...(input.expectedTurnId !== undefined ? { expectedTurnId: input.expectedTurnId } : {}),
         });
         if (outcome === "accepted") {
-          editHolds.delete(input.deliveryId);
+          yield* clearHold(input.deliveryId);
           deps.mailbox.setStatus(input.deliveryId, "completed");
           deps.changed();
         }
@@ -245,10 +299,13 @@ export const makeBotQueueControls = Effect.fn("OpenBot.queueControls")(function*
         if (ctx.channelId || deps.isChannelDelivery(input.deliveryId)) {
           return yield* refused("Use channel task controls for channel deliveries.");
         }
-        editHolds.delete(input.deliveryId);
+        yield* clearHold(input.deliveryId);
         yield* deps.mailbox
           .cancel(input.agentId, input.deliveryId)
           .pipe(Effect.mapError((error) => refused(String(error.cause ?? error))));
+        if (deps.enforceAgentCapacity) {
+          yield* deps.enforceAgentCapacity(input.agentId).pipe(Effect.ignore);
+        }
         const title = input.title?.trim() || ctx.delivery.text.trim().slice(0, 72) || "Queued task";
         const created = yield* deps.agentTasks.action({
           _tag: "start",

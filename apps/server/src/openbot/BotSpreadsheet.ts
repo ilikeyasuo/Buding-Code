@@ -12,6 +12,8 @@ import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
 const MAX_WORKBOOK_BYTES = 20 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 50 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 2_000;
 const DEFAULT_MAX_ROWS = 500;
 const DEFAULT_MAX_COLUMNS = 50;
 
@@ -26,6 +28,9 @@ interface ParsedCell {
   value: string;
   formula: string | null;
   type: "s" | "str" | "inlineStr" | "n" | "b" | "e";
+  style: string | null;
+  formulaAttrs: string | null;
+  selfClosingFormula: boolean;
 }
 
 interface SheetRef {
@@ -33,17 +38,22 @@ interface SheetRef {
   readonly target: string;
 }
 
+const safeFromCodePoint = (raw: string, code: number): string =>
+  Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+
 const xmlDecode = (raw: string): string =>
   raw
+    .replace(/&#x([0-9a-fA-F]+);/gu, (match, hex: string) =>
+      safeFromCodePoint(match, Number.parseInt(hex, 16)),
+    )
+    .replace(/&#([0-9]+);/gu, (match, dec: string) =>
+      safeFromCodePoint(match, Number.parseInt(dec, 10)),
+    )
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&quot;", '"')
     .replaceAll("&apos;", "'")
-    .replaceAll("&amp;", "&")
-    .replace(/&#x([0-9a-fA-F]+);/gu, (_, hex: string) =>
-      String.fromCodePoint(Number.parseInt(hex, 16)),
-    )
-    .replace(/&#([0-9]+);/gu, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)));
+    .replaceAll("&amp;", "&");
 
 const xmlEncode = (raw: string): string =>
   raw
@@ -53,7 +63,7 @@ const xmlEncode = (raw: string): string =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
 
-export function columnIndexToLetters(columnIndex: number): string {
+function columnIndexToLetters(columnIndex: number): string {
   let n = columnIndex + 1;
   let letters = "";
   while (n > 0) {
@@ -64,7 +74,7 @@ export function columnIndexToLetters(columnIndex: number): string {
   return letters;
 }
 
-export function lettersToColumnIndex(letters: string): number {
+function lettersToColumnIndex(letters: string): number {
   let result = 0;
   const upper = letters.toUpperCase();
   for (let i = 0; i < upper.length; i += 1) {
@@ -144,77 +154,159 @@ const parseWorkbookSheets = (entries: Record<string, Uint8Array>): SheetRef[] =>
   return sheets;
 };
 
+const parseCellElement = (
+  attrs: string,
+  inner: string,
+  sharedStrings: readonly string[],
+): ParsedCell => {
+  const tAttr = readXmlAttr(attrs, "t");
+  const style = readXmlAttr(attrs, "s");
+  const fSelfMatch = /<f\b([^>]*)\/>/u.exec(inner);
+  const fPairMatch = fSelfMatch ? null : /<f\b([^>]*)>([\s\S]*?)<\/f>/u.exec(inner);
+  const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/u.exec(inner);
+
+  const selfClosingFormula = fSelfMatch !== null;
+  const formulaAttrs = fSelfMatch
+    ? (fSelfMatch[1] ?? "")
+    : fPairMatch
+      ? (fPairMatch[1] ?? "")
+      : null;
+  const formula = fSelfMatch ? "" : fPairMatch ? xmlDecode(fPairMatch[2] ?? "") : null;
+
+  let value = "";
+  let type: ParsedCell["type"] = "n";
+
+  if (tAttr === "s") {
+    type = "s";
+    const idx = vMatch ? Number.parseInt(vMatch[1] ?? "", 10) : -1;
+    value = idx >= 0 && idx < sharedStrings.length ? (sharedStrings[idx] ?? "") : "";
+  } else if (tAttr === "inlineStr") {
+    type = "inlineStr";
+    const tParts: string[] = [];
+    const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/gu;
+    let tMatch: RegExpExecArray | null;
+    while ((tMatch = tRegex.exec(inner)) !== null) {
+      tParts.push(xmlDecode(tMatch[1] ?? ""));
+    }
+    value = tParts.join("");
+  } else if (tAttr === "str") {
+    type = "str";
+    value = vMatch ? xmlDecode(vMatch[1] ?? "") : "";
+  } else if (tAttr === "b") {
+    type = "b";
+    value = vMatch?.[1] === "1" ? "TRUE" : "FALSE";
+  } else if (tAttr === "e") {
+    type = "e";
+    value = vMatch ? xmlDecode(vMatch[1] ?? "") : "";
+  } else {
+    type = "n";
+    value = vMatch ? xmlDecode(vMatch[1] ?? "") : "";
+  }
+
+  return { value, formula, type, style, formulaAttrs, selfClosingFormula };
+};
+
 const parseSheetCells = (
   sheetXml: string,
   sharedStrings: readonly string[],
 ): Map<number, Map<number, ParsedCell>> => {
   const rows = new Map<number, Map<number, ParsedCell>>();
-  const cellRegex = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/gu;
-  let match: RegExpExecArray | null;
-  while ((match = cellRegex.exec(sheetXml)) !== null) {
-    const attrs = match[1] ?? "";
-    const inner = match[2] ?? "";
-    const refAttr = readXmlAttr(attrs, "r");
-    if (!refAttr) continue;
-    const coords = parseCellRef(refAttr);
-    if (!coords) continue;
-    const tAttr = readXmlAttr(attrs, "t");
-    const fMatch = /<f\b[^>]*>([\s\S]*?)<\/f>/u.exec(inner);
-    const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/u.exec(inner);
-    const formula = fMatch ? xmlDecode(fMatch[1] ?? "") : null;
-
-    let value = "";
-    let type: ParsedCell["type"] = "n";
-
-    if (tAttr === "s") {
-      type = "s";
-      const idx = vMatch ? Number.parseInt(vMatch[1] ?? "", 10) : -1;
-      value = idx >= 0 && idx < sharedStrings.length ? (sharedStrings[idx] ?? "") : "";
-    } else if (tAttr === "inlineStr") {
-      type = "inlineStr";
-      const tParts: string[] = [];
-      const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/gu;
-      let tMatch: RegExpExecArray | null;
-      while ((tMatch = tRegex.exec(inner)) !== null) {
-        tParts.push(xmlDecode(tMatch[1] ?? ""));
-      }
-      value = tParts.join("");
-    } else if (tAttr === "str") {
-      type = "str";
-      value = vMatch ? xmlDecode(vMatch[1] ?? "") : "";
-    } else if (tAttr === "b") {
-      type = "b";
-      value = vMatch?.[1] === "1" ? "TRUE" : "FALSE";
-    } else if (tAttr === "e") {
-      type = "e";
-      value = vMatch ? xmlDecode(vMatch[1] ?? "") : "";
-    } else {
-      type = "n";
-      value = vMatch ? xmlDecode(vMatch[1] ?? "") : "";
-    }
-
-    let rowMap = rows.get(coords.row);
+  const recordCell = (row: number, col: number, cell: ParsedCell) => {
+    let rowMap = rows.get(row);
     if (!rowMap) {
       rowMap = new Map();
-      rows.set(coords.row, rowMap);
+      rows.set(row, rowMap);
     }
-    rowMap.set(coords.col, { value, formula, type });
+    rowMap.set(col, cell);
+  };
+
+  const rowRegex = /<row\b([^>]*)(?:\/>|>([\s\S]*?)<\/row>)/gu;
+  let rowMatch: RegExpExecArray | null;
+  let sawRowTag = false;
+  let nextRowIndex = 0;
+
+  while ((rowMatch = rowRegex.exec(sheetXml)) !== null) {
+    sawRowTag = true;
+    const rowAttrs = rowMatch[1] ?? "";
+    const rowInner = rowMatch[2] ?? "";
+    const rowNumAttr = readXmlAttr(rowAttrs, "r");
+    const parsedRowNum = rowNumAttr ? Number.parseInt(rowNumAttr, 10) - 1 : Number.NaN;
+    const currentRow =
+      Number.isInteger(parsedRowNum) && parsedRowNum >= 0 ? parsedRowNum : nextRowIndex;
+    nextRowIndex = currentRow + 1;
+
+    const cellRegex = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/gu;
+    let cellMatch: RegExpExecArray | null;
+    let nextColIndex = 0;
+    while ((cellMatch = cellRegex.exec(rowInner)) !== null) {
+      const attrs = cellMatch[1] ?? "";
+      const inner = cellMatch[2] ?? "";
+      const refAttr = readXmlAttr(attrs, "r");
+      const coords = refAttr ? parseCellRef(refAttr) : null;
+      const row = coords ? coords.row : currentRow;
+      const col = coords ? coords.col : nextColIndex;
+      nextColIndex = col + 1;
+      recordCell(row, col, parseCellElement(attrs, inner, sharedStrings));
+    }
   }
+
+  if (!sawRowTag) {
+    const cellRegex = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/gu;
+    let match: RegExpExecArray | null;
+    while ((match = cellRegex.exec(sheetXml)) !== null) {
+      const attrs = match[1] ?? "";
+      const inner = match[2] ?? "";
+      const refAttr = readXmlAttr(attrs, "r");
+      if (!refAttr) continue;
+      const coords = parseCellRef(refAttr);
+      if (!coords) continue;
+      recordCell(coords.row, coords.col, parseCellElement(attrs, inner, sharedStrings));
+    }
+  }
+
   return rows;
 };
 
-const cellFromInput = (input: string): ParsedCell | null => {
+const cellFromInput = (input: string, existingStyle: string | null = null): ParsedCell | null => {
   if (input === "") return null;
   if (input.startsWith("=")) {
-    return { value: "", formula: input.slice(1), type: "str" };
+    return {
+      value: "",
+      formula: input.slice(1),
+      type: "str",
+      style: existingStyle,
+      formulaAttrs: null,
+      selfClosingFormula: false,
+    };
   }
   if (/^(?:true|false)$/iu.test(input.trim())) {
-    return { value: input.trim().toUpperCase(), formula: null, type: "b" };
+    return {
+      value: input.trim().toUpperCase(),
+      formula: null,
+      type: "b",
+      style: existingStyle,
+      formulaAttrs: null,
+      selfClosingFormula: false,
+    };
   }
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/u.test(input.trim())) {
-    return { value: input.trim(), formula: null, type: "n" };
+    return {
+      value: input.trim(),
+      formula: null,
+      type: "n",
+      style: existingStyle,
+      formulaAttrs: null,
+      selfClosingFormula: false,
+    };
   }
-  return { value: input, formula: null, type: "inlineStr" };
+  return {
+    value: input,
+    formula: null,
+    type: "inlineStr",
+    style: existingStyle,
+    formulaAttrs: null,
+    selfClosingFormula: false,
+  };
 };
 
 const renderSheetDataXml = (rows: Map<number, Map<number, ParsedCell>>): string => {
@@ -229,20 +321,42 @@ const renderSheetDataXml = (rows: Map<number, Map<number, ParsedCell>>): string 
       const cell = rowMap.get(c);
       if (!cell) continue;
       const ref = `${columnIndexToLetters(c)}${r + 1}`;
+      const styleAttr = cell.style !== null ? ` s="${xmlEncode(cell.style)}"` : "";
       if (cell.formula !== null) {
-        const valTag = cell.value ? `<v>${xmlEncode(cell.value)}</v>` : "";
-        cellParts.push(`<c r="${ref}" t="str"><f>${xmlEncode(cell.formula)}</f>${valTag}</c>`);
+        const fAttrs = cell.formulaAttrs ?? "";
+        const fTag = cell.selfClosingFormula
+          ? `<f${fAttrs}/>`
+          : `<f${fAttrs}>${xmlEncode(cell.formula)}</f>`;
+        const typeAttr =
+          cell.type === "e"
+            ? ' t="e"'
+            : cell.type === "b"
+              ? ' t="b"'
+              : cell.type === "n"
+                ? ""
+                : ' t="str"';
+        const valTag =
+          cell.type === "b"
+            ? `<v>${cell.value === "TRUE" ? "1" : "0"}</v>`
+            : cell.value
+              ? `<v>${xmlEncode(cell.value)}</v>`
+              : "";
+        cellParts.push(`<c r="${ref}"${styleAttr}${typeAttr}>${fTag}${valTag}</c>`);
+      } else if (cell.type === "e") {
+        cellParts.push(`<c r="${ref}"${styleAttr} t="e"><v>${xmlEncode(cell.value)}</v></c>`);
       } else if (cell.type === "n") {
-        cellParts.push(`<c r="${ref}"><v>${xmlEncode(cell.value)}</v></c>`);
+        cellParts.push(`<c r="${ref}"${styleAttr}><v>${xmlEncode(cell.value)}</v></c>`);
       } else if (cell.type === "b") {
-        cellParts.push(`<c r="${ref}" t="b"><v>${cell.value === "TRUE" ? "1" : "0"}</v></c>`);
+        cellParts.push(
+          `<c r="${ref}"${styleAttr} t="b"><v>${cell.value === "TRUE" ? "1" : "0"}</v></c>`,
+        );
       } else {
         const preserve =
           cell.value.startsWith(" ") || cell.value.endsWith(" ") || cell.value.includes("\n")
             ? ' xml:space="preserve"'
             : "";
         cellParts.push(
-          `<c r="${ref}" t="inlineStr"><is><t${preserve}>${xmlEncode(cell.value)}</t></is></c>`,
+          `<c r="${ref}"${styleAttr} t="inlineStr"><is><t${preserve}>${xmlEncode(cell.value)}</t></is></c>`,
         );
       }
     }
@@ -256,12 +370,12 @@ const renderSheetDataXml = (rows: Map<number, Map<number, ParsedCell>>): string 
 const replaceSheetData = (sheetXml: string, rows: Map<number, Map<number, ParsedCell>>): string => {
   const rendered = renderSheetDataXml(rows);
   if (/<sheetData\b[^>]*\/>/u.test(sheetXml)) {
-    return sheetXml.replace(/<sheetData\b[^>]*\/>/u, rendered);
+    return sheetXml.replace(/<sheetData\b[^>]*\/>/u, () => rendered);
   }
   if (/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/u.test(sheetXml)) {
-    return sheetXml.replace(/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/u, rendered);
+    return sheetXml.replace(/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/u, () => rendered);
   }
-  return sheetXml.replace(/<\/worksheet>/u, `${rendered}</worksheet>`);
+  return sheetXml.replace(/<\/worksheet>/u, () => `${rendered}</worksheet>`);
 };
 
 const computeBounds = (
@@ -290,16 +404,31 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
-  const fileLocks = new Map<string, Semaphore.Semaphore>();
+  const fileLocks = new Map<string, { readonly lock: Semaphore.Semaphore; refCount: number }>();
 
-  const lockFor = (resolvedPath: string): Semaphore.Semaphore => {
-    let lock = fileLocks.get(resolvedPath);
-    if (!lock) {
-      lock = Semaphore.makeUnsafe(1);
-      fileLocks.set(resolvedPath, lock);
-    }
-    return lock;
-  };
+  const withFileLock = <A, E, R>(
+    resolvedPath: string,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.suspend(() => {
+      let entry = fileLocks.get(resolvedPath);
+      if (!entry) {
+        entry = { lock: Semaphore.makeUnsafe(1), refCount: 0 };
+        fileLocks.set(resolvedPath, entry);
+      }
+      const held = entry;
+      held.refCount += 1;
+      return held.lock.withPermit(effect).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            held.refCount -= 1;
+            if (held.refCount <= 0 && fileLocks.get(resolvedPath) === held) {
+              fileLocks.delete(resolvedPath);
+            }
+          }),
+        ),
+      );
+    });
 
   const resolveConfinedPath = Effect.fn("OpenBot.spreadsheetResolvePath")(function* (
     file: OpenBotSpreadsheetFile,
@@ -359,8 +488,32 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
       return yield* refused("Spreadsheet exceeds the 20 MB editing limit.");
     }
     const entries = yield* Effect.try({
-      try: () => unzipSync(bytes),
-      catch: () => refused("Invalid or corrupted .xlsx workbook."),
+      try: () => {
+        let declaredBytes = 0;
+        let fileCount = 0;
+        const unpacked = unzipSync(bytes, {
+          filter: (file) => {
+            fileCount += 1;
+            declaredBytes += file.originalSize;
+            if (fileCount > MAX_ARCHIVE_ENTRIES || declaredBytes > MAX_DECOMPRESSED_BYTES) {
+              throw new Error("Spreadsheet archive exceeds decompressed size limit.");
+            }
+            return true;
+          },
+        });
+        let actualBytes = 0;
+        for (const data of Object.values(unpacked)) {
+          actualBytes += data.byteLength;
+          if (actualBytes > MAX_DECOMPRESSED_BYTES) {
+            throw new Error("Spreadsheet archive exceeds decompressed size limit.");
+          }
+        }
+        return unpacked;
+      },
+      catch: (cause) =>
+        cause instanceof Error && cause.message.includes("decompressed size limit")
+          ? refused("Spreadsheet exceeds the 50 MB decompressed size limit.")
+          : refused("Invalid or corrupted .xlsx workbook."),
     });
     const sheets = parseWorkbookSheets(entries);
     if (sheets.length === 0) {
@@ -395,7 +548,8 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
     input: OpenBotSpreadsheetAction,
   ): Effect.fn.Return<OpenBotSpreadsheetResult, OpenBotChannelError> {
     const filePath = yield* resolveConfinedPath(input.file);
-    return yield* lockFor(filePath).withPermit(
+    return yield* withFileLock(
+      filePath,
       Effect.gen(function* () {
         const { entries, sheets, sharedStrings } = yield* loadWorkbook(filePath);
         const sheetNames = sheets.map((s) => s.name);
@@ -432,8 +586,9 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
                 if (!cell) {
                   line.push("");
                 } else {
-                  line.push(cell.formula !== null && !cell.value ? `=${cell.formula}` : cell.value);
-                  if (cell.formula !== null) {
+                  const hasFormulaText = cell.formula !== null && cell.formula.length > 0;
+                  line.push(hasFormulaText && !cell.value ? `=${cell.formula}` : cell.value);
+                  if (hasFormulaText) {
                     formulas[`${r}:${c}`] = `=${cell.formula}`;
                   }
                 }
@@ -457,7 +612,7 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
             if (!cell) {
               return { _tag: "cell" as const, input: "", formula: false };
             }
-            if (cell.formula !== null) {
+            if (cell.formula !== null && cell.formula.length > 0) {
               return { _tag: "cell" as const, input: `=${cell.formula}`, formula: true };
             }
             return { _tag: "cell" as const, input: cell.value, formula: false };
@@ -466,7 +621,8 @@ export const makeBotSpreadsheet = Effect.fn("OpenBot.spreadsheet")(function* (
           case "updateCells": {
             const { ref, xml, cells } = yield* resolveSheet(input.sheet);
             for (const edit of input.edits) {
-              const parsed = cellFromInput(edit.input);
+              const existingStyle = cells.get(edit.row)?.get(edit.column)?.style ?? null;
+              const parsed = cellFromInput(edit.input, existingStyle);
               if (parsed === null) {
                 const rowMap = cells.get(edit.row);
                 rowMap?.delete(edit.column);

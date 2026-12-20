@@ -3,7 +3,7 @@ import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 const Id = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 
-export const OPENBOT_MEET_CALL_STATUSES = [
+const OPENBOT_MEET_CALL_STATUSES = [
   "joining",
   "waiting-admit",
   "joined",

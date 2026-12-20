@@ -419,40 +419,60 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           channelId !== undefined
             ? turns.observe(turnId, item, { channelId, agentId })
             : turns.observe(turnId, item);
+        if (item.type === "approval_request" && channels.approvalAutomation.autoApproves(agentId)) {
+          const bot = bots.get(agentId);
+          if (bot) {
+            const attention = yield* threads
+              .localAttention(bot.projectId, [])
+              .pipe(Effect.orElseSucceed(() => []));
+            const matching = attention.find(
+              (entry) =>
+                entry.kind === "approval" &&
+                entry.id === item.requestId &&
+                entry.threadId === item.threadId,
+            );
+            if (matching && matching.kind === "approval") {
+              yield* matching.respond("accept").pipe(Effect.ignore);
+            }
+          }
+        }
         if (item.type === "assistant_message") {
           if (item.text.trim().length > 0) {
             yield* channels.externalImBridge.updateProgress(item.threadId, item.text);
           }
-          const incoming = toConversationSnapshot(
-            agentId,
-            threadId,
-            [
-              {
-                id: item.messageId,
-                turnId,
-                text: item.text,
-                createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
-                streaming: item.streaming,
-                phase: item.phase,
-              },
-            ],
-            turnId,
-          );
-          const previous = progress.get(threadId);
-          const message = incoming.messages[0]!;
-          const messages = previous?.messages.slice() ?? [];
-          const baseId = normalizeChannelMessageId(item.messageId);
-          const commentaryId = narrationId(item.messageId);
-          const index = messages.findIndex(
-            (entry) => entry.id === message.id || entry.id === baseId || entry.id === commentaryId,
-          );
-          if (index < 0) messages.push(message);
-          else messages[index] = message;
-          progress.set(threadId, {
-            ...incoming,
-            messages,
-            revision: (previous?.revision ?? 0) + 1,
-          });
+          if (channelId !== undefined) {
+            const incoming = toConversationSnapshot(
+              agentId,
+              threadId,
+              [
+                {
+                  id: item.messageId,
+                  turnId,
+                  text: item.text,
+                  createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+                  streaming: item.streaming,
+                  phase: item.phase,
+                },
+              ],
+              turnId,
+            );
+            const previous = progress.get(threadId);
+            const message = incoming.messages[0]!;
+            const messages = previous?.messages.slice() ?? [];
+            const baseId = normalizeChannelMessageId(item.messageId);
+            const commentaryId = narrationId(item.messageId);
+            const index = messages.findIndex(
+              (entry) =>
+                entry.id === message.id || entry.id === baseId || entry.id === commentaryId,
+            );
+            if (index < 0) messages.push(message);
+            else messages[index] = message;
+            progress.set(threadId, {
+              ...incoming,
+              messages,
+              revision: (previous?.revision ?? 0) + 1,
+            });
+          }
         }
         if (stepChanged && channelId !== undefined) {
           yield* PubSub.publish(channels.events, { type: "turnActivity", channelId });
@@ -481,7 +501,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             yield* threads.interrupt({ threadId: item.threadId, turnId }).pipe(Effect.ignore);
           }
         }
-        if (item.type === "assistant_message" || item.type === "dynamic_tool") {
+        if (
+          channelId !== undefined &&
+          (item.type === "assistant_message" || item.type === "dynamic_tool")
+        ) {
           service.event({
             type: "turn-progress",
             running: true,
@@ -1061,15 +1084,19 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
               delivery.id,
             );
           } else if (decision?.kind === "check") {
-            const checked = yield* channels.runFinishCheck(agentId, {
-              request: [delivery.text],
-              context: [],
-              steps: [],
-              plan: null,
-              answer: effectiveAnswer.text,
-              earlierGaps: decision.earlierGaps,
-              continuations: decision.continuations,
-            });
+            const checked = yield* channels
+              .runFinishCheck(agentId, {
+                request: [delivery.text],
+                context: [],
+                steps: [],
+                plan: null,
+                answer: effectiveAnswer.text,
+                earlierGaps: decision.earlierGaps,
+                continuations: decision.continuations,
+              })
+              .pipe(
+                Effect.catchCause(() => Effect.succeed({ verdict: "done" as const, gap: null })),
+              );
             if (checked.gap !== null) {
               const next = channels.approvalAutomation.continuation.afterFinishCheck(
                 agentId,
@@ -1335,6 +1362,16 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           const turn = started.success;
           channels.markTurnStarted(turn.turnId);
           limits.recordContextCharacters(turn.threadId, prompt.length);
+          turns.begin(turn.turnId);
+          active.set(turn.threadId, {
+            agentId,
+            threadId: agentTask ? agentTask.threadId : turn.threadId,
+            turnId: turn.turnId,
+            channelId: undefined,
+            observedRunIds: new Set([turn.turnId]),
+            observedToolSteps: new Set(),
+            maxTurnsExceeded: false,
+          });
           if (agentTask) {
             links.put({ openbotThreadId: agentTask.threadId, t3ThreadId: turn.threadId, agentId });
             channels.agentTasks.markRunning(agentTask.id, turn.turnId);
@@ -1701,10 +1738,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
           let failoverAttempt = 0;
           while (current !== undefined) {
             const { turn, openbotThreadId, selection } = current;
-            if (openbotThreadId !== null && active.get(turn.threadId)?.turnId !== turn.turnId) {
+            if (active.get(turn.threadId)?.turnId !== turn.turnId) {
               active.set(turn.threadId, {
                 agentId: context.delivery.recipientAgentId,
-                threadId: openbotThreadId,
+                threadId: openbotThreadId ?? turn.threadId,
                 turnId: turn.turnId,
                 channelId: context.channelId,
                 observedRunIds: new Set([turn.turnId]),
@@ -1729,8 +1766,8 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
                   finishBotMemories(turn.turnId, "interrupted", finished?.observedRunIds);
                   active.delete(turn.threadId);
                   if (openbotThreadId !== null) progress.delete(openbotThreadId);
+                  turns.finish(turn.turnId, "interrupted");
                   if (context.channelId !== undefined) {
-                    turns.finish(turn.turnId, "interrupted");
                     yield* PubSub.publish(channels.events, {
                       type: "turnActivity",
                       channelId: context.channelId,
@@ -1853,6 +1890,10 @@ export const makeDeliveryRunner = Effect.fn("DeliveryRunner.make")(function* (
             Effect.logError("Could not release a channel question.", failure),
           ),
         ),
+  );
+
+  channels.bindContextCompactor((threadId, key) =>
+    threads.compact({ key, threadId }).pipe(Effect.ignore),
   );
 
   channels.runWith({

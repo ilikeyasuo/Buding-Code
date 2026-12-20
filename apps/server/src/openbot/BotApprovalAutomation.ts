@@ -11,9 +11,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
-export const APPROVAL_AUTOMATION_FILE = "openbot-approval-automation-v1.json";
-export const DEFAULT_PLAN_CONTINUATION_LIMIT = 5;
-export const FINISH_CHECK_DEADLINE_MS = 30_000;
+const APPROVAL_AUTOMATION_FILE = "openbot-approval-automation-v1.json";
+const DEFAULT_PLAN_CONTINUATION_LIMIT = 5;
 
 const IDLE_TURN_LIMIT = 2;
 const ORIGIN_COUNTS_KEPT = 200;
@@ -273,7 +272,7 @@ function openStepsOf(plan: FinishCheckPlan): FinishCheckPlanStep[] {
   return plan.steps.filter((step) => step.status !== "completed");
 }
 
-export function buildContinuationPrompt(
+function buildContinuationPrompt(
   kind: ContinuationKind,
   options: {
     readonly openSteps?: readonly FinishCheckPlanStep[];

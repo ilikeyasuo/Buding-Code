@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { OpenBotDatabase, zipSync } from "@t3tools/openbot-vendor";
+import { OpenBotDatabase, unzipSync, zipSync } from "@t3tools/openbot-vendor";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -519,6 +519,14 @@ describe("BotArchivedThreads", () => {
         yield* archived.action({ _tag: "restore", taskId: oldRes.task.id });
         expect(archived.snapshot().totalCount).toBe(0);
 
+        // Restore on an already-idle thread must be a no-op and never evict other threads
+        yield* archived.action({
+          _tag: "updatePolicy",
+          maxOpenThreadsPerAgent: 5,
+        });
+        yield* archived.action({ _tag: "restore", taskId: oldRes.task.id });
+        expect(archived.snapshot().totalCount).toBe(0);
+
         yield* archived.action({ _tag: "archive", taskId: oldRes.task.id, reason: "manual" });
         expect(archived.snapshot().totalCount).toBe(1);
 
@@ -611,6 +619,36 @@ describe("BotSpreadsheet", () => {
           }),
         );
         expect(escaped._tag).toBe("Failure");
+
+        // Special replacement tokens ($&, $$), styles, error cells, shared formulas, omitted cell refs, and invalid codepoints
+        const richPath = path.join(wsDir, "rich.xlsx");
+        const richXml =
+          '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="3" t="inlineStr"><is><t>Bad &#x110000; ok</t></is></c><c r="B1" s="4" t="e"><v>#DIV/0!</v></c><c s="5"><f t="shared" si="0"/><v>42</v></c></row></sheetData></worksheet>';
+        yield* fs.writeFile(richPath, buildMinimalXlsx(richXml));
+        const richFile = { kind: "workspace" as const, agentId: "bot-1", path: "rich.xlsx" };
+        const richBefore = yield* spreadsheet.action({ _tag: "readSheet", file: richFile });
+        expect(richBefore._tag).toBe("sheet");
+        if (richBefore._tag === "sheet") {
+          expect(richBefore.rows[0]).toEqual(["Bad &#x110000; ok", "#DIV/0!", "42"]);
+        }
+        yield* spreadsheet.action({
+          _tag: "updateCells",
+          file: richFile,
+          sheet: "Budget",
+          edits: [{ row: 0, column: 0, input: "Price $& $$ $' $`" }],
+        });
+        const richAfter = yield* spreadsheet.action({ _tag: "readSheet", file: richFile });
+        expect(richAfter._tag).toBe("sheet");
+        if (richAfter._tag === "sheet") {
+          expect(richAfter.rows[0]).toEqual(["Price $& $$ $' $`", "#DIV/0!", "42"]);
+        }
+        const savedBytes = yield* fs.readFile(richPath);
+        const savedSheetXml = new TextDecoder().decode(
+          unzipSync(savedBytes)["xl/worksheets/sheet1.xml"]!,
+        );
+        expect(savedSheetXml).toContain('s="3"');
+        expect(savedSheetXml).toContain('s="4" t="e"');
+        expect(savedSheetXml).toContain('<f t="shared" si="0"/>');
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto))),
   );
 });

@@ -63,6 +63,22 @@ describe("RPC authorization scopes", () => {
         AuthOrchestrationOperateScope,
       ]);
     }
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotBotsMemory, {
+        botId: "bot-1",
+        change: {
+          _tag: "update-settings",
+          mode: "hindsight",
+          localHindsightUrl: "http://127.0.0.1:8888/mcp",
+        },
+      }),
+    ).toEqual([AuthAccessWriteScope, AuthOrchestrationOperateScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.openbotBotsMemory, {
+        botId: "bot-1",
+        change: { _tag: "create", text: "note" },
+      }),
+    ).toEqual([AuthOrchestrationOperateScope]);
     for (const method of [
       WS_METHODS.openbotWorkflows,
       WS_METHODS.openbotWorkflowDetail,

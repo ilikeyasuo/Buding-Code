@@ -4,9 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-export const SERVER_SAFE_MODE_MARKER = "server-safe-mode";
-const HOSTED_RUNTIME_DIRECTORY = "/run/openbot";
-const HOSTED_UPDATE_TRIGGER = "/run/openbot/update-trigger";
+const SERVER_SAFE_MODE_MARKER = "server-safe-mode";
 
 export class ServerSafeModeUnavailable extends Schema.TaggedError<ServerSafeModeUnavailable>()(
   "ServerSafeModeUnavailable",
@@ -35,19 +33,6 @@ export interface ServerSafeModeStatus {
 
 const decodeReason = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSafeModeReason));
 const encodeReason = Schema.encodeEffect(Schema.fromJsonString(ServerSafeModeReason));
-
-export function safeModeMarkerDirectory(
-  environment: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  exists: (candidate: string) => boolean = () => false,
-): string | null {
-  const override = environment.OPENBOT_SAFE_MODE_DIR?.trim();
-  if (override) return override;
-  if (platform !== "linux" || environment.XDG_RUNTIME_DIR?.trim() !== HOSTED_RUNTIME_DIRECTORY) {
-    return null;
-  }
-  return exists(HOSTED_UPDATE_TRIGGER) ? HOSTED_RUNTIME_DIRECTORY : null;
-}
 
 export interface ServerSafeModeOptions {
   readonly stateDir: string;

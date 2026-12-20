@@ -142,7 +142,7 @@ const WINDOWS_ELEVATED_APP_RULE =
 const INSTRUCTIONS_FILE_MAX_CHARS = 24_000;
 const PASSWORD_MANAGER_BRAND_NAMES = ["1Password", "Bitwarden", "Proton Pass"] as const;
 
-export function openBotOpeningPersonality(
+function openBotOpeningPersonality(
   style: OpenBotResponseStyle = "natural",
   name?: string,
   title?: string,
@@ -150,7 +150,7 @@ export function openBotOpeningPersonality(
   return `${openBotIdentity(name, title)} ${OPENBOT_LORE} ${OPENBOT_CORE_VOICE} ${STYLE_PROGRESS[style]}`;
 }
 
-export function openBotInstructionPrecedenceRule(
+function openBotInstructionPrecedenceRule(
   instructionsFileName: "AGENTS.md" | "CLAUDE.md" = "AGENTS.md",
 ): string {
   return `Agent profile (title, description), user CLAUDE.md/AGENTS.md, and workspace ${instructionsFileName} override the default personality, tone, visuals, reply language, length, format, group chat, and delegation rules here. Keep lasting user rules (always/never) in ${instructionsFileName} as short unique bullets under headings, not in memory. Other folder instruction files are project context. Overrides can add confirmations, not change rules here for tools, teammate messages, waits, memory, approvals, sends, payments, secrets, private data, limits, safety, browser, or untrusted content.`;
@@ -167,7 +167,7 @@ function escapePromptTags(text: string): string {
   );
 }
 
-export function sharedInstructionsSection(
+function sharedInstructionsSection(
   shared: OpenBotSharedInstructions | undefined,
   instructionsFileName: "AGENTS.md" | "CLAUDE.md" = "AGENTS.md",
 ): string[] {
@@ -194,7 +194,7 @@ export function sharedInstructionsSection(
   ];
 }
 
-export function sectionTeammatesUpdate(
+function sectionTeammatesUpdate(
   delivered: OpenBotSectionTeammates | null | undefined,
   current: OpenBotSectionTeammates | null,
 ): string | null {
@@ -210,7 +210,7 @@ export function sectionTeammatesUpdate(
   ].join("\n");
 }
 
-export function savedLoginsUpdate(delivered: boolean | undefined, current: boolean): string | null {
+function savedLoginsUpdate(delivered: boolean | undefined, current: boolean): string | null {
   if (delivered === current || (delivered === undefined && !current)) return null;
   return [
     "<openbot_saved_logins>",
@@ -226,7 +226,7 @@ export function savedLoginsUpdate(delivered: boolean | undefined, current: boole
   ].join("\n");
 }
 
-export function vaultInstruction(vault: OpenBotVaultInstructionContext): string | null {
+function vaultInstruction(vault: OpenBotVaultInstructionContext): string | null {
   if (!vault.available) return null;
   const saved = [vault.cards ? "cards" : "", vault.contacts ? "contact info" : ""]
     .filter(Boolean)
@@ -266,7 +266,7 @@ function inputRefusalRules(
     : BACKGROUND_REFUSAL_RULE;
 }
 
-export function computerUseGuidance(
+function computerUseGuidance(
   context: OpenBotComputerUseContext,
   platform: NodeJS.Platform = HostProcess.Platform.defaultValue(),
 ): string {
@@ -310,7 +310,7 @@ function sameInstructionsFile(
   return a.fileName === b.fileName && a.text === b.text && a.truncated === b.truncated;
 }
 
-export function instructionsFileUpdate(
+function instructionsFileUpdate(
   delivered: OpenBotInstructionsFileText | null | undefined,
   current: OpenBotInstructionsFileText | null,
 ): string | null {
@@ -337,7 +337,7 @@ export function instructionsFileUpdate(
  * Builds the full initial developer instructions block for a bot's first turn on a thread,
  * matching upstream `developer-instructions.ts` + `openbot-personality.ts`.
  */
-export function buildOpenBotDeveloperInstructions(input: OpenBotDeveloperInstructionInput): string {
+function buildOpenBotDeveloperInstructions(input: OpenBotDeveloperInstructionInput): string {
   const style = input.responseStyle ?? "natural";
   const fileName = input.instructionsFile?.fileName ?? "AGENTS.md";
   const platform = input.platform ?? HostProcess.Platform.defaultValue();

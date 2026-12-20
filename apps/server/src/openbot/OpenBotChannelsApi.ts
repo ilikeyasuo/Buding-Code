@@ -1078,6 +1078,9 @@ const make = Effect.gen(function* () {
       Effect.sync(() => channels.agentTasks.snapshot()),
     ),
     agentTaskAction: Effect.fn("OpenBotChannelsApi.agentTaskAction")(function* (input) {
+      if (input._tag === "start" || input._tag === "branch") {
+        yield* channels.archivedThreads.enforceAgentCapacity(input.agentId).pipe(Effect.ignore);
+      }
       if ((input._tag === "start" || input._tag === "message") && input.attachments?.length) {
         const uploads = yield* claimPendingAttachments({
           threadId: `openbot-task-${input.agentId}`,
@@ -1362,7 +1365,16 @@ const make = Effect.gen(function* () {
     ),
     contextAction: Effect.fn("OpenBotChannelsApi.contextAction")(function* (input) {
       const viewer = yield* ChannelViewer;
-      if (input._tag !== "setCacheExpiry" && !viewer.admin) {
+      if (input._tag === "setCacheExpiry") {
+        if (!viewer.admin) {
+          return yield* new OpenBotChannelError({
+            reason: "refused",
+            message: "Only administrators can change global cache expiry settings.",
+          });
+        }
+        return yield* channels.contextAction(input);
+      }
+      if (!viewer.admin) {
         const level = channels.agentAccess.levelForPerson(
           viewer.id,
           input.agentId,
@@ -1490,17 +1502,50 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    clientBrowser: changes(
-      (event) => event.type == "clientBrowser",
-      Effect.sync(() => channels.clientBrowser.snapshot()),
+    clientBrowser: Stream.unwrap(
+      Effect.gen(function* () {
+        const viewer = yield* ChannelViewer;
+        return changes(
+          (event) => event.type == "clientBrowser",
+          Effect.sync(() => channels.clientBrowser.snapshot(viewer.admin ? undefined : viewer.id)),
+        );
+      }),
     ),
     clientBrowserAction: Effect.fn("OpenBotChannelsApi.clientBrowserAction")(function* (input) {
       const viewer = yield* ChannelViewer;
-      const withMember =
-        "memberId" in input && input.memberId === undefined
-          ? { ...input, memberId: viewer.id }
-          : input;
-      return yield* channels.clientBrowser.action(withMember);
+      const requestedMemberId = "memberId" in input ? input.memberId : undefined;
+      if (!viewer.admin && requestedMemberId !== undefined && requestedMemberId !== viewer.id) {
+        return yield* new OpenBotChannelError({
+          reason: "refused",
+          message: "You can only manage your own shared browser sessions.",
+        });
+      }
+      if (input._tag === "connectionLost" || input._tag === "disconnectSession") {
+        if (!viewer.admin) {
+          const targetSession = channels.clientBrowser
+            .snapshot()
+            .sessions.find((session) => session.sessionId === input.sessionId);
+          if (targetSession && targetSession.memberId !== viewer.id) {
+            return yield* new OpenBotChannelError({
+              reason: "refused",
+              message: "You can only manage your own shared browser sessions.",
+            });
+          }
+        }
+        const result = yield* channels.clientBrowser.action(input);
+        return viewer.admin
+          ? result
+          : { ...result, snapshot: channels.clientBrowser.snapshot(viewer.id) };
+      }
+      const effectiveMemberId =
+        requestedMemberId !== undefined
+          ? requestedMemberId
+          : input._tag === "list" && viewer.admin
+            ? undefined
+            : viewer.id;
+      const scopedInput =
+        effectiveMemberId !== undefined ? { ...input, memberId: effectiveMemberId } : input;
+      return yield* channels.clientBrowser.action(scopedInput);
     }),
     mobileBridge: changes(
       (event) => event.type == "mobileBridge",
