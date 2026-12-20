@@ -28,6 +28,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
+import { BotArchivedThreads } from "./BotArchivedThreads";
 import {
   AgentRbacAccessView,
   ApprovalAutomationView,
@@ -38,6 +39,7 @@ import { reportOpenBotFailure } from "./openbotHelpers";
 
 type AdminPoliciesView =
   | "defaults"
+  | "archivedThreads"
   | "approvalAutomation"
   | "rbac"
   | "safeMode"
@@ -141,6 +143,8 @@ interface PoliciesDraft {
   readonly maxTurnsPerRun: string;
   readonly maxAgents: string;
   readonly browsingMemoryEnabled: boolean;
+  readonly showAcpNotes: boolean;
+  readonly defaultLocale: string;
   readonly notificationMode: OpenBotNotificationMode;
   readonly notificationSound: boolean;
 }
@@ -247,6 +251,8 @@ function AdminPoliciesContent({
     maxTurnsPerRun: policies.maxTurnsPerRun === null ? "" : String(policies.maxTurnsPerRun),
     maxAgents: policies.maxAgents === null ? "" : String(policies.maxAgents),
     browsingMemoryEnabled: policies.browsingMemoryEnabled,
+    showAcpNotes: policies.showAcpNotes ?? false,
+    defaultLocale: policies.defaultLocale ?? "",
     notificationMode: policies.notificationDefaults.mode,
     notificationSound: policies.notificationDefaults.sound,
   };
@@ -259,6 +265,8 @@ function AdminPoliciesContent({
       draft.maxTurnsPerRun !== committed.maxTurnsPerRun ||
       draft.maxAgents !== committed.maxAgents ||
       draft.browsingMemoryEnabled !== committed.browsingMemoryEnabled ||
+      draft.showAcpNotes !== committed.showAcpNotes ||
+      draft.defaultLocale !== committed.defaultLocale ||
       draft.notificationMode !== committed.notificationMode ||
       draft.notificationSound !== committed.notificationSound);
 
@@ -292,6 +300,8 @@ function AdminPoliciesContent({
         ),
         maxAgents: parseBoundedInt(current.maxAgents, 1, OPENBOT_ADMIN_POLICY_LIMITS.maxAgents),
         browsingMemoryEnabled: current.browsingMemoryEnabled,
+        showAcpNotes: current.showAcpNotes,
+        defaultLocale: current.defaultLocale.trim() || null,
         notificationDefaults: {
           mode: current.notificationMode,
           sound: current.notificationSound,
@@ -373,6 +383,13 @@ function AdminPoliciesContent({
           />
           <View className="ml-4 h-px bg-border-subtle" />
           <ListRow
+            icon="archivebox"
+            label={m(msg("Auto-archive idle threads"))}
+            description={m(msg("Archive policy, sweep & archived thread recovery"))}
+            onPress={() => setActiveView("archivedThreads")}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
             icon="checkmark.circle"
             label={m(msg("Approval automation & finish check"))}
             description={m(msg("Auto-approve defaults, finish checks & plan continuation"))}
@@ -428,6 +445,15 @@ function AdminPoliciesContent({
             onPress={() => setActiveView("audit")}
           />
         </SettingsSection>
+      </View>
+    );
+  }
+
+  if (activeView === "archivedThreads") {
+    return (
+      <View className="gap-4">
+        <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
+        <BotArchivedThreads environmentId={environmentId} />
       </View>
     );
   }
@@ -538,6 +564,29 @@ function AdminPoliciesContent({
             disabled={!canManage || busy}
             onValueChange={(browsingMemoryEnabled) => updateDraft({ browsingMemoryEnabled })}
           />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <SettingsSwitchRow
+            label={m(msg("Show ACP agent notes"))}
+            subtitle={m(msg("Display internal ACP agent commentary notes in conversations."))}
+            value={current.showAcpNotes}
+            disabled={!canManage || busy}
+            onValueChange={(showAcpNotes) => updateDraft({ showAcpNotes })}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <View className="gap-1 px-4 py-3">
+            <Text className="text-xs text-foreground-muted">
+              {m(msg("Default messaging locale"))}
+            </Text>
+            <TextInput
+              value={current.defaultLocale}
+              onChangeText={(defaultLocale) => updateDraft({ defaultLocale })}
+              placeholder={m(msg("e.g. en, zh, ja (optional)"))}
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={canManage && !busy}
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+            />
+          </View>
           <View className="ml-4 h-px bg-border-subtle" />
 
           <View className="gap-2 px-4 py-3">

@@ -2205,7 +2205,11 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       {showAssistantMeta ? (
         <View className="mt-1 flex-row items-center gap-1">
           {!message.streaming ? (
-            <BotMessageActions id={message.id} canMarkUnread={message.role === "assistant"} />
+            <BotMessageActions
+              id={message.id}
+              text={renderedText}
+              canMarkUnread={message.role === "assistant"}
+            />
           ) : null}
           <CopyTextButton
             accessibilityLabel={m(msg("Copy message"))}
@@ -3038,6 +3042,7 @@ function renderFeedEntry(
               ) : null}
               <BotMessageActions
                 id={message.id}
+                text={renderedText}
                 canDelete={!(entry.pendingMessage && !entry.acknowledged)}
               />
               {renderedText.trim().length > 0 ? (

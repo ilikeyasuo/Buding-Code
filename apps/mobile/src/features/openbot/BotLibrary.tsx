@@ -7,6 +7,7 @@ import {
   type OpenBotLibraryFilePreview,
   type OpenBotLibraryFolder,
   type OpenBotLibraryStorageBreakdown,
+  type OpenBotSpreadsheetFile,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
@@ -19,6 +20,7 @@ import { Menu } from "../../components/ui/Menu";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { BotSpreadsheetEditor } from "./BotSpreadsheet";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 type FolderSelection = "all" | "starred" | { readonly folderId: string };
@@ -163,6 +165,8 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameFolderName, setRenameFolderName] = useState("");
   const [preview, setPreview] = useState<OpenBotLibraryFilePreview | null>(null);
+  const [spreadsheetOpen, setSpreadsheetOpen] = useState(false);
+  const [spreadsheetFile, setSpreadsheetFile] = useState<OpenBotSpreadsheetFile | null>(null);
   const [refreshedStorage, setRefreshedStorage] = useState<OpenBotLibraryStorageBreakdown | null>(
     null,
   );
@@ -346,6 +350,19 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
         },
       },
     ];
+    if (entry.name.toLowerCase().endsWith(".xlsx")) {
+      actions.push({
+        title: m(msg("Edit spreadsheet cells")),
+        run: () => {
+          setSpreadsheetFile(
+            entry.ownerId === "shared"
+              ? { kind: "shared", path: entry.relativePath }
+              : { kind: "workspace", agentId: entry.ownerId, path: entry.relativePath },
+          );
+          setSpreadsheetOpen(true);
+        },
+      });
+    }
     if (canManage) {
       actions.push({
         title: entry.starred ? m(msg("Unstar")) : m(msg("Star")),
@@ -416,7 +433,16 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
             {`${folders.length} ${m(msg("folders"))} · ${snapshot.starredIds.length} ${m(msg("starred"))}`}
           </Text>
         </View>
-        <View className="flex-row gap-1.5">
+        <View className="flex-row flex-wrap gap-1.5">
+          <Button
+            size="compact"
+            tone={spreadsheetOpen ? "primary" : "secondary"}
+            label={m(msg("Spreadsheet"))}
+            onPress={() => {
+              setSpreadsheetFile(null);
+              setSpreadsheetOpen((prev) => !prev);
+            }}
+          />
           <Button
             size="compact"
             tone="secondary"
@@ -434,6 +460,15 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
           ) : null}
         </View>
       </View>
+
+      {spreadsheetOpen ? (
+        <BotSpreadsheetEditor
+          key={spreadsheetFile ? `${spreadsheetFile.kind}:${spreadsheetFile.path}` : "manual"}
+          environmentId={environmentId}
+          initialFile={spreadsheetFile}
+          onClose={() => setSpreadsheetOpen(false)}
+        />
+      ) : null}
 
       {showStorage ? (
         <View className="gap-2 rounded-lg border border-border/60 p-2.5">

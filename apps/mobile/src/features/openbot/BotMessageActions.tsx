@@ -60,6 +60,7 @@ const BotActions = createContext<{
   botName: string;
   thread: ScopedThreadRef;
   markUnread: (messageId: MessageId) => void;
+  replyToMessage?: ((text: string) => void) | undefined;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
   deleteMessage: (messageId: MessageId) => void;
   canOperate: boolean;
@@ -70,15 +71,25 @@ const EMPTY_DELETED_IDS: ReadonlySet<MessageId> = new Set();
 export function useDeletedBotMessageIds(): ReadonlySet<MessageId> {
   return use(BotActions)?.deletedMessageIds ?? EMPTY_DELETED_IDS;
 }
-type Props = { thread: ScopedThreadRef | null; projectId: ProjectId | null; children: ReactNode };
+type Props = {
+  thread: ScopedThreadRef | null;
+  projectId: ProjectId | null;
+  onReplyToMessage?: ((text: string) => void) | undefined;
+  children: ReactNode;
+};
 
-export function BotMessageProvider({ thread, projectId, children }: Props) {
+export function BotMessageProvider({ thread, projectId, onReplyToMessage, children }: Props) {
   const bot = useAtomValue(botProjects(thread?.environmentId ?? null), (bots) =>
     bots?.find((entry) => entry.projectId == projectId),
   );
   if (!thread || !bot || isOpenBotWorkThreadId(thread.threadId)) return children;
   return (
-    <BotSession thread={thread} botId={bot.id} botName={bot.name}>
+    <BotSession
+      thread={thread}
+      botId={bot.id}
+      botName={bot.name}
+      onReplyToMessage={onReplyToMessage}
+    >
       {children}
     </BotSession>
   );
@@ -88,11 +99,13 @@ function BotSession({
   thread,
   botId,
   botName,
+  onReplyToMessage,
   children,
 }: {
   thread: ScopedThreadRef;
   botId: string;
   botName: string;
+  onReplyToMessage?: ((text: string) => void) | undefined;
   children: ReactNode;
 }) {
   const m = useMessages();
@@ -179,6 +192,7 @@ function BotSession({
               deleteMessage,
               canOperate,
               markUnread,
+              replyToMessage: onReplyToMessage,
             }
           : null
       }
@@ -557,10 +571,12 @@ export function BotRoutineCards({ id }: { id: string }) {
 
 export function BotMessageActions({
   id,
+  text,
   canMarkUnread = false,
   canDelete = true,
 }: {
   readonly id: string;
+  readonly text?: string | undefined;
   readonly canMarkUnread?: boolean;
   readonly canDelete?: boolean;
 }) {
@@ -576,7 +592,12 @@ export function BotMessageActions({
   const botReaction = chat.state.botReactions[messageId];
   if (!chat.canOperate && !current && !pinned && !botReaction) return null;
   const title = m(msg("Message actions"));
+  const replyText = text?.trim() ?? "";
+  const canReply = Boolean(chat.replyToMessage && replyText.length > 0);
   const items = [
+    ...(canReply
+      ? [{ id: "reply", title: m(msg("Reply")), image: "arrowshape.turn.up.left" }]
+      : []),
     ...(canMarkUnread ? [{ id: "unread", title: m(msg("Mark unread")), image: "envelope" }] : []),
     { id: "pin", title: pinned ? m(msg("Unpin message")) : m(msg("Pin message")), image: "pin" },
     ...OPENBOT_MESSAGE_REACTIONS.map((emoji) => ({
@@ -596,6 +617,10 @@ export function BotMessageActions({
       : []),
   ];
   const select = (key: string) => {
+    if (key == "reply") {
+      if (canReply) chat.replyToMessage?.(replyText);
+      return;
+    }
     if (key == "unread") {
       if (canMarkUnread) chat.markUnread(messageId);
       return;

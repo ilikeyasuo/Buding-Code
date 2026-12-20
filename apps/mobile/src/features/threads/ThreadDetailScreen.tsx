@@ -1700,6 +1700,21 @@ function ThreadDetailBody(
     composerEditorRef.current?.focus();
   });
 
+  const handleReplyToBotMessage = useStableCallback((messageText: string) => {
+    if (!canCiteAssistantText || props.composerDraftKey === null) return;
+    const excerpt = messageText
+      .trim()
+      .split(/\r?\n/u)
+      .slice(0, 3)
+      .map((line) => `> ${line}`)
+      .join("\n");
+    if (!excerpt) return;
+    const target = captureComposerDraftInsertion(props.composerDraftKey);
+    const prefix = target.start > 0 && target.text[target.start - 1] !== "\n" ? "\n\n" : "";
+    insertComposerDraftText(props.composerDraftKey, `${prefix}${excerpt}\n\n`, target);
+    composerEditorRef.current?.focus();
+  });
+
   const handleUseArtifactTemplate = useStableCallback((template: CodexArtifactTemplate) => {
     const draftMessage =
       props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
@@ -1907,6 +1922,7 @@ function ThreadDetailBody(
                   <BotMessageProvider
                     thread={props.selectedThreadDetailRef}
                     projectId={props.selectedThread.projectId}
+                    onReplyToMessage={canCiteAssistantText ? handleReplyToBotMessage : undefined}
                   >
                     <BotThreadBanners topInset={navigationHeaderHeight} />
                     {props.selectedThreadFeed !== undefined ? (
