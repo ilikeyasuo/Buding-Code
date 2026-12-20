@@ -22,8 +22,12 @@ import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
-const repoEnv = loadRepoEnv();
-Object.assign(process.env, repoEnv);
+// Keep Vitest hermetic from repo `.env`/`.env.local` and self-hosted build defaults.
+const isVitest = process.env.VITEST === "true";
+const repoEnv = isVitest ? {} : loadRepoEnv();
+if (!isVitest) {
+  Object.assign(process.env, repoEnv);
+}
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
 const isSingleOriginDev = process.env.T3CODE_SINGLE_ORIGIN_DEV === "1";
