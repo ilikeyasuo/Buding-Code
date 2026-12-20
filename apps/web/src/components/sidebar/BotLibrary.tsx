@@ -41,7 +41,7 @@ import { useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
-import { formatEnvironmentQueryError } from "../../state/query";
+import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -558,20 +558,13 @@ function ConnectedBotLibraryPanel({
     showFailureToast(gt`Could not preview file`, result);
   };
 
-  const queryError = AsyncResult.isFailure(snapshotResult)
-    ? (formatEnvironmentQueryError(snapshotResult.cause, messages) ??
-      gt`Could not load library files.`)
-    : null;
-
   return (
     <div className="space-y-3">
-      {queryError ? (
-        <p
-          role="alert"
-          className="rounded-lg border border-destructive/40 px-3 py-2 text-xs text-destructive"
-        >
-          {queryError}
-        </p>
+      {AsyncResult.isFailure(snapshotResult) ? (
+        <WorkspaceQueryFailure
+          cause={snapshotResult.cause}
+          fallback={gt`Could not load library files.`}
+        />
       ) : null}
       <BotLibraryPanel
         environmentId={environmentId}

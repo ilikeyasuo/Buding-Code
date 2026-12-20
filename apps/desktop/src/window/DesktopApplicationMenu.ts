@@ -445,6 +445,120 @@ export const make = Effect.gen(function* () {
         ],
       },
       {
+        label: m(msg({ context: "menu bar title" })`Bots`),
+        submenu: [
+          {
+            label: m(msg("New Bot…")),
+            click: () => runMenuEffect("openbot.new-bot", dispatchMenuAction("openbot.new-bot")),
+          },
+          {
+            label: m(msg("New Channel…")),
+            click: () =>
+              runMenuEffect("openbot.new-channel", dispatchMenuAction("openbot.new-channel")),
+          },
+          { type: "separator" },
+          {
+            label: m(msg("Ask Screen")),
+            click: () =>
+              runMenuEffect("openbot.screen-ask", dispatchMenuAction("openbot.screen-ask")),
+          },
+          {
+            label: m(msg("Toggle Bot Panels")),
+            click: () =>
+              runMenuEffect(
+                "openbot.toggle-bot-panels",
+                dispatchMenuAction("openbot.toggle-bot-panels"),
+              ),
+          },
+          { type: "separator" },
+          {
+            label: m(msg("Open Workspace Tools")),
+            submenu: [
+              {
+                label: m(msg("Dashboard")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.dashboard",
+                    dispatchMenuAction("openbot.workspace.dashboard"),
+                  ),
+              },
+              {
+                label: m(msg("Tasks")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.tasks",
+                    dispatchMenuAction("openbot.workspace.tasks"),
+                  ),
+              },
+              {
+                label: m(msg("Schedule")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.schedule",
+                    dispatchMenuAction("openbot.workspace.schedule"),
+                  ),
+              },
+              {
+                label: m(msg("Workflows")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.workflows",
+                    dispatchMenuAction("openbot.workspace.workflows"),
+                  ),
+              },
+              {
+                label: m(msg("Email")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.email",
+                    dispatchMenuAction("openbot.workspace.email"),
+                  ),
+              },
+              {
+                label: m(msg("CRM")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.crm",
+                    dispatchMenuAction("openbot.workspace.crm"),
+                  ),
+              },
+              {
+                label: m(msg("Vault")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.vault",
+                    dispatchMenuAction("openbot.workspace.vault"),
+                  ),
+              },
+              {
+                label: m(msg("Connectors")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.integrations",
+                    dispatchMenuAction("openbot.workspace.integrations"),
+                  ),
+              },
+              {
+                label: m(msg("Library")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.library",
+                    dispatchMenuAction("openbot.workspace.library"),
+                  ),
+              },
+              {
+                label: m(msg("Marketplace")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.marketplace",
+                    dispatchMenuAction("openbot.workspace.marketplace"),
+                  ),
+              },
+            ],
+          },
+        ],
+      },
+      {
         // Electron's default Window submenu adds a Ctrl+W close role off macOS.
         role: "windowMenu",
         label: m(msg({ context: "menu bar title" })`Window`),

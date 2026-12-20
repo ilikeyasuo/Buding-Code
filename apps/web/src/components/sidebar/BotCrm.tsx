@@ -24,7 +24,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
-import { formatEnvironmentQueryError } from "../../state/query";
+import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -265,11 +265,7 @@ function CrmEnvironmentPanel({
   };
 
   if (AsyncResult.isFailure(snapshotResult)) {
-    return (
-      <p role="alert" className="text-sm text-destructive">
-        {formatEnvironmentQueryError(snapshotResult.cause, messages)}
-      </p>
-    );
+    return <WorkspaceQueryFailure cause={snapshotResult.cause} />;
   }
   if (!AsyncResult.isSuccess(snapshotResult)) {
     return (

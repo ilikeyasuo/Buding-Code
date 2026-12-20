@@ -158,7 +158,9 @@ export default function BotPanelSettings({
 }) {
   const gt = useGT();
   const setting = useSearchableSetting();
-  const screens = useBotDisplays();
+  const hasDesktopPanels =
+    typeof window !== "undefined" && Boolean(window.desktopBridge?.botPanels);
+  const screens = useBotDisplays(hasDesktopPanels);
   const displays = screens?.displays ?? [];
   const { environments } = useEnvironments();
   const environment = usePanelEnvironments().find((env) => env.environmentId == environmentId);
@@ -166,6 +168,7 @@ export default function BotPanelSettings({
   const [dock, updateDock] = useDockPreference();
   const [browserDock, updateBrowserDock] = useBrowserDockPreference();
   const notch = displays.find((screen) => screen.internal)?.notch ?? null;
+  const effectiveDockPlacement = hasDesktopPanels ? dock.placement : "window";
   const options: { value: DockPreference["display"]; label: string }[] = [
     { value: "main", label: gt`Follow main window` },
     { value: "primary", label: gt`Primary display` },
@@ -177,127 +180,135 @@ export default function BotPanelSettings({
   ];
   return (
     <>
-      <SettingsSection
-        {...setting("dynamic-island")}
-        description={gt`See bot activity, answer questions and review approvals at the top of your screen.`}
-      >
-        <Toggle
-          label={gt`Show Dynamic Island`}
-          checked={island.enabled}
-          change={(enabled) => update({ enabled })}
-        />
-        {island.enabled && screens && <LinuxOverlay support={screens.support} />}
-        <Toggle
-          label={gt`Show when idle`}
-          checked={island.idle}
-          change={(idle) => update({ idle })}
-        />
-        <Toggle
-          label={gt`Show on additional displays`}
-          checked={island.additionalDisplays}
-          change={(additionalDisplays) => update({ additionalDisplays })}
-        />
-        <Toggle
-          label={gt`Inline replies`}
-          description={gt`Reply to messages, answer questions, and stop running bots directly from Dynamic Island.`}
-          checked={islandInlineReply(island)}
-          change={(inlineReply) => update({ inlineReply })}
-        />
-        {window.desktopBridge?.getClientPlatform() == "darwin" && (
-          <Toggle
-            label={gt`Haptic feedback`}
-            description={gt`Feel a tap on supported trackpads when interacting with the island.`}
-            checked={island.haptics}
-            change={(haptics) => update({ haptics })}
-          />
-        )}
-        <div
-          inert
-          className="flex flex-col items-center gap-3 overflow-hidden border-b bg-muted/40 pb-5"
+      {hasDesktopPanels ? (
+        <SettingsSection
+          {...setting("dynamic-island")}
+          description={gt`See bot activity, answer questions and review approvals at the top of your screen.`}
         >
-          <IslandHeader
-            preference={island}
-            notch={notch}
-            items={[]}
-            expanded={false}
-            onClick={() => {}}
+          <Toggle
+            label={gt`Show Dynamic Island`}
+            checked={island.enabled}
+            change={(enabled) => update({ enabled })}
           />
-          {notch && (
+          {island.enabled && screens && <LinuxOverlay support={screens.support} />}
+          <Toggle
+            label={gt`Show when idle`}
+            checked={island.idle}
+            change={(idle) => update({ idle })}
+          />
+          <Toggle
+            label={gt`Show on additional displays`}
+            checked={island.additionalDisplays}
+            change={(additionalDisplays) => update({ additionalDisplays })}
+          />
+          <Toggle
+            label={gt`Inline replies`}
+            description={gt`Reply to messages, answer questions, and stop running bots directly from Dynamic Island.`}
+            checked={islandInlineReply(island)}
+            change={(inlineReply) => update({ inlineReply })}
+          />
+          {window.desktopBridge?.getClientPlatform() == "darwin" && (
+            <Toggle
+              label={gt`Haptic feedback`}
+              description={gt`Feel a tap on supported trackpads when interacting with the island.`}
+              checked={island.haptics}
+              change={(haptics) => update({ haptics })}
+            />
+          )}
+          <div
+            inert
+            className="flex flex-col items-center gap-3 overflow-hidden border-b bg-muted/40 pb-5"
+          >
             <IslandHeader
               preference={island}
-              notch={null}
+              notch={notch}
               items={[]}
               expanded={false}
               onClick={() => {}}
             />
-          )}
-        </div>
-        <Scale
-          label={gt`Island width`}
-          value={island.width}
-          min={20}
-          max={130}
-          step={5}
-          change={(width) => update({ width })}
-        />
-        <Scale
-          label={gt`Island height`}
-          value={island.height}
-          min={75}
-          max={125}
-          step={5}
-          change={(height) => update({ height })}
-        />
-        <Toggle
-          label={gt`Include new environments`}
-          checked={island.newEnvironments}
-          change={(newEnvironments) => {
-            const current = { ...island.environments };
-            for (const env of environments)
-              current[env.environmentId] = islandVisible(island, env.environmentId);
-            update({ newEnvironments, environments: current });
-          }}
-        />
-        {environments.map((env) => (
-          <Toggle
-            key={env.environmentId}
-            label={env.label}
-            checked={islandVisible(island, env.environmentId)}
-            change={(value) =>
-              update({ environments: { ...island.environments, [env.environmentId]: value } })
-            }
+            {notch && (
+              <IslandHeader
+                preference={island}
+                notch={null}
+                items={[]}
+                expanded={false}
+                onClick={() => {}}
+              />
+            )}
+          </div>
+          <Scale
+            label={gt`Island width`}
+            value={island.width}
+            min={20}
+            max={130}
+            step={5}
+            change={(width) => update({ width })}
           />
-        ))}
-      </SettingsSection>
+          <Scale
+            label={gt`Island height`}
+            value={island.height}
+            min={75}
+            max={125}
+            step={5}
+            change={(height) => update({ height })}
+          />
+          <Toggle
+            label={gt`Include new environments`}
+            checked={island.newEnvironments}
+            change={(newEnvironments) => {
+              const current = { ...island.environments };
+              for (const env of environments)
+                current[env.environmentId] = islandVisible(island, env.environmentId);
+              update({ newEnvironments, environments: current });
+            }}
+          />
+          {environments.map((env) => (
+            <Toggle
+              key={env.environmentId}
+              label={env.label}
+              checked={islandVisible(island, env.environmentId)}
+              change={(value) =>
+                update({ environments: { ...island.environments, [env.environmentId]: value } })
+              }
+            />
+          ))}
+        </SettingsSection>
+      ) : null}
       <SettingsSection
         {...setting("agent-dock")}
-        description={gt`Keep bots and channels within reach while using other apps.`}
+        description={
+          hasDesktopPanels
+            ? gt`Keep bots and channels within reach while using other apps.`
+            : gt`Keep bots and channels within reach inside the browser window. Above-apps floating mode requires the Desktop app.`
+        }
       >
         <Toggle
           label={gt`Show Agent Dock`}
           checked={dock.enabled}
           change={(enabled) => updateDock({ enabled })}
         />
-        <SettingsRow
-          title={gt`Placement`}
-          devicePreference
-          control={
-            <ToggleGroup
-              aria-label={gt`Placement`}
-              value={[dock.placement]}
-              onValueChange={([placement]) => {
-                if (placement == "screen" || placement == "window") updateDock({ placement });
-              }}
-            >
-              <ToggleGroupItem value="screen">{gt`Above apps`}</ToggleGroupItem>
-              <ToggleGroupItem value="window">{gt`In window`}</ToggleGroupItem>
-            </ToggleGroup>
-          }
-        />
-        {dock.enabled && dock.placement == "screen" && screens && (
+        {hasDesktopPanels ? (
+          <SettingsRow
+            title={gt`Placement`}
+            devicePreference
+            control={
+              <ToggleGroup
+                aria-label={gt`Placement`}
+                value={[effectiveDockPlacement]}
+                onValueChange={([placement]) => {
+                  if (placement == "screen" || placement == "window") updateDock({ placement });
+                }}
+              >
+                <ToggleGroupItem value="screen">{gt`Above apps`}</ToggleGroupItem>
+                <ToggleGroupItem value="window">{gt`In window`}</ToggleGroupItem>
+              </ToggleGroup>
+            }
+          />
+        ) : null}
+        {hasDesktopPanels && dock.enabled && effectiveDockPlacement == "screen" && screens && (
           <LinuxOverlay support={screens.support} />
         )}
-        {dock.placement == "screen" && (
+        {hasDesktopPanels && effectiveDockPlacement == "screen" && (
           <SettingsRow
             title={gt`Display`}
             description={gt`Drag the handle to adjust the Dock position on each display.`}
@@ -377,14 +388,20 @@ export default function BotPanelSettings({
       <SettingsSection
         id="browser-dock"
         title={gt`Browser Dock`}
-        description={gt`Control active bot browser sessions, jump to URLs, teach tasks, and handle takeovers from a floating bar.`}
+        description={
+          hasDesktopPanels
+            ? gt`Control active bot browser sessions, jump to URLs, teach tasks, and handle takeovers from a floating bar.`
+            : gt`Control active bot browser sessions, jump to URLs, teach tasks, and handle takeovers inside the browser window.`
+        }
       >
         <Toggle
           label={gt`Show Browser Dock`}
           checked={browserDock.browserDockEnabled}
           change={(browserDockEnabled) => updateBrowserDock({ browserDockEnabled })}
         />
-        {browserDock.browserDockEnabled && screens && <LinuxOverlay support={screens.support} />}
+        {hasDesktopPanels && browserDock.browserDockEnabled && screens && (
+          <LinuxOverlay support={screens.support} />
+        )}
         <SettingsRow
           title={gt`Screen edge`}
           devicePreference

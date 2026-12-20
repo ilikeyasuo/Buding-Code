@@ -177,3 +177,6 @@ export const OPENBOT_SCREEN_ASK_SET_SHORTCUT_CHANNEL = "desktop:openbot-screen-a
 export const OPENBOT_SCREEN_ASK_CAPTURE_REGION_CHANNEL =
   "desktop:openbot-screen-ask-capture-region";
 export const OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL = "desktop:openbot-screen-ask-trigger";
+export const OPENBOT_BACKGROUND_TRAY_GET_CHANNEL = "desktop:openbot-background-tray-get";
+export const OPENBOT_BACKGROUND_TRAY_SET_CHANNEL = "desktop:openbot-background-tray-set";
+export const OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL = "desktop:openbot-background-tray-changed";

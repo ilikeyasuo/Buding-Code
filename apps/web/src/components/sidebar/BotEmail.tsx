@@ -54,7 +54,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { OpenBotEnvironment } from "../../state/botProjects";
-import { formatEnvironmentQueryError } from "../../state/query";
+import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -1506,10 +1506,10 @@ export function BotEmailPanel({
 
   if (AsyncResult.isFailure(emailResult)) {
     return (
-      <p className="text-sm text-destructive">
-        {formatEnvironmentQueryError(emailResult.cause, messages) ??
-          gt`Could not load Email Center.`}
-      </p>
+      <WorkspaceQueryFailure
+        cause={emailResult.cause}
+        fallback={gt`Could not load Email Center.`}
+      />
     );
   }
 

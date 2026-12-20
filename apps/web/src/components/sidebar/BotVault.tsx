@@ -12,7 +12,7 @@ import {
   type OpenBotVaultTwoStepCode,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, Var } from "gt-react";
 import {
   CheckIcon,
   CopyIcon,
@@ -24,6 +24,7 @@ import {
   KeyRoundIcon,
   KeySquareIcon,
   PencilIcon,
+  PlugIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -37,7 +38,6 @@ import { type ClipboardEvent, useEffect, useEffectEvent, useRef, useState } from
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import type { OpenBotEnvironment } from "../../state/botProjects";
-import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -56,6 +56,8 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
+import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { VaultLinkedAccounts } from "./VaultLinkedAccounts";
 
 type FilterKind = "all" | "login" | "card" | "contact" | "apiKey";
@@ -434,13 +436,26 @@ export default function BotVault({
     >
       <DialogPopup className="sm:max-w-4xl">
         <DialogHeader>
-          <DialogTitle>
-            <T>Vault</T>
-          </DialogTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+            <DialogTitle>
+              <T>Vault</T>
+            </DialogTitle>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                openOpenBotWorkspaceModal("integrations", { integrationsTab: "messaging" })
+              }
+            >
+              <PlugIcon className="size-3.5" aria-hidden />
+              <T>External channels & connectors</T>
+            </Button>
+          </div>
           <DialogDescription>
             <T>
-              Store encrypted logins, payment cards, contacts, and API keys for your bots. Secrets
-              stay outside workspaces and are only disclosed when authorized.
+              Store encrypted logins, payment cards, contacts, and API keys for your bots, or sync
+              password managers (1Password, Bitwarden, Proton Pass). Secrets stay outside workspaces
+              and are only disclosed when authorized.
             </T>
           </DialogDescription>
         </DialogHeader>
@@ -649,7 +664,6 @@ function VaultEnvironmentPanel({
   readonly label: string | null;
 }) {
   const gt = useGT();
-  const messages = useMessages();
   const snapshotResult = useAtomValue(serverEnvironment.openbotVault({ environmentId, input: {} }));
   const botsResult = useAtomValue(serverEnvironment.openbotBotsLive({ environmentId, input: {} }));
   const canManage = useAtomValue(
@@ -690,11 +704,7 @@ function VaultEnvironmentPanel({
   const agentNameById = new Map(agentOptions.map((agent) => [agent.id, agent.name]));
 
   if (AsyncResult.isFailure(snapshotResult)) {
-    return (
-      <p role="alert" className="text-sm text-destructive">
-        {formatEnvironmentQueryError(snapshotResult.cause, messages)}
-      </p>
-    );
+    return <WorkspaceQueryFailure cause={snapshotResult.cause} />;
   }
   if (!AsyncResult.isSuccess(snapshotResult)) {
     return (

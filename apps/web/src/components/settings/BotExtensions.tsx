@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
+import { subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -161,6 +162,30 @@ export function BotExtensionsPanel({
       (candidate) => !excludeTabs.includes(candidate),
     ) ?? "plugins";
   const [tab, setTab] = useState<ExtensionsTab>(defaultTab);
+  const canShowNear = !excludeTabs.includes("near");
+  const canShowPlugins = !excludeTabs.includes("plugins");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Switch to the target extension tab when an OS openbot:// deep link arrives for NEAR or plugins.
+  useEffect(() => {
+    const unsubNear = subscribeOpenBotDeepLink(
+      "near-signature",
+      () => {
+        if (canShowNear) setTab("near");
+      },
+      { consume: false },
+    );
+    const unsubPlugin = subscribeOpenBotDeepLink(
+      "plugin",
+      () => {
+        if (canShowPlugins) setTab("plugins");
+      },
+      { consume: false },
+    );
+    return () => {
+      unsubNear();
+      unsubPlugin();
+    };
+  }, [canShowNear, canShowPlugins]);
 
   if (AsyncResult.isFailure(stateResult)) {
     return (
@@ -308,6 +333,29 @@ function PluginsTab({
   const [category, setCategory] = useState("general");
   const [version, setVersion] = useState("1.0.0");
   const [description, setDescription] = useState("");
+  const [deepLinkPluginSlug, setDeepLinkPluginSlug] = useState<string | null>(null);
+
+  const searchCatalogForSlug = useEffectEvent((targetSlug: string) => {
+    setCatalogQuery(targetSlug);
+    setSlug((prev) => prev || targetSlug);
+    setName((prev) => prev || targetSlug);
+    setDeepLinkPluginSlug(targetSlug);
+    void dispatchCatalog({ _tag: "listCatalog", query: targetSlug }).then((res) => {
+      if (res._tag === "Success" && res.value._tag === "catalog") {
+        setCatalogError(null);
+        setCatalogPlugins(res.value.plugins);
+        setCatalogRelayConnected(res.value.relayConnected);
+        setCatalogLoaded(true);
+      }
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to queued openbot://plugins/<slug> deep links from the external OS deep-link store.
+  useEffect(() => {
+    return subscribeOpenBotDeepLink("plugin", (entry) => {
+      searchCatalogForSlug(entry.slug);
+    });
+  }, []);
 
   const loadInitialCatalog = useEffectEvent(() => {
     void dispatchCatalog({ _tag: "listCatalog" }).then((res) => {
@@ -405,8 +453,65 @@ function PluginsTab({
     }
   };
 
+  const deepLinkCatalogMatch = deepLinkPluginSlug
+    ? (catalogPlugins.find(
+        (plugin) => plugin.slug.toLowerCase() === deepLinkPluginSlug.toLowerCase(),
+      ) ?? null)
+    : null;
+  const deepLinkAlreadyInstalled = deepLinkPluginSlug
+    ? snapshot.plugins.some(
+        (plugin) => plugin.slug.toLowerCase() === deepLinkPluginSlug.toLowerCase(),
+      )
+    : false;
+
   return (
     <div className="space-y-4">
+      {deepLinkPluginSlug ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-xs font-medium text-foreground">
+              <T>
+                Plugin link opened: <Var>{deepLinkPluginSlug}</Var>
+              </T>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {deepLinkAlreadyInstalled ? (
+                <T>This plugin is already installed in this environment.</T>
+              ) : deepLinkCatalogMatch ? (
+                <T>Ready to install from the plugin store.</T>
+              ) : (
+                <T>
+                  Search results filtered below, or install manually with the prefilled plugin slug.
+                </T>
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {!deepLinkAlreadyInstalled && deepLinkCatalogMatch && canManage ? (
+              <Button
+                size="xs"
+                disabled={busy}
+                onClick={() => {
+                  void handleInstallCatalog(deepLinkCatalogMatch).then(() => {
+                    setDeepLinkPluginSlug(null);
+                  });
+                }}
+              >
+                <DownloadIcon className="size-3.5" />
+                <T>Install</T>
+              </Button>
+            ) : null}
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Dismiss plugin link banner`}
+              onClick={() => setDeepLinkPluginSlug(null)}
+            >
+              <XIcon className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -960,22 +1065,13 @@ function NearWalletTab({
     }
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Forward openbot://near-signature desktop deep links into NEAR wallet signature verification.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to queued openbot://near-signature desktop deep links into NEAR wallet signature verification.
   useEffect(() => {
-    const onDeepLink = (event: Event) => {
-      if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail !== "object") {
-        return;
+    return subscribeOpenBotDeepLink("near-signature", (entry) => {
+      if (entry.nonce && entry.data) {
+        void submitSignatureCallback(entry.nonce, entry.data);
       }
-      const detail = event.detail as { kind?: unknown; params?: Record<string, string> };
-      if (detail.kind !== "near-signature" || !detail.params) return;
-      const nonce = detail.params.nonce ?? "";
-      const data = detail.params.data ?? "";
-      if (nonce && data) {
-        void submitSignatureCallback(nonce, data);
-      }
-    };
-    window.addEventListener("openbot:deep-link", onDeepLink);
-    return () => window.removeEventListener("openbot:deep-link", onDeepLink);
+    });
   }, []);
 
   const handleCreateWallet = async () => {

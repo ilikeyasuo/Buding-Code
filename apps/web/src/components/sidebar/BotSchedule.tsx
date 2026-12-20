@@ -24,6 +24,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ChannelRoutines } from "../channels/ChannelRoutines";
@@ -308,8 +309,7 @@ function ScheduleGrid({
   );
   const [selection, select] = useState<CalendarSelection | null>(null);
   const [openedWorkflowId, setOpenedWorkflowId] = useState<string | null>(null);
-  if (AsyncResult.isFailure(result))
-    return <p role="alert">{formatEnvironmentQueryError(result.cause, m)}</p>;
+  if (AsyncResult.isFailure(result)) return <WorkspaceQueryFailure cause={result.cause} />;
   if (!AsyncResult.isSuccess(result)) return <p>{m(labels.loading)}</p>;
   const bots = AsyncResult.getOrElse(environment.bots, () => null)?.bots ?? [];
   const channels = AsyncResult.getOrElse(environment.channels, () => null)?.channels ?? [];

@@ -13,15 +13,25 @@ import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { m } from "../i18n/messages.ts";
+import { m, onLocaleChange } from "../i18n/messages.ts";
+import {
+  OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL,
+  OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL,
+} from "../ipc/channels.ts";
+import { openScreenAskOverlay } from "../openbot/screenAskWindow.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 
 const BACKGROUND_TRAY_STATE_FILE = "background-tray.json";
+const COMPUTER_USE_TRAY_LIMIT = 10;
 
-// 16x16 monochrome glyph PNG (template image on macOS) so the persistent tray requires no disk asset.
+// 16x16 monochrome glyph PNG (template image on macOS) so the tray requires no disk asset.
 const BACKGROUND_TRAY_ICON_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAVElEQVR42mNgGAUw8B8f/v//Pz51////x6v5////+NRjM+D/f1wa/uNRjy4PN51Y8xH6iTWArAGETiAWwGgAwQMQGwBjAOoBgw4g2gBMD6AcIDQAAwMAV+I9B0m8lZAAAAAASUVORK5CYII=";
+
+// 16x16 monochrome status dot PNG shown while Computer Use is active.
+const COMPUTER_USE_TRAY_ICON_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWElEQVR42mNgGAUw8B8f/v//Pz51////x6v5////+NRjM+D/f1wa/uNRjy4PN51Y8xH6iTWArAGETiAWwGgAwQMQGwBjAOoBgw4g2gBMD6AcIDQAEwMGGgAABv8s9fL7H0AAAAAASUVORK5CYII=";
 
 const BackgroundTrayPreferenceSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -37,6 +47,18 @@ export interface BackgroundTrayPreference {
   readonly keepRunningInBackground: boolean;
 }
 
+export interface ComputerUseTraySession {
+  readonly agentId: string;
+  readonly name: string;
+}
+
+export interface BackgroundTrayComputerUseState {
+  readonly active: boolean;
+  readonly targetApp: string | null;
+  readonly sessions: readonly ComputerUseTraySession[];
+  readonly onEmergencyStop?: (agentId?: string) => void;
+}
+
 export interface BackgroundTrayOptions {
   readonly platform: NodeJS.Platform;
   readonly appName: string;
@@ -47,6 +69,7 @@ export interface BackgroundTrayOptions {
   readonly isMainWindow?: (window: Electron.BrowserWindow) => boolean;
   readonly onShowWindow: () => void;
   readonly onToggleWindow: () => void;
+  readonly onAskScreen: () => void;
   readonly onQuickCapture: () => void;
   readonly onOpenSettings: () => void;
   readonly onKeepRunningInBackgroundChange?: (enabled: boolean) => void;
@@ -55,10 +78,40 @@ export interface BackgroundTrayOptions {
 
 export interface BackgroundTrayController {
   readonly getKeepRunningInBackground: () => boolean;
-  readonly setKeepRunningInBackground: (enabled: boolean) => void;
+  readonly setKeepRunningInBackground: (enabled: boolean, options?: { persist?: boolean }) => void;
+  readonly setComputerUseState: (state: BackgroundTrayComputerUseState) => void;
   readonly attachWindow: (window: Electron.BrowserWindow) => void;
   readonly refresh: () => void;
   readonly destroy: () => void;
+}
+
+let activeController: BackgroundTrayController | null = null;
+let pendingComputerUseState: BackgroundTrayComputerUseState = {
+  active: false,
+  targetApp: null,
+  sessions: [],
+};
+
+export function getActiveBackgroundTray(): BackgroundTrayController | null {
+  return activeController;
+}
+
+export function updateActiveBackgroundTrayComputerUse(state: BackgroundTrayComputerUseState): void {
+  pendingComputerUseState = state;
+  activeController?.setComputerUseState(state);
+}
+
+function broadcastKeepRunningInBackground(enabled: boolean): void {
+  try {
+    if (typeof Electron.BrowserWindow?.getAllWindows !== "function") return;
+    for (const win of Electron.BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL, enabled);
+      }
+    }
+  } catch {
+    // Ignore broadcast failures during shutdown or unit tests.
+  }
 }
 
 function isElectronTraySupported(): boolean {
@@ -73,34 +126,114 @@ function isElectronTraySupported(): boolean {
   }
 }
 
-function createBackgroundTrayIcon(platform: NodeJS.Platform): Electron.NativeImage {
-  const image = Electron.nativeImage.createFromDataURL(BACKGROUND_TRAY_ICON_DATA_URL);
+function createTrayIconFromDataUrl(
+  platform: NodeJS.Platform,
+  dataUrl: string,
+): Electron.NativeImage {
+  const image = Electron.nativeImage.createFromDataURL(dataUrl);
   if (platform === "darwin") {
     image.setTemplateImage(true);
   }
   return image;
 }
 
-function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
+function buildComputerUseMenuItems(
+  computerUse: BackgroundTrayComputerUseState,
+): Electron.MenuItemConstructorOptions[] {
+  if (!computerUse.active) return [];
+  const stop = (agentId?: string) => {
+    computerUse.onEmergencyStop?.(agentId);
+  };
+  const statusLabel = computerUse.targetApp
+    ? m(msg`Bot controlling ${{ app: computerUse.targetApp }}`)
+    : m(msg("Computer Use active"));
+
+  const sessions = computerUse.sessions;
+  if (sessions.length === 0) {
+    return [
+      { label: statusLabel, enabled: false },
+      {
+        id: "computer-use-emergency-stop",
+        label: m(msg("Emergency Stop")),
+        click: () => stop(),
+      },
+      { type: "separator" },
+    ];
+  }
+
+  const stopItem = (session: ComputerUseTraySession): Electron.MenuItemConstructorOptions => ({
+    label: m(msg`Emergency Stop (${{ name: session.name }})`),
+    click: () => stop(session.agentId),
+  });
+  const shown = sessions.slice(0, COMPUTER_USE_TRAY_LIMIT).map(stopItem);
+  const more = sessions.slice(COMPUTER_USE_TRAY_LIMIT).map(stopItem);
+
+  return [
+    { label: statusLabel, enabled: false },
+    ...shown,
+    ...(more.length > 0 ? [{ label: m(msg("More active sessions")), submenu: more }] : []),
+    ...(sessions.length > 1
+      ? [
+          {
+            id: "computer-use-emergency-stop-all",
+            label: m(msg("Emergency Stop All")),
+            click: () => stop(),
+          },
+        ]
+      : []),
+    { type: "separator" },
+  ];
+}
+
+export function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
   let keepRunningInBackground = options.initialKeepRunningInBackground ?? false;
+  let computerUse: BackgroundTrayComputerUseState = {
+    active: false,
+    targetApp: null,
+    sessions: [],
+  };
+  let hiddenInBackground = false;
   let tray: Electron.Tray | null = null;
   let destroyed = false;
   const attachedWindows = new WeakSet<Electron.BrowserWindow>();
   const detachHandlers: Array<() => void> = [];
 
+  function shouldShowTray(): boolean {
+    if (destroyed || !isElectronTraySupported()) return false;
+    return keepRunningInBackground || hiddenInBackground || computerUse.active;
+  }
+
+  function resolveIcon(): Electron.NativeImage {
+    if (computerUse.active) {
+      return createTrayIconFromDataUrl(options.platform, COMPUTER_USE_TRAY_ICON_DATA_URL);
+    }
+    return (
+      options.icon ?? createTrayIconFromDataUrl(options.platform, BACKGROUND_TRAY_ICON_DATA_URL)
+    );
+  }
+
+  function toggleWindowLabel(): string {
+    return options.isWindowVisible()
+      ? m(msg`Hide ${{ appName: options.appName }}`)
+      : m(msg`Show ${{ appName: options.appName }}`);
+  }
+
   function buildContextMenu(): Electron.Menu {
-    const toggleLabel = options.isWindowVisible()
-      ? m(msg("Hide Bud Code"))
-      : m(msg("Show Bud Code"));
     const template: Electron.MenuItemConstructorOptions[] = [
+      ...buildComputerUseMenuItems(computerUse),
       {
         id: "toggle-window",
-        label: toggleLabel,
+        label: toggleWindowLabel(),
         click: () => options.onToggleWindow(),
       },
       {
+        id: "ask-screen",
+        label: m(msg("Ask Screen")),
+        click: () => options.onAskScreen(),
+      },
+      {
         id: "quick-capture",
-        label: m(msg("Ask Screen / Quick Capture")),
+        label: m(msg("Quick Capture")),
         click: () => options.onQuickCapture(),
       },
       {
@@ -115,8 +248,7 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
         type: "checkbox",
         checked: keepRunningInBackground,
         click: (menuItem) => {
-          setKeepRunningInBackground(menuItem.checked);
-          options.onKeepRunningInBackgroundChange?.(menuItem.checked);
+          setKeepRunningInBackground(menuItem.checked, { persist: true });
         },
       },
       { type: "separator" },
@@ -130,9 +262,7 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     menu.on("menu-will-show", () => {
       const toggleItem = menu.getMenuItemById("toggle-window");
       if (toggleItem) {
-        toggleItem.label = options.isWindowVisible()
-          ? m(msg("Hide Bud Code"))
-          : m(msg("Show Bud Code"));
+        toggleItem.label = toggleWindowLabel();
       }
       const keepItem = menu.getMenuItemById("keep-running-in-background");
       if (keepItem) {
@@ -142,16 +272,58 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     return menu;
   }
 
-  function refresh(): void {
-    if (destroyed || !tray) return;
-    tray.setToolTip(options.appName);
+  function destroyTrayOnly(): void {
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  }
+
+  function syncTray(): void {
+    if (!shouldShowTray()) {
+      destroyTrayOnly();
+      return;
+    }
+    if (!tray) {
+      tray = new Electron.Tray(resolveIcon());
+      if (options.platform !== "darwin") {
+        tray.on("click", () => options.onShowWindow());
+      }
+      tray.on("double-click", () => options.onShowWindow());
+    } else {
+      tray.setImage(resolveIcon());
+    }
+    const tooltip = computerUse.active
+      ? computerUse.targetApp
+        ? m(msg`Bot controlling ${{ app: computerUse.targetApp }}`)
+        : m(msg("Computer Use active"))
+      : options.appName;
+    tray.setToolTip(tooltip);
     tray.setContextMenu(buildContextMenu());
   }
 
-  function setKeepRunningInBackground(enabled: boolean): void {
+  function refresh(): void {
+    syncTray();
+  }
+
+  function setKeepRunningInBackground(enabled: boolean, opts?: { persist?: boolean }): void {
     if (keepRunningInBackground === enabled) return;
     keepRunningInBackground = enabled;
-    refresh();
+    if (opts?.persist !== false) {
+      options.onKeepRunningInBackgroundChange?.(enabled);
+    }
+    broadcastKeepRunningInBackground(enabled);
+    syncTray();
+  }
+
+  function setComputerUseState(next: BackgroundTrayComputerUseState): void {
+    computerUse = {
+      active: next.active,
+      targetApp: next.targetApp,
+      sessions: [...next.sessions],
+      ...(next.onEmergencyStop ? { onEmergencyStop: next.onEmergencyStop } : {}),
+    };
+    syncTray();
   }
 
   function attachWindow(window: Electron.BrowserWindow): void {
@@ -162,23 +334,31 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
       if (destroyed || !keepRunningInBackground || options.isQuitting()) return;
       if (options.isMainWindow && !options.isMainWindow(window)) return;
       event.preventDefault();
+      hiddenInBackground = true;
       if (!window.isDestroyed()) {
         window.hide();
       }
-      refresh();
+      syncTray();
     };
-    const onVisibilityChange = () => {
-      refresh();
+    const onShow = () => {
+      hiddenInBackground = false;
+      syncTray();
+    };
+    const onHide = () => {
+      if (keepRunningInBackground) {
+        hiddenInBackground = true;
+      }
+      syncTray();
     };
 
     window.on("close", onClose);
-    window.on("show", onVisibilityChange);
-    window.on("hide", onVisibilityChange);
+    window.on("show", onShow);
+    window.on("hide", onHide);
     detachHandlers.push(() => {
       if (window.isDestroyed()) return;
       window.removeListener("close", onClose);
-      window.removeListener("show", onVisibilityChange);
-      window.removeListener("hide", onVisibilityChange);
+      window.removeListener("show", onShow);
+      window.removeListener("hide", onHide);
     });
   }
 
@@ -188,45 +368,36 @@ function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayCon
     for (const detach of detachHandlers.splice(0)) {
       detach();
     }
-    if (tray) {
-      tray.destroy();
-      tray = null;
-    }
+    destroyTrayOnly();
   }
 
-  if (isElectronTraySupported()) {
-    const icon = options.icon ?? createBackgroundTrayIcon(options.platform);
-    tray = new Electron.Tray(icon);
-    tray.setToolTip(options.appName);
-    if (options.platform !== "darwin") {
-      tray.on("click", () => options.onShowWindow());
-    }
-    tray.on("double-click", () => options.onShowWindow());
-    refresh();
-  }
+  syncTray();
 
   return {
     getKeepRunningInBackground: () => keepRunningInBackground,
     setKeepRunningInBackground,
+    setComputerUseState,
     attachWindow,
     refresh,
     destroy,
   };
 }
 
-const readBackgroundTrayPreference = Effect.fn("desktop.backgroundTray.readPreference")(function* (
-  stateDir: string,
-): Effect.fn.Return<BackgroundTrayPreference, never, FileSystem.FileSystem | Path.Path> {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const preferencePath = path.join(stateDir, BACKGROUND_TRAY_STATE_FILE);
-  return yield* fileSystem.readFileString(preferencePath).pipe(
-    Effect.flatMap((raw) => decodePreference(raw)),
-    Effect.orElseSucceed(() => ({ keepRunningInBackground: false })),
-  );
-});
+export const readBackgroundTrayPreference = Effect.fn("desktop.backgroundTray.readPreference")(
+  function* (
+    stateDir: string,
+  ): Effect.fn.Return<BackgroundTrayPreference, never, FileSystem.FileSystem | Path.Path> {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const preferencePath = path.join(stateDir, BACKGROUND_TRAY_STATE_FILE);
+    return yield* fileSystem.readFileString(preferencePath).pipe(
+      Effect.flatMap((raw) => decodePreference(raw)),
+      Effect.orElseSucceed(() => ({ keepRunningInBackground: false })),
+    );
+  },
+);
 
-const writeBackgroundTrayPreference = Effect.fn("desktop.backgroundTray.writePreference")(
+export const writeBackgroundTrayPreference = Effect.fn("desktop.backgroundTray.writePreference")(
   function* (
     stateDir: string,
     preference: BackgroundTrayPreference,
@@ -265,18 +436,29 @@ export const installBackgroundTray: Effect.Effect<
   Scope.Scope | BackgroundTrayRuntimeServices
 > = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const preference = yield* readBackgroundTrayPreference(environment.stateDir);
   if (!isElectronTraySupported()) {
-    return createBackgroundTray({
+    const fallback = createBackgroundTray({
       platform: environment.platform,
       appName: environment.displayName,
+      initialKeepRunningInBackground: preference.keepRunningInBackground,
       isWindowVisible: () => false,
       isQuitting: () => false,
       onShowWindow: () => {},
       onToggleWindow: () => {},
+      onAskScreen: () => {},
       onQuickCapture: () => {},
       onOpenSettings: () => {},
       onQuit: () => {},
     });
+    activeController = fallback;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (activeController === fallback) activeController = null;
+        fallback.destroy();
+      }),
+    );
+    return fallback;
   }
 
   const state = yield* DesktopState.DesktopState;
@@ -287,8 +469,6 @@ export const installBackgroundTray: Effect.Effect<
   const context = yield* Effect.context<BackgroundTrayRuntimeServices>();
   const runFork = Effect.runForkWith(context);
   const runSync = Effect.runSyncWith(context);
-
-  const preference = yield* readBackgroundTrayPreference(environment.stateDir);
 
   const currentMain = (): Electron.BrowserWindow | null => {
     const main = runSync(electronWindow.main);
@@ -321,6 +501,30 @@ export const installBackgroundTray: Effect.Effect<
         return;
       }
       runFork(desktopWindow.revealOrCreateMain.pipe(Effect.ignoreCause));
+    },
+    onAskScreen: () => {
+      const targetWindow = currentMain();
+      void openScreenAskOverlay((payload) => {
+        const win =
+          targetWindow && !targetWindow.isDestroyed()
+            ? targetWindow
+            : (currentMain() ??
+              Electron.BrowserWindow.getAllWindows().find(
+                (candidate) => !candidate.isDestroyed(),
+              ) ??
+              null);
+        if (!win) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send(OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL, payload);
+      }).catch((error) => {
+        runFork(
+          logTrayWarning("tray ask screen failed", {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      });
     },
     onQuickCapture: () => {
       runFork(
@@ -355,6 +559,15 @@ export const installBackgroundTray: Effect.Effect<
     },
   });
 
+  activeController = controller;
+  if (pendingComputerUseState.active) {
+    controller.setComputerUseState(pendingComputerUseState);
+  }
+
+  const unsubscribeLocale = onLocaleChange(() => {
+    controller.refresh();
+  });
+
   const existingMain = currentMain();
   if (existingMain) {
     controller.attachWindow(existingMain);
@@ -381,7 +594,13 @@ export const installBackgroundTray: Effect.Effect<
     );
   }
 
-  yield* Effect.addFinalizer(() => Effect.sync(() => controller.destroy()));
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      unsubscribeLocale();
+      if (activeController === controller) activeController = null;
+      controller.destroy();
+    }),
+  );
 
   return controller;
 }).pipe(Effect.withSpan("desktop.backgroundTray.install"));

@@ -30,6 +30,10 @@ import {
   useBotsSidebarStore,
 } from "./botsSidebarStore";
 import { BotsSidebar, useSidebarSection } from "./SidebarBots";
+import {
+  closeOpenBotWorkspaceModal,
+  OpenBotWorkspaceModalsHost,
+} from "./OpenBotWorkspaceModalsHost";
 
 const laptop = EnvironmentId.make("laptop");
 const vps = EnvironmentId.make("vps");
@@ -260,9 +264,15 @@ const sidebar = () => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <BotsSidebar />
     </div>
+    <OpenBotWorkspaceModalsHost />
   </SidebarProvider>
 );
-const renderSidebar = () => render(sidebar());
+const renderSidebar = async () => {
+  closeOpenBotWorkspaceModal();
+  const screen = await render(sidebar());
+  onTestFinished(() => closeOpenBotWorkspaceModal());
+  return screen;
+};
 
 describe("BotsSidebar", () => {
   it("opens the channel that owns a calendar run and edits it on the correct server", async () => {

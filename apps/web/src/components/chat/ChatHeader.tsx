@@ -60,6 +60,7 @@ import { openBotMemoriesDialog } from "../settings/BotMemoriesDialog";
 import { BotPinnedMessagesButton } from "./BotMessageActions";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
+import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
@@ -519,6 +520,13 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {bot ? (
+        <ExternalBridgeBadges
+          environmentId={activeThreadEnvironmentId}
+          botId={bot.id}
+          interactive
+        />
+      ) : null}
       {bot ? (
         <SharedTooltipTrigger
           render={

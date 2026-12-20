@@ -222,5 +222,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(OpenBotIpc.screenAskOpenOverlay);
   yield* ipc.handle(OpenBotIpc.screenAskSetShortcut);
   yield* ipc.handle(OpenBotIpc.screenAskCaptureRegion);
+  yield* ipc.handle(OpenBotIpc.backgroundTrayGet);
+  yield* ipc.handle(OpenBotIpc.backgroundTraySet);
   yield* OpenBotIpc.installOpenBotDesktopCleanup();
 });

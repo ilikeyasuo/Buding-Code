@@ -7,8 +7,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { openBotMarketLink, openBotPluginLink } from "@t3tools/shared/openbotLinks";
 import { openOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
+import { enqueueOpenBotDeepLink, parseOpenBotWebDeepLink } from "../../openBotDeepLinkStore";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { useRouter } from "@tanstack/react-router";
@@ -224,67 +224,60 @@ export function DesktopWebLinkCoordinator() {
       await pairFromLink(pairingUrl);
       return;
     }
-    const preview = openBotMarketLink(url);
-    if (preview) {
-      await router.navigate({ to: "/settings/bots", state: { openBotMarketLink: preview.link } });
-      return;
-    }
-    const pluginLink = openBotPluginLink(url);
-    if (pluginLink) {
-      window.dispatchEvent(
-        new CustomEvent("openbot:deep-link", {
-          detail: { kind: "plugin", slug: pluginLink.slug, url: pluginLink.link },
-        }),
-      );
-      await router.navigate({ to: "/settings/platform" });
-      toastManager.add({
-        type: "info",
-        title: gt`Opened OpenBot plugin link`,
-        description: pluginLink.slug,
-      });
-      return;
-    }
-    if (url.toLowerCase().startsWith("openbot://")) {
-      try {
-        const parsed = new URL(url);
-        const host = parsed.hostname.toLowerCase();
-        window.dispatchEvent(
-          new CustomEvent("openbot:deep-link", {
-            detail: { kind: host, url, params: Object.fromEntries(parsed.searchParams.entries()) },
-          }),
-        );
-        if (host === "mcp-auth" || host === "invite" || host === "join" || host === "mcp-invite") {
+    const openBotLink = parseOpenBotWebDeepLink(url);
+    if (openBotLink !== null) {
+      enqueueOpenBotDeepLink(openBotLink);
+      switch (openBotLink.kind) {
+        case "agent-template":
+        case "marketplace":
+          await router.navigate({
+            to: "/settings/bots",
+            state: { openBotMarketLink: openBotLink.url },
+          });
+          return;
+        case "plugin":
           await router.navigate({ to: "/settings/tools" });
           toastManager.add({
             type: "info",
-            title:
-              host === "mcp-auth"
-                ? gt`Received MCP OAuth callback`
-                : gt`Opened MCP server invite link`,
+            title: gt`Opened OpenBot plugin link`,
+            description: openBotLink.slug,
           });
           return;
-        }
-        if (host === "slack-workspace" || host === "discord-guild") {
-          openOpenBotWorkspaceModal("integrations");
+        case "mcp-auth":
+          await router.navigate({ to: "/settings/tools" });
           toastManager.add({
             type: "info",
-            title:
-              host === "slack-workspace"
-                ? gt`Received Slack workspace authorization`
-                : gt`Received Discord server authorization`,
+            title: gt`Received MCP OAuth callback`,
           });
           return;
-        }
-        if (host === "near-signature") {
+        case "invite":
+          await router.navigate({ to: "/settings/tools" });
+          toastManager.add({
+            type: "info",
+            title: gt`Opened MCP server invite link`,
+          });
+          return;
+        case "slack-workspace":
+          openOpenBotWorkspaceModal("integrations", { integrationsTab: "messaging" });
+          toastManager.add({
+            type: "info",
+            title: gt`Received Slack workspace authorization`,
+          });
+          return;
+        case "discord-guild":
+          openOpenBotWorkspaceModal("integrations", { integrationsTab: "messaging" });
+          toastManager.add({
+            type: "info",
+            title: gt`Received Discord server authorization`,
+          });
+          return;
+        case "near-signature":
           await router.navigate({ to: "/settings/platform" });
           toastManager.add({
             type: "info",
             title: gt`Received NEAR wallet signature callback`,
           });
           return;
-        }
-      } catch {
-        // Fall through to standard link handling if malformed.
       }
     }
     const appPath = promptLinkAppPath(url);

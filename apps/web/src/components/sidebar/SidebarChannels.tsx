@@ -29,6 +29,7 @@ import { SidebarGroup, useSidebarMobile } from "../ui/sidebar";
 import { sidebarDropIndicator } from "./useOpenBotSidebarDrag";
 import { useBotLayoutMenu } from "./useBotLayoutMenu";
 import { useBotsSidebarStore } from "./botsSidebarStore";
+import { ExternalBridgeBadges } from "./ExternalBridgeBadges";
 
 export interface ListedChannel {
   readonly dragProps?: React.HTMLAttributes<HTMLElement>;
@@ -339,6 +340,7 @@ export function ChannelRow({
                 {channel.title}
               </span>
             ) : null}
+            <ExternalBridgeBadges environmentId={environmentId} channelId={channel.id} compact />
             <span className="ms-auto shrink-0 text-xs text-sidebar-muted-foreground tabular-nums">
               {time}
             </span>

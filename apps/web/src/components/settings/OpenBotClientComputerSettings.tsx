@@ -13,6 +13,7 @@ import {
   ActivityIcon,
   HistoryIcon,
   LaptopIcon,
+  MonitorIcon,
   Share2Icon,
   SquareIcon,
   Trash2Icon,
@@ -139,6 +140,8 @@ function ShareThisComputerCard({
   const openBotEnvironments = useOpenBotEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [draftName, setDraftName] = useState<string | null>(null);
+  const hasDesktopClientComputer =
+    typeof window !== "undefined" && Boolean(window.desktopBridge?.clientComputer);
 
   const localPlatform = detectClientPlatform();
   const primaryEnv =
@@ -217,13 +220,36 @@ function ShareThisComputerCard({
 
         <Switch
           checked={settings.enabled}
-          disabled={!settings.enabled && (!targetEnvId || !canShareOnTarget)}
+          disabled={
+            !settings.enabled && (!hasDesktopClientComputer || !targetEnvId || !canShareOnTarget)
+          }
           aria-label={gt`Share this computer`}
           onCheckedChange={(enabled) => {
             setClientComputerSettings({ enabled });
           }}
         />
       </div>
+
+      {!hasDesktopClientComputer ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-md border border-border bg-background/80 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <MonitorIcon className="mt-0.5 size-3.5 shrink-0 text-foreground" aria-hidden />
+          <div className="space-y-0.5">
+            <p className="font-medium text-foreground">
+              <T>Desktop app required for local control</T>
+            </p>
+            <p>
+              <T>
+                Web browsers cannot capture your desktop or execute local OS actions. Open the
+                Desktop app on this machine to share local computer control, or monitor already
+                connected desktop devices below.
+              </T>
+            </p>
+          </div>
+        </div>
+      ) : null}
 
       {!canShareOnTarget && targetEnvId ? (
         <p className="text-xs text-muted-foreground">

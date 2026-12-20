@@ -17,9 +17,10 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -109,6 +110,51 @@ export function OpenBotMcpAccessSettings({
   const [createdInvite, setCreatedInvite] = useState<string | null>(null);
   const [redeemToken, setRedeemToken] = useState("");
   const [redeemName, setRedeemName] = useState("");
+  const [deepLinkInviteUrl, setDeepLinkInviteUrl] = useState<string | null>(null);
+  const [deepLinkMcpAuth, setDeepLinkMcpAuth] = useState<{
+    readonly code: string;
+    readonly state: string;
+    readonly url: string;
+    readonly forwarded: boolean;
+  } | null>(null);
+
+  const applyPendingInvite = useEffectEvent((inviteUrl: string, token: string) => {
+    setRedeemToken(inviteUrl || token);
+    setDeepLinkInviteUrl(inviteUrl || token);
+  });
+
+  const applyPendingMcpAuth = useEffectEvent((code: string, state: string, url: string) => {
+    const forward = window.desktopBridge?.receiveProviderAuthCallback;
+    if (forward) {
+      void forward(url)
+        .then(() => {
+          setDeepLinkMcpAuth({ code, state, url, forwarded: true });
+          toastManager.add({
+            type: "success",
+            title: gt`Completed MCP OAuth callback`,
+          });
+        })
+        .catch(() => {
+          setDeepLinkMcpAuth({ code, state, url, forwarded: false });
+        });
+      return;
+    }
+    setDeepLinkMcpAuth({ code, state, url, forwarded: false });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to queued openbot://invite and openbot://mcp-auth deep links from the external OS deep-link store.
+  useEffect(() => {
+    const unsubInvite = subscribeOpenBotDeepLink("invite", (entry) => {
+      applyPendingInvite(entry.url, entry.token);
+    });
+    const unsubMcpAuth = subscribeOpenBotDeepLink("mcp-auth", (entry) => {
+      applyPendingMcpAuth(entry.code, entry.state, entry.url);
+    });
+    return () => {
+      unsubInvite();
+      unsubMcpAuth();
+    };
+  }, []);
 
   const { copyToClipboard } = useCopyToClipboard<string>({
     target: {
@@ -139,7 +185,97 @@ export function OpenBotMcpAccessSettings({
         </T>
       }
     >
-      <div className="p-4">{content}</div>
+      <div className="space-y-3 p-4">
+        {deepLinkMcpAuth ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="text-xs font-medium text-foreground">
+                {deepLinkMcpAuth.forwarded ? (
+                  <T>MCP OAuth authorization forwarded</T>
+                ) : (
+                  <T>MCP OAuth callback received</T>
+                )}
+              </p>
+              <p className="truncate font-mono text-xs text-muted-foreground">
+                {`${deepLinkMcpAuth.state} · ${deepLinkMcpAuth.code}`}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => copyToClipboard(deepLinkMcpAuth.code, gt`OAuth code`)}
+              >
+                <CopyIcon className="size-3.5" />
+                <T>Copy code</T>
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Dismiss OAuth callback banner`}
+                onClick={() => setDeepLinkMcpAuth(null)}
+              >
+                <XIcon className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {deepLinkInviteUrl ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="text-xs font-medium text-foreground">
+                <T>MCP server invite ready to redeem</T>
+              </p>
+              <p className="truncate font-mono text-xs text-muted-foreground">
+                {deepLinkInviteUrl}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {canManage ? (
+                <Button
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    void runAction({
+                      environmentId,
+                      input: {
+                        _tag: "redeemInvite",
+                        invite: deepLinkInviteUrl,
+                        ...(redeemName.trim() ? { name: redeemName.trim() } : {}),
+                      },
+                    }).then((res) => {
+                      setBusy(false);
+                      if (res._tag === "Success") {
+                        setRedeemToken("");
+                        setRedeemName("");
+                        setDeepLinkInviteUrl(null);
+                        toastManager.add({ type: "success", title: gt`Linked MCP server added` });
+                      }
+                    });
+                  }}
+                >
+                  <Link2Icon className="size-3.5" />
+                  <T>Redeem invite</T>
+                </Button>
+              ) : (
+                <Badge size="sm" variant="outline">
+                  <T>Read-only</T>
+                </Badge>
+              )}
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Dismiss invite banner`}
+                onClick={() => setDeepLinkInviteUrl(null)}
+              >
+                <XIcon className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {content}
+      </div>
     </SettingsSection>
   );
 

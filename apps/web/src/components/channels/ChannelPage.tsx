@@ -58,6 +58,7 @@ import { revealCitationTarget } from "../chat/AssistantCitationSource";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { BotVoiceButton } from "../chat/BotVoiceButton";
 import { RemoteDesktopHeaderButton } from "../remoteDesktop/RemoteDesktopWorkspace";
+import { ExternalBridgeBadges } from "../sidebar/ExternalBridgeBadges";
 import { ChannelActivityBar } from "./ChannelActivityBar";
 import { ChannelAvatar } from "./ChannelAvatar";
 import { channelCitationThreadId, isChannelCitation } from "./channelCitations";
@@ -1433,6 +1434,13 @@ function ChannelView(props: {
             className="flex items-center gap-1 [-webkit-app-region:no-drag]"
             data-workspace-titlebar-controls
           >
+            {!channel.archived ? (
+              <ExternalBridgeBadges
+                environmentId={environmentId}
+                channelId={channel.id}
+                interactive
+              />
+            ) : null}
             {!channel.archived ? <RemoteDesktopHeaderButton environmentId={environmentId} /> : null}
             {!channel.archived && memberIds.length > 0 ? (
               <BotVoiceButton

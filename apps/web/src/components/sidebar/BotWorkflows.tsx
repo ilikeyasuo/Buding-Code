@@ -20,6 +20,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { randomUUID } from "../../lib/utils";
 import type { OpenBotEnvironment } from "../../state/botProjects";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { WorkspaceQueryFailure } from "./WorkspaceReadOnlyBanner";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -227,8 +228,7 @@ function Catalog({
   const [naming, setNaming] = useState<Naming | null>(null);
   const [title, setTitle] = useState("");
   const [query, search] = useState("");
-  if (AsyncResult.isFailure(snapshot))
-    return <p role="alert">{formatEnvironmentQueryError(snapshot.cause, m)}</p>;
+  if (AsyncResult.isFailure(snapshot)) return <WorkspaceQueryFailure cause={snapshot.cause} />;
   if (!AsyncResult.isSuccess(snapshot)) return <T>Loading…</T>;
   const { items, folders, notice } = snapshot.value;
   function name(action: Naming, value = "") {

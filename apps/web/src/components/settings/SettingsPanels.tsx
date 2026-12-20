@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
+import { useKeepRunningInBackground } from "../../openbotDesktopBridge";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -874,6 +875,7 @@ export function GeneralSettingsPanel() {
   const updateSettings = useUpdateScopedSettings();
   const settingsScope = useOptionalSettingsScope();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const backgroundTray = useKeepRunningInBackground();
   const botPanelsEnvironmentId =
     settingsScope?.environment?.environmentId ?? primaryEnvironmentId ?? undefined;
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
@@ -1165,6 +1167,28 @@ export function GeneralSettingsPanel() {
             }
           />
         ) : null}
+        {backgroundTray.supported ? (
+          <SettingsRow
+            title={gt`Keep running in background`}
+            description={
+              <T>
+                Keep the app active in the system tray when closing the main window so bots,
+                schedules, and external channels stay online.
+              </T>
+            }
+            devicePreference
+            control={
+              <Switch
+                checked={backgroundTray.enabled}
+                disabled={!backgroundTray.loaded || backgroundTray.saving}
+                aria-label={gt`Keep running in background`}
+                onCheckedChange={(checked) => {
+                  void backgroundTray.setKeepRunningInBackground(Boolean(checked));
+                }}
+              />
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       <SettingsSection id="display" title={gt`Display`}>
@@ -1284,9 +1308,7 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
-      {typeof window !== "undefined" && window.desktopBridge?.botPanels ? (
-        <BotPanelSettings environmentId={botPanelsEnvironmentId} />
-      ) : null}
+      <BotPanelSettings environmentId={botPanelsEnvironmentId} />
     </SettingsPageContainer>
   );
 }
