@@ -38,12 +38,14 @@ import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { BotMeetPanel } from "./BotMeet";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 type ExtensionsTab =
   | "plugins"
   | "sites"
   | "mcpAccess"
+  | "meet"
   | "orgs"
   | "processes"
   | "clientComputers"
@@ -174,6 +176,11 @@ function ExtensionsContent({
       label: gt`MCP Access`,
     },
     {
+      id: "meet",
+      icon: "headphones",
+      label: m(msg("Google Meet")),
+    },
+    {
       id: "orgs",
       icon: "person.2",
       label: m(msg("Organizations")),
@@ -265,6 +272,7 @@ function ExtensionsContent({
             <OrganizationsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
           ) : null}
           {activeTab === "mcpAccess" ? <McpAccessSection environmentId={environmentId} /> : null}
+          {activeTab === "meet" ? <BotMeetPanel environmentId={environmentId} /> : null}
           {activeTab === "agentExtras" ? (
             <AgentExtrasSection environmentId={environmentId} />
           ) : null}
@@ -1868,7 +1876,41 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
                   </T>
                 </Text>
               </View>
-              <View className="flex-row">
+              <View className="flex-row flex-wrap gap-2">
+                {state.endpointUrl ? (
+                  <>
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      label={copiedTarget === `url:${grant.name}` ? gt`Copied` : gt`Copy URL`}
+                      onPress={() => copyValue(`url:${grant.name}`, state.endpointUrl!)}
+                    />
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      label={
+                        copiedTarget === `stdio:${grant.name}` ? gt`Copied` : gt`Copy stdio config`
+                      }
+                      onPress={() =>
+                        copyValue(
+                          `stdio:${grant.name}`,
+                          JSON.stringify(
+                            {
+                              mcpServers: {
+                                [grant.name]: {
+                                  command: "npx",
+                                  args: ["-y", "mcp-remote", state.endpointUrl],
+                                },
+                              },
+                            },
+                            null,
+                            2,
+                          ),
+                        )
+                      }
+                    />
+                  </>
+                ) : null}
                 <Button
                   size="compact"
                   tone="danger"
@@ -1881,6 +1923,27 @@ function McpAccessSection({ environmentId }: { readonly environmentId: Environme
           ))
         )}
       </View>
+
+      {state.activity.length > 0 ? (
+        <View className="gap-1.5 rounded-lg border border-border/60 p-3">
+          <Text className="text-xs font-medium text-foreground-muted">
+            <T>
+              Recent MCP activity (<Var>{state.activity.length}</Var>)
+            </T>
+          </Text>
+          {state.activity.slice(0, 10).map((entry) => (
+            <View
+              key={`${entry.at}:${entry.name}:${entry.action}`}
+              className="flex-row items-center justify-between gap-2 border-t border-border-subtle pt-1"
+            >
+              <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={1}>
+                {`${entry.name} · ${entry.action}`}
+              </Text>
+              <Text className="text-xs text-foreground-muted">{entry.outcome}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
 
       <McpInvitesAndLinksSection
         grants={state.grants}

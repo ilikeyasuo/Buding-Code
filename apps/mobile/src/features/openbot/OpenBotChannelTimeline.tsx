@@ -22,7 +22,7 @@ import {
   type ChannelRow,
 } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
-import { T, useGT, useMessages, Var } from "gt-react-native";
+import { Plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -150,7 +150,50 @@ function channelMessagesEqual(a: OpenBotChannelMessage, b: OpenBotChannelMessage
   return true;
 }
 
-export function channelRowsEqual(prev: ChannelRow, next: ChannelRow): boolean {
+type RoutineChannelRow = Extract<ChannelRow, { readonly kind: "routine" }>;
+
+export type DisplayChannelRow =
+  | ChannelRow
+  | {
+      readonly kind: "routine-group";
+      readonly key: string;
+      readonly items: ReadonlyArray<RoutineChannelRow>;
+    };
+
+export function foldConsecutiveRoutineRuns(
+  rows: ReadonlyArray<ChannelRow>,
+  unreadFromId: string | null,
+): ReadonlyArray<DisplayChannelRow> {
+  const result: DisplayChannelRow[] = [];
+  let batch: RoutineChannelRow[] = [];
+
+  const flush = () => {
+    if (batch.length === 0) return;
+    if (batch.length === 1) {
+      result.push(batch[0]!);
+    } else {
+      result.push({
+        kind: "routine-group",
+        key: `routine-group:${batch[0]!.key}`,
+        items: batch,
+      });
+    }
+    batch = [];
+  };
+
+  for (const row of rows) {
+    if (row.kind === "routine" && row.key !== unreadFromId) {
+      batch.push(row);
+    } else {
+      flush();
+      result.push(row);
+    }
+  }
+  flush();
+  return result;
+}
+
+export function channelRowsEqual(prev: DisplayChannelRow, next: DisplayChannelRow): boolean {
   if (prev === next) return true;
   if (prev.kind !== next.kind || prev.key !== next.key) return false;
   switch (prev.kind) {
@@ -168,6 +211,18 @@ export function channelRowsEqual(prev: ChannelRow, next: ChannelRow): boolean {
       const candidate = next as typeof prev;
       return prev.status === candidate.status && channelMessagesEqual(prev.entry, candidate.entry);
     }
+    case "routine-group": {
+      const candidate = next as typeof prev;
+      return (
+        prev.items.length === candidate.items.length &&
+        prev.items.every(
+          (item, index) =>
+            item.key === candidate.items[index]!.key &&
+            item.status === candidate.items[index]!.status &&
+            channelMessagesEqual(item.entry, candidate.items[index]!.entry),
+        )
+      );
+    }
     case "message": {
       const candidate = next as typeof prev;
       return (
@@ -183,7 +238,7 @@ export function channelRowsEqual(prev: ChannelRow, next: ChannelRow): boolean {
 }
 
 export interface ChannelTimelineRowProps {
-  readonly row: ChannelRow;
+  readonly row: DisplayChannelRow;
   readonly showUnread: boolean;
   readonly highlighted: boolean;
   readonly decisionRoute?: OpenBotChannelDecisionRoute | undefined;
@@ -215,6 +270,8 @@ export const ChannelTimelineRow = memo(function ChannelTimelineRow(props: Channe
           <DaySeparator at={row.at} />
         ) : row.kind === "routing" ? (
           <RoutingRow environmentId={ctx.environmentId} bots={ctx.bots} routing={row.routing} />
+        ) : row.kind === "routine-group" ? (
+          <RoutineGroupRow items={row.items} formatTime={ctx.formatTime} />
         ) : row.kind === "routine" ? (
           <RoutineRow entry={row.entry} status={row.status} />
         ) : row.kind === "reset" ? (
@@ -274,6 +331,66 @@ function RoutingRow(props: {
           <Text className="font-t3-medium text-xs text-foreground">{botName(agentId)}</Text>
         </Fragment>
       ))}
+    </View>
+  );
+}
+
+function RoutineGroupRow(props: {
+  readonly items: ReadonlyArray<RoutineChannelRow>;
+  readonly formatTime: (iso: string) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  const statusLabel = useRunStatusLabel();
+  const latest = props.items[props.items.length - 1]!;
+  const failedCount = props.items.filter((item) => item.status === "failed").length;
+
+  return (
+    <View className="mx-3 my-1 rounded-xl border border-border-subtle bg-subtle/40 px-3 py-2">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((prev) => !prev)}
+        className="flex-row items-center gap-2"
+      >
+        <SymbolView
+          name={open ? "chevron.down" : "chevron.right"}
+          size={12}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <Text className="flex-1 text-xs font-t3-medium text-foreground">
+          <T>
+            <Plural
+              n={props.items.length}
+              one={
+                <>
+                  <Var>{props.items.length}</Var> routine run
+                </>
+              }
+            >
+              <Var>{props.items.length}</Var> consecutive routine runs
+            </Plural>
+          </T>
+        </Text>
+        <Text className={cn("text-xs", failedCount > 0 ? "text-danger" : "text-foreground-muted")}>
+          {failedCount > 0 ? (
+            <T>
+              <Var>{failedCount}</Var> failed
+            </T>
+          ) : (
+            statusLabel(latest.status)
+          )}
+        </Text>
+        <Text className="text-xs text-foreground-muted tabular-nums">
+          {props.formatTime(latest.entry.message.createdAt)}
+        </Text>
+      </Pressable>
+      {open ? (
+        <View className="mt-2 gap-1.5 border-t border-border-subtle pt-2">
+          {props.items.map((item) => (
+            <RoutineRow key={item.key} entry={item.entry} status={item.status} />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

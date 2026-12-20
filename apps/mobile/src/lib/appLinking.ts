@@ -3,6 +3,7 @@ import type { NavigationState, PartialState } from "@react-navigation/native";
 
 const OPENBOT_SECTIONS = new Set([
   "search",
+  "followUps",
   "tasks",
   "dashboard",
   "workflows",
@@ -18,6 +19,7 @@ const OPENBOT_SECTIONS = new Set([
   "integrations",
   "marketplace",
   "policies",
+  "archivedThreads",
   "transfer",
 ]);
 

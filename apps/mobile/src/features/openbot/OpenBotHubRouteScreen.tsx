@@ -606,6 +606,13 @@ function EnvironmentOpenBotSection({
       useAtomValue(serverEnvironment.openbotMobileBridge({ environmentId, input: {} })),
       () => null,
     )?.pendingRequests ?? [];
+  const followUpsSnapshot = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotFollowUps({ environmentId, input: {} })),
+    () => null,
+  );
+  const openFollowUps = (followUpsSnapshot?.items ?? []).filter((item) => item.state === "open");
+  const proactiveOffers = followUpsSnapshot?.assistance.offers ?? [];
+  const followUpsAttentionCount = openFollowUps.length + proactiveOffers.length;
   const directThreads = openBotDirectThreads(
     useAtomValue(environmentThreadShells.quietThreadShellsAtom),
   );
@@ -1335,6 +1342,7 @@ function EnvironmentOpenBotSection({
     pinnedItems.length > 0 ||
     attentionItems.length > 0 ||
     mobileBridgeRequests.length > 0 ||
+    followUpsAttentionCount > 0 ||
     visibleFolderGroups.length > 0 ||
     unreadGroupItems.length > 0 ||
     mainListItems.length > 0;
@@ -1464,7 +1472,9 @@ function EnvironmentOpenBotSection({
         </View>
       ) : null}
 
-      {attentionItems.length > 0 || mobileBridgeRequests.length > 0 ? (
+      {attentionItems.length > 0 ||
+      mobileBridgeRequests.length > 0 ||
+      followUpsAttentionCount > 0 ? (
         <View className="gap-2">
           <RowPressable
             accessibilityRole="button"
@@ -1481,7 +1491,7 @@ function EnvironmentOpenBotSection({
                   textRole="micro"
                   className="font-t3-semibold text-warning-foreground tabular-nums"
                 >
-                  {attentionItems.length + mobileBridgeRequests.length}
+                  {attentionItems.length + mobileBridgeRequests.length + followUpsAttentionCount}
                 </Text>
               </View>
             </View>
@@ -1496,6 +1506,16 @@ function EnvironmentOpenBotSection({
           {attentionOpen ? (
             <>
               <BotMobileBridgeCard environmentId={environmentId} compactMargin />
+              {followUpsAttentionCount > 0 ? (
+                <SettingsSection>
+                  <ListRow
+                    icon="bell.badge"
+                    label={gt`Follow-ups & proactive offers`}
+                    detail={String(followUpsAttentionCount)}
+                    onPress={() => openSection("followUps")}
+                  />
+                </SettingsSection>
+              ) : null}
               {attentionItems.length > 0 ? (
                 <SettingsSection>
                   {attentionItems.map((entry, index) => {

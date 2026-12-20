@@ -14,14 +14,17 @@ import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
+import { copyText } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { confirmAlert } from "../../ui/uikit.ts";
+import { alert, confirmAlert } from "../../ui/uikit.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+
+const ALL_INBOXES_ID = "__all__";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -77,6 +80,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
   // Compose & Drafts & AI Suggest state
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
+  const [bcc, setBcc] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [replyTo, setReplyTo] = useState<OpenBotEmailMessageRef | null>(null);
@@ -85,6 +89,9 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
   const [suggestions, setSuggestions] = useState<readonly OpenBotEmailSuggestedReply[]>([]);
   const [composeRev, setComposeRev] = useState(0);
   const [loadedPictures, setLoadedPictures] = useState<Record<string, string>>({});
+  const [deepLinkUrl, setDeepLinkUrl] = useState("");
+  const [deepLinkRev, setDeepLinkRev] = useState(0);
+  const [attachmentBotId, setAttachmentBotId] = useState("");
 
   // Templates & Signatures & Account Edit state
   const [tplName, setTplName] = useState("");
@@ -106,14 +113,164 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
   const signatureCards = snapshot?.signatureCards ?? [];
   const defaultSignatures = snapshot?.templates.defaults ?? [];
   const agentSendModes = snapshot?.agentSendModes ?? {};
+  const isAllInboxes = selectedAccountId === ALL_INBOXES_ID;
   const account =
     accounts.find((a) => a.id === selectedAccountId) ??
     accounts.find((a) => a.id === snapshot?.overview.defaultAccountId) ??
     accounts[0] ??
     null;
+  const effectiveAttachmentBotId = bots.some((b) => b.id === attachmentBotId)
+    ? attachmentBotId
+    : (bots[0]?.id ?? "");
+  const accountAddressById = new Map(accounts.map((acc) => [acc.id, acc.address]));
   const folders = (snapshot?.overview.folders ?? []).filter(
     (f) => account && f.accountId === account.id && f.selectable,
   );
+
+  const loadAllInboxes = () => {
+    if (accounts.length === 0) return;
+    setBusy(true);
+    setSelectedFolder("INBOX");
+    void Promise.all(
+      accounts.map((acc) =>
+        runAtomCommand(appAtomRegistry, serverEnvironment.openbotEmailAction, {
+          environmentId,
+          input: { _tag: "list", accountId: acc.id, folderPath: "INBOX" },
+        }),
+      ),
+    ).then((results) => {
+      setBusy(false);
+      const merged: OpenBotEmailThreadSummary[] = [];
+      for (const res of results) {
+        if (res._tag === "Success" && res.value._tag === "listed") {
+          merged.push(...res.value.threads);
+        } else if (res._tag !== "Success") {
+          reportOpenBotFailure(m(msg("Email Center")), res, m);
+        }
+      }
+      merged.sort((left, right) => right.at.localeCompare(left.at));
+      setThreads(merged);
+    });
+  };
+
+  const handleOpenDeepLink = () => {
+    const trimmed = deepLinkUrl.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotEmailAction, {
+      environmentId,
+      input: { _tag: "resolveDeepLink", url: trimmed },
+    }).then((res) => {
+      setBusy(false);
+      if (res._tag !== "Success") {
+        reportOpenBotFailure(m(msg("Email Center")), res, m);
+        return;
+      }
+      if (res.value._tag === "deepLink") {
+        if (!res.value.ok || !res.value.accountId) {
+          alert(
+            m(msg("Open email link")),
+            res.value.error ?? m(msg("Could not resolve email link.")),
+          );
+          return;
+        }
+        const refs =
+          res.value.threadRefs && res.value.threadRefs.length > 0
+            ? res.value.threadRefs
+            : res.value.ref
+              ? [res.value.ref]
+              : [];
+        if (refs.length === 0) {
+          alert(m(msg("Open email link")), m(msg("No message found for this link.")));
+          return;
+        }
+        setDeepLinkUrl("");
+        setDeepLinkRev((rev) => rev + 1);
+        openThreadDetail({
+          id: res.value.messageId ?? `${res.value.accountId}:${refs[0]!.uid}`,
+          accountId: res.value.accountId,
+          folderPath: refs[0]!.folderPath,
+          subject: "",
+          from: { name: "", address: "" },
+          preview: "",
+          at: "",
+          unread: false,
+          starred: false,
+          attachments: false,
+          noReply: false,
+          tagIds: [],
+          count: refs.length,
+          refs: [...refs],
+        });
+      }
+    });
+  };
+
+  const handleCopyMessageLink = (accountId: string, ref: OpenBotEmailMessageRef) => {
+    setBusy(true);
+    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotEmailAction, {
+      environmentId,
+      input: { _tag: "messageLink", accountId, ref },
+    }).then((res) => {
+      setBusy(false);
+      if (res._tag !== "Success") {
+        reportOpenBotFailure(m(msg("Copy email link")), res, m);
+        return;
+      }
+      if (res.value._tag === "messageLink") {
+        const link = res.value.webUrl ?? res.value.openbotUrl;
+        if (res.value.ok && link) {
+          copyText(link);
+          alert(m(msg("Email link copied")), link);
+        } else {
+          alert(
+            m(msg("Copy email link")),
+            res.value.error ?? m(msg("Could not create email link.")),
+          );
+        }
+      }
+    });
+  };
+
+  const handleSaveAttachmentToWorkspace = (
+    accountId: string,
+    ref: OpenBotEmailMessageRef,
+    part?: string,
+  ) => {
+    if (!effectiveAttachmentBotId) return;
+    setBusy(true);
+    void runAtomCommand(appAtomRegistry, serverEnvironment.openbotEmailAction, {
+      environmentId,
+      input: {
+        _tag: "saveAttachmentToWorkspace",
+        agentId: effectiveAttachmentBotId,
+        accountId,
+        ref,
+        ...(part ? { part } : {}),
+      },
+    }).then((res) => {
+      setBusy(false);
+      if (res._tag !== "Success") {
+        reportOpenBotFailure(m(msg("Save attachment")), res, m);
+        return;
+      }
+      if (res.value._tag === "savedAttachments") {
+        if (res.value.ok) {
+          alert(
+            m(msg("Saved to workspace")),
+            res.value.saved.length > 0
+              ? res.value.saved.join("\n")
+              : m(msg("Attachment saved to bot workspace.")),
+          );
+        } else {
+          alert(
+            m(msg("Save attachment")),
+            res.value.error ?? m(msg("Could not save attachment to workspace.")),
+          );
+        }
+      }
+    });
+  };
 
   const loadFolder = (accountId: string, folderPath: string) => {
     setBusy(true);
@@ -444,11 +601,22 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
           ) : (
             <View layout={{ gap: 8 }}>
               <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <Button
+                  compact
+                  tone={isAllInboxes ? "primary" : "secondary"}
+                  label={m(msg("All inboxes"))}
+                  onPress={() => {
+                    setSelectedAccountId(ALL_INBOXES_ID);
+                    setSelectedThread(null);
+                    setThreadMessages([]);
+                    loadAllInboxes();
+                  }}
+                />
                 {accounts.map((acc) => (
                   <Button
                     key={acc.id}
                     compact
-                    tone={account?.id === acc.id ? "primary" : "secondary"}
+                    tone={!isAllInboxes && account?.id === acc.id ? "primary" : "secondary"}
                     label={acc.address}
                     onPress={() => {
                       setSelectedAccountId(acc.id);
@@ -1088,25 +1256,96 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                               {`${m(msg("Cc:"))} ${entry.cc.map((p) => p.address).join(", ")}`}
                             </Text>
                           ) : null}
-                          <Text color={theme.secondary} fontSize={11}>
-                            {entry.at}
-                          </Text>
+                          {entry.bcc && entry.bcc.length > 0 ? (
+                            <Text color={theme.secondary} fontSize={11}>
+                              {`${m(msg("Bcc:"))} ${entry.bcc.map((p) => p.address).join(", ")}`}
+                            </Text>
+                          ) : null}
+                          <View
+                            layout={{
+                              flexDirection: "row",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: 8,
+                            }}
+                          >
+                            <Text color={theme.secondary} fontSize={11}>
+                              {entry.at}
+                            </Text>
+                            <Button
+                              compact
+                              tone="secondary"
+                              disabled={busy}
+                              label={m(msg("Copy link"))}
+                              onPress={() =>
+                                handleCopyMessageLink(selectedThread.accountId, entry.ref)
+                              }
+                            />
+                          </View>
                           <Text color={theme.foreground} fontSize={13}>
                             {entry.text}
                           </Text>
                           {entry.attachments.length > 0 ? (
-                            <View layout={{ gap: 2 }}>
+                            <View layout={{ gap: 6 }}>
                               <Text color={theme.foreground} fontSize={12} fontWeight="medium">
                                 {m(msg("Attachments"))}
                               </Text>
+                              {canManage && bots.length > 0 ? (
+                                <View layout={{ gap: 4 }}>
+                                  <Text color={theme.secondary} fontSize={11}>
+                                    {m(msg("Save to bot workspace:"))}
+                                  </Text>
+                                  <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                                    {bots.map((bot) => (
+                                      <Button
+                                        key={bot.id}
+                                        compact
+                                        tone={
+                                          effectiveAttachmentBotId === bot.id
+                                            ? "primary"
+                                            : "secondary"
+                                        }
+                                        label={bot.name}
+                                        onPress={() => setAttachmentBotId(bot.id)}
+                                      />
+                                    ))}
+                                  </View>
+                                </View>
+                              ) : null}
                               {entry.attachments.map((att) => (
-                                <Text
+                                <View
                                   key={`${att.part ?? att.name}-${att.size}`}
-                                  color={theme.secondary}
-                                  fontSize={12}
+                                  layout={{
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    gap: 8,
+                                  }}
                                 >
-                                  {`${att.name} (${formatBytes(att.size)})`}
-                                </Text>
+                                  <Text
+                                    color={theme.secondary}
+                                    fontSize={12}
+                                    numberOfLines={1}
+                                    layout={{ flex: 1 }}
+                                  >
+                                    {`${att.name} (${formatBytes(att.size)})`}
+                                  </Text>
+                                  {canManage && bots.length > 0 ? (
+                                    <Button
+                                      compact
+                                      tone="secondary"
+                                      disabled={busy || !effectiveAttachmentBotId}
+                                      label={m(msg("Save to workspace"))}
+                                      onPress={() =>
+                                        handleSaveAttachmentToWorkspace(
+                                          selectedThread.accountId,
+                                          entry.ref,
+                                          att.part,
+                                        )
+                                      }
+                                    />
+                                  ) : null}
+                                </View>
                               ))}
                             </View>
                           ) : null}
@@ -1116,37 +1355,61 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                   </View>
                 ) : (
                   <View layout={{ gap: 8 }}>
+                    <View
+                      key={`email-deeplink-${deepLinkRev}`}
+                      layout={{ flexDirection: "row", gap: 6, alignItems: "center" }}
+                    >
+                      <TextInput
+                        defaultValue={deepLinkUrl}
+                        placeholder={m(msg("Open email link (openbot:// or https://…)…"))}
+                        onTextChanged={(event) => setDeepLinkUrl(event.text)}
+                        layout={{ flex: 1, minHeight: 34 }}
+                      />
+                      <Button
+                        compact
+                        tone="secondary"
+                        disabled={busy || !deepLinkUrl.trim()}
+                        label={m(msg("Open link"))}
+                        onPress={handleOpenDeepLink}
+                      />
+                    </View>
                     <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                       <Button
                         compact
                         tone={selectedFolder === "INBOX" ? "primary" : "secondary"}
                         disabled={busy}
-                        label={m(msg("Inbox"))}
-                        onPress={() => loadFolder(account.id, "INBOX")}
+                        label={isAllInboxes ? m(msg("Refresh all inboxes")) : m(msg("Inbox"))}
+                        onPress={() =>
+                          isAllInboxes ? loadAllInboxes() : loadFolder(account.id, "INBOX")
+                        }
                       />
-                      {folders
-                        .filter((f) => f.path !== "INBOX")
-                        .slice(0, 6)
-                        .map((folder) => (
-                          <Button
-                            key={folder.path}
-                            compact
-                            tone={selectedFolder === folder.path ? "primary" : "secondary"}
-                            disabled={busy}
-                            label={folder.name}
-                            onPress={() => loadFolder(account.id, folder.path)}
-                          />
-                        ))}
+                      {!isAllInboxes
+                        ? folders
+                            .filter((f) => f.path !== "INBOX")
+                            .slice(0, 6)
+                            .map((folder) => (
+                              <Button
+                                key={folder.path}
+                                compact
+                                tone={selectedFolder === folder.path ? "primary" : "secondary"}
+                                disabled={busy}
+                                label={folder.name}
+                                onPress={() => loadFolder(account.id, folder.path)}
+                              />
+                            ))
+                        : null}
                     </View>
 
                     {threads.slice(0, 12).map((t) => (
                       <Pressable
-                        key={t.id}
+                        key={`${t.accountId}:${t.id}`}
                         onPress={() => openThreadDetail(t)}
                         layout={{ gap: 2, padding: 6 }}
                       >
                         <Text color={theme.foreground} fontSize={12} fontWeight="semibold">
-                          {t.from.name || t.from.address}
+                          {isAllInboxes
+                            ? `${t.from.name || t.from.address} · ${accountAddressById.get(t.accountId) ?? t.accountId}`
+                            : t.from.name || t.from.address}
                         </Text>
                         <Text color={theme.foreground} fontSize={12}>
                           {t.subject || m(msg("(No subject)"))}
@@ -1174,8 +1437,15 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                         <TextInput
                           key={`compose-cc-${composeRev}`}
                           defaultValue={cc}
-                          placeholder={m(msg("Cc (optional)"))}
+                          placeholder={m(msg("Cc"))}
                           onTextChanged={(event) => setCc(event.text)}
+                          layout={{ minHeight: 34 }}
+                        />
+                        <TextInput
+                          key={`compose-bcc-${composeRev}`}
+                          defaultValue={bcc}
+                          placeholder={m(msg("Bcc"))}
+                          onTextChanged={(event) => setBcc(event.text)}
                           layout={{ minHeight: 34 }}
                         />
                         <TextInput
@@ -1286,6 +1556,10 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                                       .split(/[,;\s]+/u)
                                       .map((s) => s.trim())
                                       .filter(Boolean),
+                                    bcc: bcc
+                                      .split(/[,;\s]+/u)
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
                                     subject,
                                     text: body,
                                     replyTo,
@@ -1355,6 +1629,10 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                                       .split(/[,;\s]+/u)
                                       .map((s) => s.trim())
                                       .filter(Boolean),
+                                    bcc: bcc
+                                      .split(/[,;\s]+/u)
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
                                     subject,
                                     text: body,
                                     replyTo,
@@ -1368,6 +1646,7 @@ function EmailContent({ environmentId }: { readonly environmentId: EnvironmentId
                                 else {
                                   setTo("");
                                   setCc("");
+                                  setBcc("");
                                   setSubject("");
                                   setBody("");
                                   setReplyTo(null);

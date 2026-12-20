@@ -7,7 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -77,6 +77,28 @@ function isCancelAction(action: OpenBotAskUiButton): boolean {
   return normalized === "cancel" || normalized === "decline" || normalized === "dismiss";
 }
 
+const REQUEST_ALLOWANCE_TTL_MS = 5 * 60_000;
+
+interface RequestAllowance {
+  readonly actionId: string;
+  readonly expiresAt: number;
+}
+
+function askUiAllowanceKey(environmentId: EnvironmentId, req: OpenBotAskUiRequest): string | null {
+  if (req.danger || req.fields.some((field) => field.required)) return null;
+  const scope = req.threadId ?? req.agentId;
+  const title = req.title.trim().toLowerCase();
+  return `${environmentId}:${scope}:${req.agentId}:${req.kind}:${title}`;
+}
+
+function primaryConfirmAction(req: OpenBotAskUiRequest): OpenBotAskUiButton | null {
+  return (
+    req.actions.find((action) => action.style === "primary" && !isCancelAction(action)) ??
+    req.actions.find((action) => !isCancelAction(action)) ??
+    null
+  );
+}
+
 function toneFor(action: OpenBotAskUiButton, index: number): "primary" | "secondary" | "danger" {
   if (action.style === "danger") return "danger";
   if (action.style === "primary") return "primary";
@@ -109,15 +131,45 @@ export function BotAskUiCard({
   const [drafts, setDrafts] = useState<Readonly<Record<string, AskUiDraft>>>({});
   const [validationErrors, setValidationErrors] = useState<Readonly<Record<string, string>>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [requestAllowances, setRequestAllowances] = useState<
+    Readonly<Record<string, RequestAllowance>>
+  >({});
+  const autoApprovedIds = useRef(new Set<string>());
+
+  const pending = AsyncResult.isSuccess(snapshotResult)
+    ? filterRequests(snapshotResult.value.pendingRequests, {
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(channelId !== undefined ? { channelId } : {}),
+        ...(threadIds !== undefined ? { threadIds } : {}),
+        ...(agentIds !== undefined ? { agentIds } : {}),
+      })
+    : [];
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-approves matching subsequent requests while a user's "Allow for this request" allowance is active
+  useEffect(() => {
+    if (!canRespond || pending.length === 0) return;
+    const now = Date.now();
+    for (const req of pending) {
+      if (autoApprovedIds.current.has(req.requestId)) continue;
+      const key = askUiAllowanceKey(environmentId, req);
+      if (!key) continue;
+      const allowance = requestAllowances[key];
+      if (!allowance || allowance.expiresAt <= now) continue;
+      const matched = req.actions.find((action) => action.id === allowance.actionId);
+      if (!matched || isCancelAction(matched)) continue;
+      autoApprovedIds.current.add(req.requestId);
+      void runAction({
+        environmentId,
+        input: {
+          _tag: "respond",
+          requestId: req.requestId,
+          actionId: matched.id,
+        },
+      });
+    }
+  }, [canRespond, environmentId, pending, requestAllowances, runAction]);
 
   if (!AsyncResult.isSuccess(snapshotResult)) return null;
-
-  const pending = filterRequests(snapshotResult.value.pendingRequests, {
-    ...(threadId !== undefined ? { threadId } : {}),
-    ...(channelId !== undefined ? { channelId } : {}),
-    ...(threadIds !== undefined ? { threadIds } : {}),
-    ...(agentIds !== undefined ? { agentIds } : {}),
-  });
   if (pending.length === 0) return null;
 
   const allPlans = pending.every((request) => request.kind === "acknowledge_request");
@@ -158,7 +210,11 @@ export function BotAskUiCard({
     });
   };
 
-  const respond = async (req: OpenBotAskUiRequest, action: OpenBotAskUiButton) => {
+  const respond = async (
+    req: OpenBotAskUiRequest,
+    action: OpenBotAskUiButton,
+    options?: { readonly allowForRequest?: boolean },
+  ) => {
     const draft = draftFor(req.requestId);
     if (!isCancelAction(action)) {
       const missing = req.fields.find(
@@ -193,6 +249,15 @@ export function BotAskUiCard({
     if (result._tag !== "Success") {
       reportOpenBotFailure(m(msg("Action confirmation requested")), result);
       return;
+    }
+    if (options?.allowForRequest) {
+      const key = askUiAllowanceKey(environmentId, req);
+      if (key) {
+        setRequestAllowances((current) => ({
+          ...current,
+          [key]: { actionId: action.id, expiresAt: Date.now() + REQUEST_ALLOWANCE_TTL_MS },
+        }));
+      }
     }
     clearRequest(req.requestId);
   };
@@ -306,6 +371,20 @@ export function BotAskUiCard({
                 disabled={!canRespond || busy}
                 onPress={() => void skip(req)}
               />
+              {(() => {
+                const confirmAction =
+                  askUiAllowanceKey(environmentId, req) !== null ? primaryConfirmAction(req) : null;
+                if (!confirmAction) return null;
+                return (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={m(msg("Allow for this request"))}
+                    disabled={!canRespond || busy}
+                    onPress={() => void respond(req, confirmAction, { allowForRequest: true })}
+                  />
+                );
+              })()}
               {req.actions.map((action, index) => (
                 <Button
                   key={action.id}

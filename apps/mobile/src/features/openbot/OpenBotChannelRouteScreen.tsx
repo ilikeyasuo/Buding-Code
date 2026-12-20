@@ -32,7 +32,6 @@ import {
   channelTaskInlineInstruction,
   channelTaskInstructionPreview,
   stoppedChannelTasks,
-  type ChannelRow,
 } from "@t3tools/shared/openbotChannelPresentation";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react-native";
@@ -96,8 +95,10 @@ import {
   ChannelTimelineContext,
   ChannelTimelineRow,
   channelRowsEqual,
+  foldConsecutiveRoutineRuns,
   type ChannelTimelineActions,
   type ChannelTimelineContextValue,
+  type DisplayChannelRow,
 } from "./OpenBotChannelTimeline";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
@@ -106,8 +107,8 @@ const EMPTY_WAITS: ReadonlyMap<string, ReadonlyArray<ReactNode>> = new Map();
 const EMPTY_NOTES: ReadonlySet<string> = new Set();
 const MAX_JUMP_OLDER_PAGES = 20;
 
-const channelRowKey = (row: ChannelRow) => row.key;
-const channelRowType = (row: ChannelRow) => row.kind;
+const channelRowKey = (row: DisplayChannelRow) => row.key;
+const channelRowType = (row: DisplayChannelRow) => row.kind;
 
 function ChannelScrollView(props: ComponentPropsWithRef<typeof ScrollView>) {
   return (
@@ -291,11 +292,15 @@ function ChannelView(props: {
         : null,
     [unreadAtOpen, rows],
   );
+  const displayRows = useMemo(
+    () => foldConsecutiveRoutineRuns(rows, unreadFromId),
+    [rows, unreadFromId],
+  );
   const atBottom = useRef(true);
   const userScrolledAwayRef = useRef(false);
   const [seenLatest, setSeenLatest] = useState(true);
 
-  const latestRowsRef = useRef(rows);
+  const latestRowsRef = useRef(displayRows);
   const latestAllMessagesRef = useRef(allMessages);
   const latestOlderCursorRef = useRef(olderCursor);
   const latestHistoryTasksRef = useRef(history?.tasks ?? []);
@@ -303,13 +308,13 @@ function ChannelView(props: {
   const latestLoadingOlderRef = useRef(loadingOlder);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps async jump-to-message paging handlers reading the latest committed timeline state
   useEffect(() => {
-    latestRowsRef.current = rows;
+    latestRowsRef.current = displayRows;
     latestAllMessagesRef.current = allMessages;
     latestOlderCursorRef.current = olderCursor;
     latestHistoryTasksRef.current = history?.tasks ?? [];
     latestPageTasksRef.current = page.tasks;
     latestLoadingOlderRef.current = loadingOlder;
-  }, [rows, allMessages, olderCursor, history, page.tasks, loadingOlder]);
+  }, [displayRows, allMessages, olderCursor, history, page.tasks, loadingOlder]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears highlight/jump-notice timers and marks unmounted on cleanup
   useEffect(() => {
@@ -325,14 +330,18 @@ function ChannelView(props: {
   useEffect(() => {
     const targetId = pendingScrollMessageIdRef.current;
     if (!targetId) return;
-    const index = rows.findIndex((row) => row.key === targetId);
+    const index = displayRows.findIndex(
+      (row) =>
+        row.key === targetId ||
+        (row.kind === "routine-group" && row.items.some((item) => item.key === targetId)),
+    );
     if (index < 0) {
       if (messagesById.has(targetId)) pendingScrollMessageIdRef.current = null;
       return;
     }
     pendingScrollMessageIdRef.current = null;
     void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.3 });
-  }, [rows, messagesById]);
+  }, [displayRows, messagesById]);
 
   const showJumpNotice = (message: string) => {
     setJumpNotice(message);
@@ -403,7 +412,11 @@ function ChannelView(props: {
   };
 
   const jumpToMessage = async (messageId: string) => {
-    const existingIndex = latestRowsRef.current.findIndex((row) => row.key === messageId);
+    const existingIndex = latestRowsRef.current.findIndex(
+      (row) =>
+        row.key === messageId ||
+        (row.kind === "routine-group" && row.items.some((item) => item.key === messageId)),
+    );
     if (existingIndex >= 0) {
       pendingScrollMessageIdRef.current = null;
       didInitialScrollRef.current = true;
@@ -880,7 +893,7 @@ function ChannelView(props: {
     [environmentId, channel, bots],
   );
   const renderRow = useCallback(
-    ({ item }: LegendListRenderItemProps<ChannelRow>) => (
+    ({ item }: LegendListRenderItemProps<DisplayChannelRow>) => (
       <ChannelTimelineRow
         row={item}
         showUnread={item.kind !== "day" && item.key === unreadFromId}
@@ -947,11 +960,11 @@ function ChannelView(props: {
 
       <ChannelTimelineContext value={timelineContext}>
         <ChannelMessagesContext value={messagesById}>
-          <LegendList<ChannelRow>
+          <LegendList<DisplayChannelRow>
             ref={listRef}
             style={{ flex: 1 }}
             renderScrollComponent={Platform.OS === "ios" ? renderChannelScrollView : undefined}
-            data={rows}
+            data={displayRows}
             extraData={listExtraData}
             renderItem={renderRow}
             keyExtractor={channelRowKey}

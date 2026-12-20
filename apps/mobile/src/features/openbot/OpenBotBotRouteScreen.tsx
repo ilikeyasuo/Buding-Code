@@ -12,11 +12,13 @@ import {
   AuthSettingsWriteScope,
   OPENBOT_BACKUP_MODEL_LIMIT,
   OPENBOT_BOT_NAME_MAX_LENGTH,
+  OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL,
   OPENBOT_INSTRUCTIONS_MAX_LENGTH,
   OPENBOT_POOL_STRATEGIES,
   OPENBOT_TASK_LIMITS,
   openBotAccountGroups,
   type EnvironmentId,
+  type OpenBotAgentMemoryMode,
   type OpenBotBackupModels,
   type OpenBotBot,
   type OpenBotBotMemoryInclusion,
@@ -1059,8 +1061,41 @@ function BotMemoriesSection({
   });
   const [text, setText] = useState("");
   const [inclusion, setInclusion] = useState<OpenBotBotMemoryInclusion>("essential");
+  const [showArchived, setShowArchived] = useState(false);
+  const [modeDraft, setModeDraft] = useState<OpenBotAgentMemoryMode | null>(null);
+  const [localUrlDraft, setLocalUrlDraft] = useState<string | null>(null);
+  const [bankIdDraft, setBankIdDraft] = useState<string | null>(null);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
   const snapshot = AsyncResult.getOrElse(result, () => null);
   const memories = snapshot?.memories ?? [];
+  const archivedMemories = snapshot?.archivedMemories ?? [];
+  const archivedCount = snapshot?.archivedCount ?? archivedMemories.length;
+  const memorySettings = snapshot?.memorySettings;
+  const effectiveMode: OpenBotAgentMemoryMode = modeDraft ?? memorySettings?.mode ?? "openbot";
+  const effectiveLocalUrl = localUrlDraft ?? memorySettings?.localHindsightUrl ?? "";
+  const effectiveBankId = bankIdDraft ?? memorySettings?.bankId ?? "";
+
+  const handleSaveMemorySettings = async () => {
+    const outcome = await change({
+      environmentId,
+      input: {
+        botId: bot.id,
+        change: {
+          _tag: "update-settings",
+          mode: effectiveMode,
+          localHindsightUrl: effectiveLocalUrl.trim() || null,
+          bankId: effectiveBankId.trim() || null,
+          ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
+        },
+      },
+    });
+    if (!reportOpenBotFailure(gt`Could not save memory settings`, outcome)) {
+      setModeDraft(null);
+      setLocalUrlDraft(null);
+      setBankIdDraft(null);
+      setApiKeyDraft("");
+    }
+  };
 
   const changeInclusion = async (
     memoryId: string,
@@ -1093,123 +1128,257 @@ function BotMemoriesSection({
   };
 
   return (
-    <SettingsSection title={gt`Memories`}>
-      {snapshot ? (
-        <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-2.5">
-          <Text className="text-xs text-foreground-muted">
-            <T>Always-included budget</T>
-          </Text>
-          <Text className="text-xs text-foreground-muted">
-            {formatEssentialBudget(snapshot.essentialBytes, snapshot.essentialBudgetBytes)}
-          </Text>
-        </View>
-      ) : null}
-      <View className="gap-2 border-b border-border-subtle px-4 py-3">
-        <TextInput
-          value={text}
-          onChangeText={setText}
-          placeholder={gt`Add a lasting fact or preference…`}
-          className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-        />
-        <SegmentedControl
-          selected={inclusion}
-          onSelect={(value) => setInclusion(value)}
-          options={[
-            { value: "essential" as const, label: gt`Always included` },
-            { value: "searchable" as const, label: gt`Searchable` },
-          ]}
-        />
-        <Button
-          size="compact"
-          tone="secondary"
-          label={gt`Add memory`}
-          disabled={text.trim().length === 0}
-          onPress={() => void handleAdd()}
-        />
-      </View>
-      {memories.map((memory) => {
-        const essential = memory.inclusion === "essential";
-        return (
-          <View key={memory.id} className="gap-1.5 border-b border-border-subtle px-4 py-3">
-            <OpenBotMemoryText
-              text={memory.text}
-              kind="bot"
-              onSave={async (nextText) => {
-                const outcome = await change({
-                  environmentId,
-                  input: {
-                    botId: bot.id,
-                    change: { _tag: "update", memoryId: memory.id, text: nextText },
-                  },
-                });
-                return !reportOpenBotFailure(gt`Could not update memory`, outcome);
-              }}
+    <View className="gap-4">
+      <SettingsSection title={gt`Memory backend`}>
+        <View className="gap-2.5 px-4 py-3">
+          <SegmentedControl<OpenBotAgentMemoryMode>
+            selected={effectiveMode}
+            onSelect={setModeDraft}
+            options={[
+              { value: "openbot", label: gt`Built-in` },
+              { value: "hindsight", label: gt`Hindsight` },
+              { value: "mem0", label: gt`Mem0` },
+              { value: "off", label: gt`Off` },
+            ]}
+          />
+          {effectiveMode === "hindsight" ? (
+            <>
+              <Text className="text-xs text-foreground-muted">{gt`Local Hindsight URL`}</Text>
+              <TextInput
+                value={effectiveLocalUrl}
+                onChangeText={setLocalUrlDraft}
+                placeholder={OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL}
+                autoCapitalize="none"
+                autoCorrect={false}
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-xs text-foreground"
+              />
+              <Text className="text-xs text-foreground-muted">{gt`Bank ID (optional)`}</Text>
+              <TextInput
+                value={effectiveBankId}
+                onChangeText={setBankIdDraft}
+                placeholder={gt`Default bank`}
+                autoCapitalize="none"
+                autoCorrect={false}
+                className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-xs text-foreground"
+              />
+            </>
+          ) : null}
+          {effectiveMode === "hindsight" || effectiveMode === "mem0" ? (
+            <TextInput
+              value={apiKeyDraft}
+              onChangeText={setApiKeyDraft}
+              secureTextEntry
+              autoCapitalize="none"
+              placeholder={
+                memorySettings?.hasApiKey
+                  ? gt`API key saved (enter to replace)`
+                  : gt`API key (optional)`
+              }
+              className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-xs text-foreground"
             />
-            <View className="flex-row items-center justify-between gap-2">
-              <Text className="text-xs text-foreground-muted">
-                {essential ? gt`Always included` : gt`Searchable`}
-              </Text>
-              <View className="flex-row gap-2">
-                <Button
-                  size="compact"
-                  tone="text"
-                  label={essential ? gt`Make searchable` : gt`Always include`}
-                  onPress={() =>
-                    void changeInclusion(
-                      memory.id,
-                      essential ? "searchable" : "essential",
-                      memory.revision,
-                    )
-                  }
-                />
-                <Button
-                  size="compact"
-                  tone="text"
-                  label={gt`Delete`}
-                  onPress={() =>
-                    void change({
-                      environmentId,
-                      input: { botId: bot.id, change: { _tag: "delete", memoryId: memory.id } },
-                    })
-                  }
-                />
-              </View>
-              {memory.userControlled ? (
-                <Button
-                  size="compact"
-                  tone="text"
-                  label={gt`Let the bot choose`}
-                  onPress={() => void changeInclusion(memory.id, "automatic", memory.revision)}
-                />
-              ) : null}
-            </View>
-          </View>
-        );
-      })}
-      {memories.length > 0 ? (
-        <View className="px-4 py-3">
+          ) : null}
           <Button
             size="compact"
-            tone="danger"
-            label={gt`Clear all memories`}
-            onPress={() =>
-              Dialog.confirm({
-                title: gt`Clear all memories?`,
-                message: gt`This removes all ${{ count: memories.length }} memories saved for ${{ name: bot.name }}.`,
-                confirmText: gt`Clear`,
-                destructive: true,
-                onConfirm: () => {
-                  void change({
-                    environmentId,
-                    input: { botId: bot.id, change: { _tag: "clear" } },
-                  });
-                },
-              })
-            }
+            tone="primary"
+            label={gt`Save memory settings`}
+            onPress={() => void handleSaveMemorySettings()}
           />
         </View>
-      ) : null}
-    </SettingsSection>
+      </SettingsSection>
+
+      <SettingsSection title={gt`Memories`}>
+        {snapshot ? (
+          <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-2.5">
+            <Text className="text-xs text-foreground-muted">
+              <T>Always-included budget</T>
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              {formatEssentialBudget(snapshot.essentialBytes, snapshot.essentialBudgetBytes)}
+            </Text>
+          </View>
+        ) : null}
+        <View className="gap-2 border-b border-border-subtle px-4 py-3">
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            placeholder={gt`Add a lasting fact or preference…`}
+            className="min-h-10 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
+          />
+          <SegmentedControl
+            selected={inclusion}
+            onSelect={(value) => setInclusion(value)}
+            options={[
+              { value: "essential" as const, label: gt`Always included` },
+              { value: "searchable" as const, label: gt`Searchable` },
+            ]}
+          />
+          <Button
+            size="compact"
+            tone="secondary"
+            label={gt`Add memory`}
+            disabled={text.trim().length === 0}
+            onPress={() => void handleAdd()}
+          />
+        </View>
+        {memories.map((memory) => {
+          const essential = memory.inclusion === "essential";
+          return (
+            <View key={memory.id} className="gap-1.5 border-b border-border-subtle px-4 py-3">
+              <OpenBotMemoryText
+                text={memory.text}
+                kind="bot"
+                onSave={async (nextText) => {
+                  const outcome = await change({
+                    environmentId,
+                    input: {
+                      botId: bot.id,
+                      change: { _tag: "update", memoryId: memory.id, text: nextText },
+                    },
+                  });
+                  return !reportOpenBotFailure(gt`Could not update memory`, outcome);
+                }}
+              />
+              <View className="flex-row items-center justify-between gap-2">
+                <Text className="text-xs text-foreground-muted">
+                  {essential ? gt`Always included` : gt`Searchable`}
+                </Text>
+                <View className="flex-row gap-2">
+                  <Button
+                    size="compact"
+                    tone="text"
+                    label={essential ? gt`Make searchable` : gt`Always include`}
+                    onPress={() =>
+                      void changeInclusion(
+                        memory.id,
+                        essential ? "searchable" : "essential",
+                        memory.revision,
+                      )
+                    }
+                  />
+                  <Button
+                    size="compact"
+                    tone="text"
+                    label={gt`Archive`}
+                    onPress={() =>
+                      void change({
+                        environmentId,
+                        input: { botId: bot.id, change: { _tag: "archive", memoryId: memory.id } },
+                      }).then((outcome) =>
+                        reportOpenBotFailure(gt`Could not archive memory`, outcome),
+                      )
+                    }
+                  />
+                  <Button
+                    size="compact"
+                    tone="text"
+                    label={gt`Delete`}
+                    onPress={() =>
+                      void change({
+                        environmentId,
+                        input: { botId: bot.id, change: { _tag: "delete", memoryId: memory.id } },
+                      })
+                    }
+                  />
+                </View>
+                {memory.userControlled ? (
+                  <Button
+                    size="compact"
+                    tone="text"
+                    label={gt`Let the bot choose`}
+                    onPress={() => void changeInclusion(memory.id, "automatic", memory.revision)}
+                  />
+                ) : null}
+              </View>
+            </View>
+          );
+        })}
+        {memories.length > 0 ? (
+          <View className="px-4 py-3">
+            <Button
+              size="compact"
+              tone="danger"
+              label={gt`Clear all memories`}
+              onPress={() =>
+                Dialog.confirm({
+                  title: gt`Clear all memories?`,
+                  message: gt`This removes all ${{ count: memories.length }} memories saved for ${{ name: bot.name }}.`,
+                  confirmText: gt`Clear`,
+                  destructive: true,
+                  onConfirm: () => {
+                    void change({
+                      environmentId,
+                      input: { botId: bot.id, change: { _tag: "clear" } },
+                    });
+                  },
+                })
+              }
+            />
+          </View>
+        ) : null}
+      </SettingsSection>
+
+      <SettingsSection title={gt`Archived memories (${{ count: archivedCount }})`}>
+        <View className="gap-2.5 px-4 py-3">
+          <Button
+            size="compact"
+            tone="secondary"
+            label={showArchived ? gt`Hide archived` : gt`Show archived`}
+            onPress={() => setShowArchived((prev) => !prev)}
+          />
+          {showArchived ? (
+            archivedMemories.length === 0 ? (
+              <Text className="text-xs text-foreground-muted">
+                <T>No archived memories.</T>
+              </Text>
+            ) : (
+              archivedMemories.map((entry) => (
+                <View
+                  key={entry.id}
+                  className="gap-1.5 rounded-xl border border-border-subtle bg-card p-3"
+                >
+                  <Text className="text-sm text-foreground">{entry.text}</Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {new Date(entry.archivedAt).toLocaleDateString()}
+                  </Text>
+                  <View className="flex-row gap-2">
+                    <Button
+                      size="compact"
+                      tone="primary"
+                      label={gt`Restore`}
+                      onPress={() =>
+                        void change({
+                          environmentId,
+                          input: {
+                            botId: bot.id,
+                            change: { _tag: "restore", memoryId: entry.id },
+                          },
+                        }).then((outcome) =>
+                          reportOpenBotFailure(gt`Could not restore memory`, outcome),
+                        )
+                      }
+                    />
+                    <Button
+                      size="compact"
+                      tone="danger"
+                      label={gt`Delete`}
+                      onPress={() =>
+                        void change({
+                          environmentId,
+                          input: {
+                            botId: bot.id,
+                            change: { _tag: "delete", memoryId: entry.id },
+                          },
+                        })
+                      }
+                    />
+                  </View>
+                </View>
+              ))
+            )
+          ) : null}
+        </View>
+      </SettingsSection>
+    </View>
   );
 }
 

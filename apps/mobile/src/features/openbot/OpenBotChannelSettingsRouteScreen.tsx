@@ -583,29 +583,33 @@ function ChannelSettingsForm({
                 value={decisionRoutingEnabled}
                 onValueChange={setDecisionRoutingEnabled}
               />
-              <View className="ml-4 h-px bg-border-subtle" />
-              <View className="gap-2 px-4 py-3">
-                <Text className="font-t3-medium text-sm text-foreground">
-                  <T>Max concurrent bots</T>
-                </Text>
-                <Text className="text-xs text-foreground-muted">
-                  <T>
-                    How many bots can work at the same time in this channel. Extra bots queue until
-                    a slot frees up.
-                  </T>
-                </Text>
-                <SegmentedControl
-                  selected={parallelLimit}
-                  onSelect={setParallelLimit}
-                  options={parallelOptions.map((option) => ({
-                    value: option,
-                    label:
-                      option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
-                        ? `${option}*`
-                        : String(option),
-                  }))}
-                />
-              </View>
+              {!existing?.archived ? (
+                <>
+                  <View className="ml-4 h-px bg-border-subtle" />
+                  <View className="gap-2 px-4 py-3">
+                    <Text className="font-t3-medium text-sm text-foreground">
+                      <T>Max concurrent bots</T>
+                    </Text>
+                    <Text className="text-xs text-foreground-muted">
+                      <T>
+                        How many bots can work at the same time in this channel. Extra bots queue
+                        until a slot frees up.
+                      </T>
+                    </Text>
+                    <SegmentedControl
+                      selected={parallelLimit}
+                      onSelect={setParallelLimit}
+                      options={parallelOptions.map((option) => ({
+                        value: option,
+                        label:
+                          option === OPENBOT_CHANNEL_PARALLEL_LIMIT_DEFAULT
+                            ? gt`${{ count: String(option) }} (default)`
+                            : String(option),
+                      }))}
+                    />
+                  </View>
+                </>
+              ) : null}
             </SettingsSection>
 
             {channelId ? (

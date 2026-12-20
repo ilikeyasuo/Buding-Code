@@ -348,6 +348,17 @@ function EnvironmentOpenBotSection({
       useAtomValue(serverEnvironment.openbotMobileBridge({ environmentId, input: {} })),
       () => null,
     )?.pendingRequests ?? [];
+  const followUpsSnapshot = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotFollowUps({ environmentId, input: {} })),
+    () => null,
+  );
+  const openFollowUps = (followUpsSnapshot?.items ?? []).filter(
+    (item) => item.state === "open" && item.snoozedUntil === null,
+  );
+  const activeAssistanceOffers = (followUpsSnapshot?.assistance.offers ?? []).filter(
+    (offer) => offer.laterUntil === null,
+  );
+  const proactiveAttentionCount = openFollowUps.length + activeAssistanceOffers.length;
   const directThreads = openBotDirectThreads(
     useAtomValue(environmentThreadShells.quietThreadShellsAtom),
   );
@@ -1142,7 +1153,9 @@ function EnvironmentOpenBotSection({
         ]}
       />
 
-      {attentionItems.length > 0 || mobileBridgeRequests.length > 0 ? (
+      {attentionItems.length > 0 ||
+      mobileBridgeRequests.length > 0 ||
+      proactiveAttentionCount > 0 ? (
         <GroupedSection title={m(msg("Needs you"))}>
           <Pressable onPress={() => setAttentionOpen((open) => !open)}>
             <View
@@ -1158,7 +1171,7 @@ function EnvironmentOpenBotSection({
             >
               <Text fontSize={13} fontWeight="semibold" color={theme.primary}>
                 {m(
-                  msg`${{ count: attentionItems.length + mobileBridgeRequests.length }} waiting for attention`,
+                  msg`${{ count: attentionItems.length + mobileBridgeRequests.length + proactiveAttentionCount }} waiting for attention`,
                 )}
               </Text>
               <Text fontSize={13} fontWeight="medium" color={theme.secondary}>
@@ -1167,6 +1180,72 @@ function EnvironmentOpenBotSection({
             </View>
           </Pressable>
           {attentionOpen ? <BotMobileBridgeCard environmentId={environmentId} /> : null}
+          {attentionOpen && proactiveAttentionCount > 0 ? (
+            <>
+              {activeAssistanceOffers.slice(0, 3).map((offer) => (
+                <Pressable key={`offer:${offer.id}`} onPress={() => openSection("followUps")}>
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                      paddingLeft: 18,
+                      paddingRight: 18,
+                      paddingTop: 10,
+                      paddingBottom: 10,
+                    }}
+                  >
+                    <Icon name="sparkles" size={18} color={theme.primary} />
+                    <View layout={{ flex: 1, gap: 2 }}>
+                      <Text
+                        fontSize={14}
+                        fontWeight="medium"
+                        color={theme.foreground}
+                        numberOfLines={1}
+                      >
+                        {m(msg("Proactive offer"))}
+                      </Text>
+                      <Text fontSize={12} color={theme.primary} numberOfLines={2}>
+                        {offer.message}
+                      </Text>
+                    </View>
+                    <Icon name="chevron.right" size={14} color={theme.tertiary} />
+                  </View>
+                </Pressable>
+              ))}
+              {openFollowUps.slice(0, 5).map((item) => (
+                <Pressable key={`followup:${item.id}`} onPress={() => openSection("followUps")}>
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                      paddingLeft: 18,
+                      paddingRight: 18,
+                      paddingTop: 10,
+                      paddingBottom: 10,
+                    }}
+                  >
+                    <Icon name="bell.badge" size={18} color={theme.primary} />
+                    <View layout={{ flex: 1, gap: 2 }}>
+                      <Text
+                        fontSize={14}
+                        fontWeight="medium"
+                        color={theme.foreground}
+                        numberOfLines={1}
+                      >
+                        {item.title}
+                      </Text>
+                      <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                        {item.reason || item.topic}
+                      </Text>
+                    </View>
+                    <Icon name="chevron.right" size={14} color={theme.tertiary} />
+                  </View>
+                </Pressable>
+              ))}
+            </>
+          ) : null}
           {attentionOpen
             ? attentionItems.map((entry) => (
                 <Pressable

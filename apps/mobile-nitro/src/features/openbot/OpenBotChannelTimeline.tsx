@@ -83,9 +83,52 @@ export function useRunStatusLabel() {
   };
 }
 
+export type RoutineChannelRow = Extract<ChannelRow, { readonly kind: "routine" }>;
+
+export type DisplayChannelRow =
+  | ChannelRow
+  | {
+      readonly kind: "routine-group";
+      readonly key: string;
+      readonly items: ReadonlyArray<RoutineChannelRow>;
+    };
+
+export function foldConsecutiveRoutineRuns(
+  rows: ReadonlyArray<ChannelRow>,
+  unreadFromId: string | null = null,
+): ReadonlyArray<DisplayChannelRow> {
+  const result: DisplayChannelRow[] = [];
+  let runBatch: RoutineChannelRow[] = [];
+
+  const flushBatch = () => {
+    if (runBatch.length === 0) return;
+    if (runBatch.length === 1) {
+      result.push(runBatch[0]!);
+    } else {
+      result.push({
+        kind: "routine-group",
+        key: `routine-group:${runBatch[0]!.key}`,
+        items: runBatch,
+      });
+    }
+    runBatch = [];
+  };
+
+  for (const row of rows) {
+    if (row.kind === "routine" && row.key !== unreadFromId) {
+      runBatch.push(row);
+    } else {
+      flushBatch();
+      result.push(row);
+    }
+  }
+  flushBatch();
+  return result;
+}
+
 export function ChannelTimelineRow(props: {
   readonly threadRef: ScopedThreadRef;
-  readonly row: ChannelRow;
+  readonly row: DisplayChannelRow;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly waits: ReadonlyArray<ReactNode> | undefined;
@@ -142,6 +185,8 @@ export function ChannelTimelineRow(props: {
             </Fragment>
           ))}
         </View>
+      ) : row.kind === "routine-group" ? (
+        <FoldedRoutineGroup items={row.items} statusLabel={statusLabel} />
       ) : row.kind === "routine" ? (
         <Folded
           label={row.entry.author.name}
@@ -194,7 +239,7 @@ export function ChannelTimelineRow(props: {
 
 export function ChannelTimeline(props: {
   readonly threadRef: ScopedThreadRef;
-  readonly rows: ReadonlyArray<ChannelRow>;
+  readonly rows: ReadonlyArray<DisplayChannelRow>;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly waits: ReadonlyMap<string, ReactNode[]>;
@@ -267,6 +312,71 @@ function DaySeparator({ at }: { readonly at: string }) {
           {label}
         </Text>
       </View>
+    </View>
+  );
+}
+
+/** Two or more consecutive routine runs collapsed into a single expandable row. */
+function FoldedRoutineGroup(props: {
+  readonly items: ReadonlyArray<RoutineChannelRow>;
+  readonly statusLabel: (status: OpenBotChannelRoutineRunStatus) => string;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  const failedCount = props.items.filter(
+    (item) => item.status === "failed" || item.status === "needs-attention",
+  ).length;
+  const runningCount = props.items.filter(
+    (item) => item.status === "running" || item.status === "queued",
+  ).length;
+  const summaryTone =
+    failedCount > 0
+      ? theme.dangerBackground
+      : runningCount > 0
+        ? theme.warningBackground
+        : theme.subtle;
+  const summaryText =
+    failedCount > 0
+      ? m(msg`${{ count: props.items.length }} routine runs · ${{ failed: failedCount }} failed`)
+      : runningCount > 0
+        ? m(msg`${{ count: props.items.length }} routine runs · ${{ active: runningCount }} active`)
+        : m(msg`${{ count: props.items.length }} routine runs`);
+
+  return (
+    <View layout={{ alignItems: "center", gap: 4, paddingTop: 4, paddingBottom: 4 }}>
+      <Pressable onPress={() => setOpen((value) => !value)}>
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingLeft: 10,
+            paddingRight: 10,
+            paddingTop: 4,
+            paddingBottom: 4,
+          }}
+          style={{ background: summaryTone, cornerRadius: 12 }}
+        >
+          <Icon name={open ? "chevron.down" : "chevron.right"} size={10} color={theme.secondary} />
+          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+            {summaryText}
+          </Text>
+        </View>
+      </Pressable>
+      {open ? (
+        <View layout={{ gap: 4, width: "100%", paddingTop: 4 }}>
+          {props.items.map((item) => (
+            <Folded
+              key={item.key}
+              label={item.entry.author.name}
+              badge={props.statusLabel(item.status)}
+              tone={item.status}
+              text={expandChatTagReferences(item.entry.message.text)}
+            />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

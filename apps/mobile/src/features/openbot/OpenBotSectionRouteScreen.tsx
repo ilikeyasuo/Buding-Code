@@ -19,6 +19,7 @@ import { useSettingsEnvironmentFilter } from "../settings/settings-environment-f
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { BotAdminPolicies } from "./BotAdminPolicies";
 import { BotAgentTasks } from "./BotAgentTasks";
+import { BotArchivedThreads } from "./BotArchivedThreads";
 import { BotBrowserProfiles } from "./BotBrowserProfiles";
 import { BotComputerUse } from "./BotComputerUse";
 import { BotConversationSearch } from "./BotConversationSearch";
@@ -26,6 +27,7 @@ import { BotCrm } from "./BotCrm";
 import { BotDashboard } from "./BotDashboard";
 import { BotEmail } from "./BotEmail";
 import { BotExtensions } from "./BotExtensions";
+import { BotFollowUps } from "./BotFollowUps";
 import { BotImport } from "./BotImport";
 import { BotIntegrations } from "./BotIntegrations";
 import { BotLibrary } from "./BotLibrary";
@@ -38,6 +40,7 @@ import { BotWorkflows } from "./BotWorkflows";
 
 export type OpenBotHubSection =
   | "search"
+  | "followUps"
   | "tasks"
   | "dashboard"
   | "workflows"
@@ -53,6 +56,7 @@ export type OpenBotHubSection =
   | "integrations"
   | "marketplace"
   | "policies"
+  | "archivedThreads"
   | "transfer";
 
 export interface OpenBotHubSectionItem {
@@ -69,6 +73,7 @@ export interface OpenBotHubSectionGroup {
 
 export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "search", icon: "magnifyingglass", label: msg("Search conversations") },
+  { id: "followUps", icon: "bell.badge", label: msg("Follow-ups") },
   { id: "tasks", icon: "checkmark.circle", label: msg("Agent tasks") },
   { id: "dashboard", icon: "chart.bar.xaxis", label: msg("Dashboard") },
   {
@@ -86,6 +91,7 @@ export const OPENBOT_WORKSPACE_ITEMS: readonly OpenBotHubSectionItem[] = [
 
 export const OPENBOT_SERVER_SETTINGS_ITEMS: readonly OpenBotHubSectionItem[] = [
   { id: "policies", icon: "slider.horizontal.3", label: msg("Admin policies") },
+  { id: "archivedThreads", icon: "archivebox", label: msg("Archived threads") },
   { id: "integrations", icon: "cable.connector", label: msg("Integrations") },
   { id: "vault", icon: "exclamationmark.shield", label: msg("Vault") },
   { id: "browserProfiles", icon: "safari", label: msg("Browser profiles") },
@@ -195,6 +201,10 @@ function OpenBotSectionContent({
   readonly push: (name: string, params: Record<string, unknown>) => void;
 }) {
   switch (section) {
+    case "followUps":
+      return <BotFollowUps environmentId={environmentId} />;
+    case "archivedThreads":
+      return <BotArchivedThreads environmentId={environmentId} />;
     case "vault":
       return <BotVault environmentId={environmentId} />;
     case "crm":
@@ -245,6 +255,8 @@ function OpenBotContextSectionContent({
   readonly environmentId: EnvironmentId;
   readonly section: Exclude<
     OpenBotHubSection,
+    | "followUps"
+    | "archivedThreads"
     | "vault"
     | "crm"
     | "integrations"

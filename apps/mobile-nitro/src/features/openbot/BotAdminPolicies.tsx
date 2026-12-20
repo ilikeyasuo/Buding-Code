@@ -25,6 +25,7 @@ import { GroupedSection } from "../../ui/Grouped.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
+import { BotArchivedThreads } from "./BotArchivedThreads.tsx";
 import {
   AgentRbacAndSafeModeSection,
   ApprovalAutomationSection,
@@ -116,6 +117,8 @@ interface PoliciesDraft {
   readonly maxTurnsPerRun: string;
   readonly maxAgents: string;
   readonly browsingMemoryEnabled: boolean;
+  readonly showAcpNotes: boolean;
+  readonly defaultLocale: string;
   readonly notificationMode: OpenBotNotificationMode;
   readonly notificationSound: boolean;
 }
@@ -192,6 +195,8 @@ function AdminPoliciesContent({
     maxTurnsPerRun: policies.maxTurnsPerRun === null ? "" : String(policies.maxTurnsPerRun),
     maxAgents: policies.maxAgents === null ? "" : String(policies.maxAgents),
     browsingMemoryEnabled: policies.browsingMemoryEnabled,
+    showAcpNotes: policies.showAcpNotes ?? false,
+    defaultLocale: policies.defaultLocale ?? "",
     notificationMode: policies.notificationDefaults.mode,
     notificationSound: policies.notificationDefaults.sound,
   };
@@ -204,6 +209,8 @@ function AdminPoliciesContent({
       draft.maxTurnsPerRun !== committed.maxTurnsPerRun ||
       draft.maxAgents !== committed.maxAgents ||
       draft.browsingMemoryEnabled !== committed.browsingMemoryEnabled ||
+      draft.showAcpNotes !== committed.showAcpNotes ||
+      draft.defaultLocale !== committed.defaultLocale ||
       draft.notificationMode !== committed.notificationMode ||
       draft.notificationSound !== committed.notificationSound);
 
@@ -228,6 +235,7 @@ function AdminPoliciesContent({
 
   const handleSavePolicies = async () => {
     const trimmedTz = current.timezone.trim();
+    const trimmedLocale = current.defaultLocale.trim();
     const res = await dispatch(m(msg("Could not save admin policies")), {
       _tag: "updatePolicies",
       patch: {
@@ -241,6 +249,8 @@ function AdminPoliciesContent({
         ),
         maxAgents: parseBoundedInt(current.maxAgents, 1, OPENBOT_ADMIN_POLICY_LIMITS.maxAgents),
         browsingMemoryEnabled: current.browsingMemoryEnabled,
+        showAcpNotes: current.showAcpNotes,
+        defaultLocale: trimmedLocale.length > 0 ? trimmedLocale : null,
         notificationDefaults: {
           mode: current.notificationMode,
           sound: current.notificationSound,
@@ -391,6 +401,33 @@ function AdminPoliciesContent({
             disabled={!canManage || busy}
             label={current.browsingMemoryEnabled ? m(msg("On")) : m(msg("Off"))}
             onPress={() => updateDraft({ browsingMemoryEnabled: !current.browsingMemoryEnabled })}
+          />
+        </View>
+
+        <View
+          layout={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
+        >
+          <Text color={theme.foreground} fontSize={13}>
+            {m(msg("Show ACP notes"))}
+          </Text>
+          <Button
+            compact
+            tone={current.showAcpNotes ? "primary" : "secondary"}
+            disabled={!canManage || busy}
+            label={current.showAcpNotes ? m(msg("On")) : m(msg("Off"))}
+            onPress={() => updateDraft({ showAcpNotes: !current.showAcpNotes })}
+          />
+        </View>
+
+        <View layout={{ gap: 4 }}>
+          <Text color={theme.secondary} fontSize={12}>
+            {m(msg("Default locale (e.g. en, es, fr)"))}
+          </Text>
+          <TextInput
+            defaultValue={current.defaultLocale}
+            placeholder={m(msg("System default"))}
+            onTextChanged={(event) => updateDraft({ defaultLocale: event.text })}
+            layout={{ minHeight: 34 }}
           />
         </View>
 
@@ -839,6 +876,8 @@ function AdminPoliciesContent({
           })
         )}
       </View>
+
+      <BotArchivedThreads environmentId={environmentId} bots={bots} embedded />
 
       <View layout={{ gap: 8, padding: 10 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
         <View

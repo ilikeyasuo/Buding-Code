@@ -8,6 +8,7 @@ import {
   type OpenBotLibraryFilePreview,
   type OpenBotLibraryFolder,
   type OpenBotLibraryStorageBreakdown,
+  type OpenBotSpreadsheetFile,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -23,6 +24,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { imageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
+import { BotSpreadsheet } from "./BotSpreadsheet.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type FolderSelection = "all" | "starred" | { readonly folderId: string };
@@ -169,6 +171,8 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
     null,
   );
   const [showStorage, setShowStorage] = useState(false);
+  const [showSpreadsheet, setShowSpreadsheet] = useState(false);
+  const [spreadsheetFile, setSpreadsheetFile] = useState<OpenBotSpreadsheetFile | null>(null);
 
   if (AsyncResult.isFailure(snapshotResult)) {
     return (
@@ -340,7 +344,16 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
     return actions;
   };
 
+  const spreadsheetFileForEntry = (entry: OpenBotLibraryEntry): OpenBotSpreadsheetFile => {
+    const path = entry.relativePath || entry.name;
+    if (entry.ownerId === "shared" || entry.ownerId === "code") {
+      return { kind: "shared", path };
+    }
+    return { kind: "workspace", agentId: entry.ownerId, path };
+  };
+
   const entryActions = (entry: OpenBotLibraryEntry) => {
+    const isXlsx = entry.name.toLowerCase().endsWith(".xlsx");
     const actions: Array<{
       readonly title: string;
       readonly run: () => void;
@@ -351,6 +364,15 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
         run: () => void handlePreview(entry),
       },
     ];
+    if (isXlsx) {
+      actions.push({
+        title: m(msg("Edit cells")),
+        run: () => {
+          setSpreadsheetFile(spreadsheetFileForEntry(entry));
+          setShowSpreadsheet(true);
+        },
+      });
+    }
     if (canManage) {
       actions.push({
         title: entry.starred ? m(msg("Unstar")) : m(msg("Star")),
@@ -430,7 +452,20 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
             {`${folders.length} ${m(msg("folders"))} · ${snapshot.starredIds.length} ${m(msg("starred"))}`}
           </Text>
         </View>
-        <View layout={{ flexDirection: "row", gap: 6 }}>
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Button
+            compact
+            tone={showSpreadsheet ? "primary" : "secondary"}
+            label={m(msg("Spreadsheet"))}
+            onPress={() => {
+              if (showSpreadsheet) {
+                setShowSpreadsheet(false);
+                setSpreadsheetFile(null);
+              } else {
+                setShowSpreadsheet(true);
+              }
+            }}
+          />
           <Button
             compact
             tone="secondary"
@@ -448,6 +483,22 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
           ) : null}
         </View>
       </View>
+
+      {showSpreadsheet ? (
+        <BotSpreadsheet
+          key={
+            spreadsheetFile
+              ? `${spreadsheetFile.kind}:${spreadsheetFile.kind === "workspace" ? spreadsheetFile.agentId : ""}:${spreadsheetFile.path}`
+              : "manual"
+          }
+          environmentId={environmentId}
+          initialFile={spreadsheetFile}
+          onClose={() => {
+            setShowSpreadsheet(false);
+            setSpreadsheetFile(null);
+          }}
+        />
+      ) : null}
 
       {showStorage ? (
         <View
