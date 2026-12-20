@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { openBotMarketLink, openBotPluginLink } from "@t3tools/shared/openbotLinks";
 
 import { parseAppLink } from "./appLinks.ts";
 import { notificationLinkFromBody } from "./notificationLinks.ts";
@@ -52,16 +53,33 @@ describe("parseAppLink", () => {
       kind: "settings",
       screen: { name: "OpenBot", openbot: "openbot://join/invite-1" },
     });
-    expect(parseAppLink("openbot://plugins/acme/weather")).toEqual({
+    const pluginLink = parseAppLink("openbot://plugins/weather");
+    expect(pluginLink).toEqual({
       kind: "openbot-section",
       section: "extensions",
-      openbot: "https://openbot.run/plugins/acme/weather",
+      openbot: "https://openbot.run/plugins/weather",
     });
-    expect(parseAppLink("openbot://templates/research-bot")).toEqual({
+    expect(
+      pluginLink?.kind === "openbot-section" && openBotPluginLink(pluginLink.openbot),
+    ).not.toBeNull();
+    const templateIdLink = parseAppLink("openbot://templates/abcdefghijklmnopqrstuv");
+    expect(templateIdLink).toEqual({
       kind: "openbot-section",
       section: "marketplace",
-      openbot: "https://openbot.run/templates/research-bot",
+      openbot: "https://openbot.run/agents/abcdefghijklmnopqrstuv",
     });
+    expect(
+      templateIdLink?.kind === "openbot-section" && openBotMarketLink(templateIdLink.openbot),
+    ).not.toBeNull();
+    const templateSlugLink = parseAppLink("openbot://templates/research-bot");
+    expect(templateSlugLink).toEqual({
+      kind: "openbot-section",
+      section: "marketplace",
+      openbot: "https://openbot.run/marketplace/agents/research-bot",
+    });
+    expect(
+      templateSlugLink?.kind === "openbot-section" && openBotMarketLink(templateSlugLink.openbot),
+    ).not.toBeNull();
   });
   it("maps apps/mobile paths across t3nitro, t3code, and https://app.t3.codes", () => {
     expect(parseAppLink("t3nitro://threads/env%201/thread-1")).toEqual({

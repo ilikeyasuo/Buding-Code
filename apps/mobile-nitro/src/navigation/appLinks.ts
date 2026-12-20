@@ -310,11 +310,19 @@ export function parseAppLink(href: string): AppLink | null {
     }
     if (head === "templates" && obSegments.length >= 2) {
       const environmentId = obQuery.get("environmentId")?.trim();
+      const templatePath = obSegments.slice(1).join("/");
+      const agentUrl = `https://openbot.run/agents/${templatePath}`;
+      const marketUrl = `https://openbot.run/marketplace/agents/${templatePath}`;
+      const openbot = openBotMarketLink(agentUrl)
+        ? agentUrl
+        : openBotMarketLink(marketUrl)
+          ? marketUrl
+          : agentUrl;
       return {
         kind: "openbot-section",
         ...(environmentId ? { environmentId } : undefined),
         section: "marketplace",
-        openbot: `https://openbot.run/templates/${obSegments.slice(1).join("/")}`,
+        openbot,
       };
     }
     return null;

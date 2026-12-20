@@ -5,6 +5,8 @@
   "0014ce0aaf1bd68a": "只读",
   "0014fd338f658c7e": "请先退出浏览器，才能读取其 Cookie 数据库。",
   "00170ec99e166656": "安装",
+  "2c6c38df8e64e389": "Checking relay catalog…",
+  "0fa39d6f6db57be9": "Not found in relay catalog. You can install it locally.",
   "001e4a3dcfb872dc": "正在捕获远程画面…",
   "002002033d8524aa": ["“", ["title"], "”将被移除。"],
   "002e57c78faf6dad": [
@@ -4697,6 +4699,8 @@
   "4feb18d51be76d7b": "列出关联的环境",
   "4fecde24d5804f59": "向此位置发送已被关闭",
   "4fefe7bc2d56f606": "客户端电脑",
+  "68b6153f6bb126dc": ["Plugin link: ", ["slug"]],
+  "ed9601dcda0c4c59": ["Already installed (", ["name"], ")"],
   "4ff099da295322ea": "工作树没有更改。请先修改再提交。",
   "4ffa23d2c1ad5255": "当应用崩溃或出错时，会将错误消息、堆栈追踪、应用版本以及设备型号和系统版本发送给 Bud Code 团队。每次启动也会发送启动耗时。报告带有此安装的随机 ID。",
   "4ffde9468d3cdb70": "事件类型",

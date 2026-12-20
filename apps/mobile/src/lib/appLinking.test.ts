@@ -2,6 +2,7 @@ import * as NodeModule from "node:module";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { NavigationState } from "@react-navigation/native";
+import { openBotMarketLink, openBotPluginLink } from "@t3tools/shared/openbotLinks";
 import {
   consumeInitialAppURL,
   openBotSettingsPath,
@@ -38,12 +39,24 @@ describe("shouldHandleAppLink", () => {
     expect(openBotSettingsPath("sections/env-1/vault")).toEqual(
       "settings/bots/section/env-1/vault",
     );
-    expect(openBotSettingsPath("plugins/acme/weather")).toEqual(
-      `settings/bots/section/default/extensions?openbot=${encodeURIComponent("https://openbot.run/plugins/acme/weather")}`,
+    expect(openBotSettingsPath("plugins/weather")).toEqual(
+      `settings/bots/section/default/extensions?openbot=${encodeURIComponent("https://openbot.run/plugins/weather")}`,
     );
-    expect(openBotSettingsPath("templates/research-bot")).toEqual(
-      `settings/bots/section/default/marketplace?openbot=${encodeURIComponent("https://openbot.run/templates/research-bot")}`,
+    expect(openBotPluginLink("https://openbot.run/plugins/weather")).not.toBeNull();
+    const templateIdPath = openBotSettingsPath("templates/abcdefghijklmnopqrstuv");
+    expect(templateIdPath).toEqual(
+      `settings/bots/section/default/marketplace?openbot=${encodeURIComponent("https://openbot.run/agents/abcdefghijklmnopqrstuv")}`,
     );
+    expect(
+      openBotMarketLink(decodeURIComponent(templateIdPath.split("?openbot=")[1] ?? "")),
+    ).not.toBeNull();
+    const templateSlugPath = openBotSettingsPath("templates/research-bot");
+    expect(templateSlugPath).toEqual(
+      `settings/bots/section/default/marketplace?openbot=${encodeURIComponent("https://openbot.run/marketplace/agents/research-bot")}`,
+    );
+    expect(
+      openBotMarketLink(decodeURIComponent(templateSlugPath.split("?openbot=")[1] ?? "")),
+    ).not.toBeNull();
     expect(openBotSettingsPath("threads/env/task")).toEqual("threads/env/task");
   });
   it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
@@ -178,6 +191,14 @@ describe("takeCachedAndroidNotificationPath", () => {
     expect(takeCachedAndroidNotificationPath(linking)).toBe("/threads/env-1/thread-1");
     expect(takeCachedAndroidNotificationPath(linking)).toBeUndefined();
     expect(linking.clearInitialURL).toHaveBeenCalledTimes(1);
+
+    const taskLinking = cachedLinking(
+      "t3code://settings/bots/section/env-1/tasks?focusTaskId=task-42",
+    );
+    expect(takeCachedAndroidNotificationPath(taskLinking)).toBe(
+      "/settings/bots/section/env-1/tasks?focusTaskId=task-42",
+    );
+    expect(taskLinking.clearInitialURL).toHaveBeenCalledTimes(1);
   });
 
   it("leaves other cached links and a newer cached tap alone", () => {

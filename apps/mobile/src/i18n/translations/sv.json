@@ -5,6 +5,8 @@
   "0014ce0aaf1bd68a": "Skrivskyddad",
   "0014fd338f658c7e": "Avsluta webbläsaren först så att dess cookie-databas kan läsas.",
   "00170ec99e166656": "Installera",
+  "2c6c38df8e64e389": "Checking relay catalog…",
+  "0fa39d6f6db57be9": "Not found in relay catalog. You can install it locally.",
   "001e4a3dcfb872dc": "Fångar fjärrskärm…",
   "002002033d8524aa": ["”", ["title"], "” tas bort."],
   "002e57c78faf6dad": [
@@ -4978,6 +4980,8 @@
   "4feb18d51be76d7b": "Lista länkade miljöer",
   "4fecde24d5804f59": "sending to this place was turned off",
   "4fefe7bc2d56f606": "Client Computers",
+  "68b6153f6bb126dc": ["Plugin link: ", ["slug"]],
+  "ed9601dcda0c4c59": ["Already installed (", ["name"], ")"],
   "4ff099da295322ea": "Worktree är ren. Gör ändringar innan du committar.",
   "4ffa23d2c1ad5255": "När appen kraschar eller stöter på ett fel skickas felmeddelandet, stackspårningen, appversionen samt enhetsmodell och OS-version till Bud Code-teamet. Varje start skickar också starttider. Rapporterna har ett slumpmässigt id för den här installationen.",
   "4ffde9468d3cdb70": "Händelsetyp",

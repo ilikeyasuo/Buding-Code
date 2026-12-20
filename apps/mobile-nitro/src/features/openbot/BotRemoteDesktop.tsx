@@ -70,7 +70,7 @@ html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;touch-
 (function(){
 var stage=document.getElementById('stage'),img=document.getElementById('img'),empty=document.getElementById('empty'),cursor=document.getElementById('cursor');
 var mode='trackpad',zoom=1,panX=0,panY=0,cx=0.5,cy=0.5,fw=1280,fh=720,moved=false,startX=0,startY=0,ox=0.5,oy=0.5,opx=0,opy=0,lastTap=0,lastMove=0;
-function emit(obj){try{window.webkit.messageHandlers.nitro.postMessage(JSON.stringify(obj));}catch(e){try{window.ReactNativeWebView&&window.ReactNativeWebView.postMessage(JSON.stringify(obj));}catch(_){}}}
+function emit(obj){var s=JSON.stringify(obj);if(window.ReactNativeWebView&&window.ReactNativeWebView.postMessage){window.ReactNativeWebView.postMessage(s);return;}if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.nitro){window.webkit.messageHandlers.nitro.postMessage(s);}}
 function applyTransform(){img.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+')';cursor.style.display=mode==='trackpad'?'block':'none';cursor.style.left=(cx*100)+'%';cursor.style.top=(cy*100)+'%';}
 window.addEventListener('message',function(e){
   var d=typeof e.data==='string'?JSON.parse(e.data):e.data;

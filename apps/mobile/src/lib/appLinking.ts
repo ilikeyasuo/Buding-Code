@@ -96,7 +96,13 @@ function resolveOpenBotDeepLinkPath(rawPath: string): string | null {
   if (head === "templates" && segments.length >= 2) {
     const envId = query.get("environmentId")?.trim() || "default";
     const templatePath = segments.slice(1).join("/");
-    const shareUrl = `https://openbot.run/templates/${templatePath}`;
+    const agentUrl = `https://openbot.run/agents/${templatePath}`;
+    const marketUrl = `https://openbot.run/marketplace/agents/${templatePath}`;
+    const shareUrl = openBotMarketLink(agentUrl)
+      ? agentUrl
+      : openBotMarketLink(marketUrl)
+        ? marketUrl
+        : agentUrl;
     return `settings/bots/section/${encodeURIComponent(envId)}/marketplace?openbot=${encodeURIComponent(shareUrl)}`;
   }
   return null;
@@ -177,15 +183,17 @@ export function takeCachedAndroidNotificationPath(
 ): string | undefined {
   const url = linking.getLinkingURL();
   if (!url || (receivedURL !== undefined && receivedURL !== url)) return undefined;
-  const path =
-    /^t3code(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+|settings\/bots\/(?:channel|bot|section)\/[^/?#]+\/[^/?#]+)$/.exec(
+  const matched =
+    /^t3code(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+|settings\/bots\/(?:channel|bot)\/[^/?#]+\/[^/?#]+|settings\/bots\/section\/[^/?#]+\/[^/?#]+)(\?[^#]+)?$/.exec(
       url,
-    )?.[1];
+    );
+  const path = matched?.[1];
+  const search = matched?.[2] ?? "";
   if (!path) return undefined;
   linking.clearInitialURL();
   try {
     decodeURI(path);
-    return `/${path}`;
+    return `/${path}${search}`;
   } catch {
     return undefined;
   }

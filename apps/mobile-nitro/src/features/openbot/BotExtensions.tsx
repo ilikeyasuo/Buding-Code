@@ -21,10 +21,11 @@ import {
   type OpenBotOrgEdition,
   type OpenBotOrgRole,
 } from "@t3tools/contracts";
+import { openBotPluginLink } from "@t3tools/shared/openbotLinks";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { openUrl } from "../../platform/native.ts";
@@ -71,21 +72,42 @@ function parsePositiveInt(raw: string): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-export function BotExtensions({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function resolveIncomingPluginSlug(openbot: string | undefined): string | null {
+  if (!openbot) return null;
+  const parsed = openBotPluginLink(openbot);
+  if (parsed) return parsed.slug;
+  const match = /^https:\/\/openbot\.run\/plugins\/([^?#]+)$/i.exec(openbot.trim());
+  return match?.[1]?.replace(/\/+$/, "") || null;
+}
+
+export function BotExtensions({
+  environmentId,
+  openbot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly openbot?: string | undefined;
+}) {
   const m = useMessages();
 
   return (
     <GroupedSection title={m(msg("Extensions & Platform"))}>
       <View layout={{ gap: 10, padding: 16 }}>
-        <ExtensionsContent environmentId={environmentId} />
+        <ExtensionsContent environmentId={environmentId} openbot={openbot} />
       </View>
     </GroupedSection>
   );
 }
 
-function ExtensionsContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function ExtensionsContent({
+  environmentId,
+  openbot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly openbot?: string | undefined;
+}) {
   const m = useMessages();
   const theme = useTheme();
+  const incomingPluginSlug = resolveIncomingPluginSlug(openbot);
   const state = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
   const canManage = useAtomValue(
     serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
@@ -155,7 +177,12 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
       </View>
 
       {tab === "plugins" ? (
-        <PluginsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+        <PluginsSection
+          snapshot={snapshot}
+          canManage={canManage}
+          dispatch={dispatch}
+          incomingSlug={incomingPluginSlug}
+        />
       ) : null}
       {tab === "sites" ? (
         <HostedSitesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
@@ -180,10 +207,12 @@ function PluginsSection({
   snapshot,
   canManage,
   dispatch,
+  incomingSlug,
 }: {
   readonly snapshot: OpenBotExtensionsSnapshot;
   readonly canManage: boolean;
   readonly dispatch: DispatchAction;
+  readonly incomingSlug: string | null;
 }) {
   const m = useMessages();
   const theme = useTheme();
@@ -191,9 +220,10 @@ function PluginsSection({
   const [catalog, setCatalog] = useState<readonly OpenBotCatalogPlugin[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [formKey, setFormKey] = useState(0);
-  const [slug, setSlug] = useState("");
+  const [slug, setSlug] = useState(incomingSlug ?? "");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const fetchedIncomingRef = useRef<string | null>(null);
 
   const browseCatalog = async () => {
     setBusy(true);
@@ -203,6 +233,23 @@ function PluginsSection({
       setCatalog(res.value.plugins);
     }
   };
+
+  const loadIncomingCatalog = useEffectEvent(() => {
+    void browseCatalog();
+  });
+
+  useEffect(() => {
+    if (!incomingSlug || !canManage || fetchedIncomingRef.current === incomingSlug) return;
+    fetchedIncomingRef.current = incomingSlug;
+    loadIncomingCatalog();
+  }, [incomingSlug, canManage]);
+
+  const incomingInstalled = incomingSlug
+    ? (snapshot.plugins.find((p) => p.slug === incomingSlug) ?? null)
+    : null;
+  const incomingCatalogMatch = incomingSlug
+    ? (catalog?.find((p) => p.slug === incomingSlug) ?? null)
+    : null;
 
   const installOrPublish = async (mode: "install" | "publish") => {
     const cleanSlug = slug.trim();
@@ -237,6 +284,99 @@ function PluginsSection({
 
   return (
     <View layout={{ gap: 10 }}>
+      {incomingSlug ? (
+        <View
+          layout={{ gap: 8, padding: 12 }}
+          style={{ background: theme.subtle, cornerRadius: 10 }}
+        >
+          <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
+            {m(msg`Plugin link: ${{ slug: incomingSlug }}`)}
+          </Text>
+          {incomingInstalled ? (
+            <Text color={theme.secondary} fontSize={12}>
+              {m(msg`Already installed (${{ name: incomingInstalled.name }})`)}
+            </Text>
+          ) : incomingCatalogMatch ? (
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <View layout={{ flex: 1, gap: 2 }}>
+                <Text color={theme.foreground} fontSize={13}>
+                  {incomingCatalogMatch.name}
+                </Text>
+                <Text color={theme.secondary} fontSize={12}>
+                  {`${incomingCatalogMatch.category} · v${incomingCatalogMatch.version}`}
+                </Text>
+              </View>
+              <Button
+                compact
+                tone="primary"
+                disabled={busy || !canManage || incomingCatalogMatch.installed}
+                label={incomingCatalogMatch.installed ? m(msg("Installed")) : m(msg("Install"))}
+                onPress={async () => {
+                  setBusy(true);
+                  const res = await dispatch({
+                    _tag: "installPlugin",
+                    slug: incomingCatalogMatch.slug,
+                    name: incomingCatalogMatch.name,
+                    description: incomingCatalogMatch.description,
+                    category: incomingCatalogMatch.category,
+                    version: incomingCatalogMatch.version,
+                    source: incomingCatalogMatch.source,
+                    manifestJson: incomingCatalogMatch.manifestJson,
+                    orgId: incomingCatalogMatch.orgId,
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success") {
+                    setCatalog((prev) =>
+                      prev
+                        ? prev.map((entry) =>
+                            entry.slug === incomingCatalogMatch.slug
+                              ? { ...entry, installed: true }
+                              : entry,
+                          )
+                        : prev,
+                    );
+                  }
+                }}
+              />
+            </View>
+          ) : (
+            <View
+              layout={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <Text color={theme.secondary} fontSize={12} layout={{ flex: 1 }} numberOfLines={0}>
+                {catalog === null
+                  ? m(msg("Checking relay catalog…"))
+                  : m(msg("Not found in relay catalog. You can install it locally."))}
+              </Text>
+              {canManage ? (
+                <Button
+                  compact
+                  tone="secondary"
+                  label={m(msg("Install Local"))}
+                  onPress={() => {
+                    setSlug(incomingSlug);
+                    setAdding(true);
+                    setFormKey((k) => k + 1);
+                  }}
+                />
+              ) : null}
+            </View>
+          )}
+        </View>
+      ) : null}
+
       <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Button
           compact

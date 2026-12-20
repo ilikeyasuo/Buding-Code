@@ -5,6 +5,8 @@
   "0014ce0aaf1bd68a": "Schreibgeschützt",
   "0014fd338f658c7e": "Beende zuerst den Browser, damit seine Cookie-Datenbank gelesen werden kann.",
   "00170ec99e166656": "Installieren",
+  "2c6c38df8e64e389": "Checking relay catalog…",
+  "0fa39d6f6db57be9": "Not found in relay catalog. You can install it locally.",
   "001e4a3dcfb872dc": "Remote-Bildschirm wird erfasst…",
   "002002033d8524aa": ["„", ["title"], "“ wird entfernt."],
   "002e57c78faf6dad": [
@@ -5047,6 +5049,8 @@
   "4feb18d51be76d7b": "Verknüpfte Umgebungen auflisten",
   "4fecde24d5804f59": "sending to this place was turned off",
   "4fefe7bc2d56f606": "Client Computers",
+  "68b6153f6bb126dc": ["Plugin link: ", ["slug"]],
+  "ed9601dcda0c4c59": ["Already installed (", ["name"], ")"],
   "4ff099da295322ea": "Der Worktree ist sauber. Nimm Änderungen vor, bevor du committest.",
   "4ffa23d2c1ad5255": "Wenn die App abstürzt oder auf einen Fehler stößt, sendet sie die Fehlermeldung, den Stacktrace, die App-Version sowie Gerätemodell und Betriebssystemversion an das T3-Code-Team. Jeder Start sendet außerdem Startzeiten. Berichte tragen eine zufällige ID für diese Installation.",
   "4ffde9468d3cdb70": "Ereignistyp",

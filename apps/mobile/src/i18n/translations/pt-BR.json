@@ -5,6 +5,8 @@
   "0014ce0aaf1bd68a": "Somente leitura",
   "0014fd338f658c7e": "Feche o navegador primeiro para que o banco de dados de cookies possa ser lido.",
   "00170ec99e166656": "Instalar",
+  "2c6c38df8e64e389": "Checking relay catalog…",
+  "0fa39d6f6db57be9": "Not found in relay catalog. You can install it locally.",
   "001e4a3dcfb872dc": "Capturando tela remota…",
   "002002033d8524aa": ["“", ["title"], "” será removido."],
   "002e57c78faf6dad": [
@@ -5020,6 +5022,8 @@
   "4feb18d51be76d7b": "Listar os ambientes vinculados",
   "4fecde24d5804f59": "sending to this place was turned off",
   "4fefe7bc2d56f606": "Client Computers",
+  "68b6153f6bb126dc": ["Plugin link: ", ["slug"]],
+  "ed9601dcda0c4c59": ["Already installed (", ["name"], ")"],
   "4ff099da295322ea": "O worktree está limpo. Faça alterações antes de fazer commit.",
   "4ffa23d2c1ad5255": "Quando o app falha ou encontra um erro, ele envia a mensagem de erro, o stack trace, a versão do app e o modelo e a versão do sistema do dispositivo à equipe do Bud Code. Cada inicialização também envia os tempos de inicialização. Os relatórios levam um ID aleatório desta instalação.",
   "4ffde9468d3cdb70": "Tipo de evento",

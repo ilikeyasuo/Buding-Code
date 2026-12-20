@@ -5,6 +5,8 @@
   "0014ce0aaf1bd68a": "읽기 전용",
   "0014fd338f658c7e": "쿠키 데이터베이스를 읽을 수 있도록 먼저 브라우저를 종료하세요.",
   "00170ec99e166656": "설치",
+  "2c6c38df8e64e389": "Checking relay catalog…",
+  "0fa39d6f6db57be9": "Not found in relay catalog. You can install it locally.",
   "001e4a3dcfb872dc": "원격 화면 캡처 중…",
   "002002033d8524aa": ["“", ["title"], "”이(가) 제거됩니다."],
   "002e57c78faf6dad": [
@@ -4799,6 +4801,8 @@
   "4feb18d51be76d7b": "연결된 환경 목록 조회",
   "4fecde24d5804f59": "sending to this place was turned off",
   "4fefe7bc2d56f606": "Client Computers",
+  "68b6153f6bb126dc": ["Plugin link: ", ["slug"]],
+  "ed9601dcda0c4c59": ["Already installed (", ["name"], ")"],
   "4ff099da295322ea": "워크트리에 변경 사항이 없습니다. 커밋하기 전에 변경하세요.",
   "4ffa23d2c1ad5255": "앱이 충돌하거나 오류가 발생하면 오류 메시지, 스택 추적, 앱 버전, 기기 모델 및 OS 버전을 Bud Code 팀에 보냅니다. 실행할 때마다 시작 소요 시간도 보냅니다. 보고서에는 이 설치에 대한 임의 ID가 포함됩니다.",
   "4ffde9468d3cdb70": "이벤트 유형",

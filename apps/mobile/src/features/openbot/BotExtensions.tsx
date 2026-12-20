@@ -21,9 +21,10 @@ import {
   type OpenBotOrgEdition,
   type OpenBotOrgRole,
 } from "@t3tools/contracts";
+import { openBotPluginLink } from "@t3tools/shared/openbotLinks";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, Switch, TextInput, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -72,13 +73,34 @@ function parsePositiveInt(raw: string): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-export function BotExtensions({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  return <ExtensionsContent environmentId={environmentId} />;
+function resolveIncomingPluginSlug(openbot: string | undefined): string | null {
+  if (!openbot) return null;
+  const parsed = openBotPluginLink(openbot);
+  if (parsed) return parsed.slug;
+  const match = /^https:\/\/openbot\.run\/plugins\/([^?#]+)$/i.exec(openbot.trim());
+  return match?.[1]?.replace(/\/+$/, "") || null;
 }
 
-function ExtensionsContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
+export function BotExtensions({
+  environmentId,
+  openbot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly openbot?: string | undefined;
+}) {
+  return <ExtensionsContent environmentId={environmentId} openbot={openbot} />;
+}
+
+function ExtensionsContent({
+  environmentId,
+  openbot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly openbot?: string | undefined;
+}) {
   const m = useMessages();
   const gt = useGT();
+  const incomingPluginSlug = resolveIncomingPluginSlug(openbot);
   const state = useAtomValue(serverEnvironment.openbotExtensions({ environmentId, input: {} }));
   const canManage = useAtomValue(
     serverEnvironment.openbotExtensionsAction.permissionAtom(environmentId),
@@ -86,7 +108,9 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
   const runAction = useAtomCommand(serverEnvironment.openbotExtensionsAction, {
     reportFailure: false,
   });
-  const [activeTab, setActiveTab] = useState<ExtensionsTab | null>(null);
+  const [activeTab, setActiveTab] = useState<ExtensionsTab | null>(
+    incomingPluginSlug ? "plugins" : null,
+  );
   useHardwareBack(activeTab !== null, () => {
     setActiveTab(null);
     return true;
@@ -221,7 +245,12 @@ function ExtensionsContent({ environmentId }: { readonly environmentId: Environm
       <SettingsSection title={activeItem?.label ?? m(msg("Extensions & MCP"))}>
         <View className="gap-3 px-4 py-3">
           {activeTab === "plugins" ? (
-            <PluginsSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
+            <PluginsSection
+              snapshot={snapshot}
+              canManage={canManage}
+              dispatch={dispatch}
+              incomingSlug={incomingPluginSlug}
+            />
           ) : null}
           {activeTab === "sites" ? (
             <HostedSitesSection snapshot={snapshot} canManage={canManage} dispatch={dispatch} />
@@ -252,18 +281,21 @@ function PluginsSection({
   snapshot,
   canManage,
   dispatch,
+  incomingSlug,
 }: {
   readonly snapshot: OpenBotExtensionsSnapshot;
   readonly canManage: boolean;
   readonly dispatch: DispatchAction;
+  readonly incomingSlug: string | null;
 }) {
   const m = useMessages();
   const [busy, setBusy] = useState(false);
   const [catalog, setCatalog] = useState<readonly OpenBotCatalogPlugin[] | null>(null);
   const [adding, setAdding] = useState(false);
-  const [slug, setSlug] = useState("");
+  const [slug, setSlug] = useState(incomingSlug ?? "");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const fetchedIncomingRef = useRef<string | null>(null);
 
   const browseCatalog = async () => {
     setBusy(true);
@@ -273,6 +305,24 @@ function PluginsSection({
       setCatalog(res.value.plugins);
     }
   };
+
+  const loadIncomingCatalog = useEffectEvent(() => {
+    void browseCatalog();
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-fetch relay plugin catalog once when opened via an openbot://plugins/<slug> deep link.
+  useEffect(() => {
+    if (!incomingSlug || !canManage || fetchedIncomingRef.current === incomingSlug) return;
+    fetchedIncomingRef.current = incomingSlug;
+    loadIncomingCatalog();
+  }, [incomingSlug, canManage]);
+
+  const incomingInstalled = incomingSlug
+    ? (snapshot.plugins.find((p) => p.slug === incomingSlug) ?? null)
+    : null;
+  const incomingCatalogMatch = incomingSlug
+    ? (catalog?.find((p) => p.slug === incomingSlug) ?? null)
+    : null;
 
   const installOrPublish = async (mode: "install" | "publish") => {
     const cleanSlug = slug.trim();
@@ -306,6 +356,81 @@ function PluginsSection({
 
   return (
     <View className="gap-3">
+      {incomingSlug ? (
+        <View className="gap-2 rounded-lg border border-accent/50 bg-subtle/40 p-3">
+          <Text className="text-xs font-semibold text-foreground">
+            {m(msg`Plugin link: ${{ slug: incomingSlug }}`)}
+          </Text>
+          {incomingInstalled ? (
+            <Text className="text-xs text-foreground-muted">
+              {m(msg`Already installed (${{ name: incomingInstalled.name }})`)}
+            </Text>
+          ) : incomingCatalogMatch ? (
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="min-w-0 flex-1">
+                <Text className="text-sm font-medium text-foreground">
+                  {incomingCatalogMatch.name}
+                </Text>
+                <Text className="text-xs text-foreground-muted">
+                  {`${incomingCatalogMatch.category} · v${incomingCatalogMatch.version}`}
+                </Text>
+              </View>
+              <Button
+                size="compact"
+                tone="primary"
+                disabled={busy || !canManage || incomingCatalogMatch.installed}
+                label={incomingCatalogMatch.installed ? m(msg("Installed")) : m(msg("Install"))}
+                onPress={async () => {
+                  setBusy(true);
+                  const res = await dispatch({
+                    _tag: "installPlugin",
+                    slug: incomingCatalogMatch.slug,
+                    name: incomingCatalogMatch.name,
+                    description: incomingCatalogMatch.description,
+                    category: incomingCatalogMatch.category,
+                    version: incomingCatalogMatch.version,
+                    source: incomingCatalogMatch.source,
+                    manifestJson: incomingCatalogMatch.manifestJson,
+                    orgId: incomingCatalogMatch.orgId,
+                  });
+                  setBusy(false);
+                  if (res._tag === "Success") {
+                    setCatalog((prev) =>
+                      prev
+                        ? prev.map((entry) =>
+                            entry.slug === incomingCatalogMatch.slug
+                              ? { ...entry, installed: true }
+                              : entry,
+                          )
+                        : prev,
+                    );
+                  }
+                }}
+              />
+            </View>
+          ) : (
+            <View className="flex-row items-center justify-between gap-2">
+              <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+                {catalog === null
+                  ? m(msg("Checking relay catalog…"))
+                  : m(msg("Not found in relay catalog. You can install it locally."))}
+              </Text>
+              {canManage ? (
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  label={m(msg("Install Local"))}
+                  onPress={() => {
+                    setSlug(incomingSlug);
+                    setAdding(true);
+                  }}
+                />
+              ) : null}
+            </View>
+          )}
+        </View>
+      ) : null}
+
       <View className="flex-row flex-wrap gap-2">
         <Button
           size="compact"

@@ -153,7 +153,7 @@ function OpenBotSectionContent({
     case "library":
       return <BotLibrary environmentId={environmentId} />;
     case "extensions":
-      return <BotExtensions environmentId={environmentId} />;
+      return <BotExtensions environmentId={environmentId} openbot={openbot} />;
     case "remoteDesktop":
       return <BotRemoteDesktop environmentId={environmentId} />;
     case "transfer":
