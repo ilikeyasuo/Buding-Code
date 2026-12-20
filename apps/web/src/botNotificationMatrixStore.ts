@@ -12,6 +12,7 @@ export interface TimedMuteEntry {
 interface BotNotificationMatrixState {
   readonly onlyMyAgents: boolean;
   readonly otherAgentKeys: ReadonlyArray<string>;
+  readonly myAgentKeys: ReadonlyArray<string>;
   readonly botLevels: Readonly<Record<string, NotificationMatrixLevel>>;
   readonly channelLevels: Readonly<Record<string, NotificationMatrixLevel>>;
   readonly mutedEntries: Readonly<Record<string, TimedMuteEntry>>;
@@ -46,6 +47,7 @@ export const useBotNotificationMatrixStore = create<BotNotificationMatrixState>(
     (set) => ({
       onlyMyAgents: false,
       otherAgentKeys: [],
+      myAgentKeys: [],
       botLevels: {},
       channelLevels: {},
       mutedEntries: {},
@@ -53,12 +55,22 @@ export const useBotNotificationMatrixStore = create<BotNotificationMatrixState>(
       setBotOtherMember: (environmentId, botId, isOther) =>
         set((state) => {
           const key = botMuteKey(environmentId, botId);
-          const has = state.otherAgentKeys.includes(key);
-          if (isOther === has) return state;
+          const currentOther = state.otherAgentKeys ?? [];
+          const currentMy = state.myAgentKeys ?? [];
+          const nextOther = isOther
+            ? currentOther.includes(key)
+              ? currentOther
+              : [...currentOther, key]
+            : currentOther.filter((entry) => entry !== key);
+          const nextMy = isOther
+            ? currentMy.filter((entry) => entry !== key)
+            : currentMy.includes(key)
+              ? currentMy
+              : [...currentMy, key];
+          if (nextOther === currentOther && nextMy === currentMy) return state;
           return {
-            otherAgentKeys: isOther
-              ? [...state.otherAgentKeys, key]
-              : state.otherAgentKeys.filter((entry) => entry !== key),
+            otherAgentKeys: nextOther,
+            myAgentKeys: nextMy,
           };
         }),
       setBotLevel: (environmentId, botId, level) =>
@@ -146,8 +158,27 @@ export function isOnlyMyAgentsEnabled(): boolean {
   return useBotNotificationMatrixStore.getState().onlyMyAgents;
 }
 
-export function isBotMarkedOtherMember(environmentId: EnvironmentId, botId: string): boolean {
-  return useBotNotificationMatrixStore
-    .getState()
-    .otherAgentKeys.includes(botMuteKey(environmentId, botId));
+export function resolveBotIsOtherMember(
+  otherAgentKeys: ReadonlyArray<string>,
+  myAgentKeys: ReadonlyArray<string>,
+  key: string,
+  defaultHidden: boolean,
+): boolean {
+  if (otherAgentKeys.includes(key)) return true;
+  if (myAgentKeys.includes(key)) return false;
+  return defaultHidden;
+}
+
+export function isBotOtherMember(
+  environmentId: EnvironmentId,
+  botId: string,
+  defaultHidden = false,
+): boolean {
+  const state = useBotNotificationMatrixStore.getState();
+  return resolveBotIsOtherMember(
+    state.otherAgentKeys ?? [],
+    state.myAgentKeys ?? [],
+    botMuteKey(environmentId, botId),
+    defaultHidden,
+  );
 }

@@ -291,8 +291,15 @@ export function OpenBotRbacAndSafeModeSection({
     readonly everyone: Record<string, OpenBotAgentAccessLevel>;
     readonly roles: OpenBotAgentAccessRole[];
   } | null>(null);
+  const [roleMemberDrafts, setRoleMemberDrafts] = useState<Readonly<Record<string, string>>>({});
   const [newRoleName, setNewRoleName] = useState("");
   const [newRoleMembers, setNewRoleMembers] = useState("");
+
+  const parseMemberIds = (raw: string): string[] =>
+    raw
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
 
   const snapshot = AsyncResult.getOrElse(accessResult, () => null);
   const queryError = AsyncResult.isFailure(accessResult)
@@ -311,7 +318,7 @@ export function OpenBotRbacAndSafeModeSection({
       memberIds: [...role.memberIds],
       agents: { ...role.agents },
     }));
-  const isDirty = activeDraft !== null;
+  const isDirty = activeDraft !== null || Object.keys(roleMemberDrafts).length > 0;
 
   const botNameById = new Map(bots.map((bot) => [bot.id, bot.name]));
   const allAgentIds = new Set<string>([
@@ -344,6 +351,11 @@ export function OpenBotRbacAndSafeModeSection({
 
   const handleSaveAccess = async () => {
     if (!snapshot || !canManage) return;
+    const resolvedRoles = roles.map((role) =>
+      roleMemberDrafts[role.id] !== undefined
+        ? { ...role, memberIds: parseMemberIds(roleMemberDrafts[role.id]!) }
+        : role,
+    );
     setBusy(true);
     const result = await runAction({
       environmentId,
@@ -352,12 +364,13 @@ export function OpenBotRbacAndSafeModeSection({
         serverId: snapshot.serverId,
         revision: snapshot.revision,
         everyone: everyoneMap,
-        roles,
+        roles: resolvedRoles,
       },
     });
     setBusy(false);
     if (result._tag === "Success") {
       setDraftState(null);
+      setRoleMemberDrafts({});
       toastManager.add({ type: "success", title: gt`Saved agent access matrix` });
     }
   };
@@ -577,7 +590,10 @@ export function OpenBotRbacAndSafeModeSection({
                   size="xs"
                   variant="ghost"
                   disabled={busy}
-                  onClick={() => setDraftState(null)}
+                  onClick={() => {
+                    setDraftState(null);
+                    setRoleMemberDrafts({});
+                  }}
                 >
                   <T>Discard</T>
                 </Button>
@@ -712,12 +728,18 @@ export function OpenBotRbacAndSafeModeSection({
                           variant="ghost-destructive"
                           disabled={busy}
                           aria-label={gt`Remove role ${{ role: role.name }}`}
-                          onClick={() =>
+                          onClick={() => {
+                            setRoleMemberDrafts((prev) => {
+                              if (!(role.id in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[role.id];
+                              return next;
+                            });
                             updateDraft((current) => ({
                               everyone: current.everyone,
                               roles: current.roles.filter((item) => item.id !== role.id),
-                            }))
-                          }
+                            }));
+                          }}
                         >
                           <Trash2Icon className="size-3.5" aria-hidden />
                         </Button>
@@ -729,18 +751,34 @@ export function OpenBotRbacAndSafeModeSection({
                       disabled={!canManage || busy}
                       aria-label={gt`Members for role ${{ role: role.name }}`}
                       placeholder={gt`Member IDs (comma-separated)`}
-                      value={role.memberIds.join(", ")}
+                      value={roleMemberDrafts[role.id] ?? role.memberIds.join(", ")}
                       onChange={(event) => {
-                        const memberIds = event.target.value
-                          .split(",")
-                          .map((entry) => entry.trim())
-                          .filter((entry) => entry.length > 0);
+                        const raw = event.target.value;
+                        setRoleMemberDrafts((prev) => ({ ...prev, [role.id]: raw }));
+                        const memberIds = parseMemberIds(raw);
                         updateDraft((current) => ({
                           everyone: current.everyone,
                           roles: current.roles.map((entry, idx) =>
                             idx === roleIndex ? { ...entry, memberIds } : entry,
                           ),
                         }));
+                      }}
+                      onBlur={() => {
+                        const raw = roleMemberDrafts[role.id];
+                        if (raw === undefined) return;
+                        const memberIds = parseMemberIds(raw);
+                        updateDraft((current) => ({
+                          everyone: current.everyone,
+                          roles: current.roles.map((entry, idx) =>
+                            idx === roleIndex ? { ...entry, memberIds } : entry,
+                          ),
+                        }));
+                        setRoleMemberDrafts((prev) => {
+                          if (!(role.id in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[role.id];
+                          return next;
+                        });
                       }}
                     />
 

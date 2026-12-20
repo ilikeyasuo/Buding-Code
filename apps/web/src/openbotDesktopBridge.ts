@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { useStableCallback } from "./hooks/useStableCallback";
+
 export interface OpenBotBrowserBounds {
   readonly x: number;
   readonly y: number;
@@ -129,10 +131,55 @@ export function readOpenBotDesktopBridge(): OpenBotDesktopBridge | null {
   return window.openbotDesktopBridge ?? null;
 }
 
+function areBrowserBoundsEqual(
+  left: OpenBotBrowserBounds | null,
+  right: OpenBotBrowserBounds | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.x === right.x &&
+    left.y === right.y &&
+    left.width === right.width &&
+    left.height === right.height
+  );
+}
+
+function areBrowserWindowStatesEqual(
+  left: OpenBotBrowserWindowState | null,
+  right: OpenBotBrowserWindowState | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.pipOpen === right.pipOpen &&
+    left.windowOpen === right.windowOpen &&
+    left.tabId === right.tabId &&
+    left.botId === right.botId &&
+    left.botName === right.botName &&
+    left.profileId === right.profileId &&
+    left.profileName === right.profileName &&
+    left.url === right.url &&
+    left.title === right.title &&
+    left.controller === right.controller &&
+    left.takeoverActive === right.takeoverActive &&
+    left.canGoBack === right.canGoBack &&
+    left.canGoForward === right.canGoForward &&
+    left.loading === right.loading &&
+    areBrowserBoundsEqual(left.pipBounds, right.pipBounds) &&
+    areBrowserBoundsEqual(left.windowBounds, right.windowBounds)
+  );
+}
+
 export function useOpenBotBrowserWindowState(onEvent?: (event: OpenBotBrowserWindowEvent) => void) {
   const bridge = readOpenBotDesktopBridge();
+  const browserPip = bridge?.browserPip;
   const browserWindow = bridge?.browserWindow;
   const [state, setState] = useState<OpenBotBrowserWindowState | null>(null);
+
+  const commitState = useStableCallback((next: OpenBotBrowserWindowState) => {
+    setState((prev) => (areBrowserWindowStatesEqual(prev, next) ? prev : next));
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize Electron Picture-in-Picture and independent browser window state with the main renderer.
   useEffect(() => {
@@ -141,13 +188,13 @@ export function useOpenBotBrowserWindowState(onEvent?: (event: OpenBotBrowserWin
     void browserWindow
       .getState()
       .then((initial) => {
-        if (active) setState(initial);
+        if (active) commitState(initial);
       })
       .catch(() => undefined);
     const unsubscribe = browserWindow.onEvent((event) => {
       if (!active) return;
       if (event.type === "state") {
-        setState(event.state);
+        commitState(event.state);
       }
       onEvent?.(event);
     });
@@ -155,45 +202,57 @@ export function useOpenBotBrowserWindowState(onEvent?: (event: OpenBotBrowserWin
       active = false;
       unsubscribe();
     };
-  }, [browserWindow, onEvent]);
+  }, [browserWindow, commitState, onEvent]);
+
+  const openPip = useStableCallback(async (descriptor: OpenBotBrowserSessionDescriptor) => {
+    if (!browserPip) return null;
+    const next = await browserPip.open(descriptor).catch(() => null);
+    if (next) commitState(next);
+    return next;
+  });
+
+  const dockPip = useStableCallback(async () => {
+    if (!browserPip) return null;
+    const next = await browserPip.dock().catch(() => null);
+    if (next) commitState(next);
+    return next;
+  });
+
+  const closePip = useStableCallback(async () => {
+    if (!browserPip) return null;
+    const next = await browserPip.close().catch(() => null);
+    if (next) commitState(next);
+    return next;
+  });
+
+  const openWindow = useStableCallback(async (descriptor: OpenBotBrowserSessionDescriptor) => {
+    if (!browserWindow) return null;
+    const next = await browserWindow.open(descriptor).catch(() => null);
+    if (next) commitState(next);
+    return next;
+  });
+
+  const closeWindow = useStableCallback(async () => {
+    if (!browserWindow) return null;
+    const next = await browserWindow.close().catch(() => null);
+    if (next) commitState(next);
+    return next;
+  });
+
+  const updateSession = useStableCallback(async (descriptor: OpenBotBrowserSessionDescriptor) => {
+    if (!browserWindow) return null;
+    return await browserWindow.update(descriptor).catch(() => null);
+  });
 
   return {
-    supported: Boolean(bridge?.browserPip && bridge?.browserWindow),
+    supported: Boolean(browserPip && browserWindow),
     state,
-    openPip: async (descriptor: OpenBotBrowserSessionDescriptor) => {
-      if (!bridge?.browserPip) return null;
-      const next = await bridge.browserPip.open(descriptor).catch(() => null);
-      if (next) setState(next);
-      return next;
-    },
-    dockPip: async () => {
-      if (!bridge?.browserPip) return null;
-      const next = await bridge.browserPip.dock().catch(() => null);
-      if (next) setState(next);
-      return next;
-    },
-    closePip: async () => {
-      if (!bridge?.browserPip) return null;
-      const next = await bridge.browserPip.close().catch(() => null);
-      if (next) setState(next);
-      return next;
-    },
-    openWindow: async (descriptor: OpenBotBrowserSessionDescriptor) => {
-      if (!bridge?.browserWindow) return null;
-      const next = await bridge.browserWindow.open(descriptor).catch(() => null);
-      if (next) setState(next);
-      return next;
-    },
-    closeWindow: async () => {
-      if (!bridge?.browserWindow) return null;
-      const next = await bridge.browserWindow.close().catch(() => null);
-      if (next) setState(next);
-      return next;
-    },
-    updateSession: async (descriptor: OpenBotBrowserSessionDescriptor) => {
-      if (!bridge?.browserWindow) return null;
-      return await bridge.browserWindow.update(descriptor).catch(() => null);
-    },
+    openPip,
+    dockPip,
+    closePip,
+    openWindow,
+    closeWindow,
+    updateSession,
   } as const;
 }
 

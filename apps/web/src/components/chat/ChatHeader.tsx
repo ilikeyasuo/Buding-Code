@@ -554,6 +554,7 @@ export const ChatHeader = memo(function ChatHeader({
           </SharedTooltipTrigger>
           <OpenBotQueueHeaderButton environmentId={activeThreadEnvironmentId} bot={bot} />
           <OpenBotContextMenuButton
+            key={`${activeThreadEnvironmentId}:${activeThreadId}:${bot.id}`}
             environmentId={activeThreadEnvironmentId}
             bots={[bot]}
             defaultAgentId={bot.id}
@@ -580,6 +581,7 @@ export const ChatHeader = memo(function ChatHeader({
             <BookOpenIcon aria-hidden />
           </SharedTooltipTrigger>
           <OpenBotSideQuestionSheet
+            key={`${activeThreadEnvironmentId}:${activeThreadId}:${bot.id}`}
             open={sideQuestionOpen}
             onOpenChange={setSideQuestionOpen}
             environmentId={activeThreadEnvironmentId}

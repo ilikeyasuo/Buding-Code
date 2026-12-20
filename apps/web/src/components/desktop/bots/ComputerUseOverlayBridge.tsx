@@ -71,6 +71,9 @@ function DesktopComputerUseOverlayBridge() {
     }
   }
   const overlaySessions = [...sessionMap.values()].slice(0, 32);
+  const overlaySessionsKey = overlaySessions
+    .map((session) => `${session.agentId}\u0000${session.name}`)
+    .join("\u0001");
 
   const hasAnySnapshot = entries.some(
     (entry) => entry.snapshot !== null || entry.clientComputer !== null,
@@ -82,14 +85,23 @@ function DesktopComputerUseOverlayBridge() {
   useEffect(() => {
     const botPanels = window.desktopBridge?.botPanels;
     if (!botPanels || !hasAnySnapshot) return;
+    const sessions = overlaySessionsKey
+      ? overlaySessionsKey.split("\u0001").map((entry) => {
+          const sep = entry.indexOf("\u0000");
+          return {
+            agentId: sep >= 0 ? entry.slice(0, sep) : entry,
+            name: sep >= 0 ? entry.slice(sep + 1) : entry,
+          };
+        })
+      : [];
     void botPanels.command({
       type: "computerUseOverlay",
       active: overlayActive,
       targetApp: overlayTargetApp,
       bounds: null,
-      sessions: overlaySessions,
+      sessions,
     });
-  }, [hasAnySnapshot, overlayActive, overlayTargetApp, overlaySessions]);
+  }, [hasAnySnapshot, overlayActive, overlayTargetApp, overlaySessionsKey]);
 
   const handleEmergencyStop = useEffectEvent((agentId?: string) => {
     const targetAgentId = agentId?.trim() || null;

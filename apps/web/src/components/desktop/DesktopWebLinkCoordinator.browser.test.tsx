@@ -101,6 +101,8 @@ vi.mock(import("../../state/use-atom-command"), async (original) => {
 });
 
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
+import { closeOpenBotWorkspaceModal } from "../sidebar/OpenBotWorkspaceModalsHost";
 import { allReachableShellsLiveAtom } from "../../state/shell";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../../diffPanelStore";
 import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
@@ -275,4 +277,35 @@ it("does not spend the pairing token when the user declines", async () => {
   await vi.waitFor(() => expect(state.connectPairing).toHaveBeenCalled());
   expect(state.confirm).toHaveBeenCalledTimes(2);
   expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({ pairingUrl: otherPairingUrl });
+});
+
+it("enqueues email deep link on pure Web startup from ?email=... query params", async () => {
+  setup();
+  closeOpenBotWorkspaceModal();
+  const originalUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  window.history.replaceState(
+    window.history.state,
+    "",
+    "/app?email=srv-1&emailAccount=acc-1&emailMessage=msg-42%40example.com",
+  );
+  const delivered: string[] = [];
+  const unsubscribe = subscribeOpenBotDeepLink("email", (entry) => {
+    delivered.push(entry.url);
+  });
+  try {
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <DesktopWebLinkCoordinator />
+      </AppAtomRegistryProvider>,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]).toContain("email=srv-1");
+    expect(delivered[0]).toContain("emailAccount=acc-1");
+    expect(window.location.search).toBe("");
+    expect(window.location.pathname).toBe("/");
+  } finally {
+    unsubscribe();
+    closeOpenBotWorkspaceModal();
+    window.history.replaceState(window.history.state, "", originalUrl);
+  }
 });

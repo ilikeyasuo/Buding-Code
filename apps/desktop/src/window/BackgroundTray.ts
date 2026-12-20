@@ -205,7 +205,7 @@ function buildComputerUseMenuItems(
   ];
 }
 
-export function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
+function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
   let keepRunningInBackground = options.initialKeepRunningInBackground ?? false;
   let showInDock = options.initialShowInDock ?? true;
   let computerUse: BackgroundTrayComputerUseState = {
@@ -710,7 +710,7 @@ export const installBackgroundTray: Effect.Effect<
   const onWindowCreated = (_event: Electron.Event, window: Electron.BrowserWindow) => {
     controller.attachWindow(window);
   };
-  const onBeforeQuit = () => {
+  const onWillQuit = () => {
     controller.destroy();
   };
 
@@ -718,12 +718,12 @@ export const installBackgroundTray: Effect.Effect<
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         Electron.app.on("browser-window-created", onWindowCreated);
-        Electron.app.on("before-quit", onBeforeQuit);
+        Electron.app.on("will-quit", onWillQuit);
       }),
       () =>
         Effect.sync(() => {
           Electron.app.removeListener("browser-window-created", onWindowCreated);
-          Electron.app.removeListener("before-quit", onBeforeQuit);
+          Electron.app.removeListener("will-quit", onWillQuit);
         }),
     );
   }

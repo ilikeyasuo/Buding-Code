@@ -42,7 +42,14 @@ export interface OpenBotSideQuestionSheetProps {
   readonly channelId?: string | null | undefined;
 }
 
-export function OpenBotSideQuestionSheet({
+export function OpenBotSideQuestionSheet(props: OpenBotSideQuestionSheetProps) {
+  const targetKey = `${props.environmentId}:${props.threadId ?? ""}:${props.channelId ?? ""}:${
+    props.channelId ? "" : (props.defaultAgentId ?? "")
+  }`;
+  return <OpenBotSideQuestionSheetInner key={targetKey} {...props} />;
+}
+
+function OpenBotSideQuestionSheetInner({
   open,
   onOpenChange,
   environmentId,

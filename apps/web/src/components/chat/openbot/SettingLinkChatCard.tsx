@@ -280,7 +280,9 @@ export function SettingLinkChatCard({ data, agentName }: SettingLinkChatCardProp
             const breadcrumbKey = path.slice(0, index + 1).join("\u0000");
             return (
               <Fragment key={breadcrumbKey}>
-                {index > 0 ? <ChevronRightIcon className="size-3 shrink-0" aria-hidden /> : null}
+                {index > 0 ? (
+                  <ChevronRightIcon className="size-3 shrink-0 rtl:rotate-180" aria-hidden />
+                ) : null}
                 <span>{segment}</span>
               </Fragment>
             );

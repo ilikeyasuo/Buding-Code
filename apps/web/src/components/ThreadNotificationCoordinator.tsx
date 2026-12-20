@@ -34,7 +34,7 @@ import { openBotEnvironmentsAtom } from "../state/botProjects";
 import {
   getBotNotificationLevel,
   getChannelNotificationLevel,
-  isBotMarkedOtherMember,
+  isBotOtherMember,
   isBotTimedMuted,
   isChannelTimedMuted,
   isOnlyMyAgentsEnabled,
@@ -152,8 +152,8 @@ function isBotSilencedForNotification(
     return true;
   }
   const hidden = bot.hiddenAt === undefined ? hiddenBotKeys.includes(key) : bot.hiddenAt != null;
-  // When "Only my agents" is enabled, silence all direct notifications (including questions and approvals) from other members' or hidden bots.
-  if (isOnlyMyAgentsEnabled() && (hidden || isBotMarkedOtherMember(environmentId, bot.id))) {
+  // When "Only my agents" is enabled, silence all direct notifications (including questions and approvals) from other members' or hidden bots (unless explicitly marked "My agent").
+  if (isOnlyMyAgentsEnabled() && isBotOtherMember(environmentId, bot.id, hidden)) {
     return true;
   }
   if (

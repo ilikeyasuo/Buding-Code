@@ -61,6 +61,15 @@ describe("deepLinkRouter", () => {
     expect(parseOpenBotDeepLink("openbot://marketplace/skills/research-bot")?.kind).toBe(
       "marketplace",
     );
+
+    const emailLink = "openbot://email/srv-1/acc-1?message=msg-123%40example.com";
+    expect(isOpenBotDeepLink(emailLink)).toBe(true);
+    expect(parseOpenBotDeepLink(emailLink)).toEqual({
+      kind: "email",
+      url: emailLink,
+    });
+    expect(parseOpenBotDeepLink("openbot://email/srv-1?message=missing-account")).toBeNull();
+    expect(parseOpenBotDeepLink("openbot://email/srv-1/acc-1")).toBeNull();
   });
 
   it("does not capture Clerk auth or unrelated T3 scheme links", () => {

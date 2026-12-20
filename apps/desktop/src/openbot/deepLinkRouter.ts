@@ -5,6 +5,7 @@ export const MCP_OAUTH_REDIRECT_URL = "openbot://mcp-auth";
 
 export type OpenBotDesktopDeepLink =
   | { readonly kind: "invite"; readonly url: string }
+  | { readonly kind: "email"; readonly url: string }
   | { readonly kind: "plugin"; readonly slug: string; readonly url: string }
   | { readonly kind: "agent-template"; readonly url: string }
   | { readonly kind: "marketplace"; readonly url: string }
@@ -111,6 +112,13 @@ export function parseOpenBotDeepLink(value: string): OpenBotDesktopDeepLink | nu
   if (parsed && parsed.protocol === `${OPENBOT_PROTOCOL}:`) {
     const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.replace(/^\/+/u, "");
+    if (host === "email") {
+      const message = parsed.searchParams.get("message")?.trim() ?? "";
+      const parts = path.split("/").filter(Boolean);
+      if (parts.length === 2 && message.length > 0) {
+        return { kind: "email", url: value };
+      }
+    }
     if ((host === "agents" || host === "agent" || host === "templates") && path.length > 0) {
       return { kind: "agent-template", url: value };
     }

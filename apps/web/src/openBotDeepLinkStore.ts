@@ -71,13 +71,13 @@ export function enqueueOpenBotDeepLink(payload: OpenBotDeepLinkPayload): Pending
   return created!;
 }
 
-export function peekOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
+function peekOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
   kind: K,
 ): PendingOpenBotDeepLink<K> | null {
   return (useOpenBotDeepLinkStore.getState().pending[kind] as PendingOpenBotDeepLink<K>) ?? null;
 }
 
-export function consumeOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
+function consumeOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
   kind: K,
   expectedSeq?: number,
 ): PendingOpenBotDeepLink<K> | null {
@@ -90,18 +90,6 @@ export function consumeOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
     return { ...state, pending: nextPending };
   });
   return current;
-}
-
-export function clearOpenBotDeepLinks(): void {
-  useOpenBotDeepLinkStore.setState((state) => ({ ...state, pending: {} }));
-}
-
-export function usePendingOpenBotDeepLink<K extends OpenBotDeepLinkKind>(
-  kind: K,
-): PendingOpenBotDeepLink<K> | null {
-  return useOpenBotDeepLinkStore(
-    (state) => (state.pending[kind] as PendingOpenBotDeepLink<K> | undefined) ?? null,
-  );
 }
 
 /**
@@ -185,7 +173,15 @@ export function parseOpenBotWebDeepLink(rawUrl: string): OpenBotDeepLinkPayload 
     parsed.searchParams.get("emailAccount") &&
     parsed.searchParams.get("emailMessage")
   ) {
-    return { kind: "email", url: value };
+    const serverId = parsed.searchParams.get("email")?.trim() ?? "";
+    const accountId = parsed.searchParams.get("emailAccount")?.trim() ?? "";
+    const message = parsed.searchParams.get("emailMessage")?.trim() ?? "";
+    if (!serverId || !accountId || !message) return null;
+    const resolvedUrl =
+      parsed.pathname === "/app"
+        ? value
+        : `openbot://email/${encodeURIComponent(serverId)}/${encodeURIComponent(accountId)}?${new URLSearchParams({ message }).toString()}`;
+    return { kind: "email", url: resolvedUrl };
   }
 
   if (parsed.protocol !== "openbot:") return null;

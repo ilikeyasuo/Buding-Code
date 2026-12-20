@@ -147,12 +147,25 @@ export function ChatVisualReply({ data }: ChatVisualReplyProps) {
           </Badge>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {!interactive ? (
+          {interactive ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                setInteractive(false);
+                setReportedHeight(undefined);
+              }}
+            >
+              <EyeIcon aria-hidden />
+              <T>Return to static preview</T>
+            </Button>
+          ) : (
             <Button type="button" size="xs" variant="outline" onClick={() => setInteractive(true)}>
               <PlayIcon aria-hidden />
               <T>Run scripts</T>
             </Button>
-          ) : null}
+          )}
           {data.html ? (
             <Button
               type="button"

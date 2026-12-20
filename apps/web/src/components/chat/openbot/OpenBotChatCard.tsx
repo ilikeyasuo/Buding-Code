@@ -100,7 +100,7 @@ export function OpenBotChatCard({
           {onOpen && !removed ? (
             <Button type="button" size="xs" variant="ghost" aria-label={openLabel} onClick={onOpen}>
               <T context="verb, opens a linked item">Open</T>
-              <ChevronRightIcon aria-hidden />
+              <ChevronRightIcon className="rtl:rotate-180" aria-hidden />
             </Button>
           ) : null}
         </div>

@@ -150,7 +150,7 @@ const STORAGE_BAR_TONES = [
   "bg-muted-foreground",
 ] as const;
 
-const DEPTH_PADDING = ["pl-2", "pl-5", "pl-8", "pl-11", "pl-14"] as const;
+const DEPTH_PADDING = ["ps-2", "ps-5", "ps-8", "ps-11", "ps-14"] as const;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

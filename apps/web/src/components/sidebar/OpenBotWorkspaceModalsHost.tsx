@@ -1,4 +1,4 @@
-import type { OpenBotSpreadsheetFile } from "@t3tools/contracts";
+import type { EnvironmentId, OpenBotSpreadsheetFile } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T } from "gt-react";
@@ -62,6 +62,7 @@ export interface OpenBotWorkspaceModalOptions {
   readonly taskId?: string | null;
   readonly integrationsTab?: BotIntegrationsTab;
   readonly spreadsheetFile?: OpenBotSpreadsheetFile | null;
+  readonly environmentId?: EnvironmentId | null;
 }
 
 interface OpenBotWorkspaceModalRequest {
@@ -282,7 +283,10 @@ export function OpenBotWorkspaceModalsHost() {
         }));
       }
     };
-    syncFromHistory();
+    const initialFromUrl = parseWorkspaceToolParam(router.history.location.search);
+    if (initialFromUrl !== null) {
+      syncFromHistory();
+    }
     return router.history.subscribe(syncFromHistory);
   }, [router]);
 
@@ -334,6 +338,7 @@ export function OpenBotWorkspaceModalsHost() {
           environments={environments}
           close={closeOpenBotWorkspaceModal}
           initialFile={options?.spreadsheetFile ?? null}
+          initialEnvironmentId={options?.environmentId ?? null}
         />
       ) : modal === "meet" ? (
         <BotMeet key={session} environments={environments} close={closeOpenBotWorkspaceModal} />

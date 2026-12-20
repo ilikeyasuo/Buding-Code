@@ -11,6 +11,7 @@ import {
   channelMuteKey,
   isTimedMuteActive,
   type NotificationMatrixLevel,
+  resolveBotIsOtherMember,
   useBotNotificationMatrixStore,
 } from "../../botNotificationMatrixStore";
 import { type OpenBotEnvironment, useOpenBotEnvironments } from "../../state/botProjects";
@@ -171,6 +172,7 @@ function EnvironmentNotificationMatrix({
   });
   const onlyMyAgents = useBotNotificationMatrixStore((state) => state.onlyMyAgents);
   const otherAgentKeys = useBotNotificationMatrixStore((state) => state.otherAgentKeys);
+  const myAgentKeys = useBotNotificationMatrixStore((state) => state.myAgentKeys);
   const setBotOtherMember = useBotNotificationMatrixStore((state) => state.setBotOtherMember);
   const botLevels = useBotNotificationMatrixStore((state) => state.botLevels);
   const setBotLevel = useBotNotificationMatrixStore((state) => state.setBotLevel);
@@ -244,7 +246,12 @@ function EnvironmentNotificationMatrix({
           <div className="divide-y divide-border/60 rounded-md border border-border/60 bg-background/70">
             {bots.map((bot) => {
               const key = botMuteKey(environmentId, bot.id);
-              const isOtherMember = otherAgentKeys.includes(key) || bot.hiddenAt != null;
+              const isOtherMember = resolveBotIsOtherMember(
+                otherAgentKeys,
+                myAgentKeys ?? [],
+                key,
+                bot.hiddenAt != null,
+              );
               const effectiveLevel: NotificationMatrixLevel =
                 botLevels[key] ??
                 bot.notificationLevel ??
