@@ -8,14 +8,28 @@ import {
 import {
   type EnvironmentId,
   OPENBOT_BOT_MEMORY_MAX_LENGTH,
+  OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL,
+  type OpenBotAgentMemoryMode,
+  type OpenBotAgentMemorySettings,
+  type OpenBotArchivedMemory,
   type OpenBotBot,
   type OpenBotBotMemory,
   type OpenBotBotMemoryInclusion,
   type OpenBotBotMemoryInput,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { getMessages, msg, T, useGT, Var } from "gt-react";
-import { PencilIcon, PinIcon, PinOffIcon, SearchIcon, Trash2Icon } from "lucide-react";
+import { getMessages, msg, T, useGT, useMessages, Var } from "gt-react";
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  PencilIcon,
+  PinIcon,
+  PinOffIcon,
+  SaveIcon,
+  SearchIcon,
+  SettingsIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState } from "react";
 import { create } from "zustand";
 
@@ -34,9 +48,23 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+
+const MEMORY_MODE_LABELS: Readonly<Record<OpenBotAgentMemoryMode, string>> = {
+  openbot: msg("OpenBot built-in"),
+  hindsight: msg("Hindsight"),
+  mem0: msg("Mem0"),
+  off: msg("Disabled"),
+};
+
+function isMemoryMode(value: string): value is OpenBotAgentMemoryMode {
+  return value === "openbot" || value === "hindsight" || value === "mem0" || value === "off";
+}
 
 type MemoryChange = OpenBotBotMemoryInput["change"];
 
@@ -256,6 +284,21 @@ function BotMemoryRow(props: {
           type="button"
           size="icon-xs"
           variant="ghost"
+          aria-label={gt`Archive memory`}
+          disabled={props.saving}
+          onClick={() =>
+            void props.onChange(
+              { _tag: "archive", memoryId: memory.id },
+              gt`Could not archive the memory.`,
+            )
+          }
+        >
+          <ArchiveIcon aria-hidden />
+        </Button>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
           aria-label={gt`Delete memory`}
           disabled={props.saving}
           onClick={() =>
@@ -269,6 +312,249 @@ function BotMemoryRow(props: {
         </Button>
       </div>
     </li>
+  );
+}
+
+function ArchivedMemoryRow(props: {
+  readonly memory: OpenBotArchivedMemory;
+  readonly saving: boolean;
+  readonly onRestore: (memoryId: string) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const { memory } = props;
+
+  return (
+    <li className="flex items-start gap-3 py-3">
+      <div className="grid min-w-0 flex-1 gap-1">
+        <p className="text-sm break-words whitespace-pre-wrap text-muted-foreground">
+          {memory.text}
+        </p>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Badge size="sm" variant={memory.origin === "automatic" ? "info" : "secondary"}>
+            {memory.origin === "automatic" ? <T>Learned</T> : <T>Added by you</T>}
+          </Badge>
+          <span>
+            <T>
+              Archived <Var>{formatDateTimeTimestamp(memory.archivedAt, timestampFormat)}</Var>
+            </T>
+          </span>
+        </div>
+      </div>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={props.saving}
+        aria-label={gt`Restore memory`}
+        onClick={() => void props.onRestore(memory.id)}
+      >
+        <ArchiveRestoreIcon className="size-3" aria-hidden />
+        <T>Restore</T>
+      </Button>
+    </li>
+  );
+}
+
+const DEFAULT_MEMORY_SETTINGS: OpenBotAgentMemorySettings = {
+  mode: "openbot",
+  mcpServerId: null,
+  localHindsightUrl: null,
+  bankId: null,
+  hasApiKey: false,
+};
+
+function BotMemorySettingsForm(props: {
+  readonly settings: OpenBotAgentMemorySettings;
+  readonly saving: boolean;
+  readonly onSave: (change: Extract<MemoryChange, { _tag: "update-settings" }>) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const [modeDraft, setModeDraft] = useState<OpenBotAgentMemoryMode | null>(null);
+  const [localUrlDraft, setLocalUrlDraft] = useState<string | null>(null);
+  const [bankIdDraft, setBankIdDraft] = useState<string | null>(null);
+  const [mcpServerIdDraft, setMcpServerIdDraft] = useState<string | null>(null);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [clearApiKey, setClearApiKey] = useState(false);
+
+  const mode = modeDraft ?? props.settings.mode;
+  const localHindsightUrl = localUrlDraft ?? props.settings.localHindsightUrl ?? "";
+  const bankId = bankIdDraft ?? props.settings.bankId ?? "";
+  const mcpServerId = mcpServerIdDraft ?? props.settings.mcpServerId ?? "";
+  const memoryEnabled = mode !== "off";
+
+  const handleSave = async () => {
+    const ok = await props.onSave({
+      _tag: "update-settings",
+      mode,
+      localHindsightUrl: localHindsightUrl.trim() || null,
+      bankId: bankId.trim() || null,
+      mcpServerId: mcpServerId.trim() || null,
+      ...(clearApiKey
+        ? { apiKey: null }
+        : apiKeyDraft.trim()
+          ? { apiKey: apiKeyDraft.trim() }
+          : {}),
+    });
+    if (ok) {
+      setModeDraft(null);
+      setLocalUrlDraft(null);
+      setBankIdDraft(null);
+      setMcpServerIdDraft(null);
+      setApiKeyDraft("");
+      setClearApiKey(false);
+      toastManager.add({ type: "success", title: gt`Memory settings saved` });
+    }
+  };
+
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 p-3">
+        <div>
+          <div className="font-medium text-foreground">
+            <T>Enable bot memory</T>
+          </div>
+          <p className="text-2xs text-muted-foreground">
+            <T>Turn off to disable persistent memory retrieval and updates for this bot.</T>
+          </p>
+        </div>
+        <Switch
+          checked={memoryEnabled}
+          disabled={props.saving}
+          aria-label={gt`Enable bot memory`}
+          onCheckedChange={(checked) => {
+            if (!checked) {
+              setModeDraft("off");
+            } else {
+              setModeDraft(props.settings.mode === "off" ? "openbot" : props.settings.mode);
+            }
+          }}
+        />
+      </div>
+
+      <div className="space-y-1">
+        <div className="text-2xs font-medium text-muted-foreground">
+          <T>Memory backend</T>
+        </div>
+        <Select
+          value={mode}
+          disabled={props.saving}
+          onValueChange={(value) => {
+            if (typeof value === "string" && isMemoryMode(value)) setModeDraft(value);
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Memory backend`}>
+            <SelectValue>
+              {(value: string) =>
+                isMemoryMode(value) ? messages(MEMORY_MODE_LABELS[value]) : value
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup>
+            <SelectItem value="openbot">{messages(MEMORY_MODE_LABELS.openbot)}</SelectItem>
+            <SelectItem value="hindsight">{messages(MEMORY_MODE_LABELS.hindsight)}</SelectItem>
+            <SelectItem value="mem0">{messages(MEMORY_MODE_LABELS.mem0)}</SelectItem>
+            <SelectItem value="off">{messages(MEMORY_MODE_LABELS.off)}</SelectItem>
+          </SelectPopup>
+        </Select>
+      </div>
+
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-2xs font-medium text-muted-foreground">
+            <T>Local Hindsight URL</T>
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={props.saving}
+            onClick={() => setLocalUrlDraft(OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL)}
+          >
+            <T>Use local default</T>
+          </Button>
+        </div>
+        <Input
+          size="sm"
+          disabled={props.saving}
+          value={localHindsightUrl}
+          placeholder={OPENBOT_HINDSIGHT_LOCAL_DEFAULT_URL}
+          onChange={(event) => setLocalUrlDraft(event.target.value)}
+        />
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div className="space-y-1">
+          <div className="text-2xs font-medium text-muted-foreground">
+            <T>Bank ID</T>
+          </div>
+          <Input
+            size="sm"
+            disabled={props.saving}
+            value={bankId}
+            placeholder={gt`Optional memory bank ID`}
+            onChange={(event) => setBankIdDraft(event.target.value)}
+          />
+        </div>
+        <div className="space-y-1">
+          <div className="text-2xs font-medium text-muted-foreground">
+            <T>MCP server ID</T>
+          </div>
+          <Input
+            size="sm"
+            disabled={props.saving}
+            value={mcpServerId}
+            placeholder={gt`Optional MCP server ID`}
+            onChange={(event) => setMcpServerIdDraft(event.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-2xs font-medium text-muted-foreground">
+            <T>External memory API key</T>
+          </span>
+          {props.settings.hasApiKey ? (
+            <Badge size="sm" variant="secondary">
+              <T>Configured</T>
+            </Badge>
+          ) : null}
+        </div>
+        <Input
+          size="sm"
+          type="password"
+          disabled={props.saving || clearApiKey}
+          value={apiKeyDraft}
+          placeholder={
+            props.settings.hasApiKey
+              ? gt`Enter new API key to replace existing`
+              : gt`API key (optional)`
+          }
+          onChange={(event) => setApiKeyDraft(event.target.value)}
+        />
+        {props.settings.hasApiKey ? (
+          <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+            <span>
+              <T>Remove stored API key</T>
+            </span>
+            <Switch
+              checked={clearApiKey}
+              disabled={props.saving}
+              onCheckedChange={(checked) => setClearApiKey(Boolean(checked))}
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex justify-end pt-1">
+        <Button type="button" size="sm" disabled={props.saving} onClick={() => void handleSave()}>
+          <SaveIcon className="size-3.5" aria-hidden />
+          <T>Save settings</T>
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -289,9 +575,13 @@ function BotMemoriesModal({
   );
   const snapshot = AsyncResult.getOrElse(result, () => null);
   const memories = snapshot?.memories ?? null;
+  const archivedMemories = snapshot?.archivedMemories ?? [];
+  const archivedCount = snapshot?.archivedCount ?? archivedMemories.length;
+  const memorySettings = snapshot?.memorySettings ?? DEFAULT_MEMORY_SETTINGS;
   const change = useAtomCommand(serverEnvironment.changeOpenBotBotMemory, {
     reportFailure: false,
   });
+  const [tab, setTab] = useState<"active" | "archived" | "settings">("active");
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -318,6 +608,10 @@ function BotMemoriesModal({
     const text = memory.text.toLocaleLowerCase();
     return words.every((word) => text.includes(word));
   });
+  const archivedMatches = archivedMemories.filter((memory) => {
+    const text = memory.text.toLocaleLowerCase();
+    return words.every((word) => text.includes(word));
+  });
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -337,77 +631,159 @@ function BotMemoriesModal({
         </DialogHeader>
         <DialogPanel>
           <div className="grid gap-4">
-            {snapshot !== null ? (
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>
-                  <T>Always-included budget</T>
-                </span>
-                <span className="tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={tab === "active" ? "secondary" : "ghost"}
+                  onClick={() => setTab("active")}
+                >
+                  <T>
+                    Active (<Var>{memories?.length ?? 0}</Var>)
+                  </T>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={tab === "archived" ? "secondary" : "ghost"}
+                  onClick={() => setTab("archived")}
+                >
+                  <ArchiveIcon className="size-3" aria-hidden />
+                  <T>
+                    Archived (<Var>{archivedCount}</Var>)
+                  </T>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={tab === "settings" ? "secondary" : "ghost"}
+                  onClick={() => setTab("settings")}
+                >
+                  <SettingsIcon className="size-3" aria-hidden />
+                  <T>Settings</T>
+                </Button>
+              </div>
+              {snapshot !== null && tab === "active" ? (
+                <span className="text-xs text-muted-foreground tabular-nums">
                   {formatByteBudget(snapshot.essentialBytes, snapshot.essentialBudgetBytes)}
                 </span>
-              </div>
-            ) : null}
-            <BotMemoryEditor
-              label={gt`New memory`}
-              initial=""
-              showInclusionPicker
-              saveLabel={gt`Add memory`}
-              saving={saving}
-              onSave={(text, inclusion) =>
-                run({ _tag: "create", text, inclusion }, gt`Could not save the memory.`)
-              }
-            />
-            {memories === null ? (
-              <p className="text-sm text-muted-foreground" role="status">
-                <T>Loading memories…</T>
-              </p>
-            ) : memories.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                <T>No memories yet. Save facts and preferences this bot should remember.</T>
-              </p>
+              ) : null}
+            </div>
+
+            {tab === "settings" ? (
+              <BotMemorySettingsForm
+                settings={memorySettings}
+                saving={saving}
+                onSave={(next) => run(next, gt`Could not save memory settings.`)}
+              />
+            ) : tab === "archived" ? (
+              archivedMemories.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  <T>No archived memories. Archived items can be restored at any time.</T>
+                </p>
+              ) : (
+                <>
+                  <InputGroup>
+                    <InputGroupAddon>
+                      <SearchIcon aria-hidden />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      type="search"
+                      aria-label={gt`Search archived memories`}
+                      placeholder={gt`Search archived memories`}
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                    />
+                  </InputGroup>
+                  {archivedMatches.length === 0 ? (
+                    <p className="text-sm text-muted-foreground" role="status">
+                      <T>No archived memories match.</T>
+                    </p>
+                  ) : (
+                    <ul className="divide-y">
+                      {archivedMatches.map((memory) => (
+                        <ArchivedMemoryRow
+                          key={memory.id}
+                          memory={memory}
+                          saving={saving}
+                          onRestore={(memoryId) =>
+                            run(
+                              { _tag: "restore", memoryId },
+                              gt`Could not restore the archived memory.`,
+                            )
+                          }
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )
             ) : (
               <>
-                <InputGroup>
-                  <InputGroupAddon>
-                    <SearchIcon aria-hidden />
-                  </InputGroupAddon>
-                  <InputGroupInput
-                    type="search"
-                    aria-label={gt`Search memories`}
-                    placeholder={gt`Search memories`}
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
-                </InputGroup>
-                {matches.length === 0 ? (
+                <BotMemoryEditor
+                  label={gt`New memory`}
+                  initial=""
+                  showInclusionPicker
+                  saveLabel={gt`Add memory`}
+                  saving={saving}
+                  onSave={(text, inclusion) =>
+                    run({ _tag: "create", text, inclusion }, gt`Could not save the memory.`)
+                  }
+                />
+                {memories === null ? (
                   <p className="text-sm text-muted-foreground" role="status">
-                    <T>No memories match.</T>
+                    <T>Loading memories…</T>
+                  </p>
+                ) : memories.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    <T>No memories yet. Save facts and preferences this bot should remember.</T>
                   </p>
                 ) : (
-                  <ul className="divide-y">
-                    {matches.map((memory) => (
-                      <BotMemoryRow
-                        key={memory.id}
-                        memory={memory}
-                        saving={saving}
-                        onChange={run}
+                  <>
+                    <InputGroup>
+                      <InputGroupAddon>
+                        <SearchIcon aria-hidden />
+                      </InputGroupAddon>
+                      <InputGroupInput
+                        type="search"
+                        aria-label={gt`Search memories`}
+                        placeholder={gt`Search memories`}
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
                       />
-                    ))}
-                  </ul>
+                    </InputGroup>
+                    {matches.length === 0 ? (
+                      <p className="text-sm text-muted-foreground" role="status">
+                        <T>No memories match.</T>
+                      </p>
+                    ) : (
+                      <ul className="divide-y">
+                        {matches.map((memory) => (
+                          <BotMemoryRow
+                            key={memory.id}
+                            memory={memory}
+                            saving={saving}
+                            onChange={run}
+                          />
+                        ))}
+                      </ul>
+                    )}
+                    {words.length === 0 ? (
+                      <div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive-outline"
+                          disabled={saving}
+                          onClick={() => void clearAll()}
+                        >
+                          <T>Clear all memories</T>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </>
                 )}
-                {words.length === 0 ? (
-                  <div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="destructive-outline"
-                      disabled={saving}
-                      onClick={() => void clearAll()}
-                    >
-                      <T>Clear all memories</T>
-                    </Button>
-                  </div>
-                ) : null}
               </>
             )}
           </div>

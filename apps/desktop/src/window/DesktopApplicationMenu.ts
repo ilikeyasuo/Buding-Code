@@ -510,6 +510,22 @@ export const make = Effect.gen(function* () {
                   ),
               },
               {
+                label: m(msg("Follow-ups")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.followUps",
+                    dispatchMenuAction("openbot.workspace.followUps"),
+                  ),
+              },
+              {
+                label: m(msg("Archived Threads")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.archivedThreads",
+                    dispatchMenuAction("openbot.workspace.archivedThreads"),
+                  ),
+              },
+              {
                 label: m(msg("Schedule")),
                 click: () =>
                   runMenuEffect(
@@ -531,6 +547,14 @@ export const make = Effect.gen(function* () {
                   runMenuEffect(
                     "openbot.workspace.email",
                     dispatchMenuAction("openbot.workspace.email"),
+                  ),
+              },
+              {
+                label: m(msg("Google Meet")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.meet",
+                    dispatchMenuAction("openbot.workspace.meet"),
                   ),
               },
               {
@@ -563,6 +587,14 @@ export const make = Effect.gen(function* () {
                   runMenuEffect(
                     "openbot.workspace.library",
                     dispatchMenuAction("openbot.workspace.library"),
+                  ),
+              },
+              {
+                label: m(msg("Spreadsheet Editor")),
+                click: () =>
+                  runMenuEffect(
+                    "openbot.workspace.spreadsheet",
+                    dispatchMenuAction("openbot.workspace.spreadsheet"),
                   ),
               },
               {

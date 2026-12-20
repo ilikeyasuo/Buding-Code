@@ -24,6 +24,10 @@ const WORKSPACE_ACTION_PREFIX = "openbot.workspace.";
 
 const WORKSPACE_TOOLS = new Set<OpenBotWorkspaceModal>([
   "tasks",
+  "followUps",
+  "archivedThreads",
+  "spreadsheet",
+  "meet",
   "search",
   "schedule",
   "workflows",

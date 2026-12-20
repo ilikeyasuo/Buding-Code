@@ -16,6 +16,8 @@ import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
+  ArchiveIcon,
+  BellIcon,
   BellOffIcon,
   BotIcon,
   CalendarClockIcon,
@@ -24,6 +26,7 @@ import {
   ChevronDownIcon,
   Code2Icon,
   EyeOffIcon,
+  FileSpreadsheetIcon,
   FilterIcon,
   FolderIcon,
   FolderOpenIcon,
@@ -39,6 +42,7 @@ import {
   StoreIcon,
   TableIcon,
   UsersIcon,
+  VideoIcon,
   WorkflowIcon,
   MoreHorizontalIcon,
   PinIcon,
@@ -979,6 +983,14 @@ export function BotsSidebar() {
                       <ListTodoIcon aria-hidden />
                       <T>Tasks</T>
                     </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("followUps")}>
+                      <BellIcon aria-hidden />
+                      <T>Follow-ups</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("archivedThreads")}>
+                      <ArchiveIcon aria-hidden />
+                      <T>Archived threads</T>
+                    </MenuItem>
                     <MenuItem onClick={() => openOpenBotWorkspaceModal("schedule")}>
                       <CalendarDaysIcon aria-hidden />
                       <T>Schedule</T>
@@ -995,6 +1007,10 @@ export function BotsSidebar() {
                       <FolderOpenIcon aria-hidden />
                       <T>Library</T>
                     </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("spreadsheet")}>
+                      <FileSpreadsheetIcon aria-hidden />
+                      <T>Spreadsheet editor</T>
+                    </MenuItem>
                   </MenuGroup>
                   <MenuSeparator />
                   <MenuGroup>
@@ -1004,6 +1020,10 @@ export function BotsSidebar() {
                     <MenuItem onClick={() => openOpenBotWorkspaceModal("email")}>
                       <MailIcon aria-hidden />
                       <T>Email</T>
+                    </MenuItem>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("meet")}>
+                      <VideoIcon aria-hidden />
+                      <T>Google Meet</T>
                     </MenuItem>
                     <MenuItem onClick={() => openOpenBotWorkspaceModal("crm")}>
                       <UsersIcon aria-hidden />

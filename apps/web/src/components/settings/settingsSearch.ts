@@ -640,6 +640,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("scroll position anchor jump bottom end last message reply start reading")],
   },
   {
+    id: "show-acp-notes",
+    title: msg("Show ACP notes"),
+    to: "/settings/chat",
+    searchTerms: [msg("acp notes status timeline internal agent client protocol")],
+  },
+  {
     id: "tool-call-visibility",
     title: msg("Tool calls in chat"),
     to: "/settings/chat",
@@ -1788,6 +1794,22 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "outlook",
+    title: msg("Outlook Mail & Calendar"),
+    to: "/settings/channels",
+    targetId: "outlook",
+    searchTerms: [
+      msg("outlook microsoft 365 office mail calendar oauth draft send confirmation connector"),
+    ],
+  },
+  {
+    id: "google-meet",
+    title: msg("Google Meet & Transcription"),
+    to: "/settings/channels",
+    targetId: "google-meet",
+    searchTerms: [msg("google meet call join leave live transcript transcription model")],
+  },
+  {
     id: "approval-automation",
     title: msg("Approval automation & finish check"),
     to: "/settings/platform",
@@ -1827,6 +1849,22 @@ const SETTINGS_SEARCH_ITEMS = [
       msg("Import from Hermes Agent"),
       msg("Import bots from ZIP"),
     ],
+  },
+  {
+    id: "follow-ups",
+    title: msg("Follow-ups & Proactivity"),
+    to: "/settings/bots",
+    targetId: "follow-ups",
+    searchTerms: [
+      msg("follow ups proactive assistance commitments watched pull requests snooze review"),
+    ],
+  },
+  {
+    id: "bot-archived-threads",
+    title: msg("Archived Bot Threads & Auto-Archive"),
+    to: "/settings/bots",
+    targetId: "bot-archived-threads",
+    searchTerms: [msg("auto archive idle bot threads sweep restore delete max open threads")],
   },
   {
     id: "dynamic-island",

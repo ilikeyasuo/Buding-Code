@@ -4,10 +4,13 @@ import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
 import {
+  ArchiveIcon,
+  BellIcon,
   BlocksIcon,
   BotIcon,
   CalendarClockIcon,
   CalendarIcon,
+  FileSpreadsheetIcon,
   FileTextIcon,
   FolderOpenIcon,
   HashIcon,
@@ -24,6 +27,7 @@ import {
   StoreIcon,
   Table2Icon,
   UsersIcon,
+  VideoIcon,
   WorkflowIcon,
 } from "lucide-react";
 
@@ -224,6 +228,106 @@ export function useOpenBotPaletteItems(): ReadonlyArray<
       icon: <ListTodoIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openOpenBotWorkspaceModal("tasks");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:follow-ups",
+      searchTerms: [
+        "follow-ups",
+        "follow ups",
+        "proactivity",
+        "proactive",
+        "commitments",
+        "watched prs",
+        "assistance",
+        "openbot",
+        "bots",
+      ],
+      title: gt`Open follow-ups & proactivity`,
+      description: gt`Track commitments, watched PRs, and proactive assistance offers`,
+      icon: <BellIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("followUps");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:archived-threads",
+      searchTerms: [
+        "archived threads",
+        "auto-archive",
+        "idle threads",
+        "restore",
+        "sweep",
+        "openbot",
+        "bots",
+      ],
+      title: gt`Open archived bot threads`,
+      description: gt`Restore archived bot threads and configure auto-archive policies`,
+      icon: <ArchiveIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("archivedThreads");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:spreadsheet",
+      searchTerms: [
+        "spreadsheet",
+        "xlsx",
+        "excel",
+        "cells",
+        "workbook",
+        "sheet",
+        "openbot",
+        "bots",
+      ],
+      title: gt`Open spreadsheet editor (XLSX)`,
+      description: gt`View and edit Excel workbooks in shared files or bot workspaces`,
+      icon: <FileSpreadsheetIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("spreadsheet");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:meet",
+      searchTerms: [
+        "google meet",
+        "meet",
+        "transcription",
+        "call",
+        "meeting",
+        "transcript",
+        "openbot",
+        "bots",
+      ],
+      title: gt`Open Google Meet & transcription`,
+      description: gt`Join Google Meet calls with bots and view live transcripts`,
+      icon: <VideoIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("meet");
+      },
+    },
+    {
+      kind: "action",
+      value: "action:openbot:outlook",
+      searchTerms: [
+        "outlook",
+        "microsoft 365",
+        "office 365",
+        "outlook mail",
+        "outlook calendar",
+        "connector",
+        "openbot",
+        "bots",
+      ],
+      title: gt`Open Outlook Mail & Calendar`,
+      description: gt`Connect Microsoft 365 accounts and approve pending draft sends`,
+      icon: <MailIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openOpenBotWorkspaceModal("integrations", { integrationsTab: "outlook" });
       },
     },
     {

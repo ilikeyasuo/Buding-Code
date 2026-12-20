@@ -555,6 +555,7 @@
   "04ea50285b00dcdd": "Общее",
   "04ec3abe9a3aecbc": "No bots yet.",
   "04ed924eb1f8aa9a": "Default chat / channel ID (optional)",
+  "0d85c4aeb150f9e0": "Connection locale override (e.g. en, es, fr, ja, optional)",
   "04f0afcb696860e0": "Сбросить заблаговременные панели к значению по умолчанию",
   "04f54f84318fea01": "или обновите вручную с помощью",
   "04f729dd1a840032": "Не удалось скопировать ссылку на веб-приложение",
@@ -857,6 +858,8 @@
   "075797c48575b7e8": "Показать исходник Markdown",
   "075d29f5f2849178": "Приложения, которым нужен собственный client ID, подключить нельзя.",
   "0760a433942200f5": "Disable Socket Mode (clear App-Level Token)",
+  "9bcf31befa20ea79": "WhatsApp failure notices",
+  "4c6c5fbe4c49a2a2": "Send failure notices in private groups",
   "0763552418368d2a": "Open dashboard pages",
   "0765135698602fa1": "Широта",
   "077205f7885739ca": ["Send feedback or ask ", ["agent"], " to update this page…"],
@@ -1123,6 +1126,17 @@
   ],
   "09ad1c1b48f4751e": "It moves to Deleted channels, where you can restore it.",
   "09ae1b666d3f7a52": "Incoming",
+  "511c8cdc9461b737": [
+    "Custom chat status texts: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c3034d65c4266b77": "Customize automated status messages sent to users on this channel. Leave a field blank to use the default message.",
+  "d606fb0fa52bd72f": "Loading status texts…",
+  "1730d6b8786f9dd9": "Reset to defaults",
+  "cca8f32707933f44": "Save status texts",
   "09afcdf63ff36582": [
     [
       "kind",
@@ -1812,6 +1826,9 @@
   "0f07e21a024523ec": "Сбросить проверку обновлений провайдеров к значению по умолчанию",
   "0f0d7e2b0abc4796": "Desktop ready",
   "0f1793681944f6a3": "Create share link",
+  "6b8b8c6119ed4321": "OpenBot built-in",
+  "c32046d6f22a3c02": "Hindsight",
+  "cda9ec39b7eb80b5": "Mem0",
   "0f1b6a056664b5d9": "Не удалось открыть путь",
   "0f2b30ac22430332": "Could not load older messages.",
   "0f2d3267c005ee86": "причина",
@@ -2049,6 +2066,15 @@
   "1139239b7799ba65": "Нажатия клавиш в записи",
   "113d7f067318dad1": "My Computers",
   "113f4c938c04b3d5": "Always include in prompts",
+  "a6ecd131d67ddb6f": "Archive memory",
+  "69ad389267559591": "Could not archive the memory.",
+  "e3b4dad61e4853f9": "Restore memory",
+  "ef4e1f2c208caa93": "Memory settings saved",
+  "aafdde1f0cc1c979": "Enable bot memory",
+  "95d1456309c50a6f": "Memory backend",
+  "82d0f6669a1a3227": "Optional memory bank ID",
+  "520de23dafbd6428": "Optional MCP server ID",
+  "a51cdfb803b0c1a0": "Enter new API key to replace existing",
   "113f80410a1d881b": "Поиск тредов или проектов...",
   "114072624c01ed47": "Поиск файлов проекта…",
   "114270ff3af87c90": "Configure a relay node in Server settings to synchronize devices across networks.",
@@ -2058,6 +2084,9 @@
   "1156c17fac334260": "Эта папка больше недоступна.",
   "1157f537c401b4c1": "Показать субагентов",
   "115c69de3202f664": "Открыть",
+  "0294c040fa1a310c": "Commitment",
+  "498919a0542a5d2b": "Goal",
+  "29b30bc91fe8ae36": "Idea",
   "115e0df4e8da2704": "Исполнители",
   "1164eadb66b5d232": "Ожидание адреса MagicDNS",
   "1165e8fad8e3e91d": "Search workflows",
@@ -3079,6 +3108,9 @@
   "1b8673101ad26dfd": "Не удалось загрузить просмотрщик текста. Закройте файл и повторите попытку.",
   "1b8bff3c6b607a41": ["Выполнено ", ["completed"], "/", ["total"]],
   "1b8cfc667adcf52e": "Сбросить открытие тредов с последнего сообщения",
+  "f31af8bb4e395e72": "Display ACP status notes in chat timelines when available.",
+  "5b97707fcb8f12d1": "Reset show ACP notes to default",
+  "a19a16cb1b1bad94": "Show ACP notes",
   "1b8e5125412bfefb": "Поделиться с гостем",
   "1b8f492d69c748bf": "Не удалось открыть в просмотрщике файлов",
   "1b91102b645bea8e": "Ожидание подписи Passkey",
@@ -3604,6 +3636,9 @@
   "1fd36ece520b22eb": "Робот",
   "1fd83569bffef27c": "Вернуть из отложенных",
   "1fd84d1550e1213f": "error",
+  "fda52e944dabf61c": "Busy",
+  "89f3fb98b35f8a8d": "Delegated",
+  "57a22d22bafcb893": "No answer",
   "b9505d17a48ab12c": "Slack workspace",
   "25bbdc60f605c256": "Discord server",
   "27ed4f755e2b7e1f": "Webhook URL copied (localhost only)",
@@ -4876,6 +4911,9 @@
   "2a78298ac8602fd6": "Dispatching…",
   "2a79313f5896508a": "Short role or listing title",
   "2a7b1c51d9336628": "Max Agents",
+  "53000b1018b91274": "Show ACP Notes",
+  "384f7a736b2113a8": "Default Locale",
+  "63349e5f1a4f73df": "Auto (e.g. en)",
   "2a84feba2a5a0f50": "Не удалось начать привязку T3 Chat:",
   "2a87380f9cfca8b4": "Вход выполнен. Откройте доступ к этому компьютеру, чтобы приложение могло к нему подключиться.",
   "2a8a775041a05483": "Mark read",
@@ -5056,6 +5094,8 @@
   "2bbc9740fcff8485": ["Delete ", ["routine"], "?"],
   "2bc15e77eb0c700f": "Устарело",
   "2bc3819674e31891": "Configured",
+  "f83e571fffdc7011": "Remove stored API key",
+  "d1401da889332862": "Save settings",
   "2bccae03f036416f": "Симулятор",
   "2bcccc63d8bf9734": "Сбросить продолжение тредов после перезапуска к значению по умолчанию",
   "2bce3b936f21fc05": "NEAR account ID",
@@ -5796,6 +5836,76 @@
     ". Возможно, комбинация занята другим приложением."
   ],
   "3193808810f8b986": "No stored files yet.",
+  "91d0cfe150477c09": "Joining",
+  "0f45f0febd5ba68c": "Waiting for admit",
+  "f86a4937b2777591": "Joined",
+  "335842fe7be3370a": "Could not load Google Meet calls.",
+  "1bf0f13ad76adc33": "Bot joining Google Meet",
+  "c039dcd0b0c0fb05": "Could not join Google Meet",
+  "3898b75cff466b29": "Left Google Meet call",
+  "1b8b02c4b5969a9a": "Meet model updated",
+  "051b8a136b96d7c1": "Meet URL or code (e.g. abc-defg-hij)",
+  "713f762891322351": "Bot joining call",
+  "7fe7f4cec5180644": "Guest display name (optional)",
+  "39bd0a3ae7d37d6f": "Call transcription model",
+  "82635d8e0f5c3f07": "Default Meet model",
+  "c1b6407c43948b9d": "Speaker",
+  "9e4dfc48494666d1": "Add transcript note…",
+  "ea827840c73f7a44": "Join Google Meet",
+  "d84fdaa09c7bae72": "Send a bot into a Google Meet call to transcribe the conversation and take notes.",
+  "f6e0cf7cd61839b2": "Join call",
+  "6c0c98d3106a05aa": "Default Meet model",
+  "448570d5cd2c16c5": [
+    "Current: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "36a458b31bdeddb5": [
+    "Current: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a39c91b9ed571df1": "Loading Google Meet calls…",
+  "021197e2b2c0e5eb": "No active or recent Google Meet calls.",
+  "42ca7a285308a1d6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " lines"
+  ],
+  "880f53eb07926ee8": [
+    "Joined",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2b9af362d01be795": [
+    "Ended",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "947df8384386e664": "Open Meet",
+  "334ee53855b5aabb": "Leave call",
+  "367f372051efb02a": "No transcript entries yet.",
+  "1819302a801cbfc5": "Append",
+  "3d56d1333a99cfc4": "Google Meet & Live Transcription",
+  "ab47881f6db731c5": "Join Google Meet calls with your bots, review live transcripts, and configure Meet models.",
   "399464912a7a0d71": "Mobile device request declined",
   "980b89b1e12ab019": "Loading mobile device requests…",
   "a2599fafc4282f07": "Pending mobile device requests",
@@ -5829,6 +5939,51 @@
       "v": "v"
     }
   ],
+  "62c0e0e392bfc71a": "Outlook Mail",
+  "be1dad4f2a303cb0": "Outlook Calendar",
+  "c165419f9d5d4e08": "Outlook OAuth configuration saved",
+  "7e8f012aef4697d2": "Microsoft authorization opened in browser",
+  "ae9a457536e8078b": "Outlook account connected",
+  "f202522b2e80a5be": "Outlook token refreshed",
+  "df1dc8d0449215da": ["Disconnect Outlook account \"", ["email"], "\"?"],
+  "e5253c94ef18da8f": "Outlook account disconnected",
+  "3527dcdc2807843f": "Outlook draft approved and sent",
+  "2213fc442a0779fc": "Outlook send cancelled",
+  "d3458b8ce3972c1c": "Authorization code",
+  "a6b4c548cc749c60": "Azure Application (client) ID",
+  "fdbd6a9f32c233ca": "Client secret configured (enter to replace)",
+  "1e68f4bd924b7480": "Client secret (optional for public clients)",
+  "0a417f87feb502fd": "Tenant ID (default: common)",
+  "66c70182420e3cdb": "Outlook email address",
+  "a8e96ba1dcc72d72": "Microsoft Graph access token",
+  "29113d366db0a77f": "Loading Outlook Mail & Calendar status…",
+  "78d452a897c7344b": [
+    "Pending Outlook send confirmations (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "010379c417b30e1e": "Approve & send",
+  "58aa12ee61505c4c": "Connected Outlook accounts",
+  "b3b13f55c3465c21": "Connect Microsoft 365 or Outlook.com accounts for built-in Mail and Calendar MCP tools.",
+  "0bfbe42bcabe8fa5": "No Outlook accounts connected yet.",
+  "c79eb9a301b9c9ec": [
+    "Expires:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "29c28a0dbbf00b39": "Scopes:",
+  "278a1c5f2de39b05": "Sign in with Microsoft",
+  "24baad70a40123cd": "Complete Microsoft OAuth",
+  "d28e3c65f2cf1842": "Finish signing in via the browser window or paste the authorization code below.",
+  "ad5ec77fa58a17c8": "Reopen link",
+  "12c8491025dbecc9": "Microsoft Azure OAuth configuration",
+  "febac3052e47498d": "Or connect with an access token",
   "31951cb0a84889e1": "Домой",
   "3199a26428645db5": "Удерживайте, чтобы говорить",
   "31a5d0d40a2acad4": "Сначала назовите тему.",
@@ -6286,6 +6441,7 @@
   "355888dd870327db": "Fit to view",
   "355a2fee28a2a337": "Полосками",
   "355a6fe114d7ab99": "Gateway",
+  "434469ccc4f43090": "Status texts",
   "355f11d151598dc4": "Получить возможности оркестрации",
   "356a351409aa54b5": ["сервер ", ["label"]],
   "356ea4cc1804d63c": "Предпросмотр и дифф",
@@ -6479,6 +6635,7 @@
   "368639f5fb5b6e49": ["Пул-реквест ", ["pullRequest"]],
   "36950c27b14ef41d": "Actor",
   "369a09a8114727bc": "Код подтверждения скопирован",
+  "1fd367023ef97a7b": "GitHub personal access token (ghp_… or github_pat_…)",
   "36a3e7febd54104c": "Проверка машин…",
   "36a71e4aa21e0b7a": "Долгота",
   "36a859115a6595f4": "Редактировать в поле ввода",
@@ -6925,6 +7082,10 @@
   "3a5d514c08247446": "telegram discord slack whatsapp github connectors email imap smtp",
   "a16b74c239efd66c": "Google Apps",
   "51cb57f2ad6ece12": "google apps gmail calendar drive oauth allowance credits limits permissions connector",
+  "1d623dd60289bc45": "Outlook Mail & Calendar",
+  "bd5ec17ca98877bd": "outlook microsoft 365 office mail calendar oauth draft send confirmation connector",
+  "ea9e7749055fa3d2": "Google Meet & Transcription",
+  "443a26db9ef07351": "google meet call join leave live transcript transcription model",
   "e64b156c48841d0e": "Approval automation & finish check",
   "2416993438c1f0b5": "auto approve finish check plan continuation openbot agent automation",
   "dc34528452f7a539": "Agent RBAC & Server Safe Mode",
@@ -6949,6 +7110,7 @@
   "3a7cb50c01031bdc": "Не определяет ни одного воркфлоу",
   "3a851981dc1fdfc4": "С интервалом",
   "3a8def2399fbc3bb": "Binary preview is not supported for this file type.",
+  "7f37f660ec65db1f": "Interactive spreadsheet viewer and cell editor.",
   "3a8efe91af5691da": "Включая игнорируемые файлы, кроме node_modules.",
   "3a962d28552f422c": "Страница браузера",
   "3a98fb7d709aef42": "Фильтровать репозитории…",
@@ -8608,7 +8770,7 @@
   "454bb336dd9f898e": "Назад",
   "455002c606a67b6d": "Выберите работающий локальный сервер, чтобы открыть его в этой вкладке.",
   "455919ad97c180a4": "Connectors & External Channels",
-  "95b6e4c7fdf9eb2e": "Connect Google Apps (Gmail, Calendar, Drive), GitHub workflows, or Telegram, Discord, Slack, and WhatsApp bots.",
+  "9b4a7cc1a965ee56": "Connect Google Apps, Outlook Mail & Calendar, Google Meet, GitHub accounts, or Telegram, Discord, Slack, and WhatsApp bots.",
   "455a49ba1fb24aef": "Новый терминал",
   "455cb08bf8dff9c6": "Значение",
   "4567f447ab644255": "Хост отклонил запрос. Убедитесь, что у вас есть доступ на запись и базовая ветка не разошлась так, что хост не может выполнить слияние.",
@@ -10024,6 +10186,14 @@
   "4fb8f22ba6bb3b31": "Ошибка поиска",
   "4fc09b0b8e318d50": ["Конфликты с ", ["baseBranch"]],
   "4fc630d6b2bf647f": "Restore",
+  "1c7e81a56117bf82": "Enable bot memory",
+  "9ff4edd8a895c339": "Turn off to disable persistent memory retrieval and updates for this bot.",
+  "56e240f256d2201d": "Memory backend",
+  "236175e24380bf60": "Local Hindsight URL",
+  "7e4223330d0b9638": "Use local default",
+  "196c9c3177691ff9": "Bank ID",
+  "6fa78c22ed7a5754": "MCP server ID",
+  "a3e093a11906498b": "External memory API key",
   "156e211925e576eb": "Read-only connection",
   "8710e5c4f1599154": "This paired client does not have host admin permissions for this workspace tool. Ask the host owner to grant access or manage it directly from the host machine.",
   "14c174f7e71dc725": "Could not load workspace data.",
@@ -11381,6 +11551,8 @@
   "5b60debdda719afc": "Сейчас не отвечает.",
   "5b60f98020864bcb": "Вариант по умолчанию",
   "5b629560661127fa": "New webhook signing secret (leave blank to keep current)",
+  "17cfb8df2cd557f4": "Connection locale override (e.g. en, es, fr, ja, leave blank for default)",
+  "f4fbed5b85c611b5": "Failure notice language (e.g. auto, en, es)",
   "5b62b73f2df4950e": "Could not load client computer status.",
   "5b6419104919e4c6": "Файлу темы нужно имя (не более 48 символов).",
   "5b64e8bec77304dd": "Выполнить команду провайдера",
@@ -11561,6 +11733,60 @@
   "5d74e0f8203d214e": "Решённые или отклонённые",
   "5d761add30f7c4ab": "Обрезанная полоса TIFF.",
   "5d79960ab601b701": "Выбрать сочетание",
+  "8ca1c57535ff3e1e": "Capacity",
+  "a52f840424615bcd": "Auto-archive policy saved",
+  "0778891f4f933bbc": "Sweep complete: no idle threads to archive",
+  "8376d2158d5e8480": ["Sweep complete: archived ", ["count"], " idle threads"],
+  "9f319184d70fdfee": "Thread restored",
+  "0117ca4a07efce04": ["Permanently delete archived thread \"", ["title"], "\"?"],
+  "e13ea8395bb1d9bf": "Archived thread deleted",
+  "621505fe805d8890": "Enable automatic idle thread archiving",
+  "c5e6226412162d60": "All bots",
+  "b54bfe30bba802bf": "Search archived threads…",
+  "fbdd5859298feefc": "Delete archived thread",
+  "fa28b78990470234": "Loading archived bot threads…",
+  "bc48db9469060b42": "Auto-archive idle threads policy",
+  "18b52bad4c06d278": [
+    "Automatically archive inactive bot threads. Last sweep:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e76998017eb2c3e7": "Automatically archive inactive bot threads to keep agent workspaces clean.",
+  "7bb3da4aae3ac3d2": "Run sweep now",
+  "0846be9859422699": "Save policy",
+  "1d2ddf7fc8adb064": "Enable automatic idle thread archiving",
+  "284c47dff876f9f2": "Archive after idle days (1–365)",
+  "ec8d56ac8c02debb": "Max open threads per bot (5–500)",
+  "e7be057137e230da": "Sweep interval minutes (5–1440)",
+  "ecde991447a678a1": [
+    "Archived bot threads (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "9de136543f950778": "No archived bot threads match this filter.",
+  "731fd387b3bd65da": [
+    "Closed ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "· Updated",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "bdf1ed2b371cb941": "Load more archived threads",
+  "7d6e193c14e67f27": "Archived Bot Threads & Auto-Archive",
+  "787746e4e0a1a74f": "Configure automatic archiving for idle bot threads, run manual sweeps, and restore or delete archived threads.",
   "5d812e275b4725a8": [
     [
       "status",
@@ -11815,6 +12041,7 @@
   "5fe8a6634a3529f6": "Отправка отзыва",
   "5fedd626d16bd99f": "Нет замеров ресурсов процессов за этот период.",
   "5fee85632b147be1": "Channel connected",
+  "b1d438fa602654ef": "Custom status texts saved",
   "5ff008032f77bf33": "Присоединиться",
   "5ff3b438f09f8e99": [
     [
@@ -12607,6 +12834,9 @@
     ["to"]
   ],
   "66673ba251a6b2e3": "Delete draft",
+  "b47c4212923568ff": "Copy message deep link",
+  "a4537a794c0a7521": "Target bot workspace for attachments",
+  "2f3f5c2de4c69bfa": ["Save ", ["name"], " to bot workspace"],
   "666af1b83069d690": "Не удалось обновить провайдера.",
   "666d3ae547c52d56": ["Показать использование ", ["label"]],
   "66767f7dc1521327": "Чтение PR",
@@ -13926,6 +14156,22 @@
   "6f33fe8770edc483": "Правило расходов сохранено",
   "6f3a7b3922cc79e5": "Уже запрошено",
   "6f3a9131f1518060": "Always-included memories are sent with every turn. Searchable memories are retrieved when relevant.",
+  "859be68e17bebe5a": [
+    "Active (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b55d5b2906e6dd6d": [
+    "Archived (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
   "6f3ff9ebd80f7a0a": [
     "Проверено: ",
     {
@@ -14431,6 +14677,9 @@
     ["name"],
     "."
   ],
+  "eabde8a61027d6fc": "Could not save memory settings.",
+  "2f92f5da80d9dc75": "Search archived memories",
+  "6eba78f0d3905a92": "Could not restore the archived memory.",
   "7362e5585220163d": "Устройство",
   "736406a96ddadcd8": "Только загруженные",
   "7364ee75aca1673d": "Улучшить тариф в T3 Chat",
@@ -15506,6 +15755,186 @@
   "7af89ea0e564f87a": "Port",
   "7b05d792ad825483": "Эта папка пуста.",
   "7b0aa21dde485b57": "Open",
+  "58d2f89f470f1f63": "Dismissed",
+  "b7ba67724938e57d": "Quiet",
+  "e2c861ad176aadec": "Normal",
+  "d018016efa59ce5b": "Conflict",
+  "c68b7204d636fa5d": "Unblocked",
+  "aeb981d8559be27f": "Next step",
+  "507582984c21c54f": "No provider available for follow-up review.",
+  "52f0da56e6453d5e": "Follow-up review paused due to budget limit.",
+  "e2a310978c3759bf": "Mailbox access issue during follow-up scan.",
+  "cae7df10b93a55d2": "GitHub access issue during follow-up scan.",
+  "6de3bff6bf4a9ab2": "Follow-up capacity limit reached.",
+  "580caf8cc8956f54": "Proactive assistance is paused.",
+  "ec5739812ac74c83": "Missing required access for proactive assistance.",
+  "6bd1554bb350d097": "No provider configured for proactive assistance.",
+  "b84da34bdb64e291": "Proactive assistance capacity limit reached.",
+  "a0f5d374d0697d6b": "Model pricing unavailable for proactive assistance.",
+  "fc45e46adb476ac1": "Daily spending limit reached.",
+  "10275a0618ca50b5": "Usage quota limit reached.",
+  "55baf9bbecabc3cc": "Mailbox access issue for proactive assistance.",
+  "300252784b554e17": "Quota reserve threshold reached.",
+  "abee87ca39a89a1e": "Selected assistance model is unavailable.",
+  "3f37cc96afb00dab": "Follow-up title",
+  "83aed4a81e0d6896": "Due timestamp",
+  "3f768f55efb231af": "Due date/time (ISO, optional)",
+  "cd493eea22d592d4": "Unpin follow-up",
+  "36dc9f77aaa33e6a": "Pin follow-up",
+  "d43c208e25b1cef3": "Snooze follow-up",
+  "700242921296b107": "Edit follow-up",
+  "e174b3fb90def03f": "Undo last update",
+  "d4d1236b5a381f7f": "Delete follow-up",
+  "9cf4d316aabe946a": "ISO timestamp (e.g. 2026-12-22T09:00:00Z)",
+  "c696a2abfdb6e2b9": "Follow-up review triggered",
+  "941d0dc8d6d765ac": "Follow-up created",
+  "bd8123884d92c0dd": "Follow-up snoozed",
+  "d6efc7fa4ae31aa9": "Reverted follow-up change",
+  "5508caa82ac1296d": ["Delete follow-up \"", ["title"], "\"?"],
+  "20c22fe254dbe42d": "Watching pull request",
+  "90ac2ee9141f5220": "Stopped watching pull request",
+  "a96397041a3fa31e": "Proactive offer created",
+  "1ae0061fd2cb4944": "Proactive assistance settings saved",
+  "3fce12fd0ebf5a40": "Reset proactive assistance state, stopped kinds, and active offers?",
+  "1d2604f4ff82482c": "Proactive assistance reset",
+  "e9f5f0b23b1237bc": "Follow-up settings saved",
+  "690a1ca5000fa73f": "Personal preferences saved",
+  "332d809bd59ad642": "Personal preferences reset",
+  "a8e58582ffd3d2c1": "Forget all follow-up items and history on this host? This cannot be undone.",
+  "e5338bca4cb8decc": "All follow-ups cleared",
+  "6e2a4a5003ce6e3e": "Filter by topic",
+  "447cd2be540e6bb4": "All topics",
+  "c541d5c04e929d05": "Select bot",
+  "dbb51569c4288f48": "Topic",
+  "180a160f89d51b43": "Source",
+  "874f8a64bcc31137": "Reason or context",
+  "4e96a54e9e8f687a": "Evidence snippet (optional)",
+  "a3c9eed089ed650c": "Suggested reply draft (optional)",
+  "d184cf996268f00f": "Due ISO date (optional)",
+  "2397bb67f038befd": "owner/repo",
+  "523efe0002c1860b": "PR #",
+  "e949abffa67c8c9a": "Pull request number",
+  "232422a6ab550b22": "Assign bot",
+  "69d57c1a7d3928d3": "Default bot",
+  "e5629b0ccab02287": "Offer kind",
+  "ae1060628195d545": "Offer summary message",
+  "f050067c355c8676": "Proposed action or draft reply",
+  "950f2d1d5cb0a502": "Proactive assistance frequency",
+  "977b153649e087ad": "Proactive assistance model",
+  "cf3971d34abdaad6": "No daily cap",
+  "767d3107d2691bd3": "Include this workspace in follow-up scans",
+  "046811c029dac159": "Email mailbox",
+  "ab9762625fd6abac": "Mail follow-up bot",
+  "58c9e5725e1b8ddd": "Optional priorities or topics to pay extra attention to…",
+  "4cb426422d244062": "Unsnooze",
+  "bf565afb9a079ba8": "Suggested draft",
+  "bb2fcfdf1ea68b4c": "Accept draft",
+  "9da14e2e936b947a": [
+    "Due: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "217613c7d4c7b3ab": [
+    "Snoozed until ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "960c52b8d97eea57": [
+    "Updated ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61db16cb495dbcf2": "1 hour",
+  "2af86de492faebe1": "4 hours",
+  "6c30701b85aaeb76": "Tomorrow 9:00",
+  "b099271073929e53": [
+    "Deferred until",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5827fc8628c435a6": [
+    "Expires ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9bcda535100f60b2": "Stop this kind",
+  "21812a9d7d5c1b2b": "Loading follow-ups & proactivity…",
+  "e4ed660659f2c5a2": [
+    "Follow-ups (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a569457c9f7b888f": [
+    "Watched PRs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "7065b70a0801cd5e": [
+    "Proactive assistance (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "4cfd01d21f8bf66d": "Reviewing…",
+  "71d9508fc6ca1906": "Review now",
+  "d50b362a97efcfff": "New follow-up",
+  "00d2e4270fb7acb3": [
+    "Reviews today: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "0e5b5ad60ad361fb": [
+    "Pending signals: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "82c8ff67ca13d851": [
+    "Last checked:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "dae414f8d6e3baf2": [
+    "Next check:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "025496b238e78276": "Create follow-up",
+  "fc769e1fb015f4e4": "No follow-up items match this filter.",
+  "12b9a40d320c0079": "Watch PR",
+  "c0b56be956235c6d": "No pull requests are currently watched for follow-ups.",
+  "df5052971857c574": "Unwatch",
+  "dfb694e8b735b9bb": "Previously unwatched pull requests",
+  "20ff3acb4a3c4683": "Reviews",
+  "6ec1dbd09239399f": "Investigations",
   "7b10d40dd15938e5": "Телефон может подключиться к этому компьютеру. Войдите в приложение с тем же аккаунтом.",
   "7b11edc242a29002": "На ревью",
   "7b189b6efd157f6b": "Автослияние (rebase and merge)",
@@ -15657,6 +16086,8 @@
   "7ca97056e5a14fad": "Не в сети",
   "7ca9c9a15764489d": "GitHub",
   "8fb1b8393d28f906": "Google Apps",
+  "dbb3f5b3cb595789": "Outlook",
+  "eb990068e3f1518a": "Google Meet",
   "8063a64d44d525de": "Password managers (Vault)",
   "7ca9cbe91f1deb2c": "Не удалось завершить настройку захвата",
   "7caa0727e1cf8198": "Этот тред превышает лимит размера вложения. Попробуйте тред покороче.",
@@ -16183,6 +16614,7 @@
     " откроет страницу входа, выберите, что ему разрешено, и подтвердите аккаунтом T3 Connect."
   ],
   "8162e7d684a2083e": "HTML",
+  "334971cd66cc256e": "Save attachments to bot:",
   "81637e5d81ca080e": "Подключение",
   "8164968cf4ddd425": "Let's build a new frontend feature. First check our existing UI components and conventions in the bound workspace, then propose a minimal implementation.",
   "8165e9cbb12d15bc": "Открыть",
@@ -17216,6 +17648,8 @@
   "8a0d63098b57730b": "Рабочая область по умолчанию",
   "8a0ee30310422da0": "Apple Speech сам обрабатывает тишину.",
   "8a135e63b19b5636": "Settings",
+  "d05e82f03d8eb82a": "No archived memories. Archived items can be restored at any time.",
+  "c7ea6a4c27d5499a": "No archived memories match.",
   "91a9a9ac4ad4d609": "All Inboxes",
   "8a14edbbeff4ced8": ["Не удалось обновить облачные настройки окружения: ", ["detail"]],
   "8a180a194cd718f9": "Ориентация",
@@ -18935,6 +19369,8 @@
   "9a31e29d56f5ffe8": "Вход",
   "9a3418943fa54189": "Target",
   "9a352db60da88a7e": ["Actions for ", ["bot"]],
+  "48bf9c9373f87bfc": "Review commitments, watched pull requests, proactive assistance offers, and follow-up preferences.",
+  "5c9791dd2ea898f0": "Configure idle thread auto-archiving, run manual sweeps, and restore or delete archived bot threads.",
   "9a39c49efb0558f8": [
     "Не удалось проверить, какие машины уже привязаны, поэтому выбрать ни одну нельзя: ",
     ["error"]
@@ -19367,6 +19803,16 @@
     ]
   ],
   "9e31e9c0f9c10d66": "Назначайте задачи и распределяйте текущую работу по всем ботам и каналам.",
+  "d7726edf68fa9f00": "Open follow-ups & proactivity",
+  "8815d376b65f4e55": "Track commitments, watched PRs, and proactive assistance offers",
+  "d8e0d288854e7ee7": "Open archived bot threads",
+  "b3b380141e2809c3": "Restore archived bot threads and configure auto-archive policies",
+  "f8f230923a215ec4": "Open spreadsheet editor (XLSX)",
+  "d17ba6bedd8ddcf5": "View and edit Excel workbooks in shared files or bot workspaces",
+  "1d8a585407d9278e": "Open Google Meet & transcription",
+  "a313c441bb731d33": "Join Google Meet calls with bots and view live transcripts",
+  "cc21a0e5f93e2c01": "Open Outlook Mail & Calendar",
+  "48cfd1538e792c89": "Connect Microsoft 365 accounts and approve pending draft sends",
   "9e36adf4dc5897ed": "Выключить",
   "9e38d44d094d1f21": ["Параметру ", ["position"], " нужен ID."],
   "9e3d155e5b7ce987": [
@@ -19845,7 +20291,6 @@
   "a21b972592cbd8b3": "типографика текст оттенки серого сглаживание macos тонкий",
   "a21dc78925a16ea3": "Десктопное приложение возобновило работу, не установив подготовленное обновление.",
   "a21df78ddb99cf73": "macOS System Permissions",
-  "a21ed4804ce55258": "Always-included budget",
   "a225a064cdcfc41a": ["Это устройство ещё не подтверждено на ", ["target"], "."],
   "a23004cfa8efbdcb": "Optional: browse public skills or paste a link to install (no sign-in required).",
   "a2311e0445c5d648": "Откладывать треды до сброса лимитов использования. Включите автовозобновление, чтобы агент продолжил после сброса.",
@@ -20653,6 +21098,45 @@
   "a797a614624e676b": "Сгенерированные",
   "a7aa26cfc1d67279": "Обучение навыкам",
   "a7aaeef8672299a3": "Update the host to edit this workflow.",
+  "1d302469ce479ad6": "Could not open spreadsheet.",
+  "4f438540520bd78e": ["Saved ", ["count"], " cells"],
+  "9684579376a345a9": "Could not save spreadsheet edits",
+  "e9bd2e89762d39d7": "Row added",
+  "71cd25cd69292119": ["Delete row ", ["row"], " from \"", ["sheet"], "\"?"],
+  "84556f49b19d4eb4": "Row deleted",
+  "5f35ba1b9cea221a": "Bot workspace",
+  "ded19836e94fd193": "Relative path to .xlsx file (e.g. reports/budget.xlsx)",
+  "8a417426ab26d6c9": ["Formula or value for cell ", ["cell"]],
+  "98e9769cfa79ae03": "Enter value or formula (=SUM(A1:A5))",
+  "4dca34c5ee5dd509": ["Cell ", ["cell"]],
+  "b5a7a2b996ae35c9": ["Delete row ", ["row"]],
+  "9a782225e88ecace": "Shared files",
+  "6b352672101e3ba5": "Bot workspace",
+  "4b2265bc2be466a0": "Enter the relative path to an .xlsx workbook in shared storage or a bot workspace, or open one directly from the File Library.",
+  "558136dcdc383184": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows × ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " cols"
+  ],
+  "3ffb44e31ade0d2e": "Add row",
+  "b6ecff23c089ee9c": [
+    "Save (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "9bcffb2a3b848f8c": "This sheet is empty. Click Add row to insert data.",
+  "d94a5663cab43db9": "Spreadsheet Editor (XLSX)",
+  "f34468e637bed199": "View and edit Excel workbooks stored in shared files or bot workspaces with inline cell editing and formula support.",
   "a7ae4d73f8f95762": ["Relay не смог связаться с эндпоинтом окружения (", ["reason"], ")."],
   "a7b09e936dbf1853": "Ширина предпросмотра",
   "a7b6785a711810c2": [
@@ -22426,6 +22910,41 @@
   "b4a57013f40abc76": "Rename folder",
   "b4ad44e0fd81b5b8": "Remove link",
   "b4ae29a86f8a6ade": "Токены",
+  "0cadd55f11530680": "Estimated cost",
+  "aa4ddce366a1f6d9": "Active proactive offers",
+  "cc513762a19e679f": "Add offer",
+  "73df363e82bcdf72": "Reset assistance",
+  "87da2438945ca160": "Create offer",
+  "225a462f8fa0121c": "No proactive offers right now.",
+  "bf24d9bcc6aa5d96": "Proactive assistance settings",
+  "b2da46f9015ba095": "Frequency",
+  "55de78b2c0dbf68f": "Model choice",
+  "e039c95d43fb7e02": "Daily budget limit (cents)",
+  "c9abf32989c26d9e": "Quota reserve (%)",
+  "a91794821733cffd": "Allow proactive contact",
+  "6bf110b19d2bb000": "Allow unpriced models",
+  "d69d618e97747933": "Include this workspace in follow-up scans",
+  "9244f2eb4eb6643a": "When enabled, this host participates in automatic follow-up detection.",
+  "6d2b9ce7edcc8065": "Host follow-up settings",
+  "5c80d8ae1b6f47be": "Follow-ups enabled",
+  "6a59388b87c8dc0f": "Send alerts",
+  "816082c49429ce44": "Monitor GitHub PRs",
+  "51e286479e294a18": "Tracked topics",
+  "f152b5cb1155577c": "Timezone",
+  "2754e8daa78dc0d0": "Active window start (0–23h)",
+  "75df64d1dae35420": "Active window end (1–24h)",
+  "fbc79b6d09351b23": "Email mailbox to monitor",
+  "c480afa9855a547b": "Bot handling mail follow-ups",
+  "713d19ba61bc9906": "Focus guidance",
+  "04d4dd86179c60d9": "Personal preferences override",
+  "7aaa106c5ca50955": "Customize your own active hours, topics, and alert preference.",
+  "9230c2f18cec12a6": "Save preferences",
+  "ac537c2750ffe24e": "Alerts",
+  "9109f615489f02dc": "Forget all follow-ups",
+  "bce1806cda2b9306": "Permanently remove all follow-up items and review memory on this host.",
+  "6a6a74e265568441": "Forget all",
+  "91860906b1596c81": "Follow-ups & Proactivity",
+  "c4501833d5a2d181": "Track commitments, watched pull requests, proactive assistance offers, and follow-up review preferences.",
   "b4b0632388906b4a": "Remove labels",
   "b4b32196bc2375bf": "Сначала создайте локальный ключ API выше, прежде чем создавать приглашение.",
   "b4bd920198f2446f": [
@@ -22665,6 +23184,7 @@
     },
     " accessible repositories"
   ],
+  "7bb7550c1c294df1": "Refresh all",
   "b71568956ab7ff02": ["Закрепить ", ["label"]],
   "b71c623f6b725126": "Подключитесь к этому окружению, чтобы увидеть разрешения этого сеанса.",
   "b72837cc5bcc62ce": "Не удалось создать запрос на привязку окружения relay:",
@@ -22781,6 +23301,14 @@
   "b82ec43baf55cf6d": "Сеть",
   "b834492b2dc4da77": "Ревью отклонено",
   "b8362cf9cfe5a44d": "Could not upload picture.",
+  "9af031a0d6e2324b": "Email deep link copied",
+  "628ba2a092ca3f5d": "Could not generate email deep link",
+  "dbb776db19291575": "Opened email deep link",
+  "c19db0239022db56": "Could not resolve email deep link",
+  "be1a081757c63ff2": "Create a bot first to save attachments to a workspace",
+  "3675f530227dd607": "Saved attachment to workspace",
+  "04f1d194e2064dfc": "Attachment already saved",
+  "40f637199fc303cb": "Could not save attachment to workspace",
   "b8366d1d16d38d54": [
     "Whoosh ",
     {
@@ -24645,6 +25173,10 @@
   ],
   "c7e0a52870d63a59": "Allow bots to read and propose CRM updates",
   "c7e136fe8962f267": "Allow bots to retain visited page summaries and research context across turns.",
+  "0f8db6ddf7d2e8a0": "Show ACP Notes",
+  "461589b0bbf7292e": "Display internal ACP status notes in bot chats and channel timelines on this host.",
+  "d290dfd40098a466": "Default Locale",
+  "a1275d74e8b779b6": "Default language tag for external messaging status notices (e.g. en, es, fr, ja). Leave blank to use automatic detection.",
   "c7e4523200298174": [
     "Каждый файл в",
     " ",
@@ -25962,6 +26494,13 @@
   "d080f9f7e518dcdb": "Frontend ready. Point me at a component, screen, or UI bug and let's ship it cleanly.",
   "d08ccb18ce9f350f": "HTTP-подключение к окружению не готово.",
   "d092731cc50e5c3b": "Доверить выбор боту",
+  "ea2a904a62d8ffd3": [
+    "Archived ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "d09775b3946ffc98": "Ассемблер",
   "d09966287c279086": "Строки тредов боковой панели",
   "d09b8a95c6a88c03": "Ни один бот не импортирован.",
@@ -26606,6 +27145,29 @@
   "d5ce22315f427a82": "Loading messaging connections…",
   "a42fc9cd51542884": "Bridge Slack, Discord, Telegram, and WhatsApp chats to your OpenBot channels and orchestrator bots.",
   "9839e5512376d4e1": "Disconnect all",
+  "ee43e9197fa2499b": [
+    "Connected GitHub accounts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "ecaf6d4287ae3cd6": "Add via Device Flow",
+  "71ef105c66570123": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " repos"
+  ],
+  "902655b802cc0aed": "Add another GitHub account by token",
+  "7a9b306b5c1875e9": "Set as default account",
   "d5d3f2346f187a20": "Управлять ключом для чтения вслух",
   "d5dfb268e502f3b3": "Цвета темы должны быть объектами.",
   "d5e3da8fe4351191": "Не удалось скопировать путь к папке в буфер обмена.",
@@ -26846,6 +27408,8 @@
   "d75009ff8e9d41d5": "Своё",
   "d75261886088bf8c": "Connect Telegram, Discord, Slack, WhatsApp, and GitHub workflows directly to this host.",
   "221fa02e30ab100f": "Connect Google accounts, set per-bot Gmail, Calendar, and Drive permissions, and manage daily and monthly call allowances.",
+  "d3ed51546b4bb0e2": "Connect Microsoft 365 or Outlook.com accounts for built-in Outlook Mail and Calendar tools and approve pending draft sends.",
+  "21e3ebd2a93562e9": "Join Google Meet calls with your bots, inspect live transcripts, and configure Meet models.",
   "d756b352c0ab8b98": "Несовместимо",
   "d7577da004121503": "Ключ Gemini или Vertex AI express. Хранится на хосте отдельно.",
   "d758f1dee7bbea5f": "Изменить размер",
@@ -27401,6 +27965,13 @@
   "dc360738243c759c": "Обновить пул-реквест",
   "dc380fc9779d9865": "Runtime overrides (browser profile, voice, accent color)",
   "dc3d2cda81f567dc": "Two-way auto-reply",
+  "a0e4ccabe6e503aa": [
+    "Locale: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "ef9ba4753ce6c8f8": "Token or key is no longer valid. Update credentials to resume this connection.",
   "380829c781e3be6f": "Missing required platform scopes. Re-authorize or update app permissions and reconnect.",
   "4b91958d1c31fbb6": "Rate limited by platform. Automatic backoff is active; retry shortly.",
@@ -27766,6 +28337,8 @@
   "df3f68696bd67079": "Signature text",
   "df402692553d8fd4": "Остальной вывод",
   "df409c667a5d76ec": "Bots",
+  "c782eee4b6136b32": "Follow-ups",
+  "d921f0dd54834f4b": "Archived threads",
   "df432da2f7572281": "Host idle time",
   "df44fd2648fe2216": "Работает на этой машине; агенты запускают его сами.",
   "df473787d3255703": "Освобождать память модели в окружении после простоя.",
@@ -27934,6 +28507,10 @@
   "e0bb6906c1845d91": "Настроить расширенную фоновую активность",
   "e0c130082a159653": "Signing key stored",
   "e0c923ae93cca5ea": "GitHub connected",
+  "ec8d704049bb4468": "GitHub account added",
+  "17d43b9d93af81cd": ["Default GitHub account set to @", ["login"]],
+  "216ad091a2c6e558": ["Remove GitHub account \"@", ["login"], "\"?"],
+  "fe0b1863394030e5": ["GitHub account @", ["login"], " removed"],
   "e0cbb5c79ac6b295": "Не удалось удалить рабочее дерево",
   "e0d076c5eb27f9e9": "Не удалось открыть терминал настройки.",
   "e0d104c2adfd66b8": "Своё",
@@ -28350,6 +28927,7 @@
   "e4984083674503ba": "Spot over-engineering, duplication, and contract drift",
   "e49961fa6e1aa29c": ["Удалить темы из ", ["collectionLabel"]],
   "e49e4b1059a2797c": "прокрутка позиция якорь переход низ конец последнее сообщение ответ начало чтение",
+  "36b32a963079ae3e": "acp notes status timeline internal agent client protocol",
   "e4a5c813644623b8": "Уже привязана",
   "e4ab472e2718aaab": "Select customer",
   "e4b6bd80ab994f6e": "Could not send the recorded task.",
@@ -28549,6 +29127,10 @@
   "e6df81b10404ce9e": "Отправка сейчас недоступна. Завершите текущее действие, затем отправьте.",
   "e6ecab2b3da055f2": "No screenshot loaded yet",
   "e6ed5485e93a9bbe": "Import bots from ZIP",
+  "f0063e55098a0313": "Follow-ups & Proactivity",
+  "21b9c173fc6e6f44": "follow ups proactive assistance commitments watched pull requests snooze review",
+  "a69e6307cc917f35": "Archived Bot Threads & Auto-Archive",
+  "969fc95e0aa2f923": "auto archive idle bot threads sweep restore delete max open threads",
   "e6f1128f8a926ccc": "Добавьте удалённый MCP-сервер с OAuth.",
   "e6f8228a78ed49c9": "Retrying",
   "e6f8df86f9a695b1": "Сжатие контекста остановлено",
@@ -28705,6 +29287,8 @@
   "e8766012098c8432": "Stripe sync complete",
   "e89641b1ab544173": "Не удалось открыть этот лист.",
   "e896a4499ae6a3ea": "Save draft",
+  "8049cab9e21aa2fe": "Open email deep link",
+  "25f90aa6b562675d": "Paste an openbot://email/… or web email link to jump straight to that message.",
   "59d4f2401f511965": "Gmail",
   "71e5ad3449d0d518": "Google Calendar",
   "006608e2b70e5173": "Google Drive",
@@ -28811,6 +29395,7 @@
   "e8cbe68e1144872a": "Filter channels",
   "e8cf331376ab432d": "Режим сочетания для диктовки",
   "e8d09d1e747d55da": "Routine feed",
+  "96ae26dffde814b2": "Spreadsheet editor",
   "e8d82adfda357fd2": "Фильтр по имени",
   "e8da57475861def6": "Chat / channel / recipient ID",
   "e8dc787924305b25": "Запись",
@@ -30153,6 +30738,7 @@
     "s."
   ],
   "f2c1353fca23ff2e": "Remove attachment",
+  "9fa095b1f95abbfb": "openbot://email/…",
   "f2c23af360bf49b7": "macOS TCC Status:",
   "f2c2d92538d121a6": "Ошибка",
   "f2c54a3cbb70d886": "Локальный ACP",

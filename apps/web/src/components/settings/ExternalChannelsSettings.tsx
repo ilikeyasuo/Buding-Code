@@ -3,7 +3,9 @@ import { T, useGT } from "gt-react";
 import { BotEmailPanel } from "../sidebar/BotEmail";
 import { BotGoogleAppsPanel } from "../sidebar/BotGoogleAppsPanel";
 import { BotIntegrationsPanel } from "../sidebar/BotIntegrations";
+import { BotMeetPanel } from "../sidebar/BotMeetPanel";
 import { BotMobileBridgePanel } from "../sidebar/BotMobileBridgePanel";
+import { BotOutlookPanel } from "../sidebar/BotOutlookPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -52,6 +54,38 @@ export function ExternalChannelsSettingsPanel() {
               />
               <BotMobileBridgePanel
                 key={`mobile-bridge:${environment.environmentId}`}
+                environmentId={environment.environmentId}
+              />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            {...setting("outlook")}
+            description={
+              <T>
+                Connect Microsoft 365 or Outlook.com accounts for built-in Outlook Mail and Calendar
+                tools and approve pending draft sends.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotOutlookPanel
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+              />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            {...setting("google-meet")}
+            description={
+              <T>
+                Join Google Meet calls with your bots, inspect live transcripts, and configure Meet
+                models.
+              </T>
+            }
+          >
+            <div className="p-4">
+              <BotMeetPanel
+                key={environment.environmentId}
                 environmentId={environment.environmentId}
               />
             </div>
