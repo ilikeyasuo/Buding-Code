@@ -2,7 +2,7 @@ import { Children, createContext, memo, type ReactNode, useContext } from "react
 import { Platform } from "nitro-ui-core";
 import { type ColorValue, Text, View } from "nitro-ui-renderer";
 
-import { rtlTextAlign, useLayoutDirection } from "../i18n/messages.ts";
+import { rtlRowDirection, rtlTextAlign, useLayoutDirection } from "../i18n/messages.ts";
 import { Icon } from "./Icon.tsx";
 import { Pressable } from "./Pressable.tsx";
 import { useTheme } from "./theme.ts";
@@ -45,6 +45,7 @@ export function GroupedSection(props: {
 }) {
   const theme = useTheme();
   const size = useTextRoles();
+  const textAlign = rtlTextAlign(useLayoutDirection());
   const sidebar = useContext(SidebarListContext);
   const rows = Children.toArray(props.children);
   if (sidebar) {
@@ -55,7 +56,8 @@ export function GroupedSection(props: {
             fontSize={size("footnote")}
             fontWeight="medium"
             color={theme.muted}
-            layout={{ paddingLeft: rem(0.5) }}
+            textAlign={textAlign}
+            layout={{ paddingLeft: rem(0.5), paddingRight: rem(0.5) }}
           >
             {props.title}
           </Text>
@@ -65,6 +67,7 @@ export function GroupedSection(props: {
           <Text
             fontSize={size("footnote")}
             color={theme.muted}
+            textAlign={textAlign}
             numberOfLines={0}
             layout={{ paddingLeft: rem(0.5), paddingRight: rem(0.5) }}
           >
@@ -81,7 +84,11 @@ export function GroupedSection(props: {
           fontSize={size("footnote")}
           fontWeight="medium"
           color={theme.muted}
-          layout={{ paddingLeft: Platform.OS === "android" ? 16 : rem(0.5) }}
+          textAlign={textAlign}
+          layout={{
+            paddingLeft: Platform.OS === "android" ? 16 : rem(0.5),
+            paddingRight: Platform.OS === "android" ? 16 : rem(0.5),
+          }}
         >
           {props.title}
         </Text>
@@ -99,6 +106,7 @@ export function GroupedSection(props: {
         <Text
           fontSize={size("footnote")}
           color={theme.muted}
+          textAlign={textAlign}
           numberOfLines={0}
           layout={{ paddingLeft: rem(1), paddingRight: rem(1) }}
         >
@@ -129,7 +137,8 @@ export const GroupedRow = memo(function GroupedRow(props: {
   const direction = useLayoutDirection();
   const isRtl = direction === "rtl";
   const textAlign = rtlTextAlign(direction);
-  const rowLayout = isRtl ? GROUPED_ROW_RTL_LAYOUT : GROUPED_ROW_LAYOUT;
+  const rowLayout =
+    rtlRowDirection(direction) === "row-reverse" ? GROUPED_ROW_RTL_LAYOUT : GROUPED_ROW_LAYOUT;
   const sidebar = useContext(SidebarListContext);
   const disabled = props.disabled === true;
   const tint = disabled ? theme.tertiary : props.tint;
@@ -207,11 +216,13 @@ export const GroupedRow = memo(function GroupedRow(props: {
 /** A large-title screen header for tab roots, which hide the native bar like the RN app. */
 export function LargeTitle(props: { readonly title: string; readonly topInset: number }) {
   const theme = useTheme();
+  const textAlign = rtlTextAlign(useLayoutDirection());
   return (
     <Text
       fontSize={30}
       fontWeight="bold"
       color={theme.foreground}
+      textAlign={textAlign}
       layout={{
         paddingTop: props.topInset + 12,
         paddingLeft: 20,
@@ -230,9 +241,9 @@ function SidebarRow(props: Parameters<typeof GroupedRow>[0]) {
   const theme = useTheme();
   const size = useTextRoles();
   const direction = useLayoutDirection();
-  const isRtl = direction === "rtl";
   const textAlign = rtlTextAlign(direction);
-  const rowLayout = isRtl ? GROUPED_ROW_RTL_LAYOUT : GROUPED_ROW_LAYOUT;
+  const rowLayout =
+    rtlRowDirection(direction) === "row-reverse" ? GROUPED_ROW_RTL_LAYOUT : GROUPED_ROW_LAYOUT;
   const disabled = props.disabled === true;
   const tint = disabled ? theme.tertiary : props.tint;
   const selectedStyle =

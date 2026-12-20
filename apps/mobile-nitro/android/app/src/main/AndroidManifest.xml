@@ -39,8 +39,7 @@
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="openbot" android:host="agents" />
-        <data android:scheme="openbot" android:host="marketplace" />
+        <data android:scheme="openbot" />
       </intent-filter>
       <intent-filter android:autoVerify="true">
         <action android:name="android.intent.action.VIEW" />

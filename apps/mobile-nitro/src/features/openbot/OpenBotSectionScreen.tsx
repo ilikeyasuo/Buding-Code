@@ -11,6 +11,7 @@ import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -121,10 +122,28 @@ type Action = { title: string; run: () => void; destructive?: boolean };
 
 export function OpenBotSectionScreen() {
   const params = useRoute().params as SettingsRoutes["OpenBotSection"];
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  let resolvedEnv: EnvironmentId = params.environmentId;
+  if (params.environmentId === "default") {
+    const entries = [...presentations.values()];
+    const openbotCapable = entries.find(
+      (entry) =>
+        entry.connection.phase === "connected" &&
+        entry.serverConfig?.environment.capabilities.openbotBots === true,
+    );
+    const connected = entries.find(
+      (entry) => entry.connection.phase === "connected" && entry.serverConfig !== null,
+    );
+    resolvedEnv =
+      openbotCapable?.entry.target.environmentId ??
+      connected?.entry.target.environmentId ??
+      entries[0]?.entry.target.environmentId ??
+      params.environmentId;
+  }
   return (
     <SettingsPage>
       <OpenBotSectionContent
-        environmentId={params.environmentId}
+        environmentId={resolvedEnv}
         section={params.section}
         focusTaskId={params.focusTaskId}
         openbot={params.openbot}

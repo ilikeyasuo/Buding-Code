@@ -1,9 +1,14 @@
-import { EnvironmentId, type OpenBotCustomWidget } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type OpenBotChannelSummary,
+  type OpenBotCustomWidget,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   mergeHomeWidgetCache,
   openbotCustomWidgetEntries,
+  openbotTargetsWidgetEntries,
   unsyncedHomeWidgetEdits,
 } from "./homeWidgets.ts";
 
@@ -47,5 +52,29 @@ describe("OpenBot Home Widgets integration", () => {
       },
     ]);
     expect(merged[environmentId]?.map((entry) => entry.key)).toEqual(["env-1/openbot:w-1"]);
+
+    const channel: OpenBotChannelSummary = {
+      id: "ch-1",
+      name: "ops",
+      title: "Ops",
+      instructions: "",
+      members: [{ agentId: "bot-7" }],
+      leadAgentId: null,
+      revision: 1,
+      createdAt: "2026-01-01T00:00:00Z",
+      archived: false,
+      activeTasks: 2,
+      unreadCount: 3,
+      lastMessage: {
+        at: "2026-01-02T00:00:00Z",
+        authorName: "Ops Bot",
+        text: "Deploy complete",
+      },
+    };
+    const targetEntries = openbotTargetsWidgetEntries(environmentId, "Mac", [channel], []);
+    expect(targetEntries[0]?.elements[0]).toMatchObject({
+      type: "text",
+      text: "2 active · 3 unread",
+    });
   });
 });

@@ -1,9 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
-import { useMessages } from "../../i18n/messages.ts";
+import {
+  rtlRowDirection,
+  rtlTextAlign,
+  useLayoutDirection,
+  useMessages,
+} from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -50,16 +55,43 @@ export function OpenBotLockGate({
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const direction = useLayoutDirection();
+  const textAlign = rtlTextAlign(direction);
   const state = useAtomValue(openbotAppLockAtom);
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const locked = isOpenBotScopeLocked(state, scope, now);
+  const blockedUntil = locked ? openbotPinBlockedUntil(state.attempts, now) : null;
+
+  useEffect(() => {
+    if (blockedUntil === null) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [blockedUntil]);
+
   if (!locked) return <>{children}</>;
 
-  const blockedUntil = openbotPinBlockedUntil(state.attempts, now);
+  const expectedPinLength = state.config.pinLength ?? null;
+  const maxPinLength = expectedPinLength ?? 6;
   const remainingSec = blockedUntil ? Math.max(1, Math.ceil((blockedUntil - now) / 1000)) : 0;
+
+  const submitPin = (candidate: string) => {
+    const attemptAt = Date.now();
+    setNow(attemptAt);
+    const outcome = verifyOpenBotPin(appAtomRegistry, candidate, attemptAt);
+    setPin("");
+    if (outcome === "unlocked" || outcome === "blocked") {
+      setError(null);
+    } else {
+      setError(m(msg("Incorrect PIN.")));
+    }
+  };
 
   const handleDigit = (digit: string) => {
     if (digit === "") return;
@@ -69,20 +101,10 @@ export function OpenBotLockGate({
       setPin((prev) => prev.slice(0, -1));
       return;
     }
-    const next = (pin + digit).slice(0, 6);
+    const next = (pin + digit).slice(0, maxPinLength);
     setPin(next);
-    if (next.length >= 4) {
-      const outcome = verifyOpenBotPin(appAtomRegistry, next);
-      if (outcome === "unlocked") {
-        setPin("");
-        setError(null);
-      } else if (outcome === "blocked") {
-        setPin("");
-        setError(m(msg("Too many incorrect PIN attempts. Try again shortly.")));
-      } else if (next.length === 6) {
-        setPin("");
-        setError(m(msg("Incorrect PIN.")));
-      }
+    if (expectedPinLength !== null && next.length === expectedPinLength) {
+      submitPin(next);
     }
   };
 
@@ -91,12 +113,7 @@ export function OpenBotLockGate({
       setError(m(msg("Enter at least 4 digits.")));
       return;
     }
-    const outcome = verifyOpenBotPin(appAtomRegistry, pin);
-    setPin("");
-    if (outcome === "wrong") setError(m(msg("Incorrect PIN.")));
-    else if (outcome === "blocked") {
-      setError(m(msg("Too many incorrect PIN attempts. Try again shortly.")));
-    }
+    submitPin(pin);
   };
 
   const scopeLabel =
@@ -112,10 +129,10 @@ export function OpenBotLockGate({
         layout={{ width: "100%", maxWidth: 340, gap: 12, padding: 20, borderWidth: 1 }}
         style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 16 }}
       >
-        <Text fontSize={16} fontWeight="semibold" color={theme.foreground}>
+        <Text fontSize={16} fontWeight="semibold" color={theme.foreground} textAlign={textAlign}>
           {m(msg`${{ scope: scopeLabel }} is locked`)}
         </Text>
-        <Text fontSize={13} color={theme.secondary} numberOfLines={0}>
+        <Text fontSize={13} color={theme.secondary} textAlign={textAlign} numberOfLines={0}>
           {m(msg("Enter your OpenBot PIN to continue."))}
         </Text>
         <View
@@ -127,7 +144,7 @@ export function OpenBotLockGate({
             paddingBottom: 6,
           }}
         >
-          {[0, 1, 2, 3, 4, 5].map((idx) => (
+          {Array.from({ length: maxPinLength }, (_, idx) => (
             <View
               key={idx}
               layout={{ width: 12, height: 12, borderWidth: 1 }}
@@ -190,6 +207,9 @@ export function OpenBotLockGate({
 export function OpenBotAppLockSettings() {
   const m = useMessages();
   const theme = useTheme();
+  const direction = useLayoutDirection();
+  const rowDirection = rtlRowDirection(direction);
+  const textAlign = rtlTextAlign(direction);
   const state = useAtomValue(openbotAppLockAtom);
   const [configuringPin, setConfiguringPin] = useState(false);
   const [pinDraft, setPinDraft] = useState("");
@@ -212,6 +232,7 @@ export function OpenBotAppLockSettings() {
       ...config,
       enabled: true,
       pinHash: hashOpenBotPin(clean),
+      pinLength: clean.length,
     });
     setConfiguringPin(false);
     setPinDraft("");
@@ -222,10 +243,17 @@ export function OpenBotAppLockSettings() {
   return (
     <GroupedSection title={m(msg("App Lock"))}>
       <View layout={{ padding: 16, gap: 12 }}>
-        <Text fontSize={13} color={theme.secondary} numberOfLines={0}>
+        <Text fontSize={13} color={theme.secondary} textAlign={textAlign} numberOfLines={0}>
           {m(msg("Optionally require a PIN before opening sensitive OpenBot views."))}
         </Text>
-        <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <View
+          layout={{
+            flexDirection: rowDirection,
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 8,
+          }}
+        >
           <Button
             compact
             tone={config.enabled ? "primary" : "secondary"}

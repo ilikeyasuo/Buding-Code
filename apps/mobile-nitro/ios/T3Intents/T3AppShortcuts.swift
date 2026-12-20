@@ -37,5 +37,23 @@ struct T3AppShortcuts: AppShortcutsProvider {
       shortTitle: "Run Task",
       systemImageName: "clock"
     )
+    AppShortcut(
+      intent: SendOpenBotChannelMessageIntent(),
+      phrases: [
+        "Post to \(\.$channel) in \(.applicationName)",
+        "Message \(\.$channel) in \(.applicationName)",
+      ],
+      shortTitle: "Message Channel",
+      systemImageName: "bubble.left.and.text.bubble.right"
+    )
+    AppShortcut(
+      intent: StartOpenBotVoiceIntent(),
+      phrases: [
+        "Start OpenBot voice in \(.applicationName)",
+        "Talk to OpenBot in \(.applicationName)",
+      ],
+      shortTitle: "OpenBot Voice",
+      systemImageName: "waveform"
+    )
   }
 }

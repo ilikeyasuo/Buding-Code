@@ -26,6 +26,7 @@ import {
   type AndroidWorkspaceNavigationTab,
 } from "./android-workspace-tabs";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
+import { useOpenBotUnreadBadge } from "../../openbot/useOpenBotUnreadBadge";
 import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
@@ -45,6 +46,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly floating: boolean;
   readonly tabs: readonly string[];
   readonly tabTitles: Readonly<Record<string, string>>;
+  readonly tabBadges: Readonly<Record<string, string>>;
   readonly expandedTabTitles: Readonly<Record<string, string>>;
   readonly newThreadTitle: string;
   readonly selectedTab: AndroidWorkspaceNavigationTab;
@@ -100,6 +102,7 @@ export function AndroidWorkspaceNavigation(props: {
   const insets = useSafeAreaInsets();
   const toolbar = useToolbarLayout();
   const connectionState = useWorkspaceConnectionState();
+  const botsBadge = useOpenBotUnreadBadge();
   const keyboardVisible = useSoftKeyboardShowing();
   const { layout } = useAdaptiveWorkspaceLayout();
   const { themeAppearance, themeVariables: colors } = useAppearancePreferences();
@@ -139,6 +142,7 @@ export function AndroidWorkspaceNavigation(props: {
         floating={floating}
         tabs={tabs}
         tabTitles={Object.fromEntries(tabs.map((tab) => [tab, m(TAB_TITLES[tab])]))}
+        tabBadges={botsBadge !== undefined ? { bots: botsBadge } : {}}
         expandedTabTitles={{ pullRequests: gt`Pull requests` }}
         newThreadTitle={gt`New thread`}
         selectedTab={selectedTab}

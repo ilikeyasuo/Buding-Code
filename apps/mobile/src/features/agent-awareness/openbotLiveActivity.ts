@@ -9,6 +9,7 @@ import {
   agentActivityText,
 } from "../../widgets/agentActivityWidgetTimeline";
 import { openbotBotDeepLink, openbotChannelDeepLink } from "../../widgets/openbotWidgetBridge";
+import { shouldNotifyForOpenBotAgent } from "../openbot/openbotNotificationFilter";
 import { getAgentLiveActivities, startAgentLiveActivity } from "./agentLiveActivity";
 
 export interface OpenBotLiveActivityInput {
@@ -65,8 +66,12 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
   const key = entryKey(input);
   const nowIso = new Date().toISOString();
   if (input.phase === "completed" || input.phase === "failed") {
+    if (!activeOpenBotEntries.has(key)) return;
     activeOpenBotEntries.delete(key);
   } else {
+    if (input.kind === "bot" && !shouldNotifyForOpenBotAgent(input.environmentId, input.targetId)) {
+      return;
+    }
     activeOpenBotEntries.set(key, buildOpenBotLiveActivityItem(input, nowIso));
   }
 

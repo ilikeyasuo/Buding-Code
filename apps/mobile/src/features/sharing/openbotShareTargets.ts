@@ -87,7 +87,7 @@ export function collectOpenBotShareTargets(): ReadonlyArray<OpenBotShareTarget> 
           environmentLabel,
           botId: bot.id,
           name: bot.name,
-          projectId: bot.projectId ?? null,
+          projectId: bot.projectId ?? latestDm?.projectId ?? null,
           threadId: latestDm?.id ?? null,
         });
       }
@@ -187,33 +187,23 @@ export async function deliverIncomingShareToOpenBotTarget(
     return true;
   }
 
-  if (target.projectId !== null) {
-    if (rootNavigationRef.isReady()) {
-      rootNavigationRef.dispatch(
-        selectWorkspaceDetail({
-          name: "Thread",
-          params: {
-            draft: {
-              requestId: uuidv4(),
-              environmentId: String(target.environmentId),
-              projectId: String(target.projectId),
-              title: target.name,
-              incomingShareId: share.id,
-            },
+  if (rootNavigationRef.isReady()) {
+    rootNavigationRef.dispatch(
+      selectWorkspaceDetail({
+        name: "Thread",
+        params: {
+          draft: {
+            requestId: uuidv4(),
+            environmentId: String(target.environmentId),
+            ...(target.projectId !== null ? { projectId: String(target.projectId) } : undefined),
+            title: target.name,
+            incomingShareId: share.id,
           },
-        }),
-      );
-    }
+        },
+      }),
+    );
     return true;
   }
 
-  if (rootNavigationRef.isReady()) {
-    rootNavigationRef.dispatch(
-      StackActions.push("SettingsOpenBotBot", {
-        environmentId: target.environmentId,
-        botId: target.botId,
-      }),
-    );
-  }
-  return true;
+  return false;
 }

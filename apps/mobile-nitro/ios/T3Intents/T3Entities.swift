@@ -139,3 +139,90 @@ nonisolated struct ScheduledTaskEntityQuery: EntityStringQuery {
 
   func suggestedEntities() async throws -> [ScheduledTaskEntity] { all() }
 }
+
+nonisolated struct OpenBotBotEntity: AppEntity {
+  static let typeDisplayRepresentation: TypeDisplayRepresentation = "OpenBot Agent"
+  static let defaultQuery = OpenBotBotEntityQuery()
+
+  let id: String
+  let environmentId: String
+  let botId: String
+  let name: String
+  let environmentLabel: String
+
+  init(_ bot: T3IntentCatalog.OpenBotBot) {
+    id = T3EntityID.make(bot.environmentId, bot.botId)
+    environmentId = bot.environmentId
+    botId = bot.botId
+    name = bot.name
+    environmentLabel = bot.environmentLabel
+  }
+
+  var displayRepresentation: DisplayRepresentation {
+    DisplayRepresentation(title: "\(name)", subtitle: "\(environmentLabel)")
+  }
+}
+
+nonisolated struct OpenBotBotEntityQuery: EntityStringQuery {
+  private func all() -> [OpenBotBotEntity] {
+    T3IntentCatalog.load().openbotBots.map(OpenBotBotEntity.init)
+  }
+
+  func entities(for identifiers: [OpenBotBotEntity.ID]) async throws -> [OpenBotBotEntity] {
+    T3EntityID.resolve(identifiers, known: all()) {
+      OpenBotBotEntity(
+        T3IntentCatalog.OpenBotBot(environmentId: $0, botId: $1, name: "Bot", environmentLabel: ""))
+    }
+  }
+
+  func entities(matching string: String) async throws -> [OpenBotBotEntity] {
+    all().filter { t3Matches(string, $0.name, $0.environmentLabel) }
+  }
+
+  func suggestedEntities() async throws -> [OpenBotBotEntity] { all() }
+}
+
+nonisolated struct OpenBotChannelEntity: AppEntity {
+  static let typeDisplayRepresentation: TypeDisplayRepresentation = "OpenBot Channel"
+  static let defaultQuery = OpenBotChannelEntityQuery()
+
+  let id: String
+  let environmentId: String
+  let channelId: String
+  let name: String
+  let detail: String
+
+  init(_ channel: T3IntentCatalog.OpenBotChannel) {
+    id = T3EntityID.make(channel.environmentId, channel.channelId)
+    environmentId = channel.environmentId
+    channelId = channel.channelId
+    name = "#\(channel.name)"
+    detail = [channel.title.isEmpty ? nil : channel.title, channel.environmentLabel]
+      .compactMap { $0 }
+      .joined(separator: " · ")
+  }
+
+  var displayRepresentation: DisplayRepresentation {
+    DisplayRepresentation(title: "\(name)", subtitle: "\(detail)")
+  }
+}
+
+nonisolated struct OpenBotChannelEntityQuery: EntityStringQuery {
+  private func all() -> [OpenBotChannelEntity] {
+    T3IntentCatalog.load().openbotChannels.map(OpenBotChannelEntity.init)
+  }
+
+  func entities(for identifiers: [OpenBotChannelEntity.ID]) async throws -> [OpenBotChannelEntity] {
+    T3EntityID.resolve(identifiers, known: all()) {
+      OpenBotChannelEntity(
+        T3IntentCatalog.OpenBotChannel(
+          environmentId: $0, channelId: $1, name: "channel", title: "", environmentLabel: ""))
+    }
+  }
+
+  func entities(matching string: String) async throws -> [OpenBotChannelEntity] {
+    all().filter { t3Matches(string, $0.name, $0.detail) }
+  }
+
+  func suggestedEntities() async throws -> [OpenBotChannelEntity] { all() }
+}

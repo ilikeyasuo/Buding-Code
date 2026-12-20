@@ -906,6 +906,7 @@ function VaultContent({ environmentId }: { readonly environmentId: EnvironmentId
                     <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <View layout={{ flex: 1 }}>
                         <TextInput
+                          key={`two-step-${item.id}-${formKey}`}
                           defaultValue={twoStepDraft.key}
                           onTextChanged={(event) =>
                             setTwoStepDrafts((prev) => ({

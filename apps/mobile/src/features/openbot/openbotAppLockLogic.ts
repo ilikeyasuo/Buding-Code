@@ -3,6 +3,7 @@ export type OpenBotLockScope = "vault" | "remoteDesktop" | "hub";
 export interface OpenBotAppLockConfig {
   readonly enabled: boolean;
   readonly pinHash: string | null;
+  readonly pinLength?: number | null;
   readonly biometricEnabled: boolean;
   readonly protectVault: boolean;
   readonly protectRemoteDesktop: boolean;
@@ -27,6 +28,7 @@ const FAILURE_DELAYS_MS = [30_000, 60_000, 300_000, 900_000, 3_600_000] as const
 export const DEFAULT_OPENBOT_LOCK_CONFIG: OpenBotAppLockConfig = {
   enabled: false,
   pinHash: null,
+  pinLength: null,
   biometricEnabled: true,
   protectVault: true,
   protectRemoteDesktop: true,

@@ -6,6 +6,11 @@ import {
 import type { EnvironmentId, OpenBotUnreadMarker } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import {
+  openbotAgentFilterKey,
+  openbotNotificationFilterAtom,
+  shouldNotifyForOpenBotAgent,
+} from "./openbotNotificationFilter.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
@@ -34,6 +39,7 @@ export const openBotUnreadBadgeAtom = Atom.make((get): string | undefined => {
   if (connectedIds.length === 0) return undefined;
 
   const directThreads = openBotDirectThreads(get(environmentThreadShells.quietThreadShellsAtom));
+  const notificationFilter = get(openbotNotificationFilterAtom);
   let unreadCount = 0;
   let hasManualUnread = false;
 
@@ -60,7 +66,23 @@ export const openBotUnreadBadgeAtom = Atom.make((get): string | undefined => {
       () => emptyMarkers,
     );
     for (const bot of botList?.bots ?? []) {
-      if (bot.hiddenAt != null || bot.notificationLevel === "nothing") continue;
+      if (bot.notificationLevel === "nothing") continue;
+      if (
+        !shouldNotifyForOpenBotAgent(
+          notificationFilter,
+          environmentId,
+          bot.id,
+          bot.hiddenAt != null,
+        )
+      ) {
+        continue;
+      }
+      if (
+        bot.hiddenAt != null &&
+        !notificationFilter.myAgentKeys.includes(openbotAgentFilterKey(environmentId, bot.id))
+      ) {
+        continue;
+      }
       const readState = openBotReadState(directThreads(environmentId, bot), bot.id, markers);
       if (readState.unseen.length > 0) {
         unreadCount += readState.unseen.length;

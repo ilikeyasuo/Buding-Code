@@ -7,6 +7,7 @@ export type OpenBotLockScope = "vault" | "remoteDesktop" | "hub";
 export interface OpenBotAppLockConfig {
   readonly enabled: boolean;
   readonly pinHash: string | null;
+  readonly pinLength?: number | null;
   readonly protectVault: boolean;
   readonly protectRemoteDesktop: boolean;
   readonly protectHub: boolean;
@@ -32,6 +33,7 @@ const FAILURE_DELAYS_MS = [30_000, 60_000, 300_000, 900_000, 3_600_000] as const
 export const DEFAULT_OPENBOT_LOCK_CONFIG: OpenBotAppLockConfig = {
   enabled: false,
   pinHash: null,
+  pinLength: null,
   protectVault: true,
   protectRemoteDesktop: true,
   protectHub: false,
@@ -74,6 +76,13 @@ function loadConfig(): OpenBotAppLockConfig {
     return {
       enabled: parsed.enabled === true && typeof parsed.pinHash === "string",
       pinHash: typeof parsed.pinHash === "string" ? parsed.pinHash : null,
+      pinLength:
+        typeof parsed.pinLength === "number" &&
+        Number.isInteger(parsed.pinLength) &&
+        parsed.pinLength >= 4 &&
+        parsed.pinLength <= 6
+          ? parsed.pinLength
+          : null,
       protectVault: parsed.protectVault !== false,
       protectRemoteDesktop: parsed.protectRemoteDesktop !== false,
       protectHub: parsed.protectHub === true,

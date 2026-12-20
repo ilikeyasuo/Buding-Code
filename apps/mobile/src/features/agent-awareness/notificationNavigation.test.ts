@@ -1,8 +1,14 @@
-import type { NotificationResponse } from "expo-notifications";
+import type { Notification, NotificationResponse } from "expo-notifications";
 import * as Notifications from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
+import {
+  isBotMarkedOtherMember,
+  setBotMarkedOtherMember,
+  setOnlyMyAgents,
+} from "../openbot/openbotNotificationFilter";
+import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { installAgentNotificationNavigation } from "./notificationNavigation";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
@@ -254,5 +260,32 @@ describe("installAgentNotificationNavigation", () => {
     expect(readyQueue).toHaveLength(0);
     flushReady();
     expect(consumeLaunchIntent).not.toHaveBeenCalled();
+  });
+});
+
+describe("foregroundNotificationBehavior with Only my agents filter", () => {
+  afterEach(() => {
+    setOnlyMyAgents(false);
+    setBotMarkedOtherMember("env-1", "bot-other", false);
+    setBotMarkedOtherMember("env-1", "bot-hidden", false);
+  });
+
+  it("suppresses foreground alerts from bots marked as other members and lets hidden bots be overridden back to mine", () => {
+    const otherNotification = responseWithData({
+      environmentId: "env-1",
+      botId: "bot-other",
+    }).notification as unknown as Notification;
+
+    setOnlyMyAgents(true);
+    setBotMarkedOtherMember("env-1", "bot-other", true);
+    expect(foregroundNotificationBehavior(otherNotification, null).shouldShowBanner).toBe(false);
+
+    setBotMarkedOtherMember("env-1", "bot-other", false);
+    expect(foregroundNotificationBehavior(otherNotification, null).shouldShowBanner).toBe(true);
+
+    // Hidden bots default to silenced, but toggling them back to "My agent" persists an explicit override.
+    expect(isBotMarkedOtherMember("env-1", "bot-hidden-default", true)).toBe(true);
+    setBotMarkedOtherMember("env-1", "bot-hidden", false);
+    expect(isBotMarkedOtherMember("env-1", "bot-hidden", true)).toBe(false);
   });
 });

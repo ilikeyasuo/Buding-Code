@@ -10,6 +10,11 @@ import {
   type AgentActivityRowProps,
 } from "../../widgets/agentActivityWidgetTimeline.ts";
 import { readPreferences } from "../../state/preferences.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import {
+  openbotNotificationFilterAtom,
+  shouldNotifyForOpenBotAgent,
+} from "../openbot/openbotNotificationFilter.ts";
 
 export interface OpenBotLiveActivityInput {
   readonly environmentId: EnvironmentId;
@@ -68,8 +73,19 @@ export async function syncOpenBotLiveActivity(input: OpenBotLiveActivityInput): 
   const key = entryKey(input);
   const nowIso = new Date().toISOString();
   if (input.phase === "completed" || input.phase === "failed") {
+    if (!activeOpenBotEntries.has(key)) return;
     activeOpenBotEntries.delete(key);
   } else {
+    if (
+      input.kind === "bot" &&
+      !shouldNotifyForOpenBotAgent(
+        appAtomRegistry.get(openbotNotificationFilterAtom),
+        input.environmentId,
+        input.targetId,
+      )
+    ) {
+      return;
+    }
     activeOpenBotEntries.set(key, buildOpenBotLiveActivityRow(input, nowIso));
   }
 

@@ -403,7 +403,8 @@ function EnvironmentAgentOwnershipRows({
         {environmentLabel}
       </Text>
       {bots.map((bot) => {
-        const mine = isMyOpenBotAgent(agentFilter, environmentId, bot.id);
+        const hidden = bot.hiddenAt != null;
+        const mine = isMyOpenBotAgent(agentFilter, environmentId, bot.id, hidden);
         return (
           <View
             key={bot.id}
@@ -428,7 +429,9 @@ function EnvironmentAgentOwnershipRows({
               compact
               tone={mine ? "primary" : "secondary"}
               label={mine ? m(msg("My agent")) : m(msg("Other member"))}
-              onPress={() => toggleOpenBotAgentOwnership(appAtomRegistry, environmentId, bot.id)}
+              onPress={() =>
+                toggleOpenBotAgentOwnership(appAtomRegistry, environmentId, bot.id, hidden)
+              }
             />
           </View>
         );

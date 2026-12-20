@@ -108,3 +108,26 @@ export function notificationLinkFromBody(body: string): AppLink | null {
 
   return null;
 }
+
+export function notificationOpenBotAgentFromBody(
+  body: string,
+): { readonly environmentId: string; readonly botId: string } | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof data !== "object" || data === null) return null;
+  const record = data as Readonly<Record<string, unknown>>;
+  const environmentId = nonEmptyString(record.environmentId);
+  const botId = nonEmptyString(record.botId) ?? nonEmptyString(record.agentId);
+  if (environmentId !== null && botId !== null) {
+    return { environmentId, botId };
+  }
+  const link = notificationLinkFromBody(body);
+  if (link?.kind === "openbot-bot") {
+    return { environmentId: link.environmentId, botId: link.botId };
+  }
+  return null;
+}

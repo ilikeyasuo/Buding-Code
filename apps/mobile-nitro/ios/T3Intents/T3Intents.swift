@@ -104,6 +104,122 @@ struct RunScheduledTaskIntent: AppIntent {
   }
 }
 
+struct OpenOpenBotChannelIntent: OpenIntent {
+  static let title: LocalizedStringResource = "Open OpenBot Channel"
+  static let openAppWhenRun = true
+
+  @Parameter(title: "Channel") var target: OpenBotChannelEntity
+
+  func perform() async throws -> some IntentResult {
+    _ = try await T3IntentDispatch.perform([
+      "action": "openOpenBotChannel",
+      "environmentId": target.environmentId,
+      "channelId": target.channelId,
+    ])
+    return .result()
+  }
+}
+
+struct OpenOpenBotBotIntent: OpenIntent {
+  static let title: LocalizedStringResource = "Open OpenBot Agent"
+  static let openAppWhenRun = true
+
+  @Parameter(title: "Agent") var target: OpenBotBotEntity
+
+  func perform() async throws -> some IntentResult {
+    _ = try await T3IntentDispatch.perform([
+      "action": "openOpenBotBot",
+      "environmentId": target.environmentId,
+      "botId": target.botId,
+    ])
+    return .result()
+  }
+}
+
+struct SendOpenBotChannelMessageIntent: AppIntent {
+  static let title: LocalizedStringResource = "Send OpenBot Channel Message"
+  static let description = IntentDescription("Post a message to an OpenBot channel in Bud Code.")
+  static let openAppWhenRun = true
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+  @Parameter(title: "Channel") var channel: OpenBotChannelEntity
+  @Parameter(title: "Message", inputOptions: String.IntentInputOptions(multiline: true))
+  var message: String
+  @Parameter(title: "Recipient Agent") var recipient: OpenBotBotEntity?
+
+  static var parameterSummary: some ParameterSummary {
+    Summary("Post \(\.$message) to \(\.$channel)") {
+      \.$recipient
+    }
+  }
+
+  init() {}
+
+  init(channel: OpenBotChannelEntity, message: String, recipient: OpenBotBotEntity? = nil) {
+    self.channel = channel
+    self.message = message
+    self.recipient = recipient
+  }
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    var payload: [String: Any] = [
+      "action": "sendOpenBotChannelMessage",
+      "environmentId": channel.environmentId,
+      "channelId": channel.channelId,
+      "text": message,
+    ]
+    if let recipient, recipient.environmentId == channel.environmentId {
+      payload["recipientAgentId"] = recipient.botId
+    }
+    let reply = try await T3IntentDispatch.perform(payload)
+    return .result(dialog: "\(reply ?? "Sent.")")
+  }
+}
+
+struct StartOpenBotVoiceIntent: AppIntent {
+  static let title: LocalizedStringResource = "Start OpenBot Voice"
+  static let description = IntentDescription("Start a voice conversation in an OpenBot channel or with an OpenBot agent.")
+  static let openAppWhenRun = true
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+  @Parameter(title: "Channel") var channel: OpenBotChannelEntity?
+  @Parameter(title: "Agent") var bot: OpenBotBotEntity?
+
+  static var parameterSummary: some ParameterSummary {
+    Summary("Start OpenBot voice in \(\.$channel)") {
+      \.$bot
+    }
+  }
+
+  init() {}
+
+  init(channel: OpenBotChannelEntity? = nil, bot: OpenBotBotEntity? = nil) {
+    self.channel = channel
+    self.bot = bot
+  }
+
+  func perform() async throws -> some IntentResult & ProvidesDialog {
+    var payload: [String: Any] = ["action": "startOpenBotVoice"]
+    if let channel {
+      payload["environmentId"] = channel.environmentId
+      payload["channelId"] = channel.channelId
+    } else if let bot {
+      payload["environmentId"] = bot.environmentId
+      payload["botId"] = bot.botId
+    } else if let firstChannel = T3IntentCatalog.load().openbotChannels.first {
+      payload["environmentId"] = firstChannel.environmentId
+      payload["channelId"] = firstChannel.channelId
+    } else if let firstBot = T3IntentCatalog.load().openbotBots.first {
+      payload["environmentId"] = firstBot.environmentId
+      payload["botId"] = firstBot.botId
+    } else {
+      return .result(dialog: "No OpenBot channels or agents are available.")
+    }
+    let reply = try await T3IntentDispatch.perform(payload)
+    return .result(dialog: "\(reply ?? "Starting OpenBot voice.")")
+  }
+}
+
 /// Answers from the catalog the app last published, so it works without opening the app.
 struct CheckAgentsIntent: AppIntent {
   static let title: LocalizedStringResource = "Check Agents"

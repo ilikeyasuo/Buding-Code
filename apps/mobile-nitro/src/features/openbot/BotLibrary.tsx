@@ -12,7 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { Image, ScrollView, Text, TextInput, View } from "nitro-ui-renderer";
+import { Image, ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -748,10 +748,12 @@ function LibraryContent({ environmentId }: { readonly environmentId: Environment
               style={{ cornerRadius: 8 }}
             />
           ) : preview.encoding === "utf8" ? (
-            <ScrollView layout={{ maxHeight: 220 }}>
-              <Text color={theme.foreground} fontSize={12}>
-                {preview.content}
-              </Text>
+            <ScrollView layout={{ flex: undefined, maxHeight: 220 }}>
+              <ScrollViewContent>
+                <Text color={theme.foreground} fontSize={12}>
+                  {preview.content}
+                </Text>
+              </ScrollViewContent>
             </ScrollView>
           ) : (
             <Text color={theme.secondary} fontSize={12}>

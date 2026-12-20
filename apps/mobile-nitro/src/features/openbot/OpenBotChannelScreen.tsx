@@ -77,7 +77,13 @@ import {
   type ListRenderers,
 } from "nitro-ui-renderer";
 
-import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import {
+  rtlRowDirection,
+  rtlTextAlign,
+  useFormattingLocale,
+  useLayoutDirection,
+  useMessages,
+} from "../../i18n/messages.ts";
 import { useIsSplitExpanded } from "../../navigation/splitView.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
@@ -1399,6 +1405,7 @@ function ArchivedBar(props: {
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const direction = useLayoutDirection();
   return (
     <View
       layout={{
@@ -1411,7 +1418,7 @@ function ArchivedBar(props: {
       <ChannelComposerSurface radius={20}>
         <View
           layout={{
-            flexDirection: "row",
+            flexDirection: rtlRowDirection(direction),
             alignItems: "center",
             gap: 12,
             paddingLeft: 16,
@@ -1420,7 +1427,13 @@ function ArchivedBar(props: {
             paddingBottom: 12,
           }}
         >
-          <Text fontSize={14} color={theme.secondary} numberOfLines={0} layout={{ flex: 1 }}>
+          <Text
+            fontSize={14}
+            color={theme.secondary}
+            textAlign={rtlTextAlign(direction)}
+            numberOfLines={0}
+            layout={{ flex: 1 }}
+          >
             {m(msg("This channel was deleted. You can read it, but not post in it."))}
           </Text>
           {props.onRestore ? (
@@ -1631,6 +1644,7 @@ function ChannelComposer(props: {
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const direction = useLayoutDirection();
   const { uiFonts } = useAppearanceTypography();
   const composerEnterBehavior = useAtomValue(preferencesAtom, (p) => p.composerEnterBehavior);
   const { environmentId, channel, usesLargeControls } = props;
@@ -2181,7 +2195,7 @@ function ChannelComposer(props: {
         {props.replyTo ? (
           <View
             layout={{
-              flexDirection: "row",
+              flexDirection: rtlRowDirection(direction),
               alignItems: "center",
               justifyContent: "space-between",
               gap: 8,
@@ -2197,7 +2211,12 @@ function ChannelComposer(props: {
                 if (props.replyTo) props.onJumpToMessage?.(props.replyTo.id);
               }}
             >
-              <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+              <Text
+                fontSize={12}
+                color={theme.secondary}
+                textAlign={rtlTextAlign(direction)}
+                numberOfLines={1}
+              >
                 {`${m(msg("Replying to"))} ${props.replyTo.author.name}: ${openBotQuoteText(props.replyTo.message.text)}`}
               </Text>
             </Pressable>

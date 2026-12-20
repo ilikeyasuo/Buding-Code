@@ -171,7 +171,12 @@ function ArchivedThreadsContent({
   };
 
   const loadList = async (nextAgentId: string, append: boolean) => {
-    const existing = append && pagedThreads ? pagedThreads : [];
+    const existing = append
+      ? (pagedThreads ??
+        (nextAgentId
+          ? snapshot.threads.filter((thread) => thread.agentId === nextAgentId)
+          : snapshot.threads))
+      : [];
     const last = existing[existing.length - 1];
     const res = await dispatch({
       _tag: "list",

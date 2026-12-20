@@ -57,6 +57,7 @@ export function OpenBotLockGate({
   const [now, setNow] = useState(() => Date.now());
 
   const locked = isOpenBotScopeLocked(state, scope, now);
+  const blockedUntil = locked ? openbotPinBlockedUntil(state.attempts, now) : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes optional OS biometric hardware once when lock gate mounts
   useEffect(() => {
@@ -69,10 +70,36 @@ export function OpenBotLockGate({
     };
   }, []);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ticks countdown clock while PIN lockout is active
+  useEffect(() => {
+    if (blockedUntil === null) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [blockedUntil]);
+
   if (!locked) return <>{children}</>;
 
-  const blockedUntil = openbotPinBlockedUntil(state.attempts, now);
+  const expectedPinLength = state.config.pinLength ?? null;
+  const maxPinLength = expectedPinLength ?? 6;
   const remainingSec = blockedUntil ? Math.max(1, Math.ceil((blockedUntil - now) / 1000)) : 0;
+
+  const submitPin = (candidate: string) => {
+    const attemptAt = Date.now();
+    setNow(attemptAt);
+    const outcome = verifyOpenBotPin(appAtomRegistry, candidate, attemptAt);
+    setPin("");
+    if (outcome === "unlocked") {
+      setError(null);
+    } else if (outcome === "blocked") {
+      setError(null);
+    } else {
+      setError(m(msg("Incorrect PIN.")));
+    }
+  };
 
   const handleDigit = (digit: string) => {
     if (digit === "") return;
@@ -82,20 +109,10 @@ export function OpenBotLockGate({
       setPin((prev) => prev.slice(0, -1));
       return;
     }
-    const next = (pin + digit).slice(0, 6);
+    const next = (pin + digit).slice(0, maxPinLength);
     setPin(next);
-    if (next.length >= 4) {
-      const outcome = verifyOpenBotPin(appAtomRegistry, next);
-      if (outcome === "unlocked") {
-        setPin("");
-        setError(null);
-      } else if (outcome === "blocked") {
-        setPin("");
-        setError(m(msg("Too many incorrect PIN attempts. Try again shortly.")));
-      } else if (next.length === 6) {
-        setPin("");
-        setError(m(msg("Incorrect PIN.")));
-      }
+    if (expectedPinLength !== null && next.length === expectedPinLength) {
+      submitPin(next);
     }
   };
 
@@ -104,12 +121,7 @@ export function OpenBotLockGate({
       setError(m(msg("Enter at least 4 digits.")));
       return;
     }
-    const outcome = verifyOpenBotPin(appAtomRegistry, pin);
-    setPin("");
-    if (outcome === "wrong") setError(m(msg("Incorrect PIN.")));
-    else if (outcome === "blocked") {
-      setError(m(msg("Too many incorrect PIN attempts. Try again shortly.")));
-    }
+    submitPin(pin);
   };
 
   const handleBiometric = async () => {
@@ -138,7 +150,7 @@ export function OpenBotLockGate({
           {m(msg("Enter your OpenBot PIN to continue."))}
         </Text>
         <View className="flex-row justify-center gap-2 py-2">
-          {[0, 1, 2, 3, 4, 5].map((idx) => (
+          {Array.from({ length: maxPinLength }, (_, idx) => (
             <View
               key={idx}
               className={`size-3 rounded-full border ${
@@ -229,6 +241,7 @@ export function OpenBotAppLockSettings() {
       ...config,
       enabled: true,
       pinHash: hashOpenBotPin(clean),
+      pinLength: clean.length,
     });
     setConfiguringPin(false);
     setPinDraft("");

@@ -115,7 +115,7 @@ export function publishHomeWidgets(
   theme: ReturnType<typeof createWidgetTheme>,
   resolve: MessageResolver,
 ): void {
-  cache = mergeHomeWidgetCache(loadCache(), sources.catalog, sources.environments);
+  cache = mergeHomeWidgetCache(loadCache(), sources.catalog, sources.environments, resolve);
   liveEnvironments = new Set(
     sources.environments.flatMap(({ environmentId, widgets }) =>
       widgets === null ? [] : [environmentId],

@@ -37,7 +37,7 @@ import { useState } from "react";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { rtlRowDirection, useLayoutDirection, useMessages } from "../../i18n/messages.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import type { OpenBotRoutes, SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -156,6 +156,8 @@ export function OpenBotScreen() {
 function OpenBotScreenContent() {
   const m = useMessages();
   const theme = useTheme();
+  const direction = useLayoutDirection();
+  const rowDirection = rtlRowDirection(direction);
   const targets = useAtomValue(settingsTargetsAtom);
   const params = useRoute().params as SettingsRoutes["OpenBot"];
   const preview = openBotMarketLink(params?.openbot);
@@ -233,7 +235,7 @@ function OpenBotScreenContent() {
           <View layout={{ gap: 8 }}>
             <View
               layout={{
-                flexDirection: "row",
+                flexDirection: rowDirection,
                 alignItems: "center",
                 gap: 8,
                 paddingLeft: 12,
