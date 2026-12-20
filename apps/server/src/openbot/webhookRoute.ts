@@ -386,27 +386,34 @@ export const layerBotWebhookRoute = HttpRouter.use((router) =>
       }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
     );
 
+    const handleSlackIngress = Effect.fn("OpenBotWebhookRoute.handleSlackIngress")(
+      function* (request: HttpServerRequest.HttpServerRequest) {
+        const { connectionId } = yield* HttpRouter.params;
+        if (!connectionId) return answer(404);
+        const body = yield* request.arrayBuffer.pipe(
+          Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
+          Effect.option,
+        );
+        if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
+        const result = yield* messaging.receiveSlackWebhook(
+          connectionId,
+          new Uint8Array(body.value),
+          request.headers,
+        );
+        return result.body
+          ? HttpServerResponse.jsonUnsafe(result.body, { status: result.status })
+          : answer(result.status);
+      },
+      Effect.catchCause(() => Effect.succeed(answer(503))),
+    );
+
+    yield* router.add("POST", "/api/openbot/messaging/slack/:connectionId", handleSlackIngress, {
+      redactedParams: ["connectionId"],
+    });
     yield* router.add(
       "POST",
-      "/api/openbot/messaging/slack/:connectionId",
-      (request) =>
-        Effect.gen(function* () {
-          const { connectionId } = yield* HttpRouter.params;
-          if (!connectionId) return answer(404);
-          const body = yield* request.arrayBuffer.pipe(
-            Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
-            Effect.option,
-          );
-          if (Option.isNone(body) || body.value.byteLength > maxBytes) return answer(413);
-          const result = yield* messaging.receiveSlackWebhook(
-            connectionId,
-            new Uint8Array(body.value),
-            request.headers,
-          );
-          return result.body
-            ? HttpServerResponse.jsonUnsafe(result.body, { status: result.status })
-            : answer(result.status);
-        }).pipe(Effect.catchCause(() => Effect.succeed(answer(503)))),
+      "/api/openbot/messaging/slack/:connectionId/interactivity",
+      handleSlackIngress,
       { redactedParams: ["connectionId"] },
     );
 

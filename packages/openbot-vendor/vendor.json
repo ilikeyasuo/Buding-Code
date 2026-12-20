@@ -6505,7 +6505,7 @@
       "status": "shim"
     },
     "src/backend/channel-service.ts": {
-      "status": "verbatim"
+      "status": "patched"
     },
     "src/backend/channel-store.ts": {
       "status": "verbatim"
@@ -7045,7 +7045,7 @@
       "status": "verbatim"
     },
     "src/backend/workflows/github-matching.ts": {
-      "status": "verbatim"
+      "status": "patched"
     },
     "src/backend/workflows/github-output.ts": {
       "status": "verbatim"
@@ -7072,7 +7072,7 @@
       "status": "verbatim"
     },
     "src/backend/workflows/telegram-matching.ts": {
-      "status": "verbatim"
+      "status": "patched"
     },
     "src/backend/workflows/workflow-access.ts": {
       "status": "verbatim"
@@ -7417,19 +7417,19 @@
       "status": "verbatim"
     },
     "src/main/openbot-mcp-access.ts": {
-      "status": "verbatim"
+      "status": "patched"
     },
     "src/main/openbot-mcp-actions.ts": {
       "status": "verbatim"
     },
     "src/main/openbot-mcp-remote.ts": {
-      "status": "verbatim"
+      "status": "patched"
     },
     "src/main/openbot-mcp-server.ts": {
       "status": "verbatim"
     },
     "src/main/openbot-mcp-tools.ts": {
-      "status": "verbatim"
+      "status": "patched"
     },
     "src/main/password-managers/driver.ts": {
       "status": "verbatim"

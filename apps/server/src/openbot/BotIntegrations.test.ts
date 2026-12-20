@@ -175,9 +175,9 @@ describe("OpenBot GitHub and External Messaging", () => {
                     update_id: 901,
                     message: {
                       message_id: 88,
-                      chat: { id: -10099, title: "Local Poll Group" },
+                      chat: { id: -10099, type: "supergroup", title: "Local Poll Group" },
                       from: { id: 601, username: "bob" },
-                      text: "polled update",
+                      text: "@t3_helper_bot polled update",
                     },
                   },
                 ],
@@ -190,7 +190,13 @@ describe("OpenBot GitHub and External Messaging", () => {
               return makeJsonResponse({ username: "t3-discord-bot" });
             }
             if (url === "https://slack.com/api/auth.test") {
-              return makeJsonResponse({ ok: true, team: "Acme", user: "t3bot" });
+              return makeJsonResponse({
+                ok: true,
+                team: "Acme",
+                team_id: "T1",
+                user: "t3bot",
+                user_id: "UBOT",
+              });
             }
             if (url.includes("graph.facebook.com/v21.0/123456789") && !url.endsWith("/messages")) {
               return makeJsonResponse({ display_phone_number: "+1 555-0100" });
@@ -316,7 +322,7 @@ describe("OpenBot GitHub and External Messaging", () => {
                   type: "app_mention",
                   channel: "C12345",
                   user: "U99",
-                  text: "<@BOT> deploy now",
+                  text: "<@UBOT> deploy now",
                   ts: "1700000000.000100",
                 },
               }),
@@ -332,9 +338,9 @@ describe("OpenBot GitHub and External Messaging", () => {
               encodeJson({
                 message: {
                   message_id: 77,
-                  chat: { id: -10042, title: "Ops Group" },
+                  chat: { id: -10042, type: "supergroup", title: "Ops Group" },
                   from: { id: 501, username: "alice" },
-                  text: "check status",
+                  text: "@t3_helper_bot check status",
                 },
               }),
             );
@@ -387,12 +393,12 @@ describe("OpenBot GitHub and External Messaging", () => {
           }).pipe(Effect.provide(testLayer("t3-openbot-msg-cfg-")));
 
           expect(slackMentions).toHaveLength(1);
-          expect(slackMentions[0]?.text).toBe("<@BOT> deploy now");
+          expect(slackMentions[0]?.text).toBe("deploy now");
           expect(telegramMentions).toHaveLength(2);
           expect(telegramMentions[0]?.authorName).toBe("alice");
           expect(telegramMentions[1]?.text).toBe("polled update");
           expect(inboundMessages.map((m) => `${m.platform}:${m.text}`)).toEqual([
-            "slack:<@BOT> deploy now",
+            "slack:deploy now",
             "telegram:check status",
             "whatsapp:need help",
             "telegram:polled update",
@@ -566,7 +572,7 @@ describe("OpenBot GitHub and External Messaging", () => {
             expect(mention.connectionId).toBe(connectedConn.id);
             expect(mention.authorName).toBe("carol");
             expect(mention.authorRoleIds).toEqual(["role-eng"]);
-            expect(mention.text).toBe("<@bot-999> review this diagram");
+            expect(mention.text).toBe("review this diagram");
             expect(mention.files).toHaveLength(1);
             expect(mention.files[0]?.name).toBe("diagram.png");
 
@@ -644,7 +650,13 @@ describe("OpenBot GitHub and External Messaging", () => {
               typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
             const headers = new Headers(init?.headers);
             if (url === "https://slack.com/api/auth.test") {
-              return makeJsonResponse({ ok: true, team: "Acme", user: "t3bot" });
+              return makeJsonResponse({
+                ok: true,
+                team: "Acme",
+                team_id: "T1",
+                user: "t3bot",
+                user_id: "UBOT",
+              });
             }
             if (url === "https://slack.com/api/apps.connections.open") {
               openAuthHeader = headers.get("authorization");
@@ -912,9 +924,9 @@ describe("OpenBot GitHub and External Messaging", () => {
               encodeJson({
                 message: {
                   message_id: 101,
-                  chat: { id: -100, title: "Media Group" },
+                  chat: { id: -100, type: "supergroup", title: "Media Group" },
                   from: { id: 8, username: "dana" },
-                  caption: "photo caption",
+                  caption: "@att_tg_bot photo caption",
                   photo: [
                     { file_id: "small-id", file_unique_id: "s1", file_size: 100 },
                     { file_id: "large-id", file_unique_id: "l1", file_size: 2048 },
@@ -1126,7 +1138,7 @@ describe("OpenBot GitHub and External Messaging", () => {
             return socket;
           };
 
-          let fakeNow = 1_750_000_000_000;
+          let fakeNow = yield* Clock.currentTimeMillis;
           const nextNow = () => {
             fakeNow += 2_000;
             return fakeNow;
@@ -1200,6 +1212,20 @@ describe("OpenBot GitHub and External Messaging", () => {
             expect(linkedConn.accountLabel).toContain("4567");
 
             const groupJid = "120363012345678901@g.us";
+            // Explicitly allowlist group & contact (default-deny matches upstream OpenBot)
+            yield* messaging.addWhatsAppSender(initial.id, {
+              id: groupJid,
+              kind: "group",
+              name: "Sprint Group",
+              readOnly: false,
+              everyMessage: false,
+            });
+            yield* messaging.addWhatsAppSender(initial.id, {
+              id: "+1 555-0199",
+              kind: "contact",
+              name: "Recipient",
+              readOnly: false,
+            });
             const msgTimestampSec = Math.floor(fakeNow / 1_000) + 10;
 
             // 4. Group message WITHOUT mention when everyMessage=false is gated out
@@ -1252,13 +1278,9 @@ describe("OpenBot GitHub and External Messaging", () => {
             expect(firstInbound.botId).toBe("bot-wa");
             expect(firstInbound.channelId).toBe("chan-wa");
 
-            // Drain 👀 reaction, "Working on it…", and ✅ completion reaction deterministically
-            const firstThree = [
-              yield* Queue.take(sentQueue),
-              yield* Queue.take(sentQueue),
-              yield* Queue.take(sentQueue),
-            ];
-            const reactions = firstThree
+            // Drain 👀 reaction and "Working on it…" on receipt (no premature ✅ on enqueue)
+            const firstTwo = [yield* Queue.take(sentQueue), yield* Queue.take(sentQueue)];
+            const receiptReactions = firstTwo
               .map((entry) =>
                 typeof entry.content === "object" &&
                 entry.content !== null &&
@@ -1267,7 +1289,7 @@ describe("OpenBot GitHub and External Messaging", () => {
                   : null,
               )
               .filter((r): r is string => r !== null);
-            const texts = firstThree
+            const texts = firstTwo
               .map((entry) =>
                 typeof entry.content === "object" &&
                 entry.content !== null &&
@@ -1276,8 +1298,24 @@ describe("OpenBot GitHub and External Messaging", () => {
                   : null,
               )
               .filter((t): t is string => t !== null);
-            expect(reactions).toEqual(["👀", "✅"]);
+            expect(receiptReactions).toEqual(["👀"]);
             expect(texts).toEqual(["Working on it…"]);
+
+            // Completing the turn removes 👀 ("") and applies terminal ✅ reaction
+            expect(yield* messaging.sendStatusUpdate("bot:bot-wa", { type: "completed" })).toEqual({
+              ok: true,
+            });
+            const completionTwo = [yield* Queue.take(sentQueue), yield* Queue.take(sentQueue)];
+            const completionReactions = completionTwo
+              .map((entry) =>
+                typeof entry.content === "object" &&
+                entry.content !== null &&
+                "react" in entry.content
+                  ? (entry.content as { react: { text: string } }).react.text
+                  : null,
+              )
+              .filter((r): r is string => r !== null);
+            expect(completionReactions).toEqual(["", "✅"]);
 
             yield* messaging.action({
               _tag: "update",
@@ -1286,6 +1324,7 @@ describe("OpenBot GitHub and External Messaging", () => {
               statusReactions: false,
               workingMessage: false,
             });
+            yield* messaging.setWhatsAppGroupEveryMessage(initial.id, groupJid, true);
 
             // 6. With everyMessage=true, group message WITHOUT mention is now routed without reactions/workingMessage
             const sentCountBeforeEveryMsg = sock1.sent.length;
@@ -1344,10 +1383,10 @@ describe("OpenBot GitHub and External Messaging", () => {
               }),
             ).toEqual({ _tag: "sent", posted: true });
             const attSent = sock1.sent[sentCountBeforeAtt]?.content as {
-              image?: Buffer;
+              image?: Buffer | { url?: string };
               caption?: string;
             };
-            expect(Buffer.isBuffer(attSent?.image)).toBe(true);
+            expect(attSent?.image).toBeDefined();
             expect(attSent?.caption).toBe("Here is a chart");
 
             // 9. Read-only mode blocks outbound sends cleanly
@@ -1443,7 +1482,13 @@ describe("OpenBot GitHub and External Messaging", () => {
             calls.push({ url, method: init?.method ?? "GET", body });
 
             if (url === "https://slack.com/api/auth.test") {
-              return makeJsonResponse({ ok: true, team: "Acme", user: "t3bot" });
+              return makeJsonResponse({
+                ok: true,
+                team: "Acme",
+                team_id: "T1",
+                user: "t3bot",
+                user_id: "UBOT",
+              });
             }
             if (url.startsWith("https://slack.com/api/conversations.list")) {
               return makeJsonResponse({
@@ -1597,9 +1642,9 @@ describe("OpenBot GitHub and External Messaging", () => {
               encodeJson({
                 message: {
                   message_id: 301,
-                  chat: { id: -10077 },
+                  chat: { id: -10077, type: "supergroup" },
                   from: { id: 9, username: "erin" },
-                  text: "status?",
+                  text: "@reply_tg_bot status?",
                 },
               }),
             );
@@ -1801,7 +1846,7 @@ describe("OpenBot GitHub and External Messaging", () => {
             return ctrl.socket;
           };
 
-          let fakeNow = 1_760_000_000_000;
+          let fakeNow = yield* Clock.currentTimeMillis;
           const nextNow = () => {
             fakeNow += 2_000;
             return fakeNow;
@@ -1863,11 +1908,11 @@ describe("OpenBot GitHub and External Messaging", () => {
             });
             const pairingReply = yield* Queue.take(sentQueue);
             const pairingText = (pairingReply.content as { text?: string }).text ?? "";
-            expect(pairingText).toContain("Pairing code:");
             const pending = messaging.snapshot().connections[0]?.whatsappPendingRequests ?? [];
             expect(pending).toHaveLength(1);
             expect(pending[0]?.code).toMatch(/^[A-Z0-9]{6}$/u);
             expect(pending[0]?.senderId).toBe("15559990001");
+            expect(pairingText).toContain(pending[0]!.code);
 
             // 2. Approve pairing request -> adds to allowlist, sends approval confirmation, next DM succeeds
             yield* messaging.answerWhatsAppRequest(connId, pending[0]!.code, true);
@@ -2112,7 +2157,7 @@ describe("OpenBot GitHub and External Messaging", () => {
 
             const received = yield* Queue.take(inboundQueue);
             expect(received.senderName).toBe("admin");
-            expect(received.text).toBe("<@bot-500> authorized request");
+            expect(received.text).toBe("authorized request");
           }).pipe(Effect.provide(testLayer("t3-openbot-dc-roles-cfg-")));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
@@ -2791,10 +2836,11 @@ describe("OpenBot GitHub and External Messaging", () => {
                 update_id: 777,
                 message: {
                   message_id: 42,
-                  chat: { id: -100555 },
+                  chat: { id: -100555, type: "supergroup", is_forum: true },
                   message_thread_id: 88,
+                  is_topic_message: true,
                   from: { id: 1, first_name: "Alice" },
-                  text: "topic ping",
+                  text: "@topic_bot topic ping",
                   photo: [{ file_id: "photo-1", file_size: 3 }],
                 },
               }),
