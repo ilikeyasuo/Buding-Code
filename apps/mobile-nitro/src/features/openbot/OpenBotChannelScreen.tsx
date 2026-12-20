@@ -136,6 +136,7 @@ import {
   openChannelPinsSheet,
   openChannelQueueSheet,
   openChannelThinkingSheet,
+  openSideQuestionSheet,
   saveChannelPinIds,
 } from "./OpenBotChannelOverlays.tsx";
 import { syncOpenBotLiveActivity } from "../notifications/openbotLiveActivity.ts";
@@ -1203,6 +1204,8 @@ function ChannelView(props: {
               label={m(msg`Queue (${{ count: queuedTasks.length }})`)}
               onPress={() =>
                 openChannelQueueSheet({
+                  environmentId,
+                  agents: members.map((member) => ({ id: member.id, name: member.name })),
                   tasks: queuedTasks,
                   waits: page.waits ?? [],
                   nameOf,
@@ -1250,9 +1253,45 @@ function ChannelView(props: {
             ? undefined
             : {
                 items: [
+                  ...(members.length > 0
+                    ? [
+                        {
+                          id: "side-question",
+                          title: m(msg("Side question")),
+                          systemImage: "questionmark.bubble",
+                        },
+                        {
+                          id: "queue",
+                          title: m(msg("Queued messages")),
+                          systemImage: "list.bullet",
+                        },
+                      ]
+                    : []),
                   { id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" },
                 ],
                 onSelect: (id) => {
+                  if (id === "side-question") {
+                    openSideQuestionSheet({
+                      environmentId,
+                      agents: members.map((member) => ({ id: member.id, name: member.name })),
+                      channelId: channel.id,
+                    });
+                    return;
+                  }
+                  if (id === "queue") {
+                    openChannelQueueSheet({
+                      environmentId,
+                      agents: members.map((member) => ({ id: member.id, name: member.name })),
+                      tasks: queuedTasks,
+                      waits: page.waits ?? [],
+                      nameOf,
+                      stopping,
+                      onStopTask: (taskId) => void stop([taskId]),
+                      onContinueTask: (taskId) => void onTask(taskId, "resume"),
+                      onJumpToMessage: jumpToMessage,
+                    });
+                    return;
+                  }
                   if (id === "settings") {
                     navigation.push("OpenBotChannelSettings", {
                       environmentId,

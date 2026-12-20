@@ -25,6 +25,11 @@ import { GroupedSection } from "../../ui/Grouped.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
+import {
+  AgentRbacAndSafeModeSection,
+  ApprovalAutomationSection,
+} from "./BotPoliciesWave2Sections.tsx";
+import { BotSafeModeBanner } from "./BotSafeModeBanner.tsx";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 
 type TriStateOverride = "inherit" | "allow" | "deny";
@@ -303,6 +308,9 @@ function AdminPoliciesContent({
 
   return (
     <View layout={{ gap: 12 }}>
+      <BotSafeModeBanner environmentId={environmentId} />
+      <ApprovalAutomationSection environmentId={environmentId} bots={bots} />
+      <AgentRbacAndSafeModeSection environmentId={environmentId} bots={bots} />
       <View layout={{ gap: 8, padding: 10 }} style={{ background: theme.subtle, cornerRadius: 10 }}>
         <Text color={theme.foreground} fontSize={13} fontWeight="semibold">
           {m(msg("Host Admin Policies"))}

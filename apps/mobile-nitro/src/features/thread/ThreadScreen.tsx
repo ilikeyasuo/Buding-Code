@@ -1,6 +1,7 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import {
   BotMessageProvider,
+  BotRuntimeQuickActions,
   BotSkillQuestion,
   BotWaits,
   takePendingBotPinJump,
@@ -153,6 +154,7 @@ import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard.tsx";
 import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard.tsx";
 import { BotAskUiCard } from "../openbot/BotAskUiCard.tsx";
+import { BotMobileBridgeCard } from "../openbot/BotMobileBridgeCard.tsx";
 import { BotVaultApprovalCard } from "../openbot/BotVaultApprovalCard.tsx";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
@@ -1298,6 +1300,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       <>
         <BotSkillQuestion />
         <BotWaits />
+        <BotRuntimeQuickActions />
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
@@ -1313,6 +1316,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         <BotAskUiCard environmentId={threadRef.environmentId} threadId={threadRef.threadId} />
         <BotVaultApprovalCard environmentId={threadRef.environmentId} />
         <BotEmailConfirmCard environmentId={threadRef.environmentId} />
+        <BotMobileBridgeCard
+          environmentId={threadRef.environmentId}
+          threadIds={[threadRef.threadId]}
+        />
         <ChildThreadApprovals threadRef={threadRef} />
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
@@ -1483,6 +1490,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               <BotAskUiCard environmentId={threadRef.environmentId} threadId={threadRef.threadId} />
               <BotVaultApprovalCard environmentId={threadRef.environmentId} />
               <BotEmailConfirmCard environmentId={threadRef.environmentId} />
+              <BotMobileBridgeCard
+                environmentId={threadRef.environmentId}
+                threadIds={[threadRef.threadId]}
+              />
               <ChildThreadApprovals threadRef={threadRef} />
               <ProviderSubagentBar
                 provider={providerSubagentProvider}

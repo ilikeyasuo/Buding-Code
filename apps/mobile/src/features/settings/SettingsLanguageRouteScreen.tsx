@@ -5,8 +5,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useGT } from "gt-react-native";
 import { useLanguagePreference } from "../../i18n/I18nProvider";
-import { SYSTEM_LANGUAGE, nativeLanguageName } from "@t3tools/client-runtime/locales";
-import { SUPPORTED_LOCALES } from "../../i18n/locales";
+import { SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
+import { mobileNativeLanguageName, SUPPORTED_LOCALES } from "../../i18n/locales";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -24,7 +24,9 @@ export function LanguageSettingsSection() {
         icon="globe"
         label={gt`Language`}
         value={
-          SUPPORTED_LOCALES.includes(language) ? nativeLanguageName(language) : gt`System default`
+          SUPPORTED_LOCALES.includes(language)
+            ? mobileNativeLanguageName(language)
+            : gt`System default`
         }
         target="SettingsLanguage"
       />
@@ -41,7 +43,10 @@ export function SettingsLanguageRouteScreen() {
   const language = useLanguagePreference();
   const options = [
     { language: SYSTEM_LANGUAGE, label: gt`System default` },
-    ...SUPPORTED_LOCALES.map((locale) => ({ language: locale, label: nativeLanguageName(locale) })),
+    ...SUPPORTED_LOCALES.map((locale) => ({
+      language: locale,
+      label: mobileNativeLanguageName(locale),
+    })),
   ];
 
   return (

@@ -31,6 +31,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { reportOpenBotFailure } from "./openbotHelpers";
+import { OpenBotQueuedMessagesModal, OpenBotSideQuestionModal } from "./OpenBotChannelOverlays";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { Alert, Platform, Pressable, TextInput, View } from "react-native";
@@ -299,11 +300,16 @@ function SkillQuestion({
 
 export function BotThreadBanners({ topInset = 0 }: { readonly topInset?: number }) {
   const chat = use(BotActions);
+  const gt = useGT();
   const canRead = useEnvironmentScope(chat?.thread.environmentId ?? null, AuthFilesystemReadScope);
+  const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const hasSkillQuestion = Boolean(chat?.canOperate && canRead && chat.state.skillSuggestion);
   const hasWaits = Boolean(chat?.state.waits?.length);
   const hasPins = Boolean(chat?.state.pins.length);
-  if (!hasSkillQuestion && !hasWaits && !hasPins) return null;
+  const hasQuickTools = Boolean(chat?.canOperate);
+  if (!hasSkillQuestion && !hasWaits && !hasPins && !hasQuickTools) return null;
+  const agents = chat ? [{ id: chat.botId, name: chat.botName }] : [];
   return (
     <View
       style={topInset > 0 ? { paddingTop: topInset } : undefined}
@@ -314,16 +320,50 @@ export function BotThreadBanners({ topInset = 0 }: { readonly topInset?: number 
       }
     >
       <BotSkillQuestion />
-      {hasWaits || hasPins ? (
+      {hasWaits || hasPins || hasQuickTools ? (
         <View
           className={
             hasSkillQuestion
-              ? "flex-row flex-wrap items-center border-t border-border-subtle"
-              : "flex-row flex-wrap items-center"
+              ? "flex-row flex-wrap items-center gap-1 border-t border-border-subtle px-2 py-1"
+              : "flex-row flex-wrap items-center gap-1 px-2 py-1"
           }
         >
           <BotWaits />
           <BotPins />
+          {hasQuickTools && chat ? (
+            <>
+              <Button
+                size="compact"
+                tone="secondary"
+                label={gt`Side question`}
+                onPress={() => setSideQuestionOpen(true)}
+              />
+              <Button
+                size="compact"
+                tone="secondary"
+                label={gt`Queue`}
+                onPress={() => setQueueOpen(true)}
+              />
+              <OpenBotSideQuestionModal
+                visible={sideQuestionOpen}
+                onClose={() => setSideQuestionOpen(false)}
+                environmentId={chat.thread.environmentId}
+                agents={agents}
+                threadId={chat.thread.threadId}
+              />
+              <OpenBotQueuedMessagesModal
+                visible={queueOpen}
+                onClose={() => setQueueOpen(false)}
+                environmentId={chat.thread.environmentId}
+                agents={agents}
+                tasks={[]}
+                waits={[]}
+                nameOf={() => chat.botName}
+                stopping={false}
+                onStopTask={() => {}}
+              />
+            </>
+          ) : null}
         </View>
       ) : null}
     </View>

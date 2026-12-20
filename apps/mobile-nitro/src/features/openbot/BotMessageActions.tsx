@@ -31,6 +31,7 @@ import {
 import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
+import { openChannelQueueSheet, openSideQuestionSheet } from "./OpenBotChannelOverlays.tsx";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { renderRoot, Text, TextInput, View, ViewController } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
@@ -51,6 +52,7 @@ const BotActions = createContext<{
   state: OpenBotMessageState;
   deletedMessageIds: ReadonlySet<MessageId>;
   botId: string;
+  botName: string;
   thread: ScopedThreadRef;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
@@ -71,13 +73,12 @@ type Props = {
 };
 
 export function BotMessageProvider({ thread, projectId, children, onUnread }: Props) {
-  const botId = useAtomValue(
-    botProjects(thread?.environmentId ?? null),
-    (bots) => bots?.find((bot) => bot.projectId == projectId)?.id,
+  const bot = useAtomValue(botProjects(thread?.environmentId ?? null), (bots) =>
+    bots?.find((entry) => entry.projectId == projectId),
   );
-  if (!thread || !botId || isOpenBotWorkThreadId(thread.threadId)) return children;
+  if (!thread || !bot || isOpenBotWorkThreadId(thread.threadId)) return children;
   return (
-    <BotSession thread={thread} botId={botId} onUnread={onUnread}>
+    <BotSession thread={thread} botId={bot.id} botName={bot.name} onUnread={onUnread}>
       {children}
     </BotSession>
   );
@@ -87,11 +88,13 @@ function BotSession({
   onUnread,
   thread,
   botId,
+  botName,
   children,
 }: {
   onUnread: (id: MessageId) => void;
   thread: ScopedThreadRef;
   botId: string;
+  botName: string;
   children: ReactNode;
 }) {
   const m = useMessages();
@@ -175,6 +178,7 @@ function BotSession({
               deletedMessageIds,
               thread,
               botId,
+              botName,
               apply,
               deleteMessage,
               canOperate,
@@ -185,6 +189,45 @@ function BotSession({
     >
       {children}
     </BotActions>
+  );
+}
+
+export function BotRuntimeQuickActions() {
+  const chat = use(BotActions);
+  const m = useMessages();
+  if (!chat?.canOperate) return null;
+  const agents = [{ id: chat.botId, name: chat.botName }];
+  return (
+    <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      <Button
+        compact
+        tone="secondary"
+        label={m(msg("Side question"))}
+        onPress={() =>
+          openSideQuestionSheet({
+            environmentId: chat.thread.environmentId,
+            agents,
+            threadId: chat.thread.threadId,
+          })
+        }
+      />
+      <Button
+        compact
+        tone="secondary"
+        label={m(msg("Queue"))}
+        onPress={() =>
+          openChannelQueueSheet({
+            environmentId: chat.thread.environmentId,
+            agents,
+            tasks: [],
+            waits: [],
+            nameOf: () => chat.botName,
+            stopping: false,
+            onStopTask: () => {},
+          })
+        }
+      />
+    </View>
   );
 }
 

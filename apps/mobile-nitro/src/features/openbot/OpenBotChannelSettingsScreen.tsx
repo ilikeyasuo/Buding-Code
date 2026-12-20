@@ -29,6 +29,7 @@ import { channelBrowserKey, channelBrowserOf } from "@t3tools/shared/openbotChan
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { SettingsPage, ToggleRow } from "../settings/controls.tsx";
+import { BotContextControls } from "./BotContextControls.tsx";
 import { ChannelFoldersSection } from "./OpenBotChannelFolders.tsx";
 import { ChannelRoutinesSection } from "./OpenBotChannelRoutines.tsx";
 import { ChannelPictureSection } from "./OpenBotPictureEditors.tsx";
@@ -172,6 +173,8 @@ function ChannelSettingsForm({
     if (!normalizedMemberSearch) return true;
     return `${bot.name} ${bot.title}`.toLowerCase().includes(normalizedMemberSearch);
   });
+  const effectiveLeadId =
+    leadAgentId !== null && memberIds.includes(leadAgentId) ? leadAgentId : (memberIds[0] ?? null);
   const hasLead = leadAgentId !== null && memberIds.includes(leadAgentId);
   const parallelOptions = Array.from(
     { length: OPENBOT_CHANNEL_PARALLEL_LIMIT_MAX - OPENBOT_CHANNEL_PARALLEL_LIMIT_MIN + 1 },
@@ -444,6 +447,15 @@ function ChannelSettingsForm({
             <ChannelFoldersSection environmentId={environmentId} channel={existing} />
           ) : null}
           <ChannelRoutinesSection environmentId={environmentId} target={{ channelId }} />
+
+          {effectiveLeadId ? (
+            <BotContextControls
+              environmentId={environmentId}
+              agentId={effectiveLeadId}
+              agentName={bots.find((b) => b.id === effectiveLeadId)?.name}
+              channelId={channelId}
+            />
+          ) : null}
 
           <GroupedSection title={m(msg("Conversation"))}>
             <View

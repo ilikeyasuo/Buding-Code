@@ -85,6 +85,7 @@ import { OpenBotChannelRequests } from "./OpenBotChannelRequests";
 import {
   OpenBotChannelPinsModal,
   OpenBotQueuedMessagesModal,
+  OpenBotSideQuestionModal,
   OpenBotTurnThinkingModal,
   loadChannelPinIds,
   saveChannelPinIds,
@@ -231,6 +232,7 @@ function ChannelView(props: {
   const [stepsOpen, setStepsOpen] = useState(false);
   const [thinkingModalOpen, setThinkingModalOpen] = useState(false);
   const [queueModalOpen, setQueueModalOpen] = useState(false);
+  const [sideQuestionModalOpen, setSideQuestionModalOpen] = useState(false);
   const [pinsModalOpen, setPinsModalOpen] = useState(false);
   const [pinIds, setPinIds] = useState<string[]>(() =>
     loadChannelPinIds(environmentId, channel.id),
@@ -914,6 +916,20 @@ function ChannelView(props: {
           channel.archived
             ? []
             : [
+                ...(members.length > 0
+                  ? [
+                      {
+                        icon: "questionmark.bubble" as AppSymbolName,
+                        accessibilityLabel: gt`Side question`,
+                        onPress: () => setSideQuestionModalOpen(true),
+                      },
+                      {
+                        icon: "list.bullet.indent" as AppSymbolName,
+                        accessibilityLabel: gt`Queued messages`,
+                        onPress: () => setQueueModalOpen(true),
+                      },
+                    ]
+                  : []),
                 {
                   icon: "gearshape",
                   accessibilityLabel: gt`Channel settings`,
@@ -1449,6 +1465,8 @@ function ChannelView(props: {
       <OpenBotQueuedMessagesModal
         visible={queueModalOpen}
         onClose={() => setQueueModalOpen(false)}
+        environmentId={environmentId}
+        agents={members.map((member) => ({ id: member.id, name: member.name }))}
         tasks={queuedTasks}
         waits={page.waits ?? []}
         nameOf={nameOf}
@@ -1456,6 +1474,13 @@ function ChannelView(props: {
         onStopTask={(taskId) => void stop([taskId])}
         onContinueTask={(taskId) => void onTask(taskId, "resume")}
         onJumpToMessage={stableOnJumpToMessage}
+      />
+      <OpenBotSideQuestionModal
+        visible={sideQuestionModalOpen}
+        onClose={() => setSideQuestionModalOpen(false)}
+        environmentId={environmentId}
+        agents={members.map((member) => ({ id: member.id, name: member.name }))}
+        channelId={channel.id}
       />
       <OpenBotChannelPinsModal
         visible={pinsModalOpen}

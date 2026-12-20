@@ -2,7 +2,16 @@ import { msg, part, plural, select } from "gt-i18n";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 
 import "../platform/intlPolyfills.ts";
-import { applyLanguage, currentFormattingLocale, m } from "./messages.ts";
+import {
+  applyLanguage,
+  currentFormattingLocale,
+  currentLayoutDirection,
+  isRtlLocale,
+  localeDirection,
+  m,
+  mobileNativeLanguageName,
+  SUPPORTED_LOCALES,
+} from "./messages.ts";
 
 describe("mobile-nitro i18n (GT v12)", () => {
   afterEach(async () => {
@@ -47,5 +56,32 @@ describe("mobile-nitro i18n (GT v12)", () => {
     expect(ask(new Intl.PluralRules("en", { type: "ordinal" }))).toEqual(["one", "two"]);
     expect(ask(new Intl.PluralRules("ru"))).toEqual(["one", "few"]);
     expect(new Intl.PluralRules("en", { minimumFractionDigits: 1 }).select(1)).toBe("other");
+  });
+
+  it("supports all 7 Wave 2B upstream locales and switches RTL layout direction for ar/he", async () => {
+    for (const locale of ["ar", "he", "it", "nl", "th", "tr", "zh-Hant"]) {
+      expect(SUPPORTED_LOCALES).toContain(locale);
+      expect(mobileNativeLanguageName(locale)).not.toBe(locale);
+    }
+    expect(isRtlLocale("ar")).toBe(true);
+    expect(isRtlLocale("he-IL")).toBe(true);
+    expect(localeDirection("ar")).toBe("rtl");
+    expect(localeDirection("en")).toBe("ltr");
+
+    await applyLanguage("ar", []);
+    expect(currentLayoutDirection()).toBe("rtl");
+    expect(m(msg("Cancel"))).not.toBe("Cancel");
+
+    await applyLanguage("he", []);
+    expect(currentLayoutDirection()).toBe("rtl");
+    expect(m(msg("Cancel"))).not.toBe("Cancel");
+
+    await applyLanguage("system", ["zh-TW"]);
+    expect(currentFormattingLocale()).toBe("zh-TW");
+    expect(currentLayoutDirection()).toBe("ltr");
+    expect(m(msg("Cancel"))).not.toBe("Cancel");
+
+    await applyLanguage("en", []);
+    expect(currentLayoutDirection()).toBe("ltr");
   });
 });

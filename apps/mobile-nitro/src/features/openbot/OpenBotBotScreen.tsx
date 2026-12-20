@@ -1,3 +1,4 @@
+import { BotContextControls } from "./BotContextControls.tsx";
 import { BotRoutineFeed } from "./BotRoutineFeed.tsx";
 import { BotSharedTables } from "./BotSharedTables.tsx";
 import { BotMarketplace } from "./BotMarketplace.tsx";
@@ -493,6 +494,8 @@ function BotEditorForm({
           })()}
         </GroupedSection>
       ) : null}
+
+      {bot ? <BotContextControls environmentId={environmentId} agentId={bot.id} /> : null}
 
       <GroupedSection title={m(msg("Model"))}>
         <Pressable onPress={pickModel}>

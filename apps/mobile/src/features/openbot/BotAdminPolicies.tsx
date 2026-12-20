@@ -28,9 +28,22 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
+import {
+  AgentRbacAccessView,
+  ApprovalAutomationView,
+  ServerSafeModeView,
+} from "./BotPoliciesWave2Sections";
+import { BotSafeModeBanner } from "./BotSafeModeBanner";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
-type AdminPoliciesView = "defaults" | "notifications" | "agents" | "audit";
+type AdminPoliciesView =
+  | "defaults"
+  | "approvalAutomation"
+  | "rbac"
+  | "safeMode"
+  | "notifications"
+  | "agents"
+  | "audit";
 
 type TriStateOverride = "inherit" | "allow" | "deny";
 
@@ -144,6 +157,14 @@ function AdminPoliciesContent({
   const m = useMessages();
   const snapshotResult = useAtomValue(
     serverEnvironment.openbotAdminPolicies({ environmentId, input: {} }),
+  );
+  const accessSnapshot = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotAccess({ environmentId, input: {} })),
+    () => null,
+  );
+  const approvalAutomation = AsyncResult.getOrElse(
+    useAtomValue(serverEnvironment.openbotApprovalAutomation({ environmentId, input: {} })),
+    () => null,
   );
   const browserProfiles =
     AsyncResult.getOrElse(
@@ -340,39 +361,101 @@ function AdminPoliciesContent({
 
   if (activeView === null) {
     return (
-      <SettingsSection title={m(msg("Admin policies"))}>
-        <ListRow
-          icon="slider.horizontal.3"
-          label={m(msg("Agent defaults & limits"))}
-          description={m(msg("Shared personality, instructions, limits & learning"))}
-          detail={dirty ? m(msg("Unsaved")) : undefined}
-          onPress={() => setActiveView("defaults")}
-        />
-        <View className="ml-4 h-px bg-border-subtle" />
-        <ListRow
-          icon="bell.badge"
-          label={m(msg("Notification exceptions"))}
-          detail={String(exceptions.length)}
-          onPress={() => setActiveView("notifications")}
-        />
-        <View className="ml-4 h-px bg-border-subtle" />
-        <ListRow
-          icon="person.2"
-          label={m(msg("Per-agent access overrides"))}
-          detail={String(agentRows.length)}
-          onPress={() => {
-            setSelectedAgentId(null);
-            setActiveView("agents");
-          }}
-        />
-        <View className="ml-4 h-px bg-border-subtle" />
-        <ListRow
-          icon="doc.text"
-          label={m(msg("Server audit log"))}
-          detail={String(snapshot.auditCount)}
-          onPress={() => setActiveView("audit")}
-        />
-      </SettingsSection>
+      <View className="gap-4">
+        <BotSafeModeBanner environmentId={environmentId} />
+        <SettingsSection title={m(msg("Admin policies"))}>
+          <ListRow
+            icon="slider.horizontal.3"
+            label={m(msg("Agent defaults & limits"))}
+            description={m(msg("Shared personality, instructions, limits & learning"))}
+            detail={dirty ? m(msg("Unsaved")) : undefined}
+            onPress={() => setActiveView("defaults")}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
+            icon="checkmark.circle"
+            label={m(msg("Approval automation & finish check"))}
+            description={m(msg("Auto-approve defaults, finish checks & plan continuation"))}
+            detail={
+              approvalAutomation
+                ? approvalAutomation.defaultAutoApprove
+                  ? m(msg("Auto"))
+                  : m(msg("Ask"))
+                : undefined
+            }
+            onPress={() => setActiveView("approvalAutomation")}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
+            icon="person.fill.checkmark"
+            label={m(msg("Agent access (RBAC)"))}
+            description={m(msg("Per-member & role chat/manage permissions"))}
+            detail={
+              accessSnapshot?.roles !== undefined ? String(accessSnapshot.roles.length) : undefined
+            }
+            onPress={() => setActiveView("rbac")}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
+            icon="exclamationmark.shield"
+            label={m(msg("Server Safe Mode"))}
+            description={m(msg("Emergency pause for autonomous runs and bridges"))}
+            detail={accessSnapshot?.safeMode.active ? m(msg("Active")) : m(msg("Normal"))}
+            onPress={() => setActiveView("safeMode")}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
+            icon="bell.badge"
+            label={m(msg("Notification exceptions"))}
+            detail={String(exceptions.length)}
+            onPress={() => setActiveView("notifications")}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
+            icon="person.2"
+            label={m(msg("Per-agent access overrides"))}
+            detail={String(agentRows.length)}
+            onPress={() => {
+              setSelectedAgentId(null);
+              setActiveView("agents");
+            }}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
+            icon="doc.text"
+            label={m(msg("Server audit log"))}
+            detail={String(snapshot.auditCount)}
+            onPress={() => setActiveView("audit")}
+          />
+        </SettingsSection>
+      </View>
+    );
+  }
+
+  if (activeView === "approvalAutomation") {
+    return (
+      <View className="gap-4">
+        <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
+        <ApprovalAutomationView environmentId={environmentId} bots={bots} />
+      </View>
+    );
+  }
+
+  if (activeView === "rbac") {
+    return (
+      <View className="gap-4">
+        <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
+        <AgentRbacAccessView environmentId={environmentId} bots={bots} />
+      </View>
+    );
+  }
+
+  if (activeView === "safeMode") {
+    return (
+      <View className="gap-4">
+        <PoliciesBackBar label={m(msg("Admin policies"))} onPress={() => setActiveView(null)} />
+        <ServerSafeModeView environmentId={environmentId} />
+      </View>
     );
   }
 

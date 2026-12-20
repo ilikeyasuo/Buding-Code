@@ -2,6 +2,7 @@ import { BotMessageProvider, BotThreadBanners } from "../openbot/BotMessageActio
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard";
 import { BotAskUiCard } from "../openbot/BotAskUiCard";
+import { BotMobileBridgeCard } from "../openbot/BotMobileBridgeCard";
 import { BotVaultApprovalCard } from "../openbot/BotVaultApprovalCard";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -2091,6 +2092,10 @@ function ThreadDetailBody(
                         />
                         <BotEmailConfirmCard
                           environmentId={props.selectedThreadDetailRef.environmentId}
+                        />
+                        <BotMobileBridgeCard
+                          environmentId={props.selectedThreadDetailRef.environmentId}
+                          threadIds={[props.selectedThreadDetailRef.threadId]}
                         />
                       </>
                     ) : null}

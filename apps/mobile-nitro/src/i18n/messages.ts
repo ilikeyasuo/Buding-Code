@@ -1,28 +1,72 @@
-import { resolveLocaleSelection } from "@t3tools/client-runtime/locales";
+import { nativeLanguageName, resolveLocaleSelection } from "@t3tools/client-runtime/locales";
 import { initializeGT, m as gtM, setLocale, type M } from "gt-i18n";
 import { useSyncExternalStore } from "react";
 
 import gtConfig from "../../../mobile/gt.config.json" with { type: "json" };
 
 export type MessageResolver = M;
+export type LayoutDirection = "ltr" | "rtl";
 
 export const DEFAULT_LOCALE = gtConfig.defaultLocale;
 export const SUPPORTED_LOCALES: ReadonlyArray<string> = [DEFAULT_LOCALE, ...gtConfig.locales];
 
+const RTL_LOCALES: ReadonlySet<string> = new Set(["ar", "he"]);
+
+const EXTRA_NATIVE_LANGUAGE_NAMES: Readonly<Record<string, string>> = {
+  ar: "العربية",
+  he: "עברית",
+  it: "Italiano",
+  nl: "Nederlands",
+  th: "ไทย",
+  tr: "Türkçe",
+  "zh-Hant": "中文（繁體）",
+};
+
+const TRADITIONAL_CHINESE_TAG = /^(zh-(hant|tw|hk|mo)|yue)(?:-|_|$)/i;
+
+export function mobileNativeLanguageName(locale: string): string {
+  return EXTRA_NATIVE_LANGUAGE_NAMES[locale] ?? nativeLanguageName(locale);
+}
+
+export function isRtlLocale(locale: string): boolean {
+  const base = locale.trim().toLowerCase().replaceAll("_", "-").split("-")[0] ?? "";
+  return RTL_LOCALES.has(base);
+}
+
+export function localeDirection(locale: string): LayoutDirection {
+  return isRtlLocale(locale) ? "rtl" : "ltr";
+}
+
+export function rtlRowDirection(direction: LayoutDirection): "row" | "row-reverse" {
+  return direction === "rtl" ? "row-reverse" : "row";
+}
+
+export function rtlTextAlign(direction: LayoutDirection): "start" | "end" {
+  return direction === "rtl" ? "end" : "start";
+}
+
 // apps/mobile's committed catalogs: apps/mobile's gt.config.json scans this app too, so one
 // `vp run i18n:generate` there keeps both apps' keys. English is the source and loads nothing.
 const CATALOGS: Readonly<Record<string, () => Promise<{ readonly default: unknown }>>> = {
-  es: () => import("../../../mobile/src/i18n/translations/es.json", { with: { type: "json" } }),
-  zh: () => import("../../../mobile/src/i18n/translations/zh.json", { with: { type: "json" } }),
-  "pt-BR": () =>
-    import("../../../mobile/src/i18n/translations/pt-BR.json", { with: { type: "json" } }),
-  fr: () => import("../../../mobile/src/i18n/translations/fr.json", { with: { type: "json" } }),
+  ar: () => import("../../../mobile/src/i18n/translations/ar.json", { with: { type: "json" } }),
   de: () => import("../../../mobile/src/i18n/translations/de.json", { with: { type: "json" } }),
+  es: () => import("../../../mobile/src/i18n/translations/es.json", { with: { type: "json" } }),
+  fr: () => import("../../../mobile/src/i18n/translations/fr.json", { with: { type: "json" } }),
+  he: () => import("../../../mobile/src/i18n/translations/he.json", { with: { type: "json" } }),
+  it: () => import("../../../mobile/src/i18n/translations/it.json", { with: { type: "json" } }),
   ja: () => import("../../../mobile/src/i18n/translations/ja.json", { with: { type: "json" } }),
   ko: () => import("../../../mobile/src/i18n/translations/ko.json", { with: { type: "json" } }),
+  nl: () => import("../../../mobile/src/i18n/translations/nl.json", { with: { type: "json" } }),
   pl: () => import("../../../mobile/src/i18n/translations/pl.json", { with: { type: "json" } }),
+  "pt-BR": () =>
+    import("../../../mobile/src/i18n/translations/pt-BR.json", { with: { type: "json" } }),
   ru: () => import("../../../mobile/src/i18n/translations/ru.json", { with: { type: "json" } }),
   sv: () => import("../../../mobile/src/i18n/translations/sv.json", { with: { type: "json" } }),
+  th: () => import("../../../mobile/src/i18n/translations/th.json", { with: { type: "json" } }),
+  tr: () => import("../../../mobile/src/i18n/translations/tr.json", { with: { type: "json" } }),
+  zh: () => import("../../../mobile/src/i18n/translations/zh.json", { with: { type: "json" } }),
+  "zh-Hant": () =>
+    import("../../../mobile/src/i18n/translations/zh-Hant.json", { with: { type: "json" } }),
 };
 
 let gtInitPromise: Promise<void> | undefined;
@@ -48,6 +92,7 @@ export function ensureGTInitialized(): Promise<void> {
 const listeners = new Set<() => void>();
 let activeLocale = DEFAULT_LOCALE;
 let formattingLocale = DEFAULT_LOCALE;
+let layoutDirection: LayoutDirection = localeDirection(DEFAULT_LOCALE);
 let requestedGeneration = 0;
 
 // Hermes is slow to re-hash plain `msg("...")` strings during 120fps scrolling. In English a plain
@@ -101,6 +146,16 @@ export function useLocale(): string {
   return useSyncExternalStore(subscribe, () => activeLocale);
 }
 
+/** The active layout direction ("ltr" or "rtl") derived from the active locale. */
+export function useLayoutDirection(): LayoutDirection {
+  return useSyncExternalStore(subscribe, currentLayoutDirection);
+}
+
+/** Non-hook snapshot of the active layout direction ("ltr" or "rtl"). */
+export function currentLayoutDirection(): LayoutDirection {
+  return layoutDirection;
+}
+
 /** The device tag the chosen language matched (such as "de-AT"), for dates and numbers. */
 export function useFormattingLocale(): string {
   return useSyncExternalStore(subscribe, currentFormattingLocale);
@@ -111,23 +166,50 @@ export function currentFormattingLocale(): string {
   return formattingLocale;
 }
 
+function resolveNitroLocaleSelection(
+  language: string,
+  systemLocales: ReadonlyArray<string>,
+): { readonly catalogLocale: string; readonly formattingLocale: string } {
+  const normalizedSystem = systemLocales.map((tag) =>
+    TRADITIONAL_CHINESE_TAG.test(tag.trim()) && !/hans/i.test(tag) ? "zh-Hant" : tag,
+  );
+  const selection = resolveLocaleSelection(
+    language,
+    normalizedSystem,
+    SUPPORTED_LOCALES,
+    DEFAULT_LOCALE,
+  );
+  if (selection.catalogLocale === "zh-Hant" && !SUPPORTED_LOCALES.includes(language)) {
+    const rawMatch = systemLocales.find(
+      (tag) => TRADITIONAL_CHINESE_TAG.test(tag.trim()) && !/hans/i.test(tag),
+    );
+    if (rawMatch) {
+      return {
+        catalogLocale: selection.catalogLocale,
+        formattingLocale: rawMatch.trim().replaceAll("_", "-"),
+      };
+    }
+  }
+  return selection;
+}
+
 /** Activates the saved `language` setting; "system" follows `systemLocales`, the device's order. */
 export async function applyLanguage(
   language: string,
   systemLocales: ReadonlyArray<string>,
 ): Promise<void> {
-  const selection = resolveLocaleSelection(
-    language,
-    systemLocales,
-    SUPPORTED_LOCALES,
-    DEFAULT_LOCALE,
-  );
+  const selection = resolveNitroLocaleSelection(language, systemLocales);
   const generation = ++requestedGeneration;
   await ensureGTInitialized();
   await setLocale(selection.catalogLocale);
   // A later call may have asked for another language while this catalog loaded.
   if (generation !== requestedGeneration) return;
-  if (selection.catalogLocale === activeLocale && selection.formattingLocale === formattingLocale) {
+  const nextDirection = localeDirection(selection.catalogLocale);
+  if (
+    selection.catalogLocale === activeLocale &&
+    selection.formattingLocale === formattingLocale &&
+    nextDirection === layoutDirection
+  ) {
     return;
   }
   if (selection.catalogLocale !== activeLocale) {
@@ -135,5 +217,6 @@ export async function applyLanguage(
     activeResolver = makeResolver(activeLocale);
   }
   formattingLocale = selection.formattingLocale;
+  layoutDirection = nextDirection;
   for (const listener of listeners) listener();
 }

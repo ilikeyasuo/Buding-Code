@@ -27,12 +27,14 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
+import { BotGoogleAppsPanel } from "./BotGoogleApps";
 import { OpenBotQrCode } from "./OpenBotQrCode";
 import { reportOpenBotFailure } from "./openbotHelpers";
 
 type IntegrationsView =
   | null
   | { readonly kind: "github" }
+  | { readonly kind: "googleApps" }
   | { readonly kind: "connect" }
   | { readonly kind: "connection"; readonly id: string };
 
@@ -85,6 +87,9 @@ function IntegrationsBackBar({
 function IntegrationsContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const m = useMessages();
   const github = useAtomValue(serverEnvironment.openbotGitHub({ environmentId, input: {} }));
+  const googleApps = useAtomValue(
+    serverEnvironment.openbotGoogleApps({ environmentId, input: {} }),
+  );
   const messaging = useAtomValue(serverEnvironment.openbotMessaging({ environmentId, input: {} }));
   const channelsResult = useAtomValue(
     serverEnvironment.openbotChannelsLive({ environmentId, input: {} }),
@@ -567,6 +572,21 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
         }`
       : m(msg("Repositories, webhooks & MCP"));
 
+  const googleAppsDetail = !AsyncResult.isSuccess(googleApps)
+    ? m(msg("Loading…"))
+    : googleApps.value.stopCard
+      ? m(msg("Limit reached"))
+      : googleApps.value.accounts.length > 0
+        ? m(msg`${{ count: googleApps.value.accounts.length }} connected`)
+        : m(msg("Not connected"));
+
+  const googleAppsDescription =
+    AsyncResult.isSuccess(googleApps) && googleApps.value.accounts.length > 0
+      ? m(
+          msg`Today: ${{ used: googleApps.value.usage.dailyUsed }}/${{ limit: googleApps.value.usage.dailyLimit }} calls`,
+        )
+      : m(msg("Gmail, Calendar & Drive"));
+
   if (activeView === null) {
     return (
       <View className="gap-5">
@@ -580,6 +600,14 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
               setSelectedRepoBotId(null);
               setActiveView({ kind: "github" });
             }}
+          />
+          <View className="ml-4 h-px bg-border-subtle" />
+          <ListRow
+            icon="globe"
+            label={m(msg("Google Apps"))}
+            description={googleAppsDescription}
+            detail={googleAppsDetail}
+            onPress={() => setActiveView({ kind: "googleApps" })}
           />
         </SettingsSection>
 
@@ -632,6 +660,15 @@ function IntegrationsContent({ environmentId }: { readonly environmentId: Enviro
             </>
           ) : null}
         </SettingsSection>
+      </View>
+    );
+  }
+
+  if (activeView.kind === "googleApps") {
+    return (
+      <View className="gap-4">
+        <IntegrationsBackBar label={m(msg("Integrations"))} onPress={() => setActiveView(null)} />
+        <BotGoogleAppsPanel environmentId={environmentId} bots={bots} />
       </View>
     );
   }

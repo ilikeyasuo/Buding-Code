@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
+import { SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 
-import { SUPPORTED_LOCALES, useMessages } from "../../i18n/messages.ts";
+import { mobileNativeLanguageName, SUPPORTED_LOCALES, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import {
   preferencesAtom,
@@ -112,7 +112,7 @@ export function GeneralScreen() {
           title={m(msg("Language"))}
           detail={
             SUPPORTED_LOCALES.includes(preferences.language)
-              ? nativeLanguageName(preferences.language)
+              ? mobileNativeLanguageName(preferences.language)
               : m(msg("System default"))
           }
           chevron
@@ -167,7 +167,10 @@ export function LanguageScreen() {
   const preferences = useAtomValue(preferencesAtom);
   const options = [
     { language: SYSTEM_LANGUAGE, label: m(msg("System default")) },
-    ...SUPPORTED_LOCALES.map((locale) => ({ language: locale, label: nativeLanguageName(locale) })),
+    ...SUPPORTED_LOCALES.map((locale) => ({
+      language: locale,
+      label: mobileNativeLanguageName(locale),
+    })),
   ];
   return (
     <SettingsPage>
