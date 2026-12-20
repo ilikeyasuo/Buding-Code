@@ -57,9 +57,9 @@ import {
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
   attachmentSendBlockReason,
-  discardAttachmentFiles,
   pickDraftAttachments,
   previewDraftAttachments,
   removeDraftAttachment,

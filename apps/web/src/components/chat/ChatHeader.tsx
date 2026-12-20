@@ -35,6 +35,7 @@ import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { useProjectBot } from "../../state/botProjects";
 import { useProjects } from "../../state/entities";
+import { useProjectIconFallbacks } from "../../state/projects";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -105,6 +106,7 @@ export const ChatHeader = memo(function ChatHeader({
   const projects = useProjects();
   const bot = useProjectBot(activeThreadEnvironmentId, activeProject?.id ?? null);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const iconFallbacks = useProjectIconFallbacks(activeProject, projectGroupingSettings);
   const activeProjectName = activeProject
     ? activeProject.isScratch
       ? gt`No project`
@@ -304,7 +306,11 @@ export const ChatHeader = memo(function ChatHeader({
   ) : null;
   const projectLabel = activeProject ? (
     <>
-      <ProjectFavicon project={activeProject} className="size-3.5" />
+      <ProjectFavicon
+        project={activeProject}
+        fallbackProjects={iconFallbacks}
+        className="size-3.5"
+      />
       <MiddleTruncate
         data-slot="workspace-breadcrumb-text"
         value={activeProjectName ?? ""}

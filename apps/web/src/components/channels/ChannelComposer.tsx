@@ -44,7 +44,7 @@ import {
   listContinuationForEnter,
   listIndentForTab,
   listOutdentForTab,
-} from "../../composer-list-continuation";
+} from "@t3tools/client-runtime/composer-editor/list-continuation";
 import { useAttachmentUploadProgress } from "../../hooks/useAttachmentUploadProgress";
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";

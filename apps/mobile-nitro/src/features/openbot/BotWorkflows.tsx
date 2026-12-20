@@ -81,10 +81,8 @@ import {
 import { runAtomCommand, settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { IMAGE_ATTACHMENT_MAX_EDGE } from "@t3tools/client-runtime/image-attachment-size";
 import { T3UIKit } from "app-t3uikit";
-import {
-  uploadAttachmentsForSend,
-  discardAttachmentFiles,
-} from "../../state/composerAttachments.ts";
+import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
+import { uploadAttachmentsForSend } from "../../state/composerAttachments.ts";
 import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 import { Text, TextInput, View } from "nitro-ui-renderer";
@@ -217,7 +215,7 @@ async function pickWorkflow(m: ReturnType<typeof useMessages>) {
     if (text == null) throw new Error(m(filesCopy.cannotRead));
     return readWorkflowFile(text, m);
   } finally {
-    discardAttachmentFiles([{ ...file, kind: "file", id: uuid() }]);
+    discardAttachmentFiles([file]);
   }
 }
 

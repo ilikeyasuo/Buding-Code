@@ -37,6 +37,7 @@ import * as EnvironmentPublishSignatures from "t3code-relay/src/environments/Env
 import * as HostRequests from "t3code-relay/src/environments/HostRequests.ts";
 import * as ManagedEndpointAllocations from "t3code-relay/src/environments/ManagedEndpointAllocations.ts";
 import * as ManagedEndpointReaper from "t3code-relay/src/environments/ManagedEndpointReaper.ts";
+import * as ManagedEndpointReleaseQueue from "t3code-relay/src/environments/ManagedEndpointReleaseQueue.ts";
 import * as ManagedTunnelLimits from "t3code-relay/src/environments/ManagedTunnelLimits.ts";
 import * as HeldHooks from "t3code-relay/src/hooks/HeldHooks.ts";
 import * as HookForwarder from "t3code-relay/src/hooks/HookForwarder.ts";
@@ -96,6 +97,9 @@ const layerNoPushQueues = Layer.mergeAll(
   }),
   Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
     send: () => Effect.void,
+  }),
+  Layer.succeed(ManagedEndpointReleaseQueue.ManagedEndpointReleaseQueueSender, {
+    sendBatch: () => Effect.void,
   }),
 );
 
