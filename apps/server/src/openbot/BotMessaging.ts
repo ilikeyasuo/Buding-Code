@@ -26,9 +26,9 @@ import type {
 } from "@t3tools/openbot-vendor";
 import {
   answersEveryMessage,
-  downloadWhatsAppMedia,
   fetchLatestWaWebVersion,
-  freshUpsert,
+  type InboundAction,
+  type InboundMessage,
   isJidGroup,
   isOtherOpenBotPost,
   isReadOnlyChat,
@@ -36,18 +36,23 @@ import {
   makeOpenBotSignalRepository,
   makeWASocket,
   maskedNumber,
+  type MessageBody,
   type MessagingAdapter,
   type MessagingConnectionState,
   type MessagingHistoryStore,
   type MessagingTransport,
+  type MessageTarget,
   newStoreKey,
-  sentAt,
+  type StatusReaction,
   userJid,
-  type WAMessage,
   type WAVersion,
   WHATSAPP_AGENT_CREDENTIAL,
+  WHATSAPP_AGENT_LIMIT,
+  WHATSAPP_AGENT_LIMITS,
+  WHATSAPP_DIRECT_THREAD,
   WhatsAppAgentRuntime,
   type WhatsAppAgentStatePatch,
+  WhatsAppArchive,
   type WhatsAppConnectionHandle,
   WhatsAppPairingRequests,
   WhatsAppRuntime,
@@ -55,12 +60,14 @@ import {
   type WhatsAppSenderRules,
   type WhatsAppSessionState,
   type WhatsAppSocketFactory,
+  WhatsAppTransport,
   whatsAppAgentDriver,
   whatsAppAgentWorkspaceId,
   whatsAppChunks,
-  whatsAppDedupKey,
+  whatsAppDriver,
   whatsAppIdentity,
-  whatsAppInbound,
+} from "@t3tools/openbot-vendor/whatsapp";
+import {
   whatsAppOrchestratorMemories,
   whatsAppOrchestratorProfile,
 } from "@t3tools/openbot-vendor/whatsapp";
@@ -105,6 +112,12 @@ interface StoredConnection {
   readonly name: string;
   readonly token: string;
   readonly appToken?: string | null;
+  readonly slackBotUserId?: string | null;
+  readonly slackBotId?: string | null;
+  readonly slackTeamId?: string | null;
+  readonly telegramBotId?: string | null;
+  readonly telegramBotUsername?: string | null;
+  readonly discordBotUserId?: string | null;
   readonly gatewayEnabled?: boolean;
   readonly discordGuildId?: string | null;
   readonly discordAllowedRoles?: ReadonlyArray<OpenBotDiscordRole>;
@@ -131,6 +144,67 @@ interface StoredConnection {
   readonly updatedAt: string;
 }
 
+export interface ExternalMessageButton {
+  readonly action: "accept" | "decline" | "stop";
+  readonly label: string;
+  readonly token: string;
+  readonly style?: "primary" | "danger";
+}
+
+export interface DiscordOutboundEmbedField {
+  readonly name: string;
+  readonly value: string;
+  readonly inline?: boolean;
+}
+
+export interface DiscordOutboundEmbed {
+  readonly title?: string;
+  readonly description?: string;
+  readonly url?: string;
+  readonly color?: number;
+  readonly fields?: ReadonlyArray<DiscordOutboundEmbedField>;
+  readonly footer?: { readonly text: string };
+  readonly timestamp?: string;
+  readonly author?: {
+    readonly name: string;
+    readonly url?: string;
+    readonly icon_url?: string;
+  };
+  readonly thumbnail?: { readonly url: string };
+  readonly image?: { readonly url: string };
+}
+
+export interface ExternalInteractiveMessageBody {
+  readonly text: string;
+  readonly buttons?: ReadonlyArray<ExternalMessageButton>;
+  readonly embeds?: ReadonlyArray<DiscordOutboundEmbed>;
+}
+
+export type ExternalInteractiveAction =
+  | {
+      readonly type: "approval";
+      readonly decision: "accept" | "decline";
+      readonly connectionId: string;
+      readonly platform: OpenBotMessagingPlatform;
+      readonly token: string;
+      readonly actorId: string;
+      readonly chatId: string;
+      readonly threadTs: string | null;
+      readonly messageId: string;
+      readonly replyHandle?: string;
+    }
+  | {
+      readonly type: "stop";
+      readonly connectionId: string;
+      readonly platform: OpenBotMessagingPlatform;
+      readonly token: string;
+      readonly actorId: string;
+      readonly chatId: string;
+      readonly threadTs: string | null;
+      readonly messageId: string;
+      readonly replyHandle?: string;
+    };
+
 export interface InboundExternalMessage {
   readonly connectionId: string;
   readonly platform: OpenBotMessagingPlatform;
@@ -140,10 +214,16 @@ export interface InboundExternalMessage {
   readonly botId: string | null;
   readonly channelId: string | null;
   readonly threadTs?: string | null;
+  readonly threadKey?: string | null;
   readonly replyToMessageId?: string | null;
   readonly senderId?: string | null;
   readonly attachments?: ReadonlyArray<OpenBotMessagingAttachment>;
   readonly attachmentDraftIds?: ReadonlyArray<string>;
+  readonly replyTo?: {
+    readonly authorName: string;
+    readonly text: string;
+    readonly sentAt?: string;
+  } | null;
 }
 
 export interface ExternalConversationRoute {
@@ -151,6 +231,7 @@ export interface ExternalConversationRoute {
   readonly platform: OpenBotMessagingPlatform;
   readonly chatId: string;
   readonly threadTs: string | null;
+  readonly threadKey?: string | null;
   readonly replyToMessageId: string | null;
   readonly senderId: string | null;
   readonly updatedAt: string;
@@ -165,6 +246,8 @@ export interface ForwardReplyAttachmentPath {
 export interface ForwardReplyOptions {
   readonly attachments?: ReadonlyArray<OpenBotMessagingAttachment>;
   readonly attachmentPaths?: ReadonlyArray<ForwardReplyAttachmentPath>;
+  readonly embeds?: ReadonlyArray<DiscordOutboundEmbed>;
+  readonly replaceMessageId?: string | null;
   readonly connectionId?: string;
   readonly agentId?: string;
   readonly chatId?: string;
@@ -185,10 +268,16 @@ interface PendingInboundRoute {
 export type ExternalStatusUpdate =
   | { readonly type: "typing" }
   | { readonly type: "reaction"; readonly emoji: string }
-  | { readonly type: "status"; readonly text: string }
+  | {
+      readonly type: "status";
+      readonly text: string;
+      readonly messageId?: string | null;
+      readonly buttons?: ReadonlyArray<ExternalMessageButton>;
+    }
   | { readonly type: "working" }
   | { readonly type: "completed" }
-  | { readonly type: "failed" };
+  | { readonly type: "failed" }
+  | { readonly type: "stopped" };
 
 export interface MessagingPlaceSummary {
   readonly id: string;
@@ -228,6 +317,7 @@ export interface BotMessagingHooks {
     mention: MessagingDiscordMention,
   ) => Effect.Effect<WorkflowMentionOutcome | void>;
   readonly onInboundMessage?: (message: InboundExternalMessage) => Effect.Effect<void>;
+  readonly onInteractiveAction?: (action: ExternalInteractiveAction) => Effect.Effect<void>;
   readonly createOrchestratorBot?: (
     preset: PlatformOrchestratorPreset,
   ) => Effect.Effect<{ readonly botId: string }, OpenBotChannelError>;
@@ -241,6 +331,7 @@ export interface BotMessagingHooks {
   readonly whatsappAgentOrigin?: string;
   readonly historyStore?: MessagingHistoryStore;
   readonly retryBaseDelayMs?: number;
+  readonly rateLimitDelayMs?: (ms: number) => Effect.Effect<void>;
   readonly isAgentExternalMessagingAllowed?: (agentId: string) => boolean;
   readonly onAudit?: (entry: AppendAuditInput) => Effect.Effect<void>;
   readonly prepareImportedAttachments?: (
@@ -258,7 +349,6 @@ export interface BotMessagingHooks {
 
 const WHATSAPP_VERSION_TIMEOUT_MS = 5_000;
 const WHATSAPP_MEDIA_MAX_BYTES = 16 * 1024 * 1024;
-const WHATSAPP_SEEN_LIMIT = 2_000;
 const ROUTE_MAP_LIMIT = 2_000;
 const HISTORY_PER_CONNECTION_LIMIT = 500;
 const HISTORY_RETENTION_MS = 90 * 24 * 60 * 60_000;
@@ -398,11 +488,6 @@ const platformOrchestratorPreset = (
   }
 };
 
-const WHATSAPP_OTHER_OPENBOT_NOTICE =
-  "Another OpenBot is linked to this WhatsApp number, so you can get two answers. To fix this, open Linked devices in WhatsApp on your phone and log out the OpenBot that you do not use.";
-const WHATSAPP_PAUSED_NOTICE =
-  "OpenBot stopped answering here for 10 minutes: too many messages came in a short time. If another OpenBot is linked to this number, open Linked devices in WhatsApp on your phone and log out the OpenBot that you do not use.";
-
 const PLATFORM_WORKSPACE_WORDS: Record<OpenBotMessagingPlatform, string> = {
   slack: "Slack workspace",
   discord: "Discord server",
@@ -435,16 +520,586 @@ const formatPlatformNotesBlock = (
   ].join("\n");
 };
 
+const RATE_LIMIT_MAX_RETRIES = 3;
+const RATE_LIMIT_WAIT_LIMIT_MS = 60_000;
+const DISCORD_MAX_EMBEDS = 10;
+const DISCORD_EMBED_TOTAL_CHARS = 6_000;
+const SLACK_USER_ID_PATTERN = /^[UW][A-Z0-9]+$/u;
+const SLACK_RECENT_SUBTYPES = new Set([
+  "file_share",
+  "bot_message",
+  "thread_broadcast",
+  "me_message",
+]);
+
+export const SLACK_ACTION_IDS = {
+  accept: "openbot_accept",
+  decline: "openbot_decline",
+  stop: "openbot_stop",
+} as const;
+
+export const DISCORD_CUSTOM_ID_PREFIX = "openbot:";
+
+export const TELEGRAM_CALLBACK_PREFIXES = {
+  accept: "a:",
+  decline: "d:",
+  stop: "s:",
+} as const;
+
+export const TELEGRAM_START_COMMAND = /^\/start(?:@[A-Za-z0-9_]{1,64})?(?:\s+(\S+))?\s*$/u;
+
+const SLACK_STATUS_REACTIONS: Record<StatusReaction, string> = {
+  received: "eyes",
+  done: "white_check_mark",
+  failed: "x",
+  stopped: "black_square_for_stop",
+};
+
+const DISCORD_STATUS_REACTIONS: Record<StatusReaction, string> = {
+  received: "👀",
+  done: "✅",
+  failed: "❌",
+  stopped: "⏹️",
+};
+
+const TELEGRAM_STATUS_REACTIONS: Record<StatusReaction, string> = {
+  received: "👀",
+  done: "👌",
+  failed: "💔",
+  stopped: "🫡",
+};
+
+const PEM_PRIVATE_KEY_PATTERN =
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:[\s\S]{0,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|(?:\\[rn]|\s)*[A-Za-z0-9+/=]{16,}[\s\S]*$)/gu;
+const COOKIE_HEADER_PATTERN =
+  /(\bcookie["']?\s*:\s*["']?)[^\s=;,"'\\]{1,256}=(?:\\.|"[^"\r\n\\]{0,4096}"(?=;|[ \t]*(?:[\r\n]|$))|[^\r\n"'\\])*/giu;
+const AUTH_HEADER_SECRET_PATTERN =
+  /(authorization["']?\s*[=:]+\s*)[A-Za-z][A-Za-z0-9_-]{0,31}\s+[A-Za-z0-9._~+/=-]{8,}/giu;
+const BEARER_SECRET_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]{8,}/giu;
+const URL_PASSWORD_PATTERN =
+  /(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/?#@[\]"'<>]{0,256}:)[^\s/?#@"'<>]{1,256}(?=@)/giu;
+const WEBHOOK_URL_SECRET_PATTERN =
+  /(https:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/))(?!\[redacted\])[^\s"'<>?#)\]]+/giu;
+const KNOWN_SECRET_PREFIXES_PATTERN =
+  /(^|[^A-Za-z0-9_-])(?:(?:sk-ant|sk-|sk_|xai-|ghp_|gho_|ghu_|ghr_|ghs_|github_pat_|AKIA|xox[abeoprs]-|xapp-|glpat-|rk_live_|rk_test_)[A-Za-z0-9._-]{8,}|whsec_[A-Za-z0-9+/=._-]{8,}|AIza[A-Za-z0-9_-]{30,}|(?:npm|hf|gsk)_[A-Za-z0-9]{30,}|ASIA[A-Z0-9]{16}(?![A-Za-z0-9])|ya29\.[A-Za-z0-9_-]{20,}|oba1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|1\/\/0[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|(?:bot)?\d{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-]))/g;
+const JSON_WEB_TOKEN_PATTERN =
+  /(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
+
+export function redactPostText(value: string): string {
+  return value
+    .replace(PEM_PRIVATE_KEY_PATTERN, "[redacted]")
+    .replace(COOKIE_HEADER_PATTERN, "$1[redacted]")
+    .replace(AUTH_HEADER_SECRET_PATTERN, "$1[redacted]")
+    .replace(BEARER_SECRET_PATTERN, "[redacted]")
+    .replace(URL_PASSWORD_PATTERN, "$1[redacted]")
+    .replace(WEBHOOK_URL_SECRET_PATTERN, "$1[redacted]")
+    .replace(KNOWN_SECRET_PREFIXES_PATTERN, "$1[redacted]")
+    .replace(JSON_WEB_TOKEN_PATTERN, "$1[redacted]");
+}
+
+export function externalConversationKey(
+  connectionId: string,
+  chatId: string,
+  threadKey?: string | null,
+): string {
+  return `${connectionId}:${chatId}:${threadKey?.trim() || "default"}`;
+}
+
+function escapeSlackText(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function slackBlockMrkdwn(line: string): string {
+  const quote = /^ {0,3}&gt; ?(.*)$/u.exec(line);
+  if (quote) return `> ${quote[1] ?? ""}`;
+  const heading = /^#{1,6}\s+(.*)$/u.exec(line);
+  if (heading) return `**${heading[1] ?? ""}**`;
+  const bullet = /^(\s*)[-*+]\s+(.*)$/u.exec(line);
+  if (bullet) return `${bullet[1] ?? ""}• ${bullet[2] ?? ""}`;
+  return line;
+}
+
+function slackInlineMrkdwn(line: string, userMentions: boolean): string {
+  return line
+    .split(/(`[^`]*`)/u)
+    .map((part) => {
+      if (part.startsWith("`") && part.endsWith("`") && part.length > 1) return part;
+      const bold: string[] = [];
+      const converted = part
+        .replace(
+          /\*\*(.+?)\*\*|__(.+?)__/gu,
+          (_match, a: string | undefined, b: string | undefined) => {
+            bold.push(a ?? b ?? "");
+            return `\uE001${bold.length - 1}\uE001`;
+          },
+        )
+        .replace(/(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/gu, "_$1_")
+        .replace(/~~(.+?)~~/gu, "~$1~")
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gu, "<$2|$1>")
+        .replace(
+          /\uE001(\d+)\uE001/gu,
+          (_match, index: string) => `*${bold[Number(index)] ?? ""}*`,
+        );
+      if (!userMentions) return converted;
+      return converted
+        .split(/(<[^>]*>)/u)
+        .map((segment) =>
+          segment.startsWith("<")
+            ? segment
+            : segment.replace(/&lt;@([UW][A-Z0-9]+)&gt;/gu, "<@$1>"),
+        )
+        .join("");
+    })
+    .join("");
+}
+
+export function slackMrkdwn(markdown: string, userMentions = false): string {
+  const lines = escapeSlackText(markdown).split("\n");
+  let inFence = false;
+  return lines
+    .map((line) => {
+      if (line.trimStart().startsWith(FENCE)) {
+        inFence = !inFence;
+        return FENCE;
+      }
+      return inFence ? line : slackInlineMrkdwn(slackBlockMrkdwn(line), userMentions);
+    })
+    .join("\n");
+}
+
+export function slackPingedUsers(markdown: string): string[] {
+  return [
+    ...new Set(
+      Array.from(slackMrkdwn(markdown, true).matchAll(/<@([UW][A-Z0-9]+)>/gu), (m) => m[1] ?? ""),
+    ),
+  ].filter(Boolean);
+}
+
+function slackRawMentionIds(text: string): string[] {
+  return [...text.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/gu)].map((match) => match[1] ?? "");
+}
+
+export function slackMentionIds(text: string, botUserId: string, botId: string): string[] {
+  return [...new Set(slackRawMentionIds(text))].filter(
+    (id) => Boolean(id) && id !== botUserId && id !== botId,
+  );
+}
+
+export function slackPlainText(
+  text: string,
+  botUserId: string,
+  botId: string,
+  resolveUserName?: (userId: string) => string | null,
+): string {
+  const withoutBot = botUserId ? text.replaceAll(`<@${botUserId}>`, "") : text;
+  return withoutBot
+    .replace(/<@([A-Z0-9]+)(?:\|([^>]*))?>/gu, (_match, id: string, label: string | undefined) => {
+      if ((botUserId && id === botUserId) || (botId && id === botId)) return "";
+      const resolved = label?.trim() || resolveUserName?.(id)?.trim() || id;
+      return `@${resolved}`;
+    })
+    .replace(
+      /<!subteam\^([A-Z0-9]+)(?:\|([^>]+))?>/gu,
+      (_match, id: string, label: string | undefined) => label ?? `@group:${id}`,
+    )
+    .replace(/<#[A-Z0-9]+\|([^>]*)>/gu, "#$1")
+    .replace(/<!(here|channel|everyone)>/gu, "@$1")
+    .replace(/<mailto:([^|>]+)\|([^>]+)>/gu, (_match, address: string, label: string) =>
+      label === address ? address : `${label} (${address})`,
+    )
+    .replace(/<mailto:([^>]+)>/gu, "$1")
+    .replace(/<(https?:[^|>]+)\|([^>]+)>/gu, "$2 ($1)")
+    .replace(/<(https?:[^>]+)>/gu, "$1")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&")
+    .trim();
+}
+
+export function discordCustomId(action: ExternalMessageButton["action"], token: string): string {
+  return `${DISCORD_CUSTOM_ID_PREFIX}${action}:${token}`;
+}
+
+export function parseDiscordCustomId(
+  customId: string,
+): { readonly action: ExternalMessageButton["action"]; readonly token: string } | null {
+  if (!customId.startsWith(DISCORD_CUSTOM_ID_PREFIX)) return null;
+  const parts = customId.slice(DISCORD_CUSTOM_ID_PREFIX.length).split(":");
+  if (parts.length !== 2) return null;
+  const [action, token] = parts;
+  if (!token || (action !== "accept" && action !== "decline" && action !== "stop")) return null;
+  return { action, token };
+}
+
+export function discordPlainText(
+  text: string,
+  botUserId?: string | null,
+  resolveUserName?: (userId: string) => string | null,
+): string {
+  const withoutBot = botUserId
+    ? text.replaceAll(`<@${botUserId}>`, "").replaceAll(`<@!${botUserId}>`, "")
+    : text;
+  return withoutBot
+    .replace(/<@!?([0-9]+)>/gu, (_match, id: string) => {
+      const resolved = resolveUserName?.(id)?.trim();
+      return resolved ? `@${resolved}` : `@${id}`;
+    })
+    .replace(/<@&([0-9]+)>/gu, "@role:$1")
+    .replace(/<#([0-9]+)>/gu, "#$1")
+    .replace(/<a?:([A-Za-z0-9_]+):[0-9]+>/gu, ":$1:")
+    .trim();
+}
+
+function extractDiscordEmbedTexts(rawEmbeds: unknown): string[] {
+  if (!Array.isArray(rawEmbeds)) return [];
+  const out: string[] = [];
+  for (const item of rawEmbeds) {
+    if (!isRecord(item)) continue;
+    const parts: string[] = [];
+    if (typeof item.title === "string" && item.title.trim()) parts.push(item.title.trim());
+    if (typeof item.description === "string" && item.description.trim()) {
+      parts.push(item.description.trim());
+    }
+    if (Array.isArray(item.fields)) {
+      for (const field of item.fields) {
+        if (!isRecord(field)) continue;
+        const name = typeof field.name === "string" ? field.name.trim() : "";
+        const value = typeof field.value === "string" ? field.value.trim() : "";
+        if (name || value) parts.push([name, value].filter(Boolean).join(": "));
+      }
+    }
+    if (isRecord(item.footer) && typeof item.footer.text === "string" && item.footer.text.trim()) {
+      parts.push(item.footer.text.trim());
+    }
+    if (parts.length > 0) out.push(parts.join("\n"));
+  }
+  return out;
+}
+
+export function discordContextText(
+  text: string,
+  attachmentNames: ReadonlyArray<string>,
+  embeds: ReadonlyArray<string>,
+  forwarded: boolean,
+): string {
+  const files = attachmentNames.length > 0 ? `(Attached files: ${attachmentNames.join(", ")})` : "";
+  const embedTexts = embeds.map((embed) => `(Embed)\n${discordPlainText(embed)}`);
+  const forward = !forwarded
+    ? ""
+    : text || files || embeds.length > 0
+      ? "(Forwarded message)"
+      : "(Forwarded message: Discord did not give its text or files)";
+  return [forward, text, files, ...embedTexts].filter(Boolean).join("\n");
+}
+
+export function normalizeDiscordEmbeds(
+  embeds: ReadonlyArray<DiscordOutboundEmbed>,
+): DiscordOutboundEmbed[] {
+  const normalized: DiscordOutboundEmbed[] = [];
+  let remaining = DISCORD_EMBED_TOTAL_CHARS;
+  const take = (raw: string | undefined, maxLen: number): string | undefined => {
+    if (!raw) return undefined;
+    const redacted = redactPostText(raw);
+    const allowed = Math.min(maxLen, remaining);
+    if (allowed <= 0) return undefined;
+    const clipped =
+      redacted.length > allowed ? `${redacted.slice(0, Math.max(1, allowed - 1))}…` : redacted;
+    remaining -= clipped.length;
+    return clipped;
+  };
+  for (const embed of embeds.slice(0, DISCORD_MAX_EMBEDS)) {
+    if (remaining <= 0) break;
+    const title = take(embed.title, 256);
+    const description = take(embed.description, 4_096);
+    const authorName = take(embed.author?.name, 256);
+    const footerText = take(embed.footer?.text, 2_048);
+    const fields: DiscordOutboundEmbedField[] = [];
+    for (const field of (embed.fields ?? []).slice(0, 25)) {
+      if (remaining <= 0) break;
+      const name = take(field.name, 256);
+      const value = take(field.value, 1_024);
+      if (name && value) {
+        fields.push({
+          name,
+          value,
+          ...(field.inline !== undefined ? { inline: field.inline } : {}),
+        });
+      }
+    }
+    const next: DiscordOutboundEmbed = {
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      ...(embed.url ? { url: redactPostText(embed.url) } : {}),
+      ...(typeof embed.color === "number" ? { color: embed.color } : {}),
+      ...(fields.length > 0 ? { fields } : {}),
+      ...(footerText ? { footer: { text: footerText } } : {}),
+      ...(embed.timestamp ? { timestamp: embed.timestamp } : {}),
+      ...(authorName
+        ? {
+            author: {
+              name: authorName,
+              ...(embed.author?.url ? { url: redactPostText(embed.author.url) } : {}),
+              ...(embed.author?.icon_url
+                ? { icon_url: redactPostText(embed.author.icon_url) }
+                : {}),
+            },
+          }
+        : {}),
+      ...(embed.thumbnail?.url ? { thumbnail: { url: redactPostText(embed.thumbnail.url) } } : {}),
+      ...(embed.image?.url ? { image: { url: redactPostText(embed.image.url) } } : {}),
+    };
+    if (Object.keys(next).length > 0) normalized.push(next);
+  }
+  return normalized;
+}
+
+function buildDiscordComponents(buttons?: ReadonlyArray<ExternalMessageButton>): unknown[] {
+  if (!buttons || buttons.length === 0) return [];
+  return [
+    {
+      type: 1,
+      components: buttons.slice(0, 5).map((button) => ({
+        type: 2,
+        style: button.style === "primary" ? 1 : button.style === "danger" ? 4 : 2,
+        label: button.label.slice(0, 80),
+        custom_id: discordCustomId(button.action, button.token),
+      })),
+    },
+  ];
+}
+
+function buildSlackBlocks(
+  renderedText: string,
+  buttons?: ReadonlyArray<ExternalMessageButton>,
+): unknown[] {
+  if (!buttons || buttons.length === 0) return [];
+  return [
+    { type: "section", text: { type: "mrkdwn", text: renderedText } },
+    {
+      type: "actions",
+      elements: buttons.map((button) => ({
+        type: "button",
+        action_id: SLACK_ACTION_IDS[button.action],
+        text: { type: "plain_text", text: button.label.slice(0, 75) },
+        value: button.token,
+        ...(button.style ? { style: button.style } : {}),
+      })),
+    },
+  ];
+}
+
+function buildTelegramInlineKeyboard(
+  buttons?: ReadonlyArray<ExternalMessageButton>,
+): { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } | undefined {
+  if (!buttons || buttons.length === 0) return undefined;
+  return {
+    inline_keyboard: [
+      buttons.map((button) => ({
+        text: button.label,
+        callback_data: `${TELEGRAM_CALLBACK_PREFIXES[button.action]}${button.token}`,
+      })),
+    ],
+  };
+}
+
+export function escapeTelegramHtml(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function telegramInertMentions(text: string): string {
+  return text.replace(/@(?=[A-Za-z0-9_])/gu, "@\u2060");
+}
+
+const TELEGRAM_EMPTY_STYLE_TAG = /<([bis])><\/\1>/gu;
+
+function telegramNestedStyleTags(html: string): string {
+  const open: string[] = [];
+  let nested = html.replace(/<(\/?)([bis])>/gu, (tag, closing: string, name: string) => {
+    if (!closing) {
+      open.push(name);
+      return tag;
+    }
+    const index = open.lastIndexOf(name);
+    if (index === -1) return tag;
+    const inner = open.splice(index).slice(1);
+    open.push(...inner);
+    const closeInner = inner.toReversed().map((innerName) => `</${innerName}>`);
+    const reopenInner = inner.map((innerName) => `<${innerName}>`);
+    return `${closeInner.join("")}${tag}${reopenInner.join("")}`;
+  });
+  for (let previous = ""; previous !== nested;) {
+    previous = nested;
+    nested = nested.replace(TELEGRAM_EMPTY_STYLE_TAG, "");
+  }
+  return nested;
+}
+
+function telegramInlineHtml(line: string, mentionName?: (userId: string) => string): string {
+  return line
+    .split(/(`[^`]+`)/u)
+    .map((part) => {
+      if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
+        return `<code>${escapeTelegramHtml(part.slice(1, -1))}</code>`;
+      }
+      const links: string[] = [];
+      const text = part.replace(
+        /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gu,
+        (_match, label: string, url: string) => {
+          links.push(
+            `<a href="${escapeTelegramHtml(url).replaceAll('"', "&quot;")}">${escapeTelegramHtml(telegramInertMentions(label))}</a>`,
+          );
+          return `\uE002${links.length - 1}\uE002`;
+        },
+      );
+      const mentioned = mentionName
+        ? text.replace(/(?<![\w@])@([0-9]{5,20})\b/gu, (_match, userId: string) => {
+            links.push(
+              `<a href="tg://user?id=${userId}">${escapeTelegramHtml(mentionName(userId))}</a>`,
+            );
+            return `\uE002${links.length - 1}\uE002`;
+          })
+        : telegramInertMentions(text);
+      return telegramNestedStyleTags(
+        escapeTelegramHtml(mentioned)
+          .replace(
+            /\*\*(.+?)\*\*|__(.+?)__/gu,
+            (_match, a: string | undefined, b: string | undefined) => `<b>${a ?? b ?? ""}</b>`,
+          )
+          .replace(/(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/gu, "<i>$1</i>")
+          .replace(
+            /(?<![\p{L}\p{N}\p{M}_])_(?!\s)(.+?)(?<!\s)_(?![\p{L}\p{N}\p{M}_])/gu,
+            "<i>$1</i>",
+          )
+          .replace(/~~(.+?)~~/gu, "<s>$1</s>"),
+      ).replace(/\uE002(\d+)\uE002/gu, (_match, index: string) => links[Number(index)] ?? "");
+    })
+    .join("");
+}
+
+function telegramBlockHtml(line: string, mentionName?: (userId: string) => string): string {
+  const heading = /^#{1,6}\s+(.*)$/u.exec(line);
+  if (heading) return `<b>${telegramInlineHtml(heading[1] ?? "", mentionName)}</b>`;
+  const bullet = /^(\s*)[-*+]\s+(.*)$/u.exec(line);
+  if (bullet) return `${bullet[1] ?? ""}• ${telegramInlineHtml(bullet[2] ?? "", mentionName)}`;
+  return telegramInlineHtml(line, mentionName);
+}
+
+export function telegramHtml(markdown: string, mentionName?: (userId: string) => string): string {
+  const out: string[] = [];
+  let fence: string[] | null = null;
+  let language = "";
+  let quote: string[] = [];
+  const flushQuote = () => {
+    if (quote.length > 0) out.push(`<blockquote>${quote.join("\n")}</blockquote>`);
+    quote = [];
+  };
+  const preHtml = (lines: string[], lang: string) => {
+    const code = lines.join("\n");
+    return lang ? `<pre><code class="language-${lang}">${code}</code></pre>` : `<pre>${code}</pre>`;
+  };
+  for (const line of markdown.split("\n")) {
+    if (line.trimStart().startsWith(FENCE)) {
+      if (fence) {
+        out.push(preHtml(fence, language));
+        fence = null;
+      } else {
+        flushQuote();
+        fence = [];
+        language = /^\s*```([\w+#.-]+)\s*$/u.exec(line)?.[1] ?? "";
+      }
+      continue;
+    }
+    if (fence) {
+      fence.push(escapeTelegramHtml(line));
+      continue;
+    }
+    const quoted = /^>\s?(.*)$/u.exec(line);
+    if (quoted) {
+      quote.push(telegramInlineHtml(quoted[1] ?? "", mentionName));
+      continue;
+    }
+    flushQuote();
+    out.push(telegramBlockHtml(line, mentionName));
+  }
+  flushQuote();
+  if (fence) out.push(preHtml(fence, language));
+  return out.join("\n");
+}
+
+export function telegramPlainText(markdown: string): string {
+  return telegramInertMentions(markdown);
+}
+
+export function telegramChunks(markdown: string): string[] {
+  return chunkMarkdown(markdown, 3_800);
+}
+
+export function stripTelegramBotMention(
+  text: string,
+  entities: ReadonlyArray<unknown>,
+  botId: string,
+  botUsername: string,
+): { readonly text: string; readonly mentioned: boolean } {
+  const cleanUsername = botUsername.replace(/^@/u, "").toLowerCase();
+  const handle = cleanUsername ? `@${cleanUsername}` : null;
+  const cuts: Array<{ offset: number; length: number }> = [];
+  for (const entity of entities) {
+    if (
+      !isRecord(entity) ||
+      typeof entity.offset !== "number" ||
+      typeof entity.length !== "number"
+    ) {
+      continue;
+    }
+    const { offset, length } = entity;
+    const part = text.slice(offset, offset + length).toLowerCase();
+    if (entity.type === "mention" && handle !== null && part === handle) {
+      cuts.push({ offset, length });
+    } else if (
+      entity.type === "text_mention" &&
+      isRecord(entity.user) &&
+      botId &&
+      String(entity.user.id) === botId
+    ) {
+      cuts.push({ offset, length });
+    } else if (entity.type === "bot_command" && handle !== null && part.endsWith(handle)) {
+      cuts.push({ offset: offset + length - handle.length, length: handle.length });
+    }
+  }
+  if (cuts.length > 0) {
+    let result = text;
+    for (const { offset, length } of cuts.toSorted((a, b) => b.offset - a.offset)) {
+      result = result.slice(0, offset) + result.slice(offset + length);
+    }
+    return { text: result.trim(), mentioned: true };
+  }
+  if (handle) {
+    const escaped = handle.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const cmdMention = new RegExp(`(\\/[A-Za-z0-9_]+)${escaped}(?![A-Za-z0-9_])`, "giu");
+    const directMention = new RegExp(`(^|[^\\w@])${escaped}(?![A-Za-z0-9_])`, "giu");
+    let matched = false;
+    let next = text.replace(cmdMention, (_m, cmd: string) => {
+      matched = true;
+      return cmd;
+    });
+    next = next.replace(directMention, (_m, prefix: string) => {
+      matched = true;
+      return prefix;
+    });
+    if (matched) return { text: next.replace(/\s{2,}/gu, " ").trim(), mentioned: true };
+  }
+  return { text: text.trim(), mentioned: false };
+}
+
 interface PersonalWhatsAppState {
   status: OpenBotMessagingLiveStatus;
   qr: string | null;
   pairingCode: string | null;
   phoneNumber: string | null;
   handle: WhatsAppConnectionHandle | null;
+  adapter: MessagingAdapter | null;
+  transport: WhatsAppTransport | null;
   unsubscribe: Array<() => void>;
-  seen: Set<string>;
-  selfChatLimit: WhatsAppSelfChatLimit;
-  toldOtherOpenBot: boolean;
 }
 
 interface LiveWhatsAppAgentState {
@@ -455,12 +1110,6 @@ interface LiveWhatsAppAgentState {
 }
 
 type WhatsAppQueueEvent =
-  | {
-      readonly _tag: "upsert";
-      readonly connectionId: string;
-      readonly messages: readonly WAMessage[];
-      readonly type: string;
-    }
   | {
       readonly _tag: "linked";
       readonly connectionId: string;
@@ -568,51 +1217,9 @@ const buildWhatsAppPolicyRules = (conn: StoredConnection): WhatsAppSenderRules =
   };
 };
 
-const buildWhatsAppRules = (
-  conn: StoredConnection,
-  rawChatJid: string,
-  contactNumber?: string | null,
-): WhatsAppSenderRules => {
-  const base = buildWhatsAppPolicyRules(conn);
-  const normalized = normalizeWhatsAppJid(rawChatJid);
-  const isGroup = Boolean(isJidGroup(normalized));
-  const number =
-    contactNumber ?? (isGroup ? null : (normalized.split("@")[0]?.split(":")[0] ?? null));
-
-  const contacts = new Map(base.contacts);
-  const groups = new Set(base.groups);
-  const readOnly = new Set(base.readOnly);
-  const everyMessage = new Set(base.everyMessage);
-
-  // Preserve default open-access behavior when no explicit allowlist has been configured yet,
-  // unless ownNumber is explicitly disabled (which enables unknown-DM pairing requests).
-  if (conn.whatsappAllowedSenders === undefined) {
-    if (isGroup) {
-      groups.add(normalized);
-      if (conn.readOnly) {
-        readOnly.add(normalized);
-      } else if (conn.everyMessage) {
-        everyMessage.add(normalized);
-      }
-    } else if (number && conn.whatsappOwnNumber !== false) {
-      contacts.set(number, "");
-      if (conn.readOnly) {
-        readOnly.add(number);
-      }
-    }
-  } else if (conn.readOnly) {
-    if (isGroup) readOnly.add(normalized);
-    else if (number) readOnly.add(number);
-  }
-
-  return {
-    ownNumber: base.ownNumber,
-    contacts,
-    groups,
-    readOnly,
-    everyMessage,
-  };
-};
+// Default-deny unknown senders and groups, matching upstream whatsapp-senders.ts.
+const buildWhatsAppRules = (conn: StoredConnection): WhatsAppSenderRules =>
+  buildWhatsAppPolicyRules(conn);
 
 const fetchDefaultWaWebVersion = async (): Promise<WAVersion | null> => {
   const result = await fetchLatestWaWebVersion({
@@ -803,21 +1410,209 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
 
   let connections: StoredConnection[] = [];
   const discordGatewayStatuses = new Map<string, OpenBotMessagingLiveStatus>();
-  const discordGuildIds = new Map<string, string>();
+  const discordGuilds = new Map<string, Map<string, string>>();
+  const discordBotUserIds = new Map<string, string>();
+  const discordBotMessages = new Map<string, Map<string, { rootId: string; channelId: string }>>();
+  const discordUserNames = new Map<string, Map<string, string>>();
   const slackSocketStatuses = new Map<string, OpenBotMessagingLiveStatus>();
+  const slackIdentities = new Map<string, { botUserId: string; botId: string; teamId: string }>();
+  const slackUserNames = new Map<string, Map<string, string>>();
+  const slackDirectChannels = new Map<string, Map<string, string>>();
+  const telegramBotIdentities = new Map<string, { botId: string; botUsername: string }>();
+  const telegramMessageThreads = new Map<string, Map<number, string>>();
+  const telegramUserNames = new Map<string, Map<string, string>>();
+  const telegramChatTitles = new Map<string, Map<string, string>>();
+  const telegramBotMessages = new Map<string, Set<number>>();
+  const rateLimitRetryAt = new Map<string, string>();
+  const activeReceivedReactions = new Set<string>();
   const personalWhatsApp = new Map<string, PersonalWhatsAppState>();
   const whatsappAgentStates = new Map<string, LiveWhatsAppAgentState>();
   const liveFibers = new Map<string, Fiber.Fiber<void>>();
   const activeSignatures = new Map<string, string>();
   const pairingRequests = new WhatsAppPairingRequests(hooks.whatsappNow);
   const routes = new Map<string, ExternalConversationRoute>();
+  const conversationRoutes = new Map<string, ExternalConversationRoute>();
+  const boundThreads = new Set<string>();
   const pendingInboundRoutes: PendingInboundRoute[] = [];
   const historyArchive = new Map<string, OpenBotMessagingHistoryEntry[]>();
   const platformNotes = new Map<string, PlatformNote[]>();
   const cloudWhatsAppSelfChatLimits = new Map<string, WhatsAppSelfChatLimit>();
+  const interactiveActionListeners = new Set<
+    (action: ExternalInteractiveAction) => Effect.Effect<void>
+  >();
   const webhookSeenOrder: string[] = [];
   const webhookSeenSet = new Set<string>();
   const WEBHOOK_DEDUP_LIMIT = 5_000;
+
+  const rememberDiscordGuild = (connectionId: string, guildId: string, guildName?: string) => {
+    let map = discordGuilds.get(connectionId);
+    if (!map) {
+      map = new Map();
+      discordGuilds.set(connectionId, map);
+    }
+    const existing = map.get(guildId);
+    map.set(guildId, guildName?.trim() || existing || guildId);
+  };
+
+  const primaryDiscordGuildId = (conn: StoredConnection): string | null => {
+    if (conn.discordGuildId) return conn.discordGuildId;
+    const map = discordGuilds.get(conn.id);
+    if (!map || map.size === 0) return null;
+    return map.keys().next().value ?? null;
+  };
+
+  const allDiscordGuildIds = (conn: StoredConnection): string[] => {
+    const ids = new Set<string>();
+    if (conn.discordGuildId) ids.add(conn.discordGuildId);
+    const map = discordGuilds.get(conn.id);
+    if (map) {
+      for (const id of map.keys()) ids.add(id);
+    }
+    return [...ids];
+  };
+
+  const trackDiscordBotMessage = (
+    connectionId: string,
+    messageId: string,
+    channelId: string,
+    rootId?: string | null,
+  ) => {
+    if (!messageId) return;
+    let map = discordBotMessages.get(connectionId);
+    if (!map) {
+      map = new Map();
+      discordBotMessages.set(connectionId, map);
+    }
+    map.set(messageId, { rootId: rootId || messageId, channelId });
+    if (map.size > 2_000) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  };
+
+  const trackTelegramBotMessage = (connectionId: string, messageId: number) => {
+    if (!Number.isFinite(messageId) || messageId <= 0) return;
+    let set = telegramBotMessages.get(connectionId);
+    if (!set) {
+      set = new Set();
+      telegramBotMessages.set(connectionId, set);
+    }
+    set.add(messageId);
+    if (set.size > 2_000) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  };
+
+  const rememberTelegramThread = (connectionId: string, messageId: number, threadKey: string) => {
+    let map = telegramMessageThreads.get(connectionId);
+    if (!map) {
+      map = new Map();
+      telegramMessageThreads.set(connectionId, map);
+    }
+    map.set(messageId, threadKey);
+    if (map.size > 2_000) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  };
+
+  const telegramThreadOf = (connectionId: string, messageId: number): string | null =>
+    telegramMessageThreads.get(connectionId)?.get(messageId) ?? null;
+
+  const rememberTelegramUserName = (connectionId: string, userId: string, name: string) => {
+    if (!name.trim()) return;
+    let map = telegramUserNames.get(connectionId);
+    if (!map) {
+      map = new Map();
+      telegramUserNames.set(connectionId, map);
+    }
+    map.set(userId, name.trim());
+  };
+
+  const telegramUserName = (connectionId: string, userId: string): string | null =>
+    telegramUserNames.get(connectionId)?.get(userId) ?? null;
+
+  const setRateLimitRetryAt = (connectionId: string, retryAt: string | null) => {
+    const prev = rateLimitRetryAt.get(connectionId) ?? null;
+    if (prev === retryAt) return;
+    if (retryAt === null) {
+      rateLimitRetryAt.delete(connectionId);
+    } else {
+      rateLimitRetryAt.set(connectionId, retryAt);
+    }
+    hooks.changed();
+  };
+
+  const emitInteractiveAction = Effect.fn("OpenBot.messagingEmitInteractiveAction")(function* (
+    action: ExternalInteractiveAction,
+  ) {
+    if (hooks.onInteractiveAction) {
+      yield* hooks.onInteractiveAction(action).pipe(Effect.ignore);
+    }
+    for (const listener of Array.from(interactiveActionListeners)) {
+      yield* listener(action).pipe(Effect.ignore);
+    }
+  });
+
+  const interactiveActionQueue = yield* Queue.unbounded<ExternalInteractiveAction>();
+  yield* Effect.forever(
+    Effect.gen(function* () {
+      const act = yield* Queue.take(interactiveActionQueue);
+      yield* emitInteractiveAction(act);
+    }),
+  ).pipe(Effect.forkIn(scope));
+
+  const fetchWithRateLimit = Effect.fn("OpenBot.messagingFetchWithRateLimit")(function* (
+    connectionId: string,
+    platform: "slack" | "discord" | "telegram",
+    perform: () => Promise<Response>,
+    maxRetries = RATE_LIMIT_MAX_RETRIES,
+  ): Effect.fn.Return<Response | null> {
+    for (let attempt = 0; ; attempt += 1) {
+      const response = yield* Effect.tryPromise({
+        try: perform,
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!response) return null;
+      if (response.status !== 429 || attempt >= maxRetries) {
+        if (response.status !== 429) {
+          setRateLimitRetryAt(connectionId, null);
+        }
+        return response;
+      }
+      let waitSeconds = Number(response.headers.get("retry-after") ?? "");
+      if (!Number.isFinite(waitSeconds) || waitSeconds <= 0) {
+        const body = yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (isRecord(body)) {
+          if (platform === "discord" && typeof body.retry_after === "number") {
+            waitSeconds = body.retry_after;
+          } else if (
+            platform === "telegram" &&
+            isRecord(body.parameters) &&
+            typeof body.parameters.retry_after === "number"
+          ) {
+            waitSeconds = body.parameters.retry_after;
+          }
+        }
+      }
+      const waitMs = Math.min(
+        RATE_LIMIT_WAIT_LIMIT_MS,
+        Math.max(
+          1_000,
+          Math.ceil((Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds : 1) * 1_000),
+        ),
+      );
+      const nowMs = yield* Clock.currentTimeMillis;
+      setRateLimitRetryAt(connectionId, DateTime.formatIso(DateTime.makeUnsafe(nowMs + waitMs)));
+      yield* hooks.rateLimitDelayMs
+        ? hooks.rateLimitDelayMs(waitMs)
+        : Effect.sleep(Duration.millis(waitMs));
+    }
+  });
 
   if (yield* fs.exists(dedupFilePath).pipe(Effect.orElseSucceed(() => false))) {
     const rawDedup = yield* fs.readFileString(dedupFilePath).pipe(Effect.orElseSucceed(() => ""));
@@ -927,6 +1722,35 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           continue;
         }
         if (!att.url) continue;
+        if (conn.platform === "whatsapp-agent") {
+          const tmpDir = path.join(stateDir, "openbot-whatsapp-agent-downloads");
+          yield* fs.makeDirectory(tmpDir, { recursive: true }).pipe(Effect.ignore);
+          const safeName = att.name.replace(/[^a-zA-Z0-9._-]/gu, "_").slice(0, 120) || "media";
+          const tmpPath = path.join(tmpDir, `${(yield* random.uuidV4()).slice(0, 8)}-${safeName}`);
+          const downloaded = yield* whatsappAgentRuntime
+            .api(conn.token)
+            .download(att.url, tmpPath, WHATSAPP_MEDIA_MAX_BYTES)
+            .pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+          if (downloaded) {
+            const bytes = yield* fs
+              .readFile(tmpPath)
+              .pipe(Effect.orElseSucceed(() => null as Uint8Array | null));
+            yield* fs.remove(tmpPath, { force: true }).pipe(Effect.ignore);
+            if (bytes && bytes.byteLength > 0 && bytes.byteLength <= WHATSAPP_MEDIA_MAX_BYTES) {
+              inline.push({
+                name: att.name,
+                bytes: Buffer.from(bytes),
+                mimeType: att.mimeType,
+              });
+            }
+          } else {
+            yield* fs.remove(tmpPath, { force: true }).pipe(Effect.ignore);
+          }
+          continue;
+        }
         if (!isAllowedAttachmentUrl(conn, att.url)) continue;
         const headers: Record<string, string> = {};
         if (
@@ -1095,6 +1919,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   const whatsappAgentRuntime = new WhatsAppAgentRuntime(
     hooks.whatsappAgentOrigin ? { origin: hooks.whatsappAgentOrigin } : {},
   );
+  const waPersonalDriver = whatsAppDriver({ runtime: whatsappRuntime });
   const waAgentDriver = whatsAppAgentDriver({ runtime: whatsappAgentRuntime });
 
   const whatsappEvents = yield* Queue.unbounded<WhatsAppQueueEvent>();
@@ -1116,8 +1941,31 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   }
 
   for (const conn of connections) {
-    if (conn.platform === "discord" && conn.discordGuildId) {
-      discordGuildIds.set(conn.id, conn.discordGuildId);
+    if (conn.platform === "discord") {
+      if (conn.discordGuildId) {
+        rememberDiscordGuild(conn.id, conn.discordGuildId);
+      }
+      if (conn.discordBotUserId) {
+        discordBotUserIds.set(conn.id, conn.discordBotUserId);
+      }
+    } else if (conn.platform === "slack") {
+      if (conn.slackBotUserId || conn.slackBotId || conn.slackTeamId) {
+        slackIdentities.set(conn.id, {
+          botUserId: conn.slackBotUserId ?? "",
+          botId: conn.slackBotId ?? "",
+          teamId: conn.slackTeamId ?? "",
+        });
+      }
+    } else if (conn.platform === "telegram") {
+      const inferredUsername =
+        conn.telegramBotUsername ??
+        (conn.accountLabel?.startsWith("@") ? conn.accountLabel.slice(1) : "");
+      if (conn.telegramBotId || inferredUsername) {
+        telegramBotIdentities.set(conn.id, {
+          botId: conn.telegramBotId ?? "",
+          botUsername: inferredUsername,
+        });
+      }
     }
   }
 
@@ -1136,16 +1984,28 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             typeof value.platform === "string" &&
             typeof value.chatId === "string"
           ) {
-            routes.set(targetKey, {
+            const threadTs = typeof value.threadTs === "string" ? value.threadTs : null;
+            const threadKey =
+              typeof value.threadKey === "string" ? value.threadKey : (threadTs ?? null);
+            const routeEntry: ExternalConversationRoute = {
               connectionId: value.connectionId,
               platform: value.platform as OpenBotMessagingPlatform,
               chatId: value.chatId,
-              threadTs: typeof value.threadTs === "string" ? value.threadTs : null,
+              threadTs,
+              ...(threadKey !== null ? { threadKey } : {}),
               replyToMessageId:
                 typeof value.replyToMessageId === "string" ? value.replyToMessageId : null,
               senderId: typeof value.senderId === "string" ? value.senderId : null,
               updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
-            });
+            };
+            routes.set(targetKey, routeEntry);
+            const convKey = externalConversationKey(
+              routeEntry.connectionId,
+              routeEntry.chatId,
+              threadKey,
+            );
+            conversationRoutes.set(convKey, routeEntry);
+            if (threadKey) boundThreads.add(convKey);
           }
         }
       }
@@ -1280,23 +2140,66 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     targetKey: string,
     route: Omit<ExternalConversationRoute, "updatedAt"> & { readonly updatedAt?: string },
   ) {
+    const threadKey = route.threadKey ?? route.threadTs ?? null;
     const entry: ExternalConversationRoute = {
       connectionId: route.connectionId,
       platform: route.platform,
       chatId: route.chatId,
       threadTs: route.threadTs,
+      ...(threadKey !== null ? { threadKey } : {}),
       replyToMessageId: route.replyToMessageId,
       senderId: route.senderId,
       updatedAt: route.updatedAt ?? DateTime.formatIso(yield* DateTime.now),
     };
     routes.delete(targetKey);
     routes.set(targetKey, entry);
+    const convKey = externalConversationKey(entry.connectionId, entry.chatId, threadKey);
+    conversationRoutes.delete(convKey);
+    conversationRoutes.set(convKey, entry);
+    if (threadKey) boundThreads.add(convKey);
     if (routes.size > ROUTE_MAP_LIMIT) {
       const oldest = routes.keys().next().value;
       if (oldest !== undefined) routes.delete(oldest);
     }
+    if (conversationRoutes.size > ROUTE_MAP_LIMIT) {
+      const oldest = conversationRoutes.keys().next().value;
+      if (oldest !== undefined) {
+        conversationRoutes.delete(oldest);
+        boundThreads.delete(oldest);
+      }
+    }
     yield* persistRoutes();
     return entry;
+  });
+
+  const isBoundThread = (
+    connectionId: string,
+    chatId: string,
+    threadKey?: string | null,
+  ): boolean => {
+    if (!threadKey) return false;
+    return boundThreads.has(externalConversationKey(connectionId, chatId, threadKey));
+  };
+
+  const bindThread = Effect.fn("OpenBot.messagingBindThread")(function* (
+    connectionId: string,
+    chatId: string,
+    threadKey: string,
+  ) {
+    const key = externalConversationKey(connectionId, chatId, threadKey);
+    boundThreads.add(key);
+    const conn = connections.find((c) => c.id === connectionId);
+    if (conn && !conversationRoutes.has(key)) {
+      yield* recordInboundRoute(`thread:${key}`, {
+        connectionId,
+        platform: conn.platform,
+        chatId,
+        threadTs: threadKey,
+        threadKey,
+        replyToMessageId: null,
+        senderId: null,
+      });
+    }
   });
 
   const claimInboundRoute = Effect.fn("OpenBot.messagingClaimInboundRoute")(function* (input: {
@@ -1330,14 +2233,18 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     conn: StoredConnection,
     route: Omit<ExternalConversationRoute, "connectionId" | "platform" | "updatedAt">,
   ) {
+    const threadKey = route.threadKey ?? route.threadTs ?? null;
     const base = {
       connectionId: conn.id,
       platform: conn.platform,
       chatId: route.chatId,
       threadTs: route.threadTs,
+      ...(threadKey !== null ? { threadKey } : {}),
       replyToMessageId: route.replyToMessageId,
       senderId: route.senderId,
     };
+    const convKey = externalConversationKey(conn.id, route.chatId, threadKey);
+    yield* recordInboundRoute(`conv:${convKey}`, base);
     if (conn.channelId) {
       yield* recordInboundRoute(conn.channelId, base);
     }
@@ -1397,7 +2304,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         ...base,
         gatewayEnabled,
         gatewayStatus,
-        discordGuildId: connection.discordGuildId ?? discordGuildIds.get(connection.id) ?? null,
+        discordGuildId: primaryDiscordGuildId(connection),
         discordAllowedRoles: [...(connection.discordAllowedRoles ?? [])],
       };
     }
@@ -1505,11 +2412,21 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     connections: connections.map(toPublic),
   });
 
+  interface VerifiedCredentialsInfo {
+    readonly accountLabel: string;
+    readonly slackBotUserId?: string | null;
+    readonly slackBotId?: string | null;
+    readonly slackTeamId?: string | null;
+    readonly telegramBotId?: string | null;
+    readonly telegramBotUsername?: string | null;
+    readonly discordBotUserId?: string | null;
+  }
+
   const verifyCredentials = Effect.fn("OpenBot.messagingVerify")(function* (input: {
     platform: OpenBotMessagingPlatform;
     token: string;
     phoneNumberId: string | null;
-  }) {
+  }): Effect.fn.Return<VerifiedCredentialsInfo, OpenBotChannelError> {
     if (input.platform === "telegram") {
       const response = yield* Effect.tryPromise({
         try: () => httpFetch(`https://api.telegram.org/bot${input.token}/getMe`),
@@ -1520,11 +2437,18 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       const body = (yield* Effect.tryPromise({
         try: () => response.json(),
         catch: () => refused("Invalid response from Telegram."),
-      })) as { ok?: boolean; result?: { username?: string; first_name?: string } };
+      })) as {
+        ok?: boolean;
+        result?: { id?: number | string; username?: string; first_name?: string };
+      };
       if (!body.ok) return yield* refused("Telegram rejected the bot token.");
-      return body.result?.username
-        ? `@${body.result.username}`
-        : (body.result?.first_name ?? "Telegram Bot");
+      return {
+        accountLabel: body.result?.username
+          ? `@${body.result.username}`
+          : (body.result?.first_name ?? "Telegram Bot"),
+        telegramBotId: body.result?.id !== undefined ? String(body.result.id) : null,
+        telegramBotUsername: body.result?.username ?? null,
+      };
     }
     if (input.platform === "discord") {
       const response = yield* Effect.tryPromise({
@@ -1539,8 +2463,11 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       const body = (yield* Effect.tryPromise({
         try: () => response.json(),
         catch: () => refused("Invalid response from Discord."),
-      })) as { username?: string };
-      return body.username ? `@${body.username}` : "Discord Bot";
+      })) as { id?: string; username?: string };
+      return {
+        accountLabel: body.username ? `@${body.username}` : "Discord Bot",
+        discordBotUserId: body.id ?? null,
+      };
     }
     if (input.platform === "slack") {
       const response = yield* Effect.tryPromise({
@@ -1556,9 +2483,22 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       const body = (yield* Effect.tryPromise({
         try: () => response.json(),
         catch: () => refused("Invalid response from Slack."),
-      })) as { ok?: boolean; team?: string; user?: string; error?: string };
+      })) as {
+        ok?: boolean;
+        team?: string;
+        team_id?: string;
+        user?: string;
+        user_id?: string;
+        bot_id?: string;
+        error?: string;
+      };
       if (!body.ok) return yield* refused(`Slack auth failed: ${body.error ?? "unknown error"}`);
-      return [body.team, body.user].filter(Boolean).join(" · ") || "Slack Bot";
+      return {
+        accountLabel: [body.team, body.user].filter(Boolean).join(" · ") || "Slack Bot",
+        slackBotUserId: body.user_id ?? null,
+        slackBotId: body.bot_id ?? null,
+        slackTeamId: body.team_id ?? null,
+      };
     }
     if (input.platform === "whatsapp-agent") {
       const probe = yield* whatsappAgentRuntime
@@ -1573,7 +2513,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             ),
           ),
         );
-      return probe?.agentId ? `WhatsApp Agent (${probe.agentId})` : "WhatsApp Agent";
+      return {
+        accountLabel: probe?.agentId ? `WhatsApp Agent (${probe.agentId})` : "WhatsApp Agent",
+      };
     }
     if (!input.phoneNumberId) {
       return yield* refused("WhatsApp requires a Phone Number ID.");
@@ -1591,7 +2533,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       try: () => response.json(),
       catch: () => ({}),
     }).pipe(Effect.orElseSucceed(() => ({})))) as { display_phone_number?: string };
-    return body.display_phone_number ?? input.phoneNumberId;
+    return {
+      accountLabel: body.display_phone_number ?? input.phoneNumberId,
+    };
   });
 
   const postResult = (
@@ -1599,6 +2543,145 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     status?: number,
   ): { posted: true } | { failure: MessagingPostFailure } =>
     ok ? { posted: true } : { failure: status === 401 || status === 403 ? "refused" : "unknown" };
+
+  const resolveSlackChannel = Effect.fn("OpenBot.messagingSlackResolveChannel")(function* (
+    conn: StoredConnection,
+    target: string,
+  ): Effect.fn.Return<string> {
+    if (!SLACK_USER_ID_PATTERN.test(target)) return target;
+    let cache = slackDirectChannels.get(conn.id);
+    if (!cache) {
+      cache = new Map();
+      slackDirectChannels.set(conn.id, cache);
+    }
+    const existing = cache.get(target);
+    if (existing) return existing;
+    const response = yield* fetchWithRateLimit(conn.id, "slack", () =>
+      httpFetch(`${slackApiBaseUrl}/conversations.open`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${conn.token}`,
+          "Content-Type": "application/json",
+        },
+        body: encodeJsonUnknown({ users: target }),
+      }),
+    );
+    if (!response?.ok) return target;
+    const json = (yield* Effect.tryPromise({
+      try: () => response.json(),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null))) as {
+      ok?: boolean;
+      channel?: { id?: string };
+    } | null;
+    const opened = json?.ok && typeof json.channel?.id === "string" ? json.channel.id : null;
+    if (opened) {
+      cache.set(target, opened);
+      return opened;
+    }
+    return target;
+  });
+
+  const parseTelegramTopicId = (
+    threadTs: string | null | undefined,
+    chatId: string,
+  ): number | null => {
+    if (!threadTs) return null;
+    if (threadTs.startsWith("t")) {
+      const num = Number(threadTs.slice(1));
+      return Number.isInteger(num) && num > 0 ? num : null;
+    }
+    if (threadTs !== chatId && /^[0-9]+$/u.test(threadTs)) {
+      const num = Number(threadTs);
+      return Number.isInteger(num) && num > 0 ? num : null;
+    }
+    return null;
+  };
+
+  const sendTelegramTextMessage = Effect.fn("OpenBot.messagingTelegramSendText")(function* (
+    conn: StoredConnection,
+    chatId: string,
+    markdown: string,
+    options: {
+      readonly replyToMessageId?: string | null;
+      readonly topicId?: number | null;
+      readonly threadKey?: string | null;
+      readonly buttons?: ReadonlyArray<ExternalMessageButton>;
+    } = {},
+  ): Effect.fn.Return<
+    { posted: true; messageId: string | null } | { failure: MessagingPostFailure }
+  > {
+    const safeMarkdown = redactPostText(markdown);
+    const html = telegramHtml(
+      safeMarkdown,
+      (userId) => telegramUserName(conn.id, userId) ?? userId,
+    );
+    const replyIdNum =
+      options.replyToMessageId && /^[0-9]+$/u.test(options.replyToMessageId)
+        ? Number(options.replyToMessageId)
+        : null;
+    const replyMarkup = buildTelegramInlineKeyboard(options.buttons);
+    const baseFields: Record<string, unknown> = {
+      chat_id: chatId,
+      link_preview_options: { is_disabled: true },
+      ...(replyIdNum !== null ? { reply_to_message_id: replyIdNum } : {}),
+      ...(options.topicId !== undefined && options.topicId !== null
+        ? { message_thread_id: options.topicId }
+        : {}),
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    };
+
+    const sendPayload = (payload: Record<string, unknown>) =>
+      fetchWithRateLimit(conn.id, "telegram", () =>
+        httpFetch(`https://api.telegram.org/bot${conn.token}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: encodeJsonUnknown(payload),
+        }),
+      );
+
+    const htmlTooLong = new TextEncoder().encode(html).byteLength > TELEGRAM_TEXT_LIMIT;
+    let response = htmlTooLong
+      ? yield* sendPayload({ ...baseFields, text: telegramPlainText(safeMarkdown) })
+      : yield* sendPayload({ ...baseFields, text: html, parse_mode: "HTML" });
+
+    if (!htmlTooLong && response && response.status === 400) {
+      const errBody = (yield* Effect.tryPromise({
+        try: () => response!.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as { description?: string } | null;
+      if (
+        typeof errBody?.description === "string" &&
+        /parse entities/iu.test(errBody.description)
+      ) {
+        response = yield* sendPayload({ ...baseFields, text: telegramPlainText(safeMarkdown) });
+      } else {
+        return { failure: "unknown" };
+      }
+    }
+
+    if (!response?.ok)
+      return postResult(false, response?.status) as { failure: MessagingPostFailure };
+    const body = (yield* Effect.tryPromise({
+      try: () => response!.json(),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null))) as {
+      ok?: boolean;
+      result?: { message_id?: number };
+    } | null;
+    if (body && body.ok === false) return { failure: "unknown" };
+    const messageIdNum = body?.result?.message_id;
+    if (typeof messageIdNum === "number") {
+      trackTelegramBotMessage(conn.id, messageIdNum);
+      if (options.threadKey) {
+        rememberTelegramThread(conn.id, messageIdNum, options.threadKey);
+      }
+    }
+    return {
+      posted: true,
+      messageId: typeof messageIdNum === "number" ? String(messageIdNum) : null,
+    };
+  });
 
   const sendTelegram = Effect.fn("OpenBot.messagingTelegramSend")(function* (
     connectionId: string,
@@ -1644,30 +2727,81 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     }
     const chatId = explicitChatId || parsedThreadChatId || conn.defaultChatId || "";
     if (!chatId) return { failure: "refused" };
-    const endpoint = send.action === "react" ? "setMessageReaction" : "sendMessage";
-    const payload =
-      send.action === "react"
-        ? {
+    if (send.action === "react") {
+      const response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+        httpFetch(`https://api.telegram.org/bot${conn.token}/setMessageReaction`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: encodeJsonUnknown({
             chat_id: chatId,
             message_id: Number(send.messageId),
             reaction: [{ type: "emoji", emoji: send.emoji }],
-          }
-        : {
-            chat_id: chatId,
-            text: send.text,
-            ...(parsedTopicId !== null ? { message_thread_id: parsedTopicId } : {}),
-            ...(send.action === "reply" ? { reply_to_message_id: Number(send.messageId) } : {}),
-          };
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(`https://api.telegram.org/bot${conn.token}/${endpoint}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: encodeJsonUnknown(payload),
+          }),
         }),
+      );
+      return postResult(Boolean(response?.ok), response?.status);
+    }
+    const sent = yield* sendTelegramTextMessage(conn, chatId, send.text, {
+      ...(send.action === "reply" ? { replyToMessageId: send.messageId } : {}),
+      topicId: parsedTopicId,
+      threadKey: rawThreadKey || null,
+    });
+    return "posted" in sent ? { posted: true } : sent;
+  });
+
+  const sendDiscordMessage = Effect.fn("OpenBot.messagingDiscordSendMessage")(function* (
+    conn: StoredConnection,
+    channelId: string,
+    payload: {
+      readonly content?: string;
+      readonly replyToMessageId?: string | null;
+      readonly embeds?: ReadonlyArray<DiscordOutboundEmbed>;
+      readonly buttons?: ReadonlyArray<ExternalMessageButton>;
+    },
+  ): Effect.fn.Return<
+    { posted: true; messageId: string | null } | { failure: MessagingPostFailure }
+  > {
+    const normalizedEmbeds = payload.embeds?.length
+      ? normalizeDiscordEmbeds(payload.embeds)
+      : undefined;
+    const components = payload.buttons?.length
+      ? buildDiscordComponents(payload.buttons)
+      : undefined;
+    const body: Record<string, unknown> = {
+      ...(payload.content !== undefined
+        ? { content: redactPostText(payload.content).slice(0, DISCORD_TEXT_LIMIT) }
+        : {}),
+      ...(payload.replyToMessageId
+        ? { message_reference: { message_id: payload.replyToMessageId } }
+        : {}),
+      ...(normalizedEmbeds && normalizedEmbeds.length > 0 ? { embeds: normalizedEmbeds } : {}),
+      ...(components && components.length > 0 ? { components } : {}),
+    };
+    const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
+      httpFetch(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bot ${conn.token}`,
+          "Content-Type": "application/json",
+        },
+        body: encodeJsonUnknown(body),
+      }),
+    );
+    if (!response?.ok)
+      return postResult(false, response?.status) as { failure: MessagingPostFailure };
+    const json = (yield* Effect.tryPromise({
+      try: () => response.json(),
       catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null));
-    return postResult(Boolean(response?.ok), response?.status);
+    }).pipe(Effect.orElseSucceed(() => null))) as { id?: string } | null;
+    const messageId = typeof json?.id === "string" ? json.id : null;
+    if (messageId) {
+      const rootId = payload.replyToMessageId
+        ? (discordBotMessages.get(conn.id)?.get(payload.replyToMessageId)?.rootId ??
+          payload.replyToMessageId)
+        : messageId;
+      trackDiscordBotMessage(conn.id, messageId, channelId, rootId);
+    }
+    return { posted: true, messageId };
   });
 
   const sendDiscord = Effect.fn("OpenBot.messagingDiscordSend")(function* (
@@ -1678,40 +2812,65 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     if (!conn) return { failure: "gone" };
     if (!conn.enabled) return { failure: "not-running" };
     if (send.action === "react") {
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          httpFetch(
-            `https://discord.com/api/v10/channels/${encodeURIComponent(send.channelId)}/messages/${encodeURIComponent(send.messageId)}/reactions/${encodeURIComponent(send.emoji)}/@me`,
-            {
-              method: "PUT",
-              headers: { Authorization: `Bot ${conn.token}` },
-            },
-          ),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-      return postResult(Boolean(response?.ok), response?.status);
-    }
-    const response = yield* Effect.tryPromise({
-      try: () =>
+      const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
         httpFetch(
-          `https://discord.com/api/v10/channels/${encodeURIComponent(send.channelId)}/messages`,
+          `https://discord.com/api/v10/channels/${encodeURIComponent(send.channelId)}/messages/${encodeURIComponent(send.messageId)}/reactions/${encodeURIComponent(send.emoji)}/@me`,
           {
-            method: "POST",
-            headers: {
-              Authorization: `Bot ${conn.token}`,
-              "Content-Type": "application/json",
-            },
-            body: encodeJsonUnknown({
-              content: send.text.slice(0, 2000),
-              ...(send.action === "reply"
-                ? { message_reference: { message_id: send.messageId } }
-                : {}),
-            }),
+            method: "PUT",
+            headers: { Authorization: `Bot ${conn.token}` },
           },
         ),
-      catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null));
-    return postResult(Boolean(response?.ok), response?.status);
+      );
+      return postResult(Boolean(response?.ok), response?.status);
+    }
+    const sent = yield* sendDiscordMessage(conn, send.channelId, {
+      content: send.text,
+      ...(send.action === "reply" ? { replyToMessageId: send.messageId } : {}),
+    });
+    return "posted" in sent ? { posted: true } : sent;
+  });
+
+  const sendSlackMessage = Effect.fn("OpenBot.messagingSlackSendMessage")(function* (
+    conn: StoredConnection,
+    channelId: string,
+    payload: {
+      readonly text: string;
+      readonly threadTs?: string | null;
+      readonly buttons?: ReadonlyArray<ExternalMessageButton>;
+    },
+  ): Effect.fn.Return<
+    { posted: true; messageId: string | null } | { failure: MessagingPostFailure }
+  > {
+    const resolvedChannel = yield* resolveSlackChannel(conn, channelId);
+    const rendered = slackMrkdwn(redactPostText(payload.text), true);
+    const blocks = payload.buttons?.length
+      ? buildSlackBlocks(rendered, payload.buttons)
+      : undefined;
+    const response = yield* fetchWithRateLimit(conn.id, "slack", () =>
+      httpFetch(`${slackApiBaseUrl}/chat.postMessage`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${conn.token}`,
+          "Content-Type": "application/json",
+        },
+        body: encodeJsonUnknown({
+          channel: resolvedChannel,
+          text: rendered,
+          unfurl_links: false,
+          unfurl_media: false,
+          ...(payload.threadTs ? { thread_ts: payload.threadTs } : {}),
+          ...(blocks && blocks.length > 0 ? { blocks } : {}),
+        }),
+      }),
+    );
+    if (!response?.ok)
+      return postResult(false, response?.status) as { failure: MessagingPostFailure };
+    const json = (yield* Effect.tryPromise({
+      try: () => response.json(),
+      catch: () => ({ ok: false }),
+    }).pipe(Effect.orElseSucceed(() => ({ ok: false })))) as { ok?: boolean; ts?: string };
+    if (json.ok !== true) return { failure: "unknown" };
+    return { posted: true, messageId: typeof json.ts === "string" ? json.ts : null };
   });
 
   const sendSlack = Effect.fn("OpenBot.messagingSlackSend")(function* (
@@ -1721,40 +2880,33 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     const conn = connections.find((c) => c.id === connectionId && c.platform === "slack");
     if (!conn) return { failure: "gone" };
     if (!conn.enabled) return { failure: "not-running" };
-    const url =
-      send.action === "react"
-        ? `${slackApiBaseUrl}/reactions.add`
-        : `${slackApiBaseUrl}/chat.postMessage`;
-    const payload =
-      send.action === "react"
-        ? {
-            channel: send.channelId,
-            timestamp: send.messageId,
-            name: send.emoji.replace(/:/gu, ""),
-          }
-        : {
-            channel: send.channelId,
-            text: send.text,
-            ...(send.action === "reply" ? { thread_ts: send.threadId } : {}),
-          };
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(url, {
+    if (send.action === "react") {
+      const response = yield* fetchWithRateLimit(conn.id, "slack", () =>
+        httpFetch(`${slackApiBaseUrl}/reactions.add`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${conn.token}`,
             "Content-Type": "application/json",
           },
-          body: encodeJsonUnknown(payload),
+          body: encodeJsonUnknown({
+            channel: send.channelId,
+            timestamp: send.messageId,
+            name: send.emoji.replace(/:/gu, ""),
+          }),
         }),
-      catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null));
-    if (!response?.ok) return postResult(false, response?.status);
-    const json = (yield* Effect.tryPromise({
-      try: () => response.json(),
-      catch: () => ({ ok: false }),
-    }).pipe(Effect.orElseSucceed(() => ({ ok: false })))) as { ok?: boolean };
-    return postResult(json.ok === true, response.status);
+      );
+      if (!response?.ok) return postResult(false, response?.status);
+      const json = (yield* Effect.tryPromise({
+        try: () => response.json(),
+        catch: () => ({ ok: false }),
+      }).pipe(Effect.orElseSucceed(() => ({ ok: false })))) as { ok?: boolean; error?: string };
+      return postResult(json.ok === true || json.error === "already_reacted", response.status);
+    }
+    const sent = yield* sendSlackMessage(conn, send.channelId, {
+      text: send.text,
+      ...(send.action === "reply" ? { threadTs: send.threadId } : {}),
+    });
+    return "posted" in sent ? { posted: true } : sent;
   });
 
   const sendTelegramWithAttachments = Effect.fn("OpenBot.messagingTelegramSendAttachments")(
@@ -1763,19 +2915,21 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       target: string,
       markdown: string,
       attachments: ReadonlyArray<OpenBotMessagingAttachment>,
+      replyToMessageId: string | null = null,
+      threadTs: string | null = null,
     ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
-      let caption = markdown.trim();
+      const safeMarkdown = redactPostText(markdown).trim();
+      const replyIdNum =
+        replyToMessageId && /^[0-9]+$/u.test(replyToMessageId) ? Number(replyToMessageId) : null;
+      const forumTopicId = parseTelegramTopicId(threadTs, target);
+      let caption = safeMarkdown;
       if (caption.length > 1024) {
-        const textRes = yield* Effect.tryPromise({
-          try: () =>
-            httpFetch(`https://api.telegram.org/bot${conn.token}/sendMessage`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: encodeJsonUnknown({ chat_id: target, text: caption }),
-            }),
-          catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null));
-        if (!textRes?.ok) return postResult(false, textRes?.status);
+        const textRes = yield* sendTelegramTextMessage(conn, target, caption, {
+          replyToMessageId,
+          topicId: forumTopicId,
+          threadKey: threadTs,
+        });
+        if ("failure" in textRes) return textRes;
         caption = "";
       }
 
@@ -1784,25 +2938,60 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         const isImage = att.mimeType.startsWith("image/");
         const method = isImage ? "sendPhoto" : "sendDocument";
         const field = isImage ? "photo" : "document";
-        const form = new FormData();
-        form.set("chat_id", target);
-        if (i === 0 && caption) form.set("caption", caption);
-        if (att.dataBase64) {
-          const bytes = decodeBase64Bytes(att.dataBase64);
-          form.set(field, new Blob([bytes], { type: att.mimeType }), att.name);
-        } else if (att.url) {
-          form.set(field, att.url);
-        } else {
-          continue;
+        const buildForm = (useHtml: boolean) => {
+          const form = new FormData();
+          form.set("chat_id", target);
+          if (i === 0 && replyIdNum !== null) {
+            form.set("reply_to_message_id", String(replyIdNum));
+          }
+          if (forumTopicId !== null) {
+            form.set("message_thread_id", String(forumTopicId));
+          }
+          if (i === 0 && caption) {
+            if (useHtml) {
+              const rendered = telegramHtml(
+                caption,
+                (userId) => telegramUserName(conn.id, userId) ?? userId,
+              );
+              if (rendered.length <= 1024) {
+                form.set("caption", rendered);
+                form.set("parse_mode", "HTML");
+              } else {
+                form.set("caption", telegramPlainText(caption).slice(0, 1024));
+              }
+            } else {
+              form.set("caption", telegramPlainText(caption).slice(0, 1024));
+            }
+          }
+          if (att.dataBase64) {
+            const bytes = decodeBase64Bytes(att.dataBase64);
+            form.set(field, new Blob([bytes], { type: att.mimeType }), att.name);
+          } else if (att.url) {
+            form.set(field, att.url);
+          } else {
+            return null;
+          }
+          return form;
+        };
+        const htmlForm = buildForm(true);
+        if (!htmlForm) continue;
+        let response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+          httpFetch(`https://api.telegram.org/bot${conn.token}/${method}`, {
+            method: "POST",
+            body: htmlForm,
+          }),
+        );
+        if (response && response.status === 400 && i === 0 && caption) {
+          const plainForm = buildForm(false);
+          if (plainForm) {
+            response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+              httpFetch(`https://api.telegram.org/bot${conn.token}/${method}`, {
+                method: "POST",
+                body: plainForm,
+              }),
+            );
+          }
         }
-        const response = yield* Effect.tryPromise({
-          try: () =>
-            httpFetch(`https://api.telegram.org/bot${conn.token}/${method}`, {
-              method: "POST",
-              body: form,
-            }),
-          catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null));
         if (!response?.ok) return postResult(false, response?.status);
       }
       return { posted: true };
@@ -1815,19 +3004,25 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       target: string,
       markdown: string,
       attachments: ReadonlyArray<OpenBotMessagingAttachment>,
+      replyToMessageId: string | null = null,
+      embeds: ReadonlyArray<DiscordOutboundEmbed> = [],
     ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
       const binaryAttachments = attachments.filter((att) => Boolean(att.dataBase64));
       const linkLines = attachments
         .filter((att) => !att.dataBase64 && Boolean(att.url))
         .map((att) => `[${att.name}](${att.url})`);
-      const content = [markdown.trim(), ...linkLines].filter(Boolean).join("\n").slice(0, 2000);
+      const content = redactPostText(
+        [markdown.trim(), ...linkLines].filter(Boolean).join("\n"),
+      ).slice(0, DISCORD_TEXT_LIMIT);
+      const normalizedEmbeds = embeds.length > 0 ? normalizeDiscordEmbeds(embeds) : [];
 
       if (binaryAttachments.length === 0) {
-        return yield* sendDiscord(conn.id, {
-          action: "post",
-          channelId: target,
-          text: content || markdown,
+        const sent = yield* sendDiscordMessage(conn, target, {
+          content: content || markdown,
+          replyToMessageId,
+          ...(normalizedEmbeds.length > 0 ? { embeds: normalizedEmbeds } : {}),
         });
+        return "posted" in sent ? { posted: true } : sent;
       }
 
       const form = new FormData();
@@ -1835,6 +3030,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         "payload_json",
         encodeJsonUnknown({
           ...(content ? { content } : {}),
+          ...(replyToMessageId ? { message_reference: { message_id: replyToMessageId } } : {}),
+          ...(normalizedEmbeds.length > 0 ? { embeds: normalizedEmbeds } : {}),
           attachments: binaryAttachments.map((att, idx) => ({ id: idx, filename: att.name })),
         }),
       );
@@ -1843,15 +3040,22 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         const bytes = decodeBase64Bytes(att.dataBase64!);
         form.set(`files[${idx}]`, new Blob([bytes], { type: att.mimeType }), att.name);
       }
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          httpFetch(`https://discord.com/api/v10/channels/${encodeURIComponent(target)}/messages`, {
-            method: "POST",
-            headers: { Authorization: `Bot ${conn.token}` },
-            body: form,
-          }),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+      const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
+        httpFetch(`https://discord.com/api/v10/channels/${encodeURIComponent(target)}/messages`, {
+          method: "POST",
+          headers: { Authorization: `Bot ${conn.token}` },
+          body: form,
+        }),
+      );
+      if (response?.ok) {
+        const json = (yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null))) as { id?: string } | null;
+        if (typeof json?.id === "string") {
+          trackDiscordBotMessage(conn.id, json.id, target, replyToMessageId ?? json.id);
+        }
+      }
       return postResult(Boolean(response?.ok), response?.status);
     },
   );
@@ -1861,7 +3065,9 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     target: string,
     markdown: string,
     attachments: ReadonlyArray<OpenBotMessagingAttachment>,
+    threadTs: string | null = null,
   ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
+    const resolvedChannel = yield* resolveSlackChannel(conn, target);
     const binaryAttachments = attachments.filter((att) => Boolean(att.dataBase64));
     const linkLines = attachments
       .filter((att) => !att.dataBase64 && Boolean(att.url))
@@ -1869,11 +3075,11 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     const combinedText = [markdown.trim(), ...linkLines].filter(Boolean).join("\n");
 
     if (binaryAttachments.length === 0) {
-      return yield* sendSlack(conn.id, {
-        action: "post",
-        channelId: target,
+      const sent = yield* sendSlackMessage(conn, resolvedChannel, {
         text: combinedText || markdown,
+        threadTs,
       });
+      return "posted" in sent ? { posted: true } : sent;
     }
 
     const uploadedFiles: Array<{ id: string; title: string }> = [];
@@ -1883,18 +3089,16 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         filename: att.name,
         length: String(bytes.byteLength),
       });
-      const urlResp = yield* Effect.tryPromise({
-        try: () =>
-          httpFetch(`${slackApiBaseUrl}/files.getUploadURLExternal`, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${conn.token}`,
-              "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
-            },
-            body: params,
-          }),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+      const urlResp = yield* fetchWithRateLimit(conn.id, "slack", () =>
+        httpFetch(`${slackApiBaseUrl}/files.getUploadURLExternal`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${conn.token}`,
+            "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+          },
+          body: params,
+        }),
+      );
       if (!urlResp?.ok) return postResult(false, urlResp?.status);
       const urlJson = (yield* Effect.tryPromise({
         try: () => urlResp.json(),
@@ -1921,22 +3125,22 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       uploadedFiles.push({ id: urlJson.file_id, title: att.name });
     }
 
-    const completeResp = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(`${slackApiBaseUrl}/files.completeUploadExternal`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${conn.token}`,
-            "Content-Type": "application/json",
-          },
-          body: encodeJsonUnknown({
-            files: uploadedFiles,
-            channel_id: target,
-            ...(combinedText ? { initial_comment: combinedText } : {}),
-          }),
+    const renderedComment = combinedText ? slackMrkdwn(redactPostText(combinedText), true) : "";
+    const completeResp = yield* fetchWithRateLimit(conn.id, "slack", () =>
+      httpFetch(`${slackApiBaseUrl}/files.completeUploadExternal`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${conn.token}`,
+          "Content-Type": "application/json",
+        },
+        body: encodeJsonUnknown({
+          files: uploadedFiles,
+          channel_id: resolvedChannel,
+          ...(threadTs ? { thread_ts: threadTs } : {}),
+          ...(renderedComment ? { initial_comment: renderedComment } : {}),
         }),
-      catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null));
+      }),
+    );
     if (!completeResp?.ok) return postResult(false, completeResp?.status);
     const completeJson = (yield* Effect.tryPromise({
       try: () => completeResp.json(),
@@ -1953,7 +3157,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       attachments: ReadonlyArray<OpenBotMessagingAttachment>,
     ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
       if (!conn.phoneNumberId) return { failure: "refused" };
-      const caption = markdown.trim().slice(0, 1024);
+      const caption = redactPostText(markdown).trim().slice(0, 1024);
 
       for (let i = 0; i < attachments.length; i += 1) {
         const att = attachments[i]!;
@@ -2024,99 +3228,204 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     },
   );
 
+  const mapWhatsAppAdapterFailure = (cause: unknown): MessagingPostFailure => {
+    const message = cause instanceof Error ? cause.message : "";
+    if (
+      message === "place_read_only" ||
+      message === "place_not_allowed" ||
+      message === "no_account"
+    ) {
+      return "refused";
+    }
+    if (message === "not_connected" || message === "not_linked") {
+      return "not-running";
+    }
+    return "unknown";
+  };
+
   const sendPersonalWhatsApp = Effect.fn("OpenBot.messagingWhatsAppPersonalSend")(function* (
     conn: StoredConnection,
     target: string,
     markdown: string,
     attachments: ReadonlyArray<OpenBotMessagingAttachment>,
+    options: {
+      readonly threadTs?: string | null;
+      readonly replyToMessageId?: string | null;
+      readonly replaceMessageId?: string | null;
+    } = {},
   ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
     const targetJid = normalizeWhatsAppJid(target);
-    const rules = buildWhatsAppRules(conn, targetJid);
+    const rules = buildWhatsAppRules(conn);
     if (conn.readOnly || isReadOnlyChat(rules, targetJid)) {
       return { failure: "refused" };
     }
-    const handle = personalWhatsApp.get(conn.id)?.handle ?? whatsappRuntime.get(conn.id);
-    if (!handle || !handle.session.socket()) {
+    const state = personalWhatsApp.get(conn.id);
+    const handle = state?.handle ?? whatsappRuntime.get(conn.id);
+    const adapter = state?.adapter ?? null;
+    if (!handle || !handle.session.socket() || !adapter) {
       return { failure: "not-running" };
     }
 
-    const chunks = markdown.trim() ? whatsAppChunks(markdown) : [];
-    const sendContent = (
-      content: Parameters<typeof handle.session.send>[1],
-    ): Effect.Effect<{ posted: true } | { failure: MessagingPostFailure }> =>
-      handle.session.send(targetJid, content).pipe(
-        Effect.as({ posted: true as const }),
-        Effect.catch((err) => {
-          const message = err.cause instanceof Error ? err.cause.message : "";
-          const failure: MessagingPostFailure =
-            message === "place_read_only" || message === "place_not_allowed"
-              ? "refused"
-              : message === "not_connected"
-                ? "not-running"
-                : "unknown";
-          return Effect.succeed({ failure });
-        }),
-      );
+    const safeMarkdown = redactPostText(markdown);
+    const resolvedTargetJid = adapter.placeId ? adapter.placeId(targetJid) : targetJid;
+    const isGroup = Boolean(isJidGroup(resolvedTargetJid));
+    const replyThreadId = options.replyToMessageId
+      ? `${isGroup ? (options.threadTs ?? options.replyToMessageId) : WHATSAPP_DIRECT_THREAD}:${options.replyToMessageId}`
+      : isGroup && options.threadTs
+        ? options.threadTs
+        : null;
+    const msgTarget: MessageTarget = {
+      platformChannelId: resolvedTargetJid,
+      replyThreadId,
+    };
 
     if (attachments.length > 0) {
-      let caption = "";
-      if (chunks.length === 1 && (chunks[0]?.length ?? 0) <= 1024) {
-        caption = chunks[0] ?? "";
-      } else {
-        for (const chunk of chunks) {
-          if (!chunk) continue;
-          const res = yield* sendContent({ text: chunk });
-          if ("failure" in res) return res;
-        }
-      }
+      const tmpDir = path.join(stateDir, "openbot-whatsapp-personal-uploads");
+      yield* fs.makeDirectory(tmpDir, { recursive: true }).pipe(Effect.ignore);
+      const tempPaths: string[] = [];
+      const preparedFiles: Array<{ path: string; name: string; mimeType: string }> = [];
+      const urlLinks: string[] = [];
 
-      for (let i = 0; i < attachments.length; i += 1) {
-        const att = attachments[i]!;
-        const isImage = att.mimeType.startsWith("image/");
-        const attCaption = i === 0 && caption ? caption : undefined;
-        let content: Parameters<typeof handle.session.send>[1] | null = null;
+      for (const att of attachments) {
         if (att.dataBase64) {
-          const buffer = Buffer.from(decodeBase64Bytes(att.dataBase64));
-          content = isImage
-            ? {
-                image: buffer,
-                mimetype: att.mimeType,
-                ...(attCaption ? { caption: attCaption } : {}),
-              }
-            : {
-                document: buffer,
-                fileName: att.name.slice(0, 255) || "file",
-                mimetype: att.mimeType,
-                ...(attCaption ? { caption: attCaption } : {}),
-              };
+          const safeName = att.name.replace(/[^a-zA-Z0-9._-]/gu, "_").slice(0, 120) || "file";
+          const tmpPath = path.join(tmpDir, `${(yield* random.uuidV4()).slice(0, 8)}-${safeName}`);
+          yield* fs.writeFile(tmpPath, decodeBase64Bytes(att.dataBase64)).pipe(Effect.ignore);
+          tempPaths.push(tmpPath);
+          preparedFiles.push({ path: tmpPath, name: att.name, mimeType: att.mimeType });
         } else if (att.url) {
-          content = isImage
-            ? {
-                image: { url: att.url },
-                mimetype: att.mimeType,
-                ...(attCaption ? { caption: attCaption } : {}),
-              }
-            : {
-                document: { url: att.url },
-                fileName: att.name.slice(0, 255) || "file",
-                mimetype: att.mimeType,
-                ...(attCaption ? { caption: attCaption } : {}),
-              };
+          urlLinks.push(`${att.name}: ${att.url}`);
         }
-        if (!content) continue;
-        const res = yield* sendContent(content);
-        if ("failure" in res) return res;
       }
-      return { posted: true };
+
+      const fullText = [safeMarkdown.trim(), ...urlLinks].filter(Boolean).join("\n");
+      const cleanup = Effect.forEach(
+        tempPaths,
+        (tmpPath) => fs.remove(tmpPath, { force: true }).pipe(Effect.ignore),
+        { discard: true },
+      );
+
+      return yield* Effect.gen(function* () {
+        if (preparedFiles.length === 1 && fullText && adapter.postFileWithText) {
+          const combined = yield* adapter
+            .postFileWithText(msgTarget, fullText, preparedFiles[0]!)
+            .pipe(
+              Effect.map((id) => ({ ok: true as const, id })),
+              Effect.catch((err) =>
+                Effect.succeed({
+                  ok: false as const,
+                  failure: mapWhatsAppAdapterFailure(err.cause),
+                }),
+              ),
+            );
+          if (!combined.ok) return { failure: combined.failure };
+          if (combined.id !== null) {
+            adapter.rememberPost?.(msgTarget, combined.id, fullText);
+            return { posted: true as const };
+          }
+        }
+        if (fullText) {
+          const textRes = yield* adapter
+            .postAnswer(msgTarget, fullText, options.replaceMessageId ?? null)
+            .pipe(
+              Effect.tap((postId) =>
+                Effect.sync(() => {
+                  adapter.rememberPost?.(msgTarget, postId, fullText);
+                }),
+              ),
+              Effect.as({ posted: true as const }),
+              Effect.catch((err) =>
+                Effect.succeed({ failure: mapWhatsAppAdapterFailure(err.cause) }),
+              ),
+            );
+          if ("failure" in textRes) return textRes;
+        }
+        if (preparedFiles.length > 0) {
+          const uploaded = yield* adapter.upload(msgTarget, preparedFiles).pipe(
+            Effect.map((res) =>
+              res.skipped.length === preparedFiles.length
+                ? { failure: "unknown" as const }
+                : { posted: true as const },
+            ),
+            Effect.catch((err) =>
+              Effect.succeed({ failure: mapWhatsAppAdapterFailure(err.cause) }),
+            ),
+          );
+          if ("failure" in uploaded) return uploaded;
+        }
+        return { posted: true as const };
+      }).pipe(Effect.ensuring(cleanup));
     }
 
-    for (const chunk of chunks) {
-      if (!chunk) continue;
-      const res = yield* sendContent({ text: chunk });
-      if ("failure" in res) return res;
-    }
-    return { posted: true };
+    if (!safeMarkdown.trim()) return { posted: true };
+    return yield* adapter
+      .postAnswer(msgTarget, safeMarkdown, options.replaceMessageId ?? null)
+      .pipe(
+        Effect.tap((postId) =>
+          Effect.sync(() => {
+            adapter.rememberPost?.(msgTarget, postId, safeMarkdown);
+          }),
+        ),
+        Effect.as({ posted: true as const }),
+        Effect.catch((err) => Effect.succeed({ failure: mapWhatsAppAdapterFailure(err.cause) })),
+      );
   });
+
+  const classifyWhatsAppAgentAttachment = (
+    att: OpenBotMessagingAttachment,
+  ): {
+    readonly kind: "image" | "video" | "audio" | "document";
+    readonly mimeType: string;
+    readonly limit: number;
+  } => {
+    const lower = att.name.toLowerCase();
+    const mime = att.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (
+      lower.endsWith(".jpg") ||
+      lower.endsWith(".jpeg") ||
+      lower.endsWith(".png") ||
+      mime === "image/jpeg" ||
+      mime === "image/png"
+    ) {
+      return {
+        kind: "image",
+        mimeType: mime === "image/png" || lower.endsWith(".png") ? "image/png" : "image/jpeg",
+        limit: WHATSAPP_AGENT_LIMITS.imageBytes,
+      };
+    }
+    if (
+      lower.endsWith(".mp4") ||
+      lower.endsWith(".3gp") ||
+      mime === "video/mp4" ||
+      mime === "video/3gpp"
+    ) {
+      return {
+        kind: "video",
+        mimeType: mime === "video/3gpp" || lower.endsWith(".3gp") ? "video/3gpp" : "video/mp4",
+        limit: WHATSAPP_AGENT_LIMITS.fileBytes,
+      };
+    }
+    if (
+      lower.endsWith(".aac") ||
+      lower.endsWith(".m4a") ||
+      lower.endsWith(".mp3") ||
+      lower.endsWith(".amr") ||
+      lower.endsWith(".ogg") ||
+      lower.endsWith(".opus") ||
+      mime.startsWith("audio/")
+    ) {
+      return {
+        kind: "audio",
+        mimeType: mime.startsWith("audio/") ? mime : "audio/mpeg",
+        limit: WHATSAPP_AGENT_LIMITS.fileBytes,
+      };
+    }
+    return {
+      kind: "document",
+      mimeType: mime || "application/octet-stream",
+      limit: WHATSAPP_AGENT_LIMITS.fileBytes,
+    };
+  };
 
   const sendWhatsAppAgent = Effect.fn("OpenBot.messagingWhatsAppAgentSend")(function* (
     conn: StoredConnection,
@@ -2128,38 +3437,78 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     const recipient = target || conn.whatsappAgentOwnerId || conn.defaultChatId || "";
     if (!recipient) return { failure: "refused" };
     const api = whatsappAgentRuntime.api(conn.token);
-    const chunks = markdown.trim() ? whatsAppChunks(markdown) : [];
+    const safeMarkdown = redactPostText(markdown);
+    const chunks = safeMarkdown.trim() ? whatsAppChunks(safeMarkdown) : [];
 
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunk = chunks[i];
-      if (!chunk) continue;
-      const sent = yield* api
-        .send(recipient, { type: "text", text: { body: chunk } }, i === 0 ? replyToMessageId : null)
-        .pipe(
-          Effect.as({ posted: true as const }),
-          Effect.orElseSucceed(() => ({ failure: "unknown" as const })),
-        );
-      if ("failure" in sent) return sent;
+    const firstBinary = attachments.find((att) => Boolean(att.dataBase64));
+    const firstClassified = firstBinary ? classifyWhatsAppAgentAttachment(firstBinary) : null;
+    const canCaptionFirst =
+      firstBinary !== undefined &&
+      firstClassified !== null &&
+      firstClassified.kind !== "audio" &&
+      chunks.length === 1 &&
+      (chunks[0]?.length ?? 0) > 0 &&
+      (chunks[0]?.length ?? 0) <= WHATSAPP_AGENT_LIMITS.caption;
+    let pendingCaption = canCaptionFirst ? (chunks[0] ?? "") : "";
+
+    if (!canCaptionFirst) {
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i];
+        if (!chunk) continue;
+        const sent = yield* api
+          .send(
+            recipient,
+            { type: "text", text: { body: chunk } },
+            i === 0 ? replyToMessageId : null,
+          )
+          .pipe(
+            Effect.as({ posted: true as const }),
+            Effect.orElseSucceed(() => ({ failure: "unknown" as const })),
+          );
+        if ("failure" in sent) return sent;
+      }
     }
 
     if (attachments.length > 0) {
       const tmpDir = path.join(stateDir, "openbot-whatsapp-agent-uploads");
       yield* fs.makeDirectory(tmpDir, { recursive: true }).pipe(Effect.ignore);
-      for (const att of attachments) {
+      let usedCaption = false;
+      for (let i = 0; i < attachments.length; i += 1) {
+        const att = attachments[i]!;
         if (att.dataBase64) {
+          const classified = classifyWhatsAppAgentAttachment(att);
+          const bytes = decodeBase64Bytes(att.dataBase64);
+          if (bytes.byteLength === 0 || bytes.byteLength > classified.limit) {
+            continue;
+          }
+          const caption =
+            !usedCaption && pendingCaption && classified.kind !== "audio" ? pendingCaption : "";
+          if (caption) {
+            usedCaption = true;
+            pendingCaption = "";
+          }
           const tmpName = `${(yield* random.uuidV4()).slice(0, 8)}-${att.name.replace(/[^a-zA-Z0-9._-]/gu, "_")}`;
           const tmpPath = path.join(tmpDir, tmpName);
-          yield* fs.writeFile(tmpPath, decodeBase64Bytes(att.dataBase64)).pipe(Effect.ignore);
-          const uploaded = yield* api.upload(tmpPath, att.name, att.mimeType).pipe(
+          yield* fs.writeFile(tmpPath, bytes).pipe(Effect.ignore);
+          const uploaded = yield* api.upload(tmpPath, att.name, classified.mimeType).pipe(
             Effect.flatMap((mediaId) => {
-              const isImage = att.mimeType.startsWith("image/");
-              return api.send(
-                recipient,
-                isImage
-                  ? { type: "image", image: { id: mediaId } }
-                  : { type: "document", document: { id: mediaId, filename: att.name } },
-                null,
-              );
+              const withCaption = caption ? { caption } : {};
+              const payload =
+                classified.kind === "image"
+                  ? ({ type: "image", image: { id: mediaId, ...withCaption } } as const)
+                  : classified.kind === "video"
+                    ? ({ type: "video", video: { id: mediaId, ...withCaption } } as const)
+                    : classified.kind === "audio"
+                      ? ({ type: "audio", audio: { id: mediaId } } as const)
+                      : ({
+                          type: "document",
+                          document: {
+                            id: mediaId,
+                            filename: att.name.slice(0, 255) || "file",
+                            ...withCaption,
+                          },
+                        } as const);
+              return api.send(recipient, payload, i === 0 ? replyToMessageId : null);
             }),
             Effect.as({ posted: true as const }),
             Effect.orElseSucceed(() => ({ failure: "unknown" as const })),
@@ -2176,6 +3525,15 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           if ("failure" in sent) return sent;
         }
       }
+      if (pendingCaption) {
+        const sent = yield* api
+          .send(recipient, { type: "text", text: { body: pendingCaption } }, replyToMessageId)
+          .pipe(
+            Effect.as({ posted: true as const }),
+            Effect.orElseSucceed(() => ({ failure: "unknown" as const })),
+          );
+        if ("failure" in sent) return sent;
+      }
     }
 
     return { posted: true };
@@ -2187,12 +3545,15 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       readonly target: string;
       readonly markdown: string;
       readonly attachments?: ReadonlyArray<OpenBotMessagingAttachment>;
+      readonly embeds?: ReadonlyArray<DiscordOutboundEmbed>;
+      readonly replaceMessageId?: string | null;
       readonly threadTs?: string | null;
       readonly replyToMessageId?: string | null;
       readonly maxRetries?: number;
     },
   ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
     const attachments = options.attachments ?? [];
+    const embeds = options.embeds ?? [];
     const target = options.target || conn.defaultChatId || conn.whatsappAgentOwnerId || "";
     if (!target) return { failure: "refused" };
     const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
@@ -2201,45 +3562,27 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       switch (conn.platform) {
         case "telegram": {
           if (attachments.length > 0) {
-            return sendTelegramWithAttachments(conn, target, options.markdown, attachments);
+            return sendTelegramWithAttachments(
+              conn,
+              target,
+              options.markdown,
+              attachments,
+              options.replyToMessageId ?? null,
+              options.threadTs ?? null,
+            );
           }
           const chunks = options.markdown.trim()
-            ? chunkMarkdown(options.markdown, TELEGRAM_TEXT_LIMIT)
+            ? telegramChunks(options.markdown)
             : [options.markdown];
-          const replyIdNum =
-            options.replyToMessageId && /^[0-9]+$/u.test(options.replyToMessageId)
-              ? Number(options.replyToMessageId)
-              : null;
-          const forumTopicId =
-            options.threadTs && options.threadTs.startsWith("t")
-              ? Number(options.threadTs.slice(1))
-              : options.threadTs &&
-                  options.threadTs !== target &&
-                  /^[0-9]+$/u.test(options.threadTs)
-                ? Number(options.threadTs)
-                : null;
+          const forumTopicId = parseTelegramTopicId(options.threadTs, target);
           return Effect.gen(function* () {
             for (let i = 0; i < chunks.length; i += 1) {
               const chunk = chunks[i] ?? "";
-              const response = yield* Effect.tryPromise({
-                try: () =>
-                  httpFetch(`https://api.telegram.org/bot${conn.token}/sendMessage`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: encodeJsonUnknown({
-                      chat_id: target,
-                      text: chunk,
-                      ...(i === 0 && replyIdNum !== null
-                        ? { reply_to_message_id: replyIdNum }
-                        : {}),
-                      ...(forumTopicId !== null && Number.isFinite(forumTopicId)
-                        ? { message_thread_id: forumTopicId }
-                        : {}),
-                    }),
-                  }),
-                catch: () => null,
-              }).pipe(Effect.orElseSucceed(() => null));
-              const res = postResult(Boolean(response?.ok), response?.status);
+              const res = yield* sendTelegramTextMessage(conn, target, chunk, {
+                replyToMessageId: i === 0 ? (options.replyToMessageId ?? null) : null,
+                topicId: forumTopicId,
+                threadKey: options.threadTs ?? null,
+              });
               if ("failure" in res) return res;
             }
             return { posted: true as const };
@@ -2247,54 +3590,49 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         }
         case "discord": {
           if (attachments.length > 0) {
-            return sendDiscordWithAttachments(conn, target, options.markdown, attachments);
+            return sendDiscordWithAttachments(
+              conn,
+              target,
+              options.markdown,
+              attachments,
+              options.replyToMessageId ?? null,
+              embeds,
+            );
           }
           const chunks = options.markdown.trim()
             ? chunkMarkdown(options.markdown, DISCORD_TEXT_LIMIT)
-            : [options.markdown];
+            : embeds.length > 0
+              ? [""]
+              : [options.markdown];
           return Effect.gen(function* () {
             for (let i = 0; i < chunks.length; i += 1) {
               const chunk = chunks[i] ?? "";
-              const res =
-                i === 0 && options.replyToMessageId
-                  ? yield* sendDiscord(conn.id, {
-                      action: "reply",
-                      channelId: target,
-                      messageId: options.replyToMessageId,
-                      text: chunk,
-                    })
-                  : yield* sendDiscord(conn.id, {
-                      action: "post",
-                      channelId: target,
-                      text: chunk,
-                    });
+              const res = yield* sendDiscordMessage(conn, target, {
+                ...(chunk ? { content: chunk } : {}),
+                ...(i === 0 && options.replyToMessageId
+                  ? { replyToMessageId: options.replyToMessageId }
+                  : {}),
+                ...(i === 0 && embeds.length > 0 ? { embeds } : {}),
+              });
               if ("failure" in res) return res;
             }
             return { posted: true as const };
           });
         }
         case "slack": {
+          const threadId = options.threadTs ?? options.replyToMessageId ?? null;
           if (attachments.length > 0) {
-            return sendSlackWithAttachments(conn, target, options.markdown, attachments);
+            return sendSlackWithAttachments(conn, target, options.markdown, attachments, threadId);
           }
           const chunks = options.markdown.trim()
             ? chunkMarkdown(options.markdown, SLACK_TEXT_LIMIT)
             : [options.markdown];
-          const threadId = options.threadTs ?? options.replyToMessageId ?? null;
           return Effect.gen(function* () {
             for (const chunk of chunks) {
-              const res = threadId
-                ? yield* sendSlack(conn.id, {
-                    action: "reply",
-                    channelId: target,
-                    threadId,
-                    text: chunk,
-                  })
-                : yield* sendSlack(conn.id, {
-                    action: "post",
-                    channelId: target,
-                    text: chunk,
-                  });
+              const res = yield* sendSlackMessage(conn, target, {
+                text: chunk,
+                threadTs: threadId,
+              });
               if ("failure" in res) return res;
             }
             return { posted: true as const };
@@ -2303,15 +3641,20 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         case "whatsapp": {
           if (conn.readOnly) return Effect.succeed({ failure: "refused" as const });
           if ((conn.whatsappMode ?? "cloud") === "personal") {
-            return sendPersonalWhatsApp(conn, target, options.markdown, attachments);
+            return sendPersonalWhatsApp(conn, target, options.markdown, attachments, {
+              threadTs: options.threadTs ?? null,
+              replyToMessageId: options.replyToMessageId ?? null,
+              replaceMessageId: options.replaceMessageId ?? null,
+            });
           }
           if (!conn.phoneNumberId) return Effect.succeed({ failure: "refused" as const });
           if (attachments.length > 0) {
             return sendWhatsAppWithAttachments(conn, target, options.markdown, attachments);
           }
-          const chunks = options.markdown.trim()
-            ? whatsAppChunks(options.markdown)
-            : [options.markdown.slice(0, 4096)];
+          const safeMarkdown = redactPostText(options.markdown);
+          const chunks = safeMarkdown.trim()
+            ? whatsAppChunks(safeMarkdown)
+            : [safeMarkdown.slice(0, 4096)];
           return Effect.gen(function* () {
             for (let i = 0; i < chunks.length; i += 1) {
               const chunk = chunks[i] ?? "";
@@ -2364,7 +3707,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         chatId: target,
         authorId: "bot",
         authorName: conn.accountLabel ?? conn.name,
-        text: formatInboundTextWithAttachments(options.markdown, attachments),
+        text: formatInboundTextWithAttachments(redactPostText(options.markdown), attachments),
         direction: "outgoing",
       });
     }
@@ -2376,6 +3719,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     placeId: string,
     markdown: string,
     attachments: ReadonlyArray<OpenBotMessagingAttachment> = [],
+    embeds: ReadonlyArray<DiscordOutboundEmbed> = [],
   ): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
     const conn = connections.find((c) => c.id === connectionId);
     if (!conn) return { failure: "gone" };
@@ -2384,6 +3728,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       target: placeId,
       markdown,
       attachments,
+      embeds,
       maxRetries: 0,
     });
   });
@@ -2450,6 +3795,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       target: chatId,
       markdown: outgoingMarkdown,
       ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
+      ...(options.embeds && options.embeds.length > 0 ? { embeds: options.embeds } : {}),
+      ...(options.replaceMessageId !== undefined
+        ? { replaceMessageId: options.replaceMessageId }
+        : {}),
       threadTs:
         options.threadTs !== undefined ? options.threadTs : (existingRoute?.threadTs ?? null),
       replyToMessageId:
@@ -2469,31 +3818,547 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     };
   });
 
+  type ResolvedStatusTarget = {
+    readonly connectionId: string;
+    readonly chatId: string;
+    readonly threadTs?: string | null;
+    readonly replyToMessageId?: string | null;
+  };
+
+  const resolveStatusTarget = (
+    target: string | ResolvedStatusTarget,
+  ): ResolvedStatusTarget | null => {
+    if (typeof target !== "string") return target;
+    const route = routes.get(target) ?? conversationRoutes.get(target);
+    return route
+      ? {
+          connectionId: route.connectionId,
+          chatId: route.chatId,
+          threadTs: route.threadTs,
+          replyToMessageId: route.replyToMessageId,
+        }
+      : null;
+  };
+
+  const toAdapterMessageTarget = (
+    conn: StoredConnection,
+    resolved: ResolvedStatusTarget,
+  ): MessageTarget => {
+    const channelId =
+      conn.platform === "whatsapp" && (conn.whatsappMode ?? "cloud") === "personal"
+        ? normalizeWhatsAppJid(resolved.chatId)
+        : resolved.chatId;
+    const replyThreadId =
+      conn.platform === "whatsapp"
+        ? resolved.replyToMessageId
+          ? `${isJidGroup(channelId) ? (resolved.threadTs ?? resolved.replyToMessageId) : WHATSAPP_DIRECT_THREAD}:${resolved.replyToMessageId}`
+          : (resolved.threadTs ?? null)
+        : (resolved.threadTs ?? resolved.replyToMessageId ?? null);
+    return { platformChannelId: channelId, replyThreadId };
+  };
+
+  const toAdapterMessageBody = (body: ExternalInteractiveMessageBody): MessageBody => ({
+    text: redactPostText(body.text),
+    ...(body.buttons && body.buttons.length > 0
+      ? {
+          buttons: body.buttons.map((b) => ({
+            action: b.action,
+            label: b.label,
+            token: b.token,
+            ...(b.style ? { style: b.style } : {}),
+          })),
+        }
+      : {}),
+  });
+
+  const setStatusReaction = Effect.fn("OpenBot.messagingSetStatusReaction")(function* (
+    target: string | ResolvedStatusTarget,
+    reaction: StatusReaction,
+    on: boolean,
+  ): Effect.fn.Return<{ readonly ok: boolean }> {
+    const resolved = resolveStatusTarget(target);
+    if (!resolved || !resolved.replyToMessageId) return { ok: false };
+    const conn = connections.find((c) => c.id === resolved.connectionId);
+    if (!conn || !conn.enabled || conn.readOnly || conn.statusReactions === false) {
+      return { ok: false };
+    }
+    const messageId = resolved.replyToMessageId;
+    const reactionKey = `${conn.id}:${resolved.chatId}:${messageId}`;
+    if (reaction === "received") {
+      if (on) activeReceivedReactions.add(reactionKey);
+      else activeReceivedReactions.delete(reactionKey);
+    }
+
+    switch (conn.platform) {
+      case "discord": {
+        const emoji = DISCORD_STATUS_REACTIONS[reaction];
+        const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
+          httpFetch(
+            `https://discord.com/api/v10/channels/${encodeURIComponent(resolved.chatId)}/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}/@me`,
+            {
+              method: on ? "PUT" : "DELETE",
+              headers: { Authorization: `Bot ${conn.token}` },
+            },
+          ),
+        );
+        return { ok: Boolean(response?.ok) };
+      }
+      case "slack": {
+        const name = SLACK_STATUS_REACTIONS[reaction];
+        const method = on ? "reactions.add" : "reactions.remove";
+        const response = yield* fetchWithRateLimit(conn.id, "slack", () =>
+          httpFetch(`${slackApiBaseUrl}/${method}`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${conn.token}`,
+              "Content-Type": "application/json",
+            },
+            body: encodeJsonUnknown({
+              channel: resolved.chatId,
+              timestamp: messageId,
+              name,
+            }),
+          }),
+        );
+        if (!response?.ok) return { ok: false };
+        const json = (yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: () => ({ ok: false }),
+        }).pipe(Effect.orElseSucceed(() => ({ ok: false })))) as { ok?: boolean; error?: string };
+        return {
+          ok: json.ok === true || json.error === "already_reacted" || json.error === "no_reaction",
+        };
+      }
+      case "telegram": {
+        const response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+          httpFetch(`https://api.telegram.org/bot${conn.token}/setMessageReaction`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: encodeJsonUnknown({
+              chat_id: resolved.chatId,
+              message_id: Number(messageId),
+              reaction: on ? [{ type: "emoji", emoji: TELEGRAM_STATUS_REACTIONS[reaction] }] : [],
+            }),
+          }),
+        );
+        return { ok: Boolean(response?.ok) };
+      }
+      case "whatsapp": {
+        if ((conn.whatsappMode ?? "cloud") !== "personal") return { ok: false };
+        const state = personalWhatsApp.get(conn.id);
+        if (!state?.adapter || !state.handle?.session.socket()) return { ok: false };
+        return yield* state.adapter
+          .react(toAdapterMessageTarget(conn, resolved), messageId, reaction, on)
+          .pipe(
+            Effect.as({ ok: true }),
+            Effect.orElseSucceed(() => ({ ok: false })),
+          );
+      }
+      case "whatsapp-agent": {
+        if (reaction !== "received" || !on) return { ok: false };
+        return yield* whatsappAgentRuntime
+          .api(conn.token)
+          .markRead(messageId, true)
+          .pipe(
+            Effect.as({ ok: true }),
+            Effect.orElseSucceed(() => ({ ok: false })),
+          );
+      }
+    }
+  });
+
+  const postStatusMessage = Effect.fn("OpenBot.messagingPostStatusMessage")(function* (
+    target: string | ResolvedStatusTarget,
+    body: ExternalInteractiveMessageBody,
+  ): Effect.fn.Return<{ readonly ok: boolean; readonly messageId: string | null }> {
+    const resolved = resolveStatusTarget(target);
+    if (!resolved) return { ok: false, messageId: null };
+    const conn = connections.find((c) => c.id === resolved.connectionId);
+    if (!conn || !conn.enabled || conn.readOnly) return { ok: false, messageId: null };
+
+    switch (conn.platform) {
+      case "slack": {
+        const res = yield* sendSlackMessage(conn, resolved.chatId, {
+          text: body.text,
+          threadTs: resolved.threadTs ?? resolved.replyToMessageId ?? null,
+          ...(body.buttons ? { buttons: body.buttons } : {}),
+        });
+        return "posted" in res
+          ? { ok: true, messageId: res.messageId }
+          : { ok: false, messageId: null };
+      }
+      case "discord": {
+        const res = yield* sendDiscordMessage(conn, resolved.chatId, {
+          content: body.text,
+          replyToMessageId: resolved.replyToMessageId ?? null,
+          ...(body.embeds ? { embeds: body.embeds } : {}),
+          ...(body.buttons ? { buttons: body.buttons } : {}),
+        });
+        return "posted" in res
+          ? { ok: true, messageId: res.messageId }
+          : { ok: false, messageId: null };
+      }
+      case "telegram": {
+        const res = yield* sendTelegramTextMessage(conn, resolved.chatId, body.text, {
+          replyToMessageId: resolved.replyToMessageId ?? null,
+          topicId: parseTelegramTopicId(resolved.threadTs, resolved.chatId),
+          threadKey: resolved.threadTs ?? null,
+          ...(body.buttons ? { buttons: body.buttons } : {}),
+        });
+        return "posted" in res
+          ? { ok: true, messageId: res.messageId }
+          : { ok: false, messageId: null };
+      }
+      case "whatsapp": {
+        if ((conn.whatsappMode ?? "cloud") === "personal") {
+          const state = personalWhatsApp.get(conn.id);
+          if (!state?.adapter || !state.handle?.session.socket()) {
+            return { ok: false, messageId: null };
+          }
+          return yield* state.adapter
+            .post(toAdapterMessageTarget(conn, resolved), toAdapterMessageBody(body))
+            .pipe(
+              Effect.map((messageId) => ({ ok: true as const, messageId })),
+              Effect.orElseSucceed(() => ({ ok: false as const, messageId: null })),
+            );
+        }
+        const sent = yield* deliverToConnection(conn, {
+          target: resolved.chatId,
+          markdown: body.text,
+          replyToMessageId: resolved.replyToMessageId ?? null,
+          maxRetries: 0,
+        });
+        return { ok: "posted" in sent, messageId: null };
+      }
+      case "whatsapp-agent": {
+        const live = whatsappAgentStates.get(conn.id);
+        if (live) {
+          return yield* live.adapter
+            .post(
+              { platformChannelId: resolved.chatId, replyThreadId: null },
+              toAdapterMessageBody(body),
+            )
+            .pipe(
+              Effect.map((messageId) => ({ ok: true as const, messageId })),
+              Effect.orElseSucceed(() => ({ ok: false as const, messageId: null })),
+            );
+        }
+        const sent = yield* deliverToConnection(conn, {
+          target: resolved.chatId,
+          markdown: body.text,
+          replyToMessageId: resolved.replyToMessageId ?? null,
+          maxRetries: 0,
+        });
+        return { ok: "posted" in sent, messageId: null };
+      }
+    }
+  });
+
+  const editStatusMessage = Effect.fn("OpenBot.messagingEditStatusMessage")(function* (
+    target: string | ResolvedStatusTarget,
+    messageId: string,
+    body: ExternalInteractiveMessageBody,
+  ): Effect.fn.Return<{ readonly ok: boolean; readonly messageId: string | null }> {
+    const resolved = resolveStatusTarget(target);
+    if (!resolved) return { ok: false, messageId: null };
+    const conn = connections.find((c) => c.id === resolved.connectionId);
+    if (!conn || !conn.enabled || conn.readOnly) return { ok: false, messageId: null };
+
+    switch (conn.platform) {
+      case "slack": {
+        const resolvedChannel = yield* resolveSlackChannel(conn, resolved.chatId);
+        const rendered = slackMrkdwn(redactPostText(body.text), true);
+        const blocks = buildSlackBlocks(rendered, body.buttons);
+        const response = yield* fetchWithRateLimit(conn.id, "slack", () =>
+          httpFetch(`${slackApiBaseUrl}/chat.update`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${conn.token}`,
+              "Content-Type": "application/json",
+            },
+            body: encodeJsonUnknown({
+              channel: resolvedChannel,
+              ts: messageId,
+              text: rendered,
+              blocks,
+            }),
+          }),
+        );
+        if (!response?.ok) return { ok: false, messageId: null };
+        const json = (yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: () => ({ ok: false }),
+        }).pipe(Effect.orElseSucceed(() => ({ ok: false })))) as { ok?: boolean };
+        return { ok: json.ok === true, messageId: json.ok === true ? messageId : null };
+      }
+      case "discord": {
+        const normalizedEmbeds = body.embeds?.length
+          ? normalizeDiscordEmbeds(body.embeds)
+          : undefined;
+        const components = buildDiscordComponents(body.buttons);
+        const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
+          httpFetch(
+            `https://discord.com/api/v10/channels/${encodeURIComponent(resolved.chatId)}/messages/${encodeURIComponent(messageId)}`,
+            {
+              method: "PATCH",
+              headers: {
+                Authorization: `Bot ${conn.token}`,
+                "Content-Type": "application/json",
+              },
+              body: encodeJsonUnknown({
+                content: redactPostText(body.text).slice(0, DISCORD_TEXT_LIMIT),
+                components,
+                ...(normalizedEmbeds ? { embeds: normalizedEmbeds } : {}),
+              }),
+            },
+          ),
+        );
+        return { ok: Boolean(response?.ok), messageId: response?.ok ? messageId : null };
+      }
+      case "telegram": {
+        const safeText = redactPostText(body.text);
+        const html = telegramHtml(
+          safeText,
+          (userId) => telegramUserName(conn.id, userId) ?? userId,
+        );
+        const replyMarkup = buildTelegramInlineKeyboard(body.buttons) ?? { inline_keyboard: [] };
+        const editPayload = (text: string, useHtml: boolean) =>
+          fetchWithRateLimit(conn.id, "telegram", () =>
+            httpFetch(`https://api.telegram.org/bot${conn.token}/editMessageText`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: encodeJsonUnknown({
+                chat_id: resolved.chatId,
+                message_id: Number(messageId),
+                text,
+                ...(useHtml ? { parse_mode: "HTML" } : {}),
+                link_preview_options: { is_disabled: true },
+                reply_markup: replyMarkup,
+              }),
+            }),
+          );
+        let response = yield* editPayload(html, true);
+        if (response && response.status === 400) {
+          const errBody = (yield* Effect.tryPromise({
+            try: () => response!.json(),
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null))) as { description?: string } | null;
+          if (typeof errBody?.description === "string") {
+            if (/not modified/iu.test(errBody.description)) {
+              return { ok: true, messageId };
+            }
+            if (/parse entities/iu.test(errBody.description)) {
+              response = yield* editPayload(telegramPlainText(safeText), false);
+            }
+          }
+        }
+        return { ok: Boolean(response?.ok), messageId: response?.ok ? messageId : null };
+      }
+      case "whatsapp": {
+        if ((conn.whatsappMode ?? "cloud") !== "personal") {
+          return yield* postStatusMessage(resolved, body);
+        }
+        const state = personalWhatsApp.get(conn.id);
+        if (!state?.adapter || !state.handle?.session.socket()) {
+          return { ok: false, messageId: null };
+        }
+        return yield* state.adapter
+          .edit(toAdapterMessageTarget(conn, resolved), messageId, toAdapterMessageBody(body))
+          .pipe(
+            Effect.map((id) => ({ ok: true as const, messageId: id })),
+            Effect.orElseSucceed(() => ({ ok: false as const, messageId: null })),
+          );
+      }
+      case "whatsapp-agent": {
+        const live = whatsappAgentStates.get(conn.id);
+        if (!live) return { ok: false, messageId: null };
+        return yield* live.adapter
+          .edit(
+            { platformChannelId: resolved.chatId, replyThreadId: null },
+            messageId,
+            toAdapterMessageBody(body),
+          )
+          .pipe(
+            Effect.map((id) => ({ ok: true as const, messageId: id })),
+            Effect.orElseSucceed(() => ({ ok: false as const, messageId: null })),
+          );
+      }
+    }
+  });
+
+  const deleteStatusMessage = Effect.fn("OpenBot.messagingDeleteStatusMessage")(function* (
+    target: string | ResolvedStatusTarget,
+    messageId: string,
+  ): Effect.fn.Return<{ readonly ok: boolean }> {
+    const resolved = resolveStatusTarget(target);
+    if (!resolved) return { ok: false };
+    const conn = connections.find((c) => c.id === resolved.connectionId);
+    if (!conn || !conn.enabled || conn.readOnly) return { ok: false };
+
+    switch (conn.platform) {
+      case "slack": {
+        const resolvedChannel = yield* resolveSlackChannel(conn, resolved.chatId);
+        const response = yield* fetchWithRateLimit(conn.id, "slack", () =>
+          httpFetch(`${slackApiBaseUrl}/chat.delete`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${conn.token}`,
+              "Content-Type": "application/json",
+            },
+            body: encodeJsonUnknown({ channel: resolvedChannel, ts: messageId }),
+          }),
+        );
+        return { ok: Boolean(response?.ok) };
+      }
+      case "discord": {
+        const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
+          httpFetch(
+            `https://discord.com/api/v10/channels/${encodeURIComponent(resolved.chatId)}/messages/${encodeURIComponent(messageId)}`,
+            {
+              method: "DELETE",
+              headers: { Authorization: `Bot ${conn.token}` },
+            },
+          ),
+        );
+        return { ok: Boolean(response?.ok) };
+      }
+      case "telegram": {
+        const response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+          httpFetch(`https://api.telegram.org/bot${conn.token}/deleteMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: encodeJsonUnknown({
+              chat_id: resolved.chatId,
+              message_id: Number(messageId),
+            }),
+          }),
+        );
+        return { ok: Boolean(response?.ok) };
+      }
+      case "whatsapp": {
+        if ((conn.whatsappMode ?? "cloud") !== "personal") return { ok: false };
+        const state = personalWhatsApp.get(conn.id);
+        if (!state?.adapter?.remove || !state.handle?.session.socket()) return { ok: false };
+        return yield* state.adapter.remove(toAdapterMessageTarget(conn, resolved), messageId).pipe(
+          Effect.as({ ok: true }),
+          Effect.orElseSucceed(() => ({ ok: false })),
+        );
+      }
+      default:
+        return { ok: false };
+    }
+  });
+
+  const postPrivateReply = Effect.fn("OpenBot.messagingPostPrivateReply")(function* (
+    target: string | ResolvedStatusTarget,
+    userId: string,
+    text: string,
+    replyHandle?: string,
+  ): Effect.fn.Return<{ readonly ok: boolean }> {
+    const resolved = resolveStatusTarget(target);
+    if (!resolved) return { ok: false };
+    const conn = connections.find((c) => c.id === resolved.connectionId);
+    if (!conn || !conn.enabled || conn.readOnly) return { ok: false };
+
+    const safeText = redactPostText(text);
+    switch (conn.platform) {
+      case "slack": {
+        const resolvedChannel = yield* resolveSlackChannel(conn, resolved.chatId);
+        const response = yield* fetchWithRateLimit(conn.id, "slack", () =>
+          httpFetch(`${slackApiBaseUrl}/chat.postEphemeral`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${conn.token}`,
+              "Content-Type": "application/json",
+            },
+            body: encodeJsonUnknown({
+              channel: resolvedChannel,
+              user: userId,
+              text: slackMrkdwn(safeText, true),
+              ...(resolved.threadTs ? { thread_ts: resolved.threadTs } : {}),
+            }),
+          }),
+        );
+        if (!response?.ok) return { ok: false };
+        const json = (yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: () => ({ ok: false }),
+        }).pipe(Effect.orElseSucceed(() => ({ ok: false })))) as { ok?: boolean };
+        return { ok: json.ok === true };
+      }
+      case "discord": {
+        if (replyHandle && replyHandle.includes(":")) {
+          const [interactionId, interactionToken] = replyHandle.split(":", 2);
+          if (interactionId && interactionToken) {
+            const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
+              httpFetch(
+                `https://discord.com/api/v10/interactions/${encodeURIComponent(interactionId)}/${encodeURIComponent(interactionToken)}/callback`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: encodeJsonUnknown({
+                    type: 4,
+                    data: {
+                      content: safeText.slice(0, DISCORD_TEXT_LIMIT),
+                      flags: 64,
+                    },
+                  }),
+                },
+              ),
+            );
+            return { ok: Boolean(response?.ok) };
+          }
+        }
+        const sent = yield* sendDiscordMessage(conn, resolved.chatId, { content: safeText });
+        return { ok: "posted" in sent };
+      }
+      case "telegram": {
+        const sent = yield* sendTelegramTextMessage(conn, resolved.chatId, safeText, {
+          replyToMessageId: resolved.replyToMessageId ?? null,
+          topicId: parseTelegramTopicId(resolved.threadTs, resolved.chatId),
+        });
+        return { ok: "posted" in sent };
+      }
+      case "whatsapp": {
+        if ((conn.whatsappMode ?? "cloud") === "personal") {
+          const state = personalWhatsApp.get(conn.id);
+          if (!state?.adapter) return { ok: false };
+          return yield* state.adapter
+            .postPrivate(toAdapterMessageTarget(conn, resolved), userId, safeText)
+            .pipe(
+              Effect.as({ ok: true }),
+              Effect.orElseSucceed(() => ({ ok: false })),
+            );
+        }
+        const sent = yield* deliverToConnection(conn, {
+          target: resolved.chatId,
+          markdown: safeText,
+          maxRetries: 0,
+        });
+        return { ok: "posted" in sent };
+      }
+      case "whatsapp-agent": {
+        const live = whatsappAgentStates.get(conn.id);
+        if (!live) return { ok: false };
+        return yield* live.adapter
+          .postPrivate(
+            { platformChannelId: resolved.chatId, replyThreadId: null },
+            userId,
+            safeText,
+          )
+          .pipe(
+            Effect.as({ ok: true }),
+            Effect.orElseSucceed(() => ({ ok: false })),
+          );
+      }
+    }
+  });
+
   const sendStatusUpdate = Effect.fn("OpenBot.messagingSendStatus")(function* (
-    target:
-      | string
-      | {
-          readonly connectionId: string;
-          readonly chatId: string;
-          readonly threadTs?: string | null;
-          readonly replyToMessageId?: string | null;
-        },
+    target: string | ResolvedStatusTarget,
     status: ExternalStatusUpdate,
   ): Effect.fn.Return<{ readonly ok: boolean }> {
-    const resolved =
-      typeof target === "string"
-        ? (() => {
-            const route = routes.get(target);
-            return route
-              ? {
-                  connectionId: route.connectionId,
-                  chatId: route.chatId,
-                  threadTs: route.threadTs,
-                  replyToMessageId: route.replyToMessageId,
-                }
-              : null;
-          })()
-        : target;
+    const resolved = resolveStatusTarget(target);
     if (!resolved) return { ok: false };
     const conn = connections.find((c) => c.id === resolved.connectionId);
     if (!conn || !conn.enabled || conn.readOnly) return { ok: false };
@@ -2504,60 +4369,67 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       );
       const reactRes =
         conn.statusReactions !== false && resolved.replyToMessageId
-          ? yield* sendStatusUpdate(resolved, { type: "reaction", emoji: "👀" }).pipe(
+          ? yield* setStatusReaction(resolved, "received", true).pipe(
               Effect.orElseSucceed(() => ({ ok: false })),
             )
           : { ok: false };
       return { ok: typingRes.ok || reactRes.ok };
     }
 
-    if (status.type === "completed" || status.type === "failed") {
+    if (status.type === "completed" || status.type === "failed" || status.type === "stopped") {
       if (conn.statusReactions === false || !resolved.replyToMessageId) {
         return { ok: false };
       }
-      return yield* sendStatusUpdate(resolved, {
-        type: "reaction",
-        emoji: status.type === "completed" ? "✅" : "❌",
-      }).pipe(Effect.orElseSucceed(() => ({ ok: false })));
+      const reactionKey = `${conn.id}:${resolved.chatId}:${resolved.replyToMessageId}`;
+      if (activeReceivedReactions.has(reactionKey) && conn.platform !== "telegram") {
+        yield* setStatusReaction(resolved, "received", false).pipe(Effect.ignore);
+      } else {
+        activeReceivedReactions.delete(reactionKey);
+      }
+      const terminal: StatusReaction =
+        status.type === "completed" ? "done" : status.type === "stopped" ? "stopped" : "failed";
+      return yield* setStatusReaction(resolved, terminal, true).pipe(
+        Effect.orElseSucceed(() => ({ ok: false })),
+      );
     }
 
     if (status.type === "status") {
-      const res = yield* deliverToConnection(conn, {
-        target: resolved.chatId,
-        markdown: status.text,
-        threadTs: resolved.threadTs ?? null,
-        replyToMessageId: resolved.replyToMessageId ?? null,
-        maxRetries: 0,
+      if (status.messageId) {
+        const edited = yield* editStatusMessage(resolved, status.messageId, {
+          text: status.text,
+          ...(status.buttons ? { buttons: status.buttons } : {}),
+        });
+        return { ok: edited.ok };
+      }
+      const posted = yield* postStatusMessage(resolved, {
+        text: status.text,
+        ...(status.buttons ? { buttons: status.buttons } : {}),
       });
-      return { ok: "posted" in res };
+      return { ok: posted.ok };
     }
 
     if (status.type === "typing") {
       switch (conn.platform) {
         case "discord": {
-          const response = yield* Effect.tryPromise({
-            try: () =>
-              httpFetch(
-                `https://discord.com/api/v10/channels/${encodeURIComponent(resolved.chatId)}/typing`,
-                {
-                  method: "POST",
-                  headers: { Authorization: `Bot ${conn.token}` },
-                },
-              ),
-            catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
+          const response = yield* fetchWithRateLimit(conn.id, "discord", () =>
+            httpFetch(
+              `https://discord.com/api/v10/channels/${encodeURIComponent(resolved.chatId)}/typing`,
+              {
+                method: "POST",
+                headers: { Authorization: `Bot ${conn.token}` },
+              },
+            ),
+          );
           return { ok: Boolean(response?.ok) };
         }
         case "telegram": {
-          const response = yield* Effect.tryPromise({
-            try: () =>
-              httpFetch(`https://api.telegram.org/bot${conn.token}/sendChatAction`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: encodeJsonUnknown({ chat_id: resolved.chatId, action: "typing" }),
-              }),
-            catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
+          const response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+            httpFetch(`https://api.telegram.org/bot${conn.token}/sendChatAction`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: encodeJsonUnknown({ chat_id: resolved.chatId, action: "typing" }),
+            }),
+          );
           return { ok: Boolean(response?.ok) };
         }
         case "whatsapp-agent": {
@@ -2598,19 +4470,17 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         return { ok: "posted" in res };
       }
       case "telegram": {
-        const response = yield* Effect.tryPromise({
-          try: () =>
-            httpFetch(`https://api.telegram.org/bot${conn.token}/setMessageReaction`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: encodeJsonUnknown({
-                chat_id: resolved.chatId,
-                message_id: Number(messageId),
-                reaction: [{ type: "emoji", emoji: status.emoji }],
-              }),
+        const response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+          httpFetch(`https://api.telegram.org/bot${conn.token}/setMessageReaction`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: encodeJsonUnknown({
+              chat_id: resolved.chatId,
+              message_id: Number(messageId),
+              reaction: [{ type: "emoji", emoji: status.emoji }],
             }),
-          catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null));
+          }),
+        );
         return { ok: Boolean(response?.ok) };
       }
       case "whatsapp": {
@@ -2618,11 +4488,17 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         const handle = personalWhatsApp.get(conn.id)?.handle ?? whatsappRuntime.get(conn.id);
         if (!handle || !handle.session.socket()) return { ok: false };
         const chatJid = normalizeWhatsAppJid(resolved.chatId);
+        const facts = handle.chats.keyOf(messageId);
         return yield* handle.session
           .send(chatJid, {
             react: {
               text: status.emoji,
-              key: { remoteJid: chatJid, id: messageId, fromMe: false },
+              key: {
+                remoteJid: chatJid,
+                id: messageId,
+                fromMe: facts?.fromMe ?? false,
+                ...(facts?.participant ? { participant: facts.participant } : {}),
+              },
             },
           })
           .pipe(
@@ -2633,6 +4509,290 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       default:
         return { ok: false };
     }
+  });
+
+  const resolveSlackUserName = Effect.fn("OpenBot.messagingSlackResolveUser")(function* (
+    conn: StoredConnection,
+    userId: string,
+  ): Effect.fn.Return<string> {
+    if (!userId || !SLACK_USER_ID_PATTERN.test(userId)) return userId;
+    let cache = slackUserNames.get(conn.id);
+    if (!cache) {
+      cache = new Map();
+      slackUserNames.set(conn.id, cache);
+    }
+    const existing = cache.get(userId);
+    if (existing) return existing;
+    const response = yield* fetchWithRateLimit(
+      conn.id,
+      "slack",
+      () =>
+        httpFetch(`${slackApiBaseUrl}/users.info?user=${encodeURIComponent(userId)}`, {
+          headers: { Authorization: `Bearer ${conn.token}` },
+        }),
+      1,
+    );
+    if (!response?.ok) return userId;
+    const body = (yield* Effect.tryPromise({
+      try: () => response.json(),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null))) as {
+      ok?: boolean;
+      user?: {
+        name?: string;
+        real_name?: string;
+        profile?: { display_name?: string; real_name?: string };
+      };
+    } | null;
+    if (!body?.ok || !body.user) return userId;
+    const candidates = [
+      body.user.profile?.display_name,
+      body.user.profile?.real_name,
+      body.user.real_name,
+      body.user.name,
+    ];
+    const resolved = candidates.find((c) => typeof c === "string" && c.trim().length > 0)?.trim();
+    if (resolved) {
+      cache.set(userId, resolved);
+      return resolved;
+    }
+    return userId;
+  });
+
+  const fetchSlackHistory = Effect.fn("OpenBot.messagingFetchSlackHistory")(function* (input: {
+    readonly connectionId: string;
+    readonly channelId: string;
+    readonly threadTs?: string | null;
+    readonly limit?: number;
+  }): Effect.fn.Return<{ readonly messages: ReadonlyArray<OpenBotMessagingHistoryEntry> }> {
+    const conn = connections.find((c) => c.id === input.connectionId && c.platform === "slack");
+    if (!conn || !conn.enabled) return { messages: [] };
+    const limit = Math.min(Math.max(Math.floor(input.limit ?? 50), 1), 200);
+    const identity = slackIdentities.get(conn.id) ?? {
+      botUserId: conn.slackBotUserId ?? "",
+      botId: conn.slackBotId ?? "",
+      teamId: conn.slackTeamId ?? "",
+    };
+
+    const rawMessages: Array<Record<string, unknown>> = [];
+    if (input.threadTs) {
+      let cursor: string | undefined;
+      for (let page = 0; page < 5; page += 1) {
+        const params = new URLSearchParams({
+          channel: input.channelId,
+          ts: input.threadTs,
+          limit: String(limit),
+          ...(cursor ? { cursor } : {}),
+        });
+        const resp = yield* fetchWithRateLimit(
+          conn.id,
+          "slack",
+          () =>
+            httpFetch(`${slackApiBaseUrl}/conversations.replies?${params.toString()}`, {
+              headers: { Authorization: `Bearer ${conn.token}` },
+            }),
+          1,
+        );
+        if (!resp?.ok) break;
+        const body = (yield* Effect.tryPromise({
+          try: () => resp.json(),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null))) as {
+          ok?: boolean;
+          messages?: unknown[];
+          response_metadata?: { next_cursor?: string };
+        } | null;
+        if (!body?.ok || !Array.isArray(body.messages)) break;
+        for (const item of body.messages) {
+          if (isRecord(item)) rawMessages.push(item);
+        }
+        const nextCursor = body.response_metadata?.next_cursor?.trim();
+        if (!nextCursor) break;
+        cursor = nextCursor;
+      }
+    } else {
+      const params = new URLSearchParams({
+        channel: input.channelId,
+        limit: String(limit),
+      });
+      const resp = yield* fetchWithRateLimit(
+        conn.id,
+        "slack",
+        () =>
+          httpFetch(`${slackApiBaseUrl}/conversations.history?${params.toString()}`, {
+            headers: { Authorization: `Bearer ${conn.token}` },
+          }),
+        1,
+      );
+      if (resp?.ok) {
+        const body = (yield* Effect.tryPromise({
+          try: () => resp.json(),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null))) as {
+          ok?: boolean;
+          messages?: unknown[];
+        } | null;
+        if (body?.ok && Array.isArray(body.messages)) {
+          for (const item of body.messages) {
+            if (isRecord(item)) rawMessages.push(item);
+          }
+        }
+      }
+    }
+
+    const entries: OpenBotMessagingHistoryEntry[] = [];
+    for (const msg of rawMessages) {
+      if (typeof msg.ts !== "string") continue;
+      if (msg.subtype !== undefined && !SLACK_RECENT_SUBTYPES.has(String(msg.subtype))) continue;
+      const isBot =
+        msg.bot_id !== undefined || (identity.botUserId && msg.user === identity.botUserId);
+      const userId = typeof msg.user === "string" ? msg.user : "";
+      if (!userId && !isBot) continue;
+      const rawText = typeof msg.text === "string" ? msg.text : "";
+      const mentionIds = slackMentionIds(rawText, identity.botUserId, identity.botId);
+      for (const uid of mentionIds) {
+        yield* resolveSlackUserName(conn, uid);
+      }
+      const userMap = slackUserNames.get(conn.id);
+      const cleanedText = slackPlainText(
+        rawText,
+        identity.botUserId,
+        identity.botId,
+        (uid) => userMap?.get(uid) ?? null,
+      );
+      const authorName =
+        identity.botUserId && userId === identity.botUserId
+          ? "OpenBot"
+          : isBot
+            ? `${
+                typeof msg.username === "string"
+                  ? msg.username
+                  : isRecord(msg.bot_profile) && typeof msg.bot_profile.name === "string"
+                    ? msg.bot_profile.name
+                    : "a bot"
+              } (bot)`
+            : yield* resolveSlackUserName(conn, userId);
+      const tsNum = Number(msg.ts);
+      const sentAtIso = Number.isFinite(tsNum)
+        ? DateTime.formatIso(DateTime.makeUnsafe(tsNum * 1_000))
+        : DateTime.formatIso(yield* DateTime.now);
+      entries.push({
+        id: msg.ts,
+        chatId: input.channelId,
+        authorId: userId || "bot",
+        authorName,
+        text: cleanedText,
+        sentAt: sentAtIso,
+        direction: identity.botUserId && userId === identity.botUserId ? "outgoing" : "incoming",
+      });
+    }
+    entries.sort((a, b) => Number(a.id) - Number(b.id));
+    return { messages: entries.slice(-limit) };
+  });
+
+  const fetchDiscordHistory = Effect.fn("OpenBot.messagingFetchDiscordHistory")(function* (input: {
+    readonly connectionId: string;
+    readonly channelId: string;
+    readonly threadKey?: string | null;
+    readonly limit?: number;
+    readonly before?: string;
+    readonly after?: string;
+  }): Effect.fn.Return<{ readonly messages: ReadonlyArray<OpenBotMessagingHistoryEntry> }> {
+    const conn = connections.find((c) => c.id === input.connectionId && c.platform === "discord");
+    if (!conn || !conn.enabled) return { messages: [] };
+    const limit = Math.min(Math.max(Math.floor(input.limit ?? 50), 1), 100);
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (input.before) params.set("before", input.before);
+    if (input.after) params.set("after", input.after);
+    const resp = yield* fetchWithRateLimit(
+      conn.id,
+      "discord",
+      () =>
+        httpFetch(
+          `https://discord.com/api/v10/channels/${encodeURIComponent(input.channelId)}/messages?${params.toString()}`,
+          { headers: { Authorization: `Bot ${conn.token}` } },
+        ),
+      1,
+    );
+    if (!resp?.ok) return { messages: [] };
+    const raw = (yield* Effect.tryPromise({
+      try: () => resp.json(),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null))) as unknown;
+    if (!Array.isArray(raw)) return { messages: [] };
+
+    const botUserId = discordBotUserIds.get(conn.id) ?? conn.discordBotUserId ?? null;
+    const records = raw
+      .filter(isRecord)
+      .filter((item) => typeof item.id === "string")
+      .toSorted((a, b) => {
+        try {
+          const diff = BigInt(String(a.id)) - BigInt(String(b.id));
+          return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+        } catch {
+          return String(a.id).localeCompare(String(b.id));
+        }
+      });
+
+    let selected = records;
+    if (input.threadKey) {
+      const chainIds = new Set<string>([input.threadKey]);
+      const chain: Array<Record<string, unknown>> = [];
+      for (const msg of records) {
+        const id = String(msg.id);
+        const ref = isRecord(msg.message_reference) ? msg.message_reference : null;
+        const replyToId = typeof ref?.message_id === "string" ? ref.message_id : null;
+        if (id === input.threadKey || (replyToId && chainIds.has(replyToId))) {
+          chainIds.add(id);
+          chain.push(msg);
+        }
+      }
+      selected = chain;
+    }
+
+    const entries: OpenBotMessagingHistoryEntry[] = [];
+    for (const msg of selected) {
+      const id = String(msg.id);
+      const author = isRecord(msg.author) ? msg.author : null;
+      const authorId = typeof author?.id === "string" ? author.id : "discord-user";
+      const authorIsBot = author?.bot === true || (botUserId !== null && authorId === botUserId);
+      const member = isRecord(msg.member) ? msg.member : null;
+      const baseName = String(member?.nick ?? author?.global_name ?? author?.username ?? authorId);
+      const authorName = authorIsBot ? `${baseName} (bot)` : baseName;
+      const mentionMap = new Map<string, string>(discordUserNames.get(conn.id) ?? []);
+      if (Array.isArray(msg.mentions)) {
+        for (const m of msg.mentions) {
+          if (isRecord(m) && typeof m.id === "string") {
+            const mName = String(m.global_name ?? m.username ?? m.id);
+            mentionMap.set(m.id, mName);
+          }
+        }
+      }
+      const rawContent = typeof msg.content === "string" ? msg.content : "";
+      const attachmentNames = Array.isArray(msg.attachments)
+        ? msg.attachments.filter(isRecord).map((a) => String(a.filename ?? "attachment"))
+        : [];
+      const embedTexts = extractDiscordEmbedTexts(msg.embeds);
+      const forwarded = Array.isArray(msg.message_snapshots) && msg.message_snapshots.length > 0;
+      const text = discordContextText(
+        discordPlainText(rawContent, botUserId, (uid) => mentionMap.get(uid) ?? null),
+        attachmentNames,
+        embedTexts,
+        forwarded,
+      );
+      if (!text) continue;
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      entries.push({
+        id,
+        chatId: input.channelId,
+        authorId,
+        authorName,
+        text,
+        sentAt: typeof msg.timestamp === "string" ? msg.timestamp : nowIso,
+        direction: botUserId !== null && authorId === botUserId ? "outgoing" : "incoming",
+      });
+    }
+    return { messages: entries.slice(-limit) };
   });
 
   const listHistory = Effect.fn("OpenBot.messagingListHistory")(
@@ -2811,16 +4971,14 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         });
       }
     } else if (conn.platform === "slack") {
-      const resp = yield* Effect.tryPromise({
-        try: () =>
-          httpFetch(
-            `${slackApiBaseUrl}/conversations.list?types=public_channel,private_channel&limit=100`,
-            {
-              headers: { Authorization: `Bearer ${conn.token}` },
-            },
-          ),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+      const resp = yield* fetchWithRateLimit(conn.id, "slack", () =>
+        httpFetch(
+          `${slackApiBaseUrl}/conversations.list?types=public_channel,private_channel&limit=100`,
+          {
+            headers: { Authorization: `Bearer ${conn.token}` },
+          },
+        ),
+      );
       if (resp?.ok) {
         const body = (yield* Effect.tryPromise({
           try: () => resp.json(),
@@ -2843,18 +5001,13 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         }
       }
     } else if (conn.platform === "discord") {
-      const guildId = conn.discordGuildId ?? discordGuildIds.get(conn.id) ?? null;
-      if (guildId) {
-        const resp = yield* Effect.tryPromise({
-          try: () =>
-            httpFetch(
-              `https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/channels`,
-              {
-                headers: { Authorization: `Bot ${conn.token}` },
-              },
-            ),
-          catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null));
+      const guildIds = allDiscordGuildIds(conn);
+      for (const guildId of guildIds) {
+        const resp = yield* fetchWithRateLimit(conn.id, "discord", () =>
+          httpFetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/channels`, {
+            headers: { Authorization: `Bot ${conn.token}` },
+          }),
+        );
         if (resp?.ok) {
           const channels = (yield* Effect.tryPromise({
             try: () => resp.json(),
@@ -2975,6 +5128,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     readonly text: string;
     readonly replyTo?: string | null;
     readonly files?: ReadonlyArray<string | OpenBotMessagingAttachment>;
+    readonly embeds?: ReadonlyArray<DiscordOutboundEmbed>;
   }): Effect.fn.Return<{ posted: true } | { failure: MessagingPostFailure }> {
     const conn = connections.find((c) => c.id === input.connectionId);
     if (!conn) return { failure: "gone" };
@@ -3001,9 +5155,52 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       target: input.chatId,
       markdown: input.text,
       attachments,
+      ...(input.embeds && input.embeds.length > 0 ? { embeds: input.embeds } : {}),
       threadTs: conn.platform === "slack" || replyTo?.startsWith("t") ? replyTo : null,
       replyToMessageId: replyTo && !replyTo.startsWith("t") ? replyTo : null,
     });
+  });
+
+  const handleSlackBlockActions = Effect.fn("OpenBot.messagingSlackBlockActions")(function* (
+    conn: StoredConnection,
+    payload: Record<string, unknown>,
+  ) {
+    if (payload.type !== "block_actions") return;
+    const user = isRecord(payload.user) ? payload.user : null;
+    const channel = isRecord(payload.channel) ? payload.channel : null;
+    const message = isRecord(payload.message) ? payload.message : null;
+    const firstAction =
+      Array.isArray(payload.actions) && isRecord(payload.actions[0]) ? payload.actions[0] : null;
+    if (
+      !user ||
+      typeof user.id !== "string" ||
+      !channel ||
+      typeof channel.id !== "string" ||
+      !message ||
+      typeof message.ts !== "string" ||
+      !firstAction ||
+      typeof firstAction.action_id !== "string" ||
+      typeof firstAction.value !== "string"
+    ) {
+      return;
+    }
+    const threadTs = typeof message.thread_ts === "string" ? message.thread_ts : null;
+    const common = {
+      connectionId: conn.id,
+      platform: "slack" as const,
+      token: firstAction.value,
+      actorId: user.id,
+      chatId: channel.id,
+      threadTs,
+      messageId: message.ts,
+    };
+    if (firstAction.action_id === SLACK_ACTION_IDS.accept) {
+      yield* emitInteractiveAction({ type: "approval", decision: "accept", ...common });
+    } else if (firstAction.action_id === SLACK_ACTION_IDS.decline) {
+      yield* emitInteractiveAction({ type: "approval", decision: "decline", ...common });
+    } else if (firstAction.action_id === SLACK_ACTION_IDS.stop) {
+      yield* emitInteractiveAction({ type: "stop", ...common });
+    }
   });
 
   const handleSlackEvent = Effect.fn("OpenBot.messagingSlackEvent")(function* (
@@ -3012,9 +5209,46 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
   ) {
     if (!event) return;
     if (event.type !== "app_mention" && event.type !== "message") return;
-    if (event.bot_id || event.subtype === "bot_message") return;
+    const identity = slackIdentities.get(conn.id) ?? {
+      botUserId: conn.slackBotUserId ?? "",
+      botId: conn.slackBotId ?? "",
+      teamId: conn.slackTeamId ?? "",
+    };
+    if (event.bot_id !== undefined) return;
+    if (event.subtype !== undefined && event.subtype !== "file_share") return;
+    const authorId = typeof event.user === "string" ? event.user : "";
+    if (!authorId || (identity.botUserId && authorId === identity.botUserId)) return;
 
-    const text = typeof event.text === "string" ? event.text : "";
+    const rawText = typeof event.text === "string" ? event.text : "";
+    const channelId = typeof event.channel === "string" ? event.channel : "";
+    const ts = typeof event.ts === "string" ? event.ts : "";
+    if (!channelId || !ts) return;
+
+    const rawThreadTs = typeof event.thread_ts === "string" ? event.thread_ts : null;
+    const threadTs = rawThreadTs ?? ts;
+    const isSlackDm = event.channel_type === "im" || channelId.startsWith("D");
+    const rawMentionIds = slackRawMentionIds(rawText);
+    const addressesBotId =
+      !isSlackDm &&
+      Boolean(identity.botId) &&
+      rawMentionIds.includes(identity.botId) &&
+      (!identity.botUserId || !rawMentionIds.includes(identity.botUserId));
+    const isAppMention = event.type === "app_mention" || addressesBotId;
+
+    if (!isSlackDm && !isAppMention) {
+      if (!rawThreadTs || rawThreadTs === ts) return;
+      if (identity.botUserId && rawText.includes(`<@${identity.botUserId}>`)) return;
+      const leading = /^\s*<@([A-Z0-9]+)(?:\|[^>]*)?>/u.exec(rawText);
+      if (
+        leading &&
+        leading[1] !== identity.botUserId &&
+        (!identity.botId || leading[1] !== identity.botId)
+      ) {
+        return;
+      }
+      if (!isBoundThread(conn.id, channelId, rawThreadTs)) return;
+    }
+
     const rawFiles = Array.isArray(event.files) ? event.files : [];
     const attachments: OpenBotMessagingAttachment[] = [];
     const inboundFiles: MentionInboundFile[] = [];
@@ -3024,12 +5258,12 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       const name = String(rawFile.name ?? rawFile.title ?? "file");
       const mimeType = String(rawFile.mimetype ?? "application/octet-stream");
       const url =
-        typeof rawFile.url_private === "string"
-          ? rawFile.url_private
-          : typeof rawFile.permalink === "string"
-            ? rawFile.permalink
-            : typeof rawFile.url_private_download === "string"
-              ? rawFile.url_private_download
+        typeof rawFile.url_private_download === "string"
+          ? rawFile.url_private_download
+          : typeof rawFile.url_private === "string"
+            ? rawFile.url_private
+            : typeof rawFile.permalink === "string"
+              ? rawFile.permalink
               : undefined;
       const sizeBytes = typeof rawFile.size === "number" ? rawFile.size : undefined;
       attachments.push({
@@ -3047,32 +5281,40 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       });
     }
 
-    if (!text.trim() && attachments.length === 0) return;
+    const mentionedIds = slackMentionIds(rawText, identity.botUserId, identity.botId);
+    for (const uid of mentionedIds) {
+      yield* resolveSlackUserName(conn, uid);
+    }
+    const senderName = yield* resolveSlackUserName(conn, authorId);
+    const userMap = slackUserNames.get(conn.id);
+    const cleanedText = slackPlainText(
+      rawText,
+      identity.botUserId,
+      identity.botId,
+      (uid) => userMap?.get(uid) ?? null,
+    );
 
-    const channelId = String(event.channel ?? "");
-    const authorId = String(event.user ?? "slack-user");
-    const ts = String(event.ts ?? "");
-    const threadTs = String(event.thread_ts ?? ts);
-    const formattedText = formatInboundTextWithAttachments(text, attachments);
+    if (!cleanedText.trim() && attachments.length === 0) return;
+
+    const formattedText = formatInboundTextWithAttachments(cleanedText, attachments);
 
     yield* recordHistoryEntry(conn.id, {
       id: ts || `sl-${(yield* random.uuidV4()).slice(0, 12)}`,
       chatId: channelId,
       authorId,
-      authorName: authorId,
+      authorName: senderName,
       text: formattedText,
       direction: "incoming",
     });
     yield* recordRoutesForConnection(conn, {
       chatId: channelId,
-      threadTs: threadTs || null,
-      replyToMessageId: ts || null,
+      threadTs,
+      threadKey: threadTs,
+      replyToMessageId: ts,
       senderId: authorId,
     });
 
-    const isSlackDm = event.channel_type === "im" || channelId.startsWith("D");
-    const isSlackMention = event.type === "app_mention";
-    if (hooks.onSlackMention && !isSlackDm && isSlackMention) {
+    if (hooks.onSlackMention && !isSlackDm && isAppMention) {
       const outcome = yield* hooks
         .onSlackMention({
           connectionId: conn.id,
@@ -3082,8 +5324,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           messageId: ts,
           threadId: threadTs,
           authorId,
-          authorName: authorId,
-          text,
+          authorName: senderName,
+          text: cleanedText,
           files: inboundFiles,
           receivedAt: DateTime.formatIso(yield* DateTime.now),
         })
@@ -3096,28 +5338,27 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       connectionId: conn.id,
       platform: "slack",
       chatId: channelId,
-      senderName: authorId,
+      senderName,
       text: formattedText,
       botId: conn.botId,
       channelId: conn.channelId,
-      threadTs: threadTs || null,
-      replyToMessageId: ts || null,
+      threadTs,
+      threadKey: threadTs,
+      replyToMessageId: ts,
       senderId: authorId,
       ...(attachments.length > 0 ? { attachments } : {}),
     });
   });
 
   const resolveTelegramFileUrl = Effect.fn("OpenBot.messagingTelegramGetFile")(function* (
-    token: string,
+    conn: StoredConnection,
     fileId: string,
   ): Effect.fn.Return<string | undefined> {
-    const response = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(
-          `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`,
-        ),
-      catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null));
+    const response = yield* fetchWithRateLimit(conn.id, "telegram", () =>
+      httpFetch(
+        `https://api.telegram.org/bot${conn.token}/getFile?file_id=${encodeURIComponent(fileId)}`,
+      ),
+    );
     if (!response?.ok) return undefined;
     const body = (yield* Effect.tryPromise({
       try: () => response.json(),
@@ -3128,60 +5369,295 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     } | null;
     const filePathResult = body?.ok ? body.result?.file_path : undefined;
     return filePathResult
-      ? `https://api.telegram.org/file/bot${token}/${filePathResult}`
+      ? `https://api.telegram.org/file/bot${conn.token}/${filePathResult}`
       : undefined;
   });
+
+  const parseTelegramMediaAttachments = Effect.fn("OpenBot.messagingTelegramParseMedia")(function* (
+    conn: StoredConnection,
+    message: Record<string, unknown>,
+  ): Effect.fn.Return<OpenBotMessagingAttachment[]> {
+    const attachments: OpenBotMessagingAttachment[] = [];
+    const seenIds = new Set<string>();
+    const addMedia = Effect.fn("OpenBot.messagingTelegramAddMedia")(function* (
+      raw: unknown,
+      fallbackName: string,
+      fallbackMime: string,
+    ) {
+      if (!isRecord(raw) || typeof raw.file_id !== "string") return;
+      if (seenIds.has(raw.file_id)) return;
+      seenIds.add(raw.file_id);
+      const url = yield* resolveTelegramFileUrl(conn, raw.file_id);
+      const sizeBytes = typeof raw.file_size === "number" ? raw.file_size : undefined;
+      const name =
+        typeof raw.file_name === "string" && raw.file_name.trim()
+          ? raw.file_name.trim()
+          : fallbackName;
+      const mimeType =
+        typeof raw.mime_type === "string" && raw.mime_type.trim()
+          ? raw.mime_type.trim()
+          : fallbackMime;
+      attachments.push({
+        name,
+        mimeType,
+        ...(url ? { url } : {}),
+        ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+      });
+    });
+
+    if (Array.isArray(message.photo) && message.photo.length > 0) {
+      const largest = message.photo[message.photo.length - 1];
+      if (isRecord(largest) && typeof largest.file_id === "string") {
+        yield* addMedia(
+          largest,
+          `photo-${largest.file_unique_id ?? largest.file_id}.jpg`,
+          "image/jpeg",
+        );
+      }
+    }
+    yield* addMedia(message.document, "document", "application/octet-stream");
+    yield* addMedia(message.video, "video.mp4", "video/mp4");
+    yield* addMedia(message.audio, "audio.mp3", "audio/mpeg");
+    yield* addMedia(message.voice, "voice.ogg", "audio/ogg");
+    yield* addMedia(message.animation, "animation.mp4", "video/mp4");
+    yield* addMedia(message.video_note, "video-note.mp4", "video/mp4");
+    return attachments;
+  });
+
+  const handleTelegramCallbackQuery = Effect.fn("OpenBot.messagingTelegramCallbackQuery")(
+    function* (conn: StoredConnection, query: Record<string, unknown>) {
+      const callbackQueryId = typeof query.id === "string" ? query.id : "";
+      if (!callbackQueryId) return;
+      const from = isRecord(query.from) ? query.from : null;
+      const message = isRecord(query.message) ? query.message : null;
+      const chat = message && isRecord(message.chat) ? message.chat : null;
+      const data = typeof query.data === "string" ? query.data : "";
+
+      // Always answer callback_query so Telegram clears the client button spinner.
+      yield* fetchWithRateLimit(
+        conn.id,
+        "telegram",
+        () =>
+          httpFetch(`https://api.telegram.org/bot${conn.token}/answerCallbackQuery`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: encodeJsonUnknown({ callback_query_id: callbackQueryId }),
+          }),
+        1,
+      ).pipe(Effect.ignore);
+
+      if (!from || !message || !chat || !data) return;
+      const actorId = String(from.id ?? "");
+      const chatId = String(chat.id ?? "");
+      const messageId = String(message.message_id ?? "");
+      if (!actorId || !chatId || !messageId) return;
+      const actorName =
+        [from.first_name, from.last_name]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(" ")
+          .trim() || (typeof from.username === "string" ? from.username : actorId);
+      rememberTelegramUserName(conn.id, actorId, actorName);
+      const threadTs =
+        typeof message.message_thread_id === "number"
+          ? chat.is_forum === true
+            ? `t${message.message_thread_id}`
+            : String(message.message_thread_id)
+          : null;
+      const common = {
+        connectionId: conn.id,
+        platform: "telegram" as const,
+        actorId,
+        chatId,
+        threadTs,
+        messageId,
+        replyHandle: callbackQueryId,
+      };
+      if (data.startsWith(TELEGRAM_CALLBACK_PREFIXES.accept)) {
+        const token = data.slice(TELEGRAM_CALLBACK_PREFIXES.accept.length);
+        if (token) {
+          yield* emitInteractiveAction({ type: "approval", decision: "accept", token, ...common });
+        }
+      } else if (data.startsWith(TELEGRAM_CALLBACK_PREFIXES.decline)) {
+        const token = data.slice(TELEGRAM_CALLBACK_PREFIXES.decline.length);
+        if (token) {
+          yield* emitInteractiveAction({ type: "approval", decision: "decline", token, ...common });
+        }
+      } else if (data.startsWith(TELEGRAM_CALLBACK_PREFIXES.stop)) {
+        const token = data.slice(TELEGRAM_CALLBACK_PREFIXES.stop.length);
+        if (token) {
+          yield* emitInteractiveAction({ type: "stop", token, ...common });
+        }
+      }
+    },
+  );
 
   const handleTelegramMessage = Effect.fn("OpenBot.messagingTelegramMessage")(function* (
     conn: StoredConnection,
     message: Record<string, unknown> | undefined,
   ) {
     if (!message) return;
-    const text =
+    const chat = isRecord(message.chat) ? message.chat : undefined;
+    const chatId = chat?.id !== undefined ? String(chat.id) : "";
+    if (!chatId) return;
+
+    const botIdentity = telegramBotIdentities.get(conn.id) ?? {
+      botId: conn.telegramBotId ?? "",
+      botUsername:
+        conn.telegramBotUsername ??
+        (conn.accountLabel?.startsWith("@") ? conn.accountLabel.slice(1) : ""),
+    };
+
+    if (
+      typeof message.migrate_to_chat_id === "number" ||
+      typeof message.migrate_to_chat_id === "string"
+    ) {
+      const migratedChatId = String(message.migrate_to_chat_id);
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const next = connections.map((c) =>
+        c.id === conn.id && (c.defaultChatId === chatId || !c.defaultChatId)
+          ? { ...c, defaultChatId: migratedChatId, updatedAt: nowIso }
+          : c,
+      );
+      yield* persist(next).pipe(Effect.ignore);
+      for (const [key, route] of routes.entries()) {
+        if (route.connectionId === conn.id && route.chatId === chatId) {
+          routes.set(key, { ...route, chatId: migratedChatId, updatedAt: nowIso });
+        }
+      }
+      yield* persistRoutes();
+      hooks.changed();
+      return;
+    }
+
+    if (typeof message.new_chat_title === "string" && message.new_chat_title.trim()) {
+      let titles = telegramChatTitles.get(conn.id);
+      if (!titles) {
+        titles = new Map();
+        telegramChatTitles.set(conn.id, titles);
+      }
+      titles.set(chatId, message.new_chat_title.trim());
+      hooks.changed();
+      return;
+    }
+
+    if (
+      isRecord(message.left_chat_member) &&
+      botIdentity.botId &&
+      String(message.left_chat_member.id ?? "") === botIdentity.botId
+    ) {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const next = connections.map((c) =>
+        c.id === conn.id
+          ? { ...c, error: "Bot was removed from the Telegram chat.", updatedAt: nowIso }
+          : c,
+      );
+      yield* persist(next).pipe(Effect.ignore);
+      hooks.changed();
+      return;
+    }
+
+    const from = isRecord(message.from) ? message.from : undefined;
+    if (from?.is_bot === true) return;
+
+    const rawText =
       typeof message.text === "string"
         ? message.text
         : typeof message.caption === "string"
           ? message.caption
           : "";
-    const attachments: OpenBotMessagingAttachment[] = [];
+    if (TELEGRAM_START_COMMAND.test(rawText.trim())) return;
 
-    if (Array.isArray(message.photo) && message.photo.length > 0) {
-      const largest = message.photo[message.photo.length - 1];
-      if (isRecord(largest) && typeof largest.file_id === "string") {
-        const url = yield* resolveTelegramFileUrl(conn.token, largest.file_id);
-        const sizeBytes = typeof largest.file_size === "number" ? largest.file_size : undefined;
-        attachments.push({
-          name: `photo-${largest.file_unique_id ?? largest.file_id}.jpg`,
-          mimeType: "image/jpeg",
-          ...(url ? { url } : {}),
-          ...(sizeBytes !== undefined ? { sizeBytes } : {}),
-        });
-      }
-    }
+    const attachments = yield* parseTelegramMediaAttachments(conn, message);
+    if (!rawText.trim() && attachments.length === 0) return;
 
-    if (isRecord(message.document) && typeof message.document.file_id === "string") {
-      const doc = message.document;
-      const url = yield* resolveTelegramFileUrl(conn.token, doc.file_id as string);
-      const sizeBytes = typeof doc.file_size === "number" ? doc.file_size : undefined;
-      attachments.push({
-        name: String(doc.file_name ?? `document-${doc.file_id}`),
-        mimeType: String(doc.mime_type ?? "application/octet-stream"),
-        ...(url ? { url } : {}),
-        ...(sizeBytes !== undefined ? { sizeBytes } : {}),
-      });
-    }
-
-    if (!text.trim() && attachments.length === 0) return;
-
-    const chat = isRecord(message.chat) ? message.chat : undefined;
-    const from = isRecord(message.from) ? message.from : undefined;
-    const chatId = String(chat?.id ?? "");
-    const senderName = String(from?.username ?? from?.first_name ?? "telegram-user");
+    const senderName = String(
+      from?.username ??
+        ([from?.first_name, from?.last_name]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(" ")
+          .trim() ||
+          "telegram-user"),
+    );
     const authorId = String(from?.id ?? senderName);
-    const messageId = String(message.message_id ?? "");
-    const threadKey =
-      message.message_thread_id !== undefined ? String(message.message_thread_id) : null;
-    const formattedText = formatInboundTextWithAttachments(text, attachments);
+    rememberTelegramUserName(conn.id, authorId, senderName);
+    const messageIdNum = typeof message.message_id === "number" ? message.message_id : null;
+    const messageId =
+      messageIdNum !== null ? String(messageIdNum) : String(message.message_id ?? "");
+
+    const chatType = typeof chat?.type === "string" ? chat.type : undefined;
+    const numericChatId = Number(chatId);
+    const isTelegramDm =
+      chatType === "private" ||
+      (chatType === undefined && Number.isFinite(numericChatId) && numericChatId > 0);
+
+    const rawThreadId =
+      typeof message.message_thread_id === "number" ? message.message_thread_id : null;
+    const reply = isRecord(message.reply_to_message) ? message.reply_to_message : null;
+    const replyFrom = reply && isRecord(reply.from) ? reply.from : null;
+    const replyMsgId = reply && typeof reply.message_id === "number" ? reply.message_id : null;
+
+    const threadKey = isTelegramDm
+      ? "dm"
+      : chat?.is_forum === true
+        ? `t${message.is_topic_message === true && rawThreadId ? rawThreadId : 0}`
+        : rawThreadId !== null
+          ? String(rawThreadId)
+          : replyMsgId !== null
+            ? (telegramThreadOf(conn.id, replyMsgId) ?? String(replyMsgId))
+            : messageId || chatId;
+
+    if (messageIdNum !== null) {
+      rememberTelegramThread(conn.id, messageIdNum, threadKey);
+    }
+
+    const entities = Array.isArray(message.entities)
+      ? message.entities
+      : Array.isArray(message.caption_entities)
+        ? message.caption_entities
+        : [];
+    const { text: strippedText, mentioned } = stripTelegramBotMention(
+      rawText,
+      entities,
+      botIdentity.botId,
+      botIdentity.botUsername,
+    );
+
+    const replyToBot =
+      (replyFrom !== null &&
+        ((Boolean(botIdentity.botId) && String(replyFrom.id ?? "") === botIdentity.botId) ||
+          (Boolean(botIdentity.botUsername) &&
+            typeof replyFrom.username === "string" &&
+            replyFrom.username.toLowerCase() === botIdentity.botUsername.toLowerCase()))) ||
+      (replyMsgId !== null && (telegramBotMessages.get(conn.id)?.has(replyMsgId) ?? false));
+
+    const quotedText =
+      isRecord(message.quote) && typeof message.quote.text === "string" ? message.quote.text : "";
+    const replyText = reply
+      ? typeof reply.text === "string"
+        ? reply.text
+        : typeof reply.caption === "string"
+          ? reply.caption
+          : ""
+      : "";
+    const replyTo =
+      reply && replyFrom && (quotedText || replyText)
+        ? {
+            authorName: String(
+              replyFrom.username ??
+                ([replyFrom.first_name, replyFrom.last_name]
+                  .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+                  .join(" ")
+                  .trim() ||
+                  String(replyFrom.id ?? "telegram-user")),
+            ),
+            text: quotedText || replyText,
+            ...(typeof reply.date === "number"
+              ? { sentAt: DateTime.formatIso(DateTime.makeUnsafe(reply.date * 1_000)) }
+              : {}),
+          }
+        : null;
+
+    const formattedText = formatInboundTextWithAttachments(strippedText, attachments);
 
     yield* recordHistoryEntry(conn.id, {
       id: messageId || `tg-${(yield* random.uuidV4()).slice(0, 12)}`,
@@ -3191,21 +5667,35 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       text: formattedText,
       direction: "incoming",
     });
+
+    const isBoundTopic =
+      !isTelegramDm &&
+      (isBoundThread(conn.id, chatId, threadKey) ||
+        (rawThreadId !== null && isBoundThread(conn.id, chatId, String(rawThreadId))));
+
+    if (!isTelegramDm && !mentioned && !replyToBot && !isBoundTopic) {
+      return;
+    }
+
+    const threadTsOut = isTelegramDm ? null : rawThreadId !== null ? threadKey : threadKey;
     yield* recordRoutesForConnection(conn, {
       chatId,
-      threadTs: threadKey,
+      threadTs: threadTsOut,
+      threadKey,
       replyToMessageId: messageId || null,
       senderId: authorId,
     });
 
-    const isTelegramDm = chat?.type === "private";
     if (hooks.onTelegramMention && !isTelegramDm) {
+      const chatTitle =
+        telegramChatTitles.get(conn.id)?.get(chatId) ??
+        String(chat?.title ?? chat?.username ?? chatId);
       const outcome = yield* hooks
         .onTelegramMention({
           connectionId: conn.id,
-          chatName: String(chat?.title ?? chat?.username ?? chatId),
+          chatName: chatTitle,
           chatId,
-          threadKey: threadKey ?? chatId,
+          threadKey,
           messageId,
           authorId,
           authorName: senderName,
@@ -3225,11 +5715,59 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       text: formattedText,
       botId: conn.botId,
       channelId: conn.channelId,
-      threadTs: threadKey,
+      threadTs:
+        rawThreadId !== null ? (chat?.is_forum === true ? threadKey : String(rawThreadId)) : null,
+      threadKey,
       replyToMessageId: messageId || null,
       senderId: authorId,
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(replyTo ? { replyTo } : {}),
     });
+  });
+
+  const handleTelegramUpdate = Effect.fn("OpenBot.messagingTelegramUpdate")(function* (
+    conn: StoredConnection,
+    update: Record<string, unknown> | undefined,
+  ) {
+    if (!update) return;
+    const botIdentity = telegramBotIdentities.get(conn.id) ?? {
+      botId: conn.telegramBotId ?? "",
+      botUsername:
+        conn.telegramBotUsername ??
+        (conn.accountLabel?.startsWith("@") ? conn.accountLabel.slice(1) : ""),
+    };
+    if (isRecord(update.my_chat_member)) {
+      const member = isRecord(update.my_chat_member.new_chat_member)
+        ? update.my_chat_member.new_chat_member
+        : null;
+      const memberUser = member && isRecord(member.user) ? member.user : null;
+      const status = typeof member?.status === "string" ? member.status : "";
+      const isOurBot =
+        !botIdentity.botId ||
+        (memberUser !== null && String(memberUser.id ?? "") === botIdentity.botId);
+      if (isOurBot && (status === "left" || status === "kicked")) {
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const next = connections.map((c) =>
+          c.id === conn.id
+            ? {
+                ...c,
+                error: `Bot was ${status} from Telegram chat.`,
+                updatedAt: nowIso,
+              }
+            : c,
+        );
+        yield* persist(next).pipe(Effect.ignore);
+        hooks.changed();
+      }
+      return;
+    }
+    if (isRecord(update.callback_query)) {
+      yield* handleTelegramCallbackQuery(conn, update.callback_query);
+      return;
+    }
+    if (isRecord(update.message)) {
+      yield* handleTelegramMessage(conn, update.message);
+    }
   });
 
   const runDiscordGateway = Effect.fn("OpenBot.messagingDiscordGateway")(
@@ -3237,7 +5775,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       let sessionId: string | null = null;
       let resumeGatewayUrl: string | null = null;
       let lastSequence: number | null = null;
-      let botUserId: string | null = null;
+      let botUserId: string | null =
+        discordBotUserIds.get(connectionId) ??
+        connections.find((c) => c.id === connectionId)?.discordBotUserId ??
+        null;
       let attempt = 0;
 
       while (true) {
@@ -3366,22 +5907,88 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                         : resumeGatewayUrl;
                     if (isRecord(data.user) && typeof data.user.id === "string") {
                       botUserId = data.user.id;
+                      discordBotUserIds.set(connectionId, data.user.id);
                     }
                     if (Array.isArray(data.guilds)) {
-                      const firstGuild = data.guilds.find(
-                        (g) => isRecord(g) && typeof g.id === "string",
-                      ) as { id: string } | undefined;
-                      if (firstGuild && !discordGuildIds.has(connectionId)) {
-                        discordGuildIds.set(connectionId, firstGuild.id);
+                      for (const guild of data.guilds) {
+                        if (isRecord(guild) && typeof guild.id === "string") {
+                          rememberDiscordGuild(
+                            connectionId,
+                            guild.id,
+                            typeof guild.name === "string" ? guild.name : undefined,
+                          );
+                        }
                       }
                     }
                     attempt = 0;
                     setDiscordStatus(connectionId, "connected");
                   } else if (eventName === "GUILD_CREATE" && data && typeof data.id === "string") {
-                    discordGuildIds.set(connectionId, data.id);
+                    rememberDiscordGuild(
+                      connectionId,
+                      data.id,
+                      typeof data.name === "string" ? data.name : undefined,
+                    );
+                  } else if (eventName === "GUILD_DELETE" && data && typeof data.id === "string") {
+                    discordGuilds.get(connectionId)?.delete(data.id);
                   } else if (eventName === "RESUMED") {
                     attempt = 0;
                     setDiscordStatus(connectionId, "connected");
+                  } else if (eventName === "INTERACTION_CREATE" && data && data.type === 3) {
+                    const interactionId = typeof data.id === "string" ? data.id : "";
+                    const interactionToken = typeof data.token === "string" ? data.token : "";
+                    const interactionData = isRecord(data.data) ? data.data : null;
+                    const customId =
+                      typeof interactionData?.custom_id === "string"
+                        ? interactionData.custom_id
+                        : "";
+                    const parsedAction = parseDiscordCustomId(customId);
+                    const member = isRecord(data.member) ? data.member : null;
+                    const user = isRecord(member?.user)
+                      ? member.user
+                      : isRecord(data.user)
+                        ? data.user
+                        : null;
+                    const actorId = typeof user?.id === "string" ? user.id : "";
+                    const channelId = typeof data.channel_id === "string" ? data.channel_id : "";
+                    const message = isRecord(data.message) ? data.message : null;
+                    const messageId = typeof message?.id === "string" ? message.id : "";
+                    if (interactionId && interactionToken) {
+                      yield* fetchWithRateLimit(
+                        connectionId,
+                        "discord",
+                        () =>
+                          httpFetch(
+                            `https://discord.com/api/v10/interactions/${encodeURIComponent(interactionId)}/${encodeURIComponent(interactionToken)}/callback`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: encodeJsonUnknown({ type: 6 }),
+                            },
+                          ),
+                        1,
+                      ).pipe(Effect.ignore);
+                    }
+                    if (parsedAction && actorId && channelId && messageId) {
+                      const common = {
+                        connectionId,
+                        platform: "discord" as const,
+                        token: parsedAction.token,
+                        actorId,
+                        chatId: channelId,
+                        threadTs: null,
+                        messageId,
+                        replyHandle: `${interactionId}:${interactionToken}`,
+                      };
+                      if (parsedAction.action === "stop") {
+                        yield* emitInteractiveAction({ type: "stop", ...common });
+                      } else {
+                        yield* emitInteractiveAction({
+                          type: "approval",
+                          decision: parsedAction.action,
+                          ...common,
+                        });
+                      }
+                    }
                   } else if (eventName === "MESSAGE_CREATE" && data) {
                     const author = isRecord(data.author) ? data.author : null;
                     const authorId = author && typeof author.id === "string" ? author.id : "";
@@ -3389,7 +5996,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       break;
                     }
 
-                    const content = typeof data.content === "string" ? data.content : "";
+                    const rawContent = typeof data.content === "string" ? data.content : "";
                     const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
                     const attachments: OpenBotMessagingAttachment[] = [];
                     const inboundFiles: MentionInboundFile[] = [];
@@ -3415,32 +6022,81 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       });
                     }
 
-                    if (!content.trim() && attachments.length === 0) break;
+                    const embedTexts = extractDiscordEmbedTexts(data.embeds);
+                    const forwarded =
+                      Array.isArray(data.message_snapshots) && data.message_snapshots.length > 0;
+
+                    if (
+                      !rawContent.trim() &&
+                      attachments.length === 0 &&
+                      embedTexts.length === 0 &&
+                      !forwarded
+                    ) {
+                      break;
+                    }
 
                     const latest = connections.find((c) => c.id === connectionId);
                     if (!latest || !latest.enabled) break;
 
-                    if (typeof data.guild_id === "string" && data.guild_id) {
-                      discordGuildIds.set(connectionId, data.guild_id);
+                    const guildId = typeof data.guild_id === "string" ? data.guild_id : null;
+                    if (guildId) {
+                      rememberDiscordGuild(connectionId, guildId);
                     }
 
-                    const isDm = !data.guild_id;
+                    const isDm = !guildId;
                     const mentions = Array.isArray(data.mentions) ? data.mentions : [];
+                    let userNameMap = discordUserNames.get(connectionId);
+                    if (!userNameMap) {
+                      userNameMap = new Map();
+                      discordUserNames.set(connectionId, userNameMap);
+                    }
+                    for (const m of mentions) {
+                      if (isRecord(m) && typeof m.id === "string") {
+                        const mMember = isRecord(m.member) ? m.member : null;
+                        const mName = String(mMember?.nick ?? m.global_name ?? m.username ?? m.id);
+                        userNameMap.set(m.id, mName);
+                      }
+                    }
+
                     const mentioned =
                       Boolean(botUserId) &&
-                      (content.includes(`<@${botUserId}>`) ||
-                        content.includes(`<@!${botUserId}>`) ||
+                      (rawContent.includes(`<@${botUserId}>`) ||
+                        rawContent.includes(`<@!${botUserId}>`) ||
                         mentions.some((m) => isRecord(m) && String(m.id ?? "") === botUserId));
-                    const senderName = String(
-                      author?.global_name ?? author?.username ?? "discord-user",
-                    );
+
+                    const refMsg = isRecord(data.referenced_message)
+                      ? data.referenced_message
+                      : null;
+                    const msgRef = isRecord(data.message_reference) ? data.message_reference : null;
+                    const refMsgId =
+                      (typeof refMsg?.id === "string" ? refMsg.id : null) ??
+                      (typeof msgRef?.message_id === "string" ? msgRef.message_id : null);
+                    const refAuthor = refMsg && isRecord(refMsg.author) ? refMsg.author : null;
+                    const refAuthorId =
+                      refAuthor && typeof refAuthor.id === "string" ? refAuthor.id : "";
+                    const trackedBotRef = refMsgId
+                      ? discordBotMessages.get(connectionId)?.get(refMsgId)
+                      : undefined;
+                    const replyToBot =
+                      Boolean(trackedBotRef) || (Boolean(botUserId) && refAuthorId === botUserId);
+
                     const member = isRecord(data.member) ? data.member : null;
+                    const senderName = String(
+                      (typeof member?.nick === "string" && member.nick.trim()
+                        ? member.nick.trim()
+                        : null) ??
+                        author?.global_name ??
+                        author?.username ??
+                        "discord-user",
+                    );
+                    if (authorId) userNameMap.set(authorId, senderName);
+
                     const roleIds = Array.isArray(member?.roles)
                       ? member.roles.filter((r): r is string => typeof r === "string")
                       : [];
 
                     const allowedRoles = latest.discordAllowedRoles ?? [];
-                    if (allowedRoles.length > 0) {
+                    if (!isDm && allowedRoles.length > 0) {
                       const senderRoleSet = new Set(roleIds);
                       if (!allowedRoles.some((role) => senderRoleSet.has(role.id))) {
                         break;
@@ -3449,7 +6105,48 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
 
                     const discordChannelId = String(data.channel_id ?? "");
                     const discordMessageId = String(data.id ?? "");
-                    const formattedText = formatInboundTextWithAttachments(content, attachments);
+                    const cleanedContent = discordPlainText(
+                      rawContent,
+                      botUserId,
+                      (uid) => userNameMap?.get(uid) ?? null,
+                    );
+                    const contentWithEmbeds = discordContextText(
+                      cleanedContent,
+                      [],
+                      embedTexts,
+                      forwarded,
+                    );
+                    const formattedText = formatInboundTextWithAttachments(
+                      contentWithEmbeds,
+                      attachments,
+                    );
+
+                    const replyTo =
+                      refMsg && refAuthor
+                        ? {
+                            authorName: String(
+                              refAuthor.global_name ?? refAuthor.username ?? refAuthorId,
+                            ),
+                            text: discordContextText(
+                              discordPlainText(
+                                typeof refMsg.content === "string" ? refMsg.content : "",
+                                botUserId,
+                                (uid) => userNameMap?.get(uid) ?? null,
+                              ),
+                              Array.isArray(refMsg.attachments)
+                                ? refMsg.attachments
+                                    .filter(isRecord)
+                                    .map((a) => String(a.filename ?? "attachment"))
+                                : [],
+                              extractDiscordEmbedTexts(refMsg.embeds),
+                              Array.isArray(refMsg.message_snapshots) &&
+                                refMsg.message_snapshots.length > 0,
+                            ),
+                            ...(typeof refMsg.timestamp === "string"
+                              ? { sentAt: refMsg.timestamp }
+                              : {}),
+                          }
+                        : null;
 
                     yield* recordHistoryEntry(latest.id, {
                       id: discordMessageId || `dc-${(yield* random.uuidV4()).slice(0, 12)}`,
@@ -3459,25 +6156,44 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       text: formattedText,
                       direction: "incoming",
                     });
+
+                    // In guild channels, only trigger when bot is @mentioned or in a reply chain to the bot.
+                    if (!isDm && !mentioned && !replyToBot) {
+                      break;
+                    }
+
+                    const threadKey = replyToBot
+                      ? (trackedBotRef?.rootId ?? refMsgId ?? discordMessageId)
+                      : isDm
+                        ? "dm"
+                        : discordMessageId;
+
                     yield* recordRoutesForConnection(latest, {
                       chatId: discordChannelId,
-                      threadTs: null,
+                      threadTs: threadKey,
+                      threadKey,
                       replyToMessageId: discordMessageId || null,
                       senderId: authorId || null,
                     });
+
+                    const serverName =
+                      (guildId ? discordGuilds.get(connectionId)?.get(guildId) : null) ??
+                      guildId ??
+                      latest.accountLabel ??
+                      latest.name;
 
                     if (mentioned && !isDm && hooks.onDiscordMention) {
                       const outcome = yield* hooks
                         .onDiscordMention({
                           connectionId: latest.id,
-                          serverName: String(data.guild_id ?? latest.accountLabel ?? latest.name),
+                          serverName,
                           channelId: discordChannelId,
                           channelName: discordChannelId,
                           messageId: discordMessageId,
                           authorId,
                           authorName: senderName,
                           authorRoleIds: roleIds,
-                          text: content,
+                          text: cleanedContent,
                           files: inboundFiles,
                           receivedAt: DateTime.formatIso(yield* DateTime.now),
                         })
@@ -3494,9 +6210,12 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       text: formattedText,
                       botId: latest.botId,
                       channelId: latest.channelId,
+                      threadTs: threadKey,
+                      threadKey,
                       replyToMessageId: discordMessageId || null,
                       senderId: authorId || null,
                       ...(attachments.length > 0 ? { attachments } : {}),
+                      ...(replyTo ? { replyTo } : {}),
                     });
                   }
                   break;
@@ -3547,14 +6266,12 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         }
 
         setSlackStatus(connectionId, attempt === 0 ? "connecting" : "reconnecting");
-        const openResp = yield* Effect.tryPromise({
-          try: () =>
-            httpFetch(`${slackApiBaseUrl}/apps.connections.open`, {
-              method: "POST",
-              headers: { Authorization: `Bearer ${appToken}` },
-            }),
-          catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null));
+        const openResp = yield* fetchWithRateLimit(connectionId, "slack", () =>
+          httpFetch(`${slackApiBaseUrl}/apps.connections.open`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${appToken}` },
+          }),
+        );
 
         const openJson = openResp?.ok
           ? ((yield* Effect.tryPromise({
@@ -3614,6 +6331,10 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                 if (!latest || !latest.enabled) continue;
                 const innerEvent = isRecord(frame.payload.event) ? frame.payload.event : undefined;
                 yield* handleSlackEvent(latest, innerEvent);
+              } else if (frame.type === "interactive" && isRecord(frame.payload)) {
+                const latest = connections.find((c) => c.id === connectionId);
+                if (!latest || !latest.enabled) continue;
+                yield* handleSlackBlockActions(latest, frame.payload);
               }
             }
           }),
@@ -3658,6 +6379,11 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     return fresh;
   });
 
+  const whatsappPersonalInboundQueue = yield* Queue.unbounded<{
+    readonly connectionId: string;
+    readonly inbound: InboundMessage;
+  }>();
+
   const stopPersonalWhatsApp = Effect.fn("OpenBot.messagingWhatsAppStop")(function* (
     connectionId: string,
     removeStore: boolean,
@@ -3665,12 +6391,17 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     const state = personalWhatsApp.get(connectionId);
     if (state) {
       for (const unsubscribe of state.unsubscribe.splice(0)) unsubscribe();
+      const transport = state.transport;
       const handle = state.handle;
+      state.transport = null;
+      state.adapter = null;
       state.handle = null;
       state.qr = null;
       state.pairingCode = null;
       state.status = "disconnected";
-      if (handle) {
+      if (transport) {
+        yield* transport.stop().pipe(Effect.ignore);
+      } else if (handle) {
         yield* handle.session.stop().pipe(Effect.ignore);
       }
       if (removeStore) {
@@ -3710,6 +6441,29 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     if (handle.store.linked) {
       whatsappRuntime.promote(conn.id);
     }
+    const historyCfg = whatsappRuntime.policy.history(conn.id);
+    if (historyCfg) {
+      handle.chats.attach(
+        new WhatsAppArchive({
+          ...historyCfg,
+          folder: whatsappRuntime.filesPath(conn.id),
+          session: handle.session,
+          ...(hooks.whatsappNow ? { now: hooks.whatsappNow } : {}),
+        }),
+      );
+    }
+
+    const credentials: Record<string, string> = {
+      storeId: conn.id,
+      whatsappStoreKey: Buffer.from(storeKey).toString("base64"),
+      ownNumber: conn.whatsappOwnNumber !== false ? "1" : "0",
+      workingMessage: conn.workingMessage !== false ? "1" : "0",
+      statusReactions: conn.statusReactions !== false ? "1" : "0",
+    };
+    const adapter = waPersonalDriver.createAdapter(credentials, {
+      connectionId: conn.id,
+      rateLimited: (retryAt) => setRateLimitRetryAt(conn.id, retryAt),
+    });
 
     const state: PersonalWhatsAppState = {
       status: "connecting",
@@ -3717,12 +6471,27 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       pairingCode: null,
       phoneNumber: linkedIdentity?.number ?? conn.whatsappPhoneNumber ?? null,
       handle,
+      adapter,
+      transport: null,
       unsubscribe: [],
-      seen: new Set(),
-      selfChatLimit: new WhatsAppSelfChatLimit(),
-      toldOtherOpenBot: false,
     };
     personalWhatsApp.set(conn.id, state);
+
+    const transport = new WhatsAppTransport({
+      runtime: whatsappRuntime,
+      handle,
+      identity: () =>
+        whatsAppIdentity(handle) ?? {
+          number:
+            state.phoneNumber ??
+            conn.whatsappPhoneNumber ??
+            handle.session.socket()?.user?.id?.split("@")[0]?.split(":")[0] ??
+            "whatsapp",
+          lid: null,
+        },
+      workspaceId: conn.id,
+    });
+    state.transport = transport;
 
     const requestedPhone = options.phoneNumber?.replace(/[^0-9]/gu, "") ?? "";
     let pairingCodeRequested = false;
@@ -3767,174 +6536,93 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         }
         hooks.changed();
       }),
-      handle.session.onUpsert(({ messages, type }) => {
-        if (personalWhatsApp.get(conn.id) !== state) return;
-        Queue.offerUnsafe(whatsappEvents, {
-          _tag: "upsert",
-          connectionId: conn.id,
-          messages,
-          type,
-        });
-      }),
     );
 
+    const toExternalAction = (act: InboundAction): ExternalInteractiveAction => {
+      const common = {
+        connectionId: conn.id,
+        platform: "whatsapp" as const,
+        token: act.token,
+        actorId: act.actorId,
+        chatId: act.target.platformChannelId,
+        threadTs: act.target.replyThreadId,
+        messageId: act.platformMessageId,
+        ...(act.replyHandle ? { replyHandle: act.replyHandle } : {}),
+      };
+      return act.type === "stop"
+        ? { type: "stop", ...common }
+        : { type: "approval", decision: act.decision, ...common };
+    };
+
+    // Start session first so codeLink option is respected; transport.start's session.start() is idempotent.
     handle.session.start({ codeLink: Boolean(requestedPhone) });
+    transport.start({
+      state: (vendorState) => {
+        if (personalWhatsApp.get(conn.id) !== state) return;
+        const mapped = mapVendorConnectionState(vendorState);
+        if (state.status !== mapped) {
+          state.status = mapped;
+          hooks.changed();
+        }
+      },
+      message: (inbound) => {
+        if (personalWhatsApp.get(conn.id) !== state) return;
+        Queue.offerUnsafe(whatsappPersonalInboundQueue, {
+          connectionId: conn.id,
+          inbound,
+        });
+      },
+      action: (act) => {
+        if (personalWhatsApp.get(conn.id) !== state) return;
+        Queue.offerUnsafe(interactiveActionQueue, toExternalAction(act));
+      },
+    });
     hooks.changed();
   });
 
-  const handlePersonalWhatsAppMessage = Effect.fn("OpenBot.messagingWhatsAppPersonalInbound")(
-    function* (conn: StoredConnection, state: PersonalWhatsAppState, msg: WAMessage, type: string) {
+  const handlePersonalWhatsAppInbound = Effect.fn("OpenBot.messagingWhatsAppPersonalInbound")(
+    function* (conn: StoredConnection, state: PersonalWhatsAppState, inbound: InboundMessage) {
       const handle = state.handle;
-      if (!handle) return;
-      const rawRemoteJid = msg.key.remoteJid;
-      if (!rawRemoteJid) return;
+      const adapter = state.adapter;
+      if (!handle || !adapter) return;
+      const rules = buildWhatsAppRules(conn);
+      const chatJid = inbound.platformChannelId;
+      const isGroup = Boolean(isJidGroup(chatJid));
 
-      const dedupKey = whatsAppDedupKey(msg);
-      if (!dedupKey) return;
-      const isFresh = freshUpsert(type, msg, handle.session.upsertWindow());
-      if (!isFresh && type !== "append") return;
-      if (state.seen.has(dedupKey)) return;
-      state.seen.add(dedupKey);
-      if (state.seen.size > WHATSAPP_SEEN_LIMIT) {
-        const oldest = state.seen.values().next().value;
-        if (oldest !== undefined) state.seen.delete(oldest);
-      }
-
-      const rawChatJid = jidNormalizedUser(rawRemoteJid);
-      const isGroup = Boolean(isJidGroup(rawChatJid));
-      const contactNumber = isGroup ? null : (rawChatJid.split("@")[0]?.split(":")[0] ?? null);
-      const rules = buildWhatsAppRules(conn, rawChatJid, contactNumber);
-      const identity = whatsAppIdentity(handle) ?? {
-        number:
-          state.phoneNumber ??
-          conn.whatsappPhoneNumber ??
-          handle.session.socket()?.user?.id?.split("@")[0]?.split(":")[0] ??
-          "whatsapp",
-        lid: null,
-      };
-      const historyOnly = !isFresh || Boolean(conn.readOnly) || isReadOnlyChat(rules, rawChatJid);
-      const nowMs = hooks.whatsappNow ? hooks.whatsappNow() : yield* Clock.currentTimeMillis;
-
-      const event = yield* Effect.tryPromise({
-        try: () =>
-          whatsAppInbound(msg, {
-            me: identity,
-            openedAt: handle.session.openedAt,
-            now: nowMs,
-            rules,
-            chats: handle.chats,
-            isOwnPost: (id) => handle.session.isOwnPost(id),
-            threadOf: (id) => handle.store.getPost(id)?.threadKey ?? null,
-            numberForLid: async (lid) => {
-              const mapping = handle.session.socket()?.signalRepository.lidMapping;
-              const pn = mapping ? await mapping.getPNForLID(lid).catch(() => null) : null;
-              return pn ? (jidNormalizedUser(pn).split("@")[0]?.split(":")[0] ?? null) : null;
-            },
-            historyOnly,
-          }),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-
-      if (!event) {
-        const msgId = msg.key.id;
-        if (msgId) {
-          const archived = handle.chats
-            .recent(rawChatJid, null, 5)
-            .find((entry) => entry.id === msgId);
-          if (archived) {
-            yield* recordHistoryEntry(conn.id, {
-              id: archived.id,
-              chatId: rawChatJid,
-              authorId: archived.authorId,
-              authorName: archived.authorName,
-              text: archived.text,
-              sentAt: archived.sentAt,
-              direction: msg.key.fromMe ? "outgoing" : "incoming",
-            });
-          }
-        }
-        return;
-      }
-
-      if (event.type === "pairing") {
-        const req = whatsappRuntime.policy.pairing(conn.id, event.senderId, event.name);
-        if (req?.created && !conn.readOnly) {
-          yield* handle.session
-            .send(event.chatJid, {
-              text: `Pairing code: ${req.code}. Ask the owner to approve this request in Bud Code.`,
-            })
-            .pipe(Effect.ignore);
-        }
-        return;
-      }
-
-      if (event.type === "otherOpenBot") {
-        if (state.toldOtherOpenBot) return;
-        state.toldOtherOpenBot = true;
-        if (!conn.readOnly) {
-          yield* handle.session
-            .send(event.chatJid, { text: WHATSAPP_OTHER_OPENBOT_NOTICE })
-            .pipe(Effect.ignore);
-        }
-        return;
-      }
-
-      if (event.type !== "message") return;
-      if (isFresh && event.chatJid === userJid(identity.number)) {
-        const limit = state.selfChatLimit.check(sentAt(msg) || nowMs, event.message.text);
-        if (limit === "pause") {
-          yield* Effect.logWarning(
-            "The owner's own WhatsApp chat got too many requests; pausing answers for 10 minutes.",
-            { connectionId: conn.id },
-          );
-          if (!conn.readOnly) {
-            yield* handle.session
-              .send(event.chatJid, { text: WHATSAPP_PAUSED_NOTICE })
-              .pipe(Effect.ignore);
-          }
-          return;
-        }
-        if (limit === "paused") return;
-      }
       if (
-        event.isGroup &&
-        event.message.requiresLink &&
-        !answersEveryMessage(rules, event.chatJid)
+        isGroup &&
+        inbound.requiresLink &&
+        !answersEveryMessage(rules, chatJid) &&
+        !isBoundThread(conn.id, chatJid, inbound.threadKey)
       ) {
         return;
       }
 
       if (conn.statusReactions !== false && !conn.readOnly) {
-        yield* handle.session
-          .send(event.chatJid, { react: { text: "👀", key: msg.key } })
+        const reactionKey = `${conn.id}:${chatJid}:${inbound.platformMessageId}`;
+        activeReceivedReactions.add(reactionKey);
+        yield* adapter
+          .react(inbound.target, inbound.platformMessageId, "received", true)
           .pipe(Effect.ignore);
       }
       if (conn.workingMessage !== false && !conn.readOnly) {
-        yield* handle.session.send(event.chatJid, { text: "Working on it…" }).pipe(Effect.ignore);
+        yield* adapter.post(inbound.target, { text: "Working on it…" }).pipe(Effect.ignore);
       }
 
       const attachments: OpenBotMessagingAttachment[] = [];
-      for (const file of event.message.files) {
+      for (const file of inbound.files) {
         let dataBase64: string | undefined;
-        const mediaMessage = handle.chats.media(file.url);
-        if (mediaMessage && file.size <= WHATSAPP_MEDIA_MAX_BYTES) {
+        if (file.size <= WHATSAPP_MEDIA_MAX_BYTES) {
           const filesDir = whatsappRuntime.filesPath(conn.id);
           const safeName = file.name.replace(/[^a-zA-Z0-9._-]/gu, "_").slice(0, 120) || "media";
-          const destination = path.join(filesDir, `${event.message.platformMessageId}-${safeName}`);
+          const destination = path.join(filesDir, `${inbound.platformMessageId}-${safeName}`);
           yield* fs.makeDirectory(filesDir, { recursive: true }).pipe(Effect.ignore);
-          const downloaded = yield* Effect.tryPromise({
-            try: () =>
-              downloadWhatsAppMedia(
-                handle.session,
-                mediaMessage,
-                destination,
-                WHATSAPP_MEDIA_MAX_BYTES,
-              ),
-            catch: () => null,
-          }).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          );
+          const downloaded = yield* adapter
+            .download(file, destination, WHATSAPP_MEDIA_MAX_BYTES)
+            .pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
           if (downloaded) {
             const bytes = yield* fs.readFile(destination).pipe(Effect.orElseSucceed(() => null));
             if (bytes) {
@@ -3950,46 +6638,65 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         });
       }
 
-      const senderName =
-        handle.chats.name(event.message.authorId) ?? msg.pushName?.trim() ?? event.message.authorId;
-      const formattedText = formatInboundTextWithAttachments(event.message.text, attachments);
+      const senderName = handle.chats.name(inbound.authorId) ?? inbound.authorId;
+      const formattedText = formatInboundTextWithAttachments(inbound.text, attachments);
 
       yield* recordHistoryEntry(conn.id, {
-        id: event.message.platformMessageId,
-        chatId: event.chatJid,
-        authorId: event.message.authorId,
+        id: inbound.platformMessageId,
+        chatId: chatJid,
+        authorId: inbound.authorId,
         authorName: senderName,
         text: formattedText,
         direction: "incoming",
       });
       yield* recordRoutesForConnection(conn, {
-        chatId: event.chatJid,
-        threadTs: event.message.threadKey || null,
-        replyToMessageId: event.message.platformMessageId || null,
-        senderId: event.message.authorId || null,
+        chatId: chatJid,
+        threadTs: inbound.threadKey || null,
+        threadKey: inbound.threadKey || null,
+        replyToMessageId: inbound.platformMessageId || null,
+        senderId: inbound.authorId || null,
       });
 
       yield* emitInboundMessage(conn, {
         connectionId: conn.id,
         platform: "whatsapp",
-        chatId: event.chatJid,
+        chatId: chatJid,
         senderName,
         text: formattedText,
         botId: conn.botId,
         channelId: conn.channelId,
-        threadTs: event.message.threadKey || null,
-        replyToMessageId: event.message.platformMessageId || null,
-        senderId: event.message.authorId || null,
+        threadTs: inbound.threadKey || null,
+        threadKey: inbound.threadKey || null,
+        replyToMessageId: inbound.platformMessageId || null,
+        senderId: inbound.authorId || null,
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(inbound.replyTo
+          ? {
+              replyTo: {
+                authorName: inbound.replyTo.authorName,
+                text: inbound.replyTo.text,
+                sentAt: inbound.replyTo.sentAt,
+              },
+            }
+          : {}),
       });
-
-      if (conn.statusReactions !== false && !conn.readOnly) {
-        yield* handle.session
-          .send(event.chatJid, { react: { text: "✅", key: msg.key } })
-          .pipe(Effect.ignore);
-      }
     },
   );
+
+  yield* Effect.forever(
+    Effect.gen(function* () {
+      const item = yield* Queue.take(whatsappPersonalInboundQueue);
+      const conn = connections.find(
+        (c) =>
+          c.id === item.connectionId &&
+          c.platform === "whatsapp" &&
+          (c.whatsappMode ?? "cloud") === "personal",
+      );
+      const state = personalWhatsApp.get(item.connectionId);
+      if (!conn || !conn.enabled || !state?.handle) return;
+      yield* handlePersonalWhatsAppInbound(conn, state, item.inbound);
+    }),
+  ).pipe(Effect.forkIn(scope));
 
   yield* Effect.forever(
     Effect.gen(function* () {
@@ -4039,20 +6746,6 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           hooks.changed();
           break;
         }
-        case "upsert": {
-          const conn = connections.find(
-            (c) =>
-              c.id === event.connectionId &&
-              c.platform === "whatsapp" &&
-              (c.whatsappMode ?? "cloud") === "personal",
-          );
-          const state = personalWhatsApp.get(event.connectionId);
-          if (!conn || !conn.enabled || !state?.handle) break;
-          for (const msg of event.messages) {
-            yield* handlePersonalWhatsAppMessage(conn, state, msg, event.type);
-          }
-          break;
-        }
       }
     }),
   ).pipe(Effect.forkIn(scope));
@@ -4092,6 +6785,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       yield* recordRoutesForConnection(conn, {
         chatId: item.message.platformChannelId,
         threadTs: null,
+        threadKey: "dm",
         replyToMessageId: item.message.platformMessageId || null,
         senderId: item.message.authorId || null,
       });
@@ -4103,6 +6797,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
         text: formattedText,
         botId: conn.botId,
         channelId: conn.channelId,
+        threadKey: "dm",
         replyToMessageId: item.message.platformMessageId || null,
         senderId: item.message.authorId || null,
         ...(item.message.attachments.length > 0 ? { attachments: item.message.attachments } : {}),
@@ -4139,7 +6834,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     };
     const adapter = waAgentDriver.createAdapter(credentials, {
       connectionId: conn.id,
-      rateLimited: () => {
+      rateLimited: (retryAt) => {
+        setRateLimitRetryAt(conn.id, retryAt);
         const current = whatsappAgentStates.get(conn.id);
         if (current) {
           current.status = "reconnecting";
@@ -4165,8 +6861,13 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     };
     whatsappAgentStates.set(conn.id, live);
     transport.start({
-      state: (state) => {
+      state: (state, detail) => {
         if (whatsappAgentStates.get(conn.id) !== live) return;
+        if (detail?.retryAt) {
+          setRateLimitRetryAt(conn.id, detail.retryAt);
+        } else if (state === "connected") {
+          setRateLimitRetryAt(conn.id, null);
+        }
         const nextStatus = mapVendorConnectionState(state);
         if (live.status !== nextStatus) {
           live.status = nextStatus;
@@ -4195,7 +6896,25 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
           },
         });
       },
-      action: () => {},
+      action: (act) => {
+        if (whatsappAgentStates.get(conn.id) !== live) return;
+        const common = {
+          connectionId: conn.id,
+          platform: "whatsapp-agent" as const,
+          token: act.token,
+          actorId: act.actorId,
+          chatId: act.target.platformChannelId,
+          threadTs: act.target.replyThreadId,
+          messageId: act.platformMessageId,
+          ...(act.replyHandle ? { replyHandle: act.replyHandle } : {}),
+        };
+        Queue.offerUnsafe(
+          interactiveActionQueue,
+          act.type === "stop"
+            ? { type: "stop", ...common }
+            : { type: "approval", decision: act.decision, ...common },
+        );
+      },
     });
     hooks.changed();
   });
@@ -4221,8 +6940,20 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       yield* Fiber.interrupt(fiber);
     }
     discordGatewayStatuses.delete(connectionId);
-    discordGuildIds.delete(connectionId);
+    discordGuilds.delete(connectionId);
+    discordBotUserIds.delete(connectionId);
+    discordBotMessages.delete(connectionId);
+    discordUserNames.delete(connectionId);
     slackSocketStatuses.delete(connectionId);
+    slackIdentities.delete(connectionId);
+    slackUserNames.delete(connectionId);
+    slackDirectChannels.delete(connectionId);
+    telegramBotIdentities.delete(connectionId);
+    telegramMessageThreads.delete(connectionId);
+    telegramUserNames.delete(connectionId);
+    telegramChatTitles.delete(connectionId);
+    telegramBotMessages.delete(connectionId);
+    rateLimitRetryAt.delete(connectionId);
     pairingRequests.clear(connectionId);
     yield* stopPersonalWhatsApp(connectionId, true);
     yield* stopWhatsAppAgent(connectionId, true);
@@ -4314,15 +7045,33 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     ) {
       return { status: 401 as const, body: null };
     }
-    const payload = yield* Effect.try({
-      try: () => parseJsonUnknown(Buffer.from(rawBody).toString("utf8")) as Record<string, unknown>,
-      catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null));
-    if (!payload) return { status: 400 as const, body: null };
+    const rawText = Buffer.from(rawBody).toString("utf8");
+    const contentType = (headers["content-type"] ?? "").toLowerCase();
+    let payload: Record<string, unknown> | null = null;
+    if (
+      contentType.includes("application/x-www-form-urlencoded") ||
+      rawText.startsWith("payload=")
+    ) {
+      const formPayload = new URLSearchParams(rawText).get("payload") ?? "";
+      payload = yield* Effect.try({
+        try: () => parseJsonUnknown(formPayload) as Record<string, unknown>,
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+    } else {
+      payload = yield* Effect.try({
+        try: () => parseJsonUnknown(rawText) as Record<string, unknown>,
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+    }
+    if (!payload || !isRecord(payload)) return { status: 400 as const, body: null };
     if (payload.type === "url_verification" && typeof payload.challenge === "string") {
       return { status: 200 as const, body: { challenge: payload.challenge } };
     }
     if (!conn.enabled) return { status: 200 as const, body: { ok: true } };
+    if (payload.type === "block_actions") {
+      yield* handleSlackBlockActions(conn, payload);
+      return { status: 200 as const, body: null };
+    }
     const event = isRecord(payload.event) ? payload.event : undefined;
     const slackEventId =
       typeof payload.event_id === "string" && payload.event_id.length > 0
@@ -4358,18 +7107,22 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       try: () => parseJsonUnknown(Buffer.from(rawBody).toString("utf8")) as Record<string, unknown>,
       catch: () => null,
     }).pipe(Effect.orElseSucceed(() => null));
-    const message = isRecord(payload?.message) ? payload.message : undefined;
+    if (!payload || !isRecord(payload)) return { status: 200 as const };
+    const message = isRecord(payload.message) ? payload.message : undefined;
     const telegramChat = isRecord(message?.chat) ? message.chat : undefined;
+    const callbackQuery = isRecord(payload.callback_query) ? payload.callback_query : undefined;
     const telegramDedupKey =
-      typeof payload?.update_id === "number" || typeof payload?.update_id === "string"
+      typeof payload.update_id === "number" || typeof payload.update_id === "string"
         ? `telegram:${conn.id}:update:${String(payload.update_id)}`
-        : telegramChat?.id !== undefined && message?.message_id !== undefined
-          ? `telegram:${conn.id}:msg:${String(telegramChat.id)}:${String(message.message_id)}`
-          : null;
+        : callbackQuery && typeof callbackQuery.id === "string"
+          ? `telegram:${conn.id}:cbq:${callbackQuery.id}`
+          : telegramChat?.id !== undefined && message?.message_id !== undefined
+            ? `telegram:${conn.id}:msg:${String(telegramChat.id)}:${String(message.message_id)}`
+            : null;
     if (!(yield* claimWebhookDedup(telegramDedupKey))) {
       return { status: 200 as const };
     }
-    yield* handleTelegramMessage(conn, message);
+    yield* handleTelegramUpdate(conn, payload);
     return { status: 200 as const };
   });
 
@@ -4793,57 +7546,71 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     connectionId: string,
   ): Effect.fn.Return<{ readonly roles: ReadonlyArray<OpenBotDiscordRole> }, OpenBotChannelError> {
     const conn = yield* requireDiscordConnection(connectionId);
-    let guildId = conn.discordGuildId ?? discordGuildIds.get(conn.id) ?? null;
-    if (!guildId) {
-      const guildsResp = yield* Effect.tryPromise({
-        try: () =>
-          httpFetch("https://discord.com/api/v10/users/@me/guilds", {
-            headers: { Authorization: `Bot ${conn.token}` },
-          }),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+    let guildIds = allDiscordGuildIds(conn);
+    if (guildIds.length === 0) {
+      const guildsResp = yield* fetchWithRateLimit(conn.id, "discord", () =>
+        httpFetch("https://discord.com/api/v10/users/@me/guilds", {
+          headers: { Authorization: `Bot ${conn.token}` },
+        }),
+      );
       if (guildsResp?.ok) {
         const guilds = (yield* Effect.tryPromise({
           try: () => guildsResp.json(),
           catch: () => null,
-        }).pipe(Effect.orElseSucceed(() => null))) as Array<{ id?: string }> | null;
-        if (Array.isArray(guilds) && typeof guilds[0]?.id === "string") {
-          guildId = guilds[0].id;
-          discordGuildIds.set(conn.id, guildId);
+        }).pipe(Effect.orElseSucceed(() => null))) as Array<{ id?: string; name?: string }> | null;
+        if (Array.isArray(guilds)) {
+          for (const g of guilds) {
+            if (typeof g?.id === "string") {
+              rememberDiscordGuild(conn.id, g.id, typeof g.name === "string" ? g.name : undefined);
+            }
+          }
+          guildIds = allDiscordGuildIds(conn);
         }
       }
     }
-    if (!guildId) {
+    if (guildIds.length === 0) {
       return yield* refused(
         "No Discord server (guild) discovered for this bot yet. Set a guild ID or wait for Gateway READY.",
       );
     }
-    const resp = yield* Effect.tryPromise({
-      try: () =>
-        httpFetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId!)}/roles`, {
+    const roleMap = new Map<string, OpenBotDiscordRole>();
+    let anySucceeded = false;
+    let lastStatus = 0;
+    for (const guildId of guildIds) {
+      const resp = yield* fetchWithRateLimit(conn.id, "discord", () =>
+        httpFetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/roles`, {
           headers: { Authorization: `Bot ${conn.token}` },
         }),
-      catch: () => refused("Could not reach Discord API to list roles."),
-    });
-    if (!resp.ok) {
-      return yield* refused(`Discord rejected role list request (HTTP ${resp.status}).`);
+      );
+      if (!resp) continue;
+      lastStatus = resp.status;
+      if (!resp.ok) continue;
+      anySucceeded = true;
+      const rawRoles = (yield* Effect.tryPromise({
+        try: () => resp.json(),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null))) as Array<{ id?: string; name?: string }> | null;
+      if (!Array.isArray(rawRoles)) continue;
+      for (const r of rawRoles) {
+        if (
+          typeof r?.id === "string" &&
+          typeof r?.name === "string" &&
+          r.id !== guildId &&
+          r.name !== "@everyone" &&
+          !roleMap.has(r.id)
+        ) {
+          roleMap.set(r.id, { id: r.id, name: r.name });
+        }
+      }
     }
-    const rawRoles = (yield* Effect.tryPromise({
-      try: () => resp.json(),
-      catch: () => refused("Invalid Discord roles response."),
-    })) as Array<{ id?: string; name?: string }>;
-    const roles: OpenBotDiscordRole[] = Array.isArray(rawRoles)
-      ? rawRoles
-          .filter(
-            (r): r is { id: string; name: string } =>
-              typeof r?.id === "string" &&
-              typeof r?.name === "string" &&
-              r.id !== guildId &&
-              r.name !== "@everyone",
-          )
-          .map((r) => ({ id: r.id, name: r.name }))
-      : [];
-    return { roles };
+    if (!anySucceeded) {
+      return yield* refused(
+        lastStatus > 0
+          ? `Discord rejected role list request (HTTP ${lastStatus}).`
+          : "Could not reach Discord API to list roles.",
+      );
+    }
+    return { roles: [...roleMap.values()] };
   });
 
   const setDiscordAccessLocked = Effect.fn("OpenBot.messagingDiscordSetAccess")(function* (
@@ -4905,9 +7672,23 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             if (!isPersonalWhatsApp && !token) {
               return yield* refused("Bot / access token is required.");
             }
+            if (input.platform === "whatsapp-agent") {
+              const candidateWorkspaceId = whatsAppAgentWorkspaceId(token);
+              const existingAgents = connections.filter(
+                (c) =>
+                  c.platform === "whatsapp-agent" &&
+                  (c.whatsappAgentWorkspaceId ?? whatsAppAgentWorkspaceId(c.token)) !==
+                    candidateWorkspaceId,
+              );
+              if (existingAgents.length >= WHATSAPP_AGENT_LIMIT) {
+                return yield* refused(
+                  `WhatsApp Agent connection limit reached (max ${WHATSAPP_AGENT_LIMIT}).`,
+                );
+              }
+            }
             const phoneNumberId = input.phoneNumberId?.trim() || null;
             const appToken = input.appToken?.trim() || null;
-            const accountLabel = isPersonalWhatsApp
+            const verified = isPersonalWhatsApp
               ? null
               : yield* verifyCredentials({
                   platform: input.platform,
@@ -4916,19 +7697,49 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                 });
             const id = `msg-${(yield* random.uuidV4()).slice(0, 12)}`;
             const discordGuildId = input.discordGuildId?.trim() || null;
-            if (input.platform === "discord" && discordGuildId) {
-              discordGuildIds.set(id, discordGuildId);
+            if (input.platform === "discord") {
+              if (discordGuildId) rememberDiscordGuild(id, discordGuildId);
+              if (verified?.discordBotUserId) {
+                discordBotUserIds.set(id, verified.discordBotUserId);
+              }
+            }
+            if (input.platform === "slack" && verified) {
+              slackIdentities.set(id, {
+                botUserId: verified.slackBotUserId ?? "",
+                botId: verified.slackBotId ?? "",
+                teamId: verified.slackTeamId ?? "",
+              });
+            }
+            if (input.platform === "telegram" && verified) {
+              telegramBotIdentities.set(id, {
+                botId: verified.telegramBotId ?? "",
+                botUsername: verified.telegramBotUsername ?? "",
+              });
             }
             const entry: StoredConnection = {
               id,
               platform: input.platform,
               name: input.name.trim(),
               token,
-              ...(input.platform === "slack" ? { appToken } : {}),
+              ...(input.platform === "slack"
+                ? {
+                    appToken,
+                    slackBotUserId: verified?.slackBotUserId ?? null,
+                    slackBotId: verified?.slackBotId ?? null,
+                    slackTeamId: verified?.slackTeamId ?? null,
+                  }
+                : {}),
+              ...(input.platform === "telegram"
+                ? {
+                    telegramBotId: verified?.telegramBotId ?? null,
+                    telegramBotUsername: verified?.telegramBotUsername ?? null,
+                  }
+                : {}),
               ...(input.platform === "discord"
                 ? {
                     gatewayEnabled: input.gatewayEnabled ?? true,
                     discordGuildId,
+                    discordBotUserId: verified?.discordBotUserId ?? null,
                     discordAllowedRoles: [...(input.discordAllowedRoles ?? [])],
                   }
                 : {}),
@@ -4954,7 +7765,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
               phoneNumberId,
               verifyToken: input.verifyToken?.trim() || null,
               enabled: true,
-              accountLabel,
+              accountLabel: verified?.accountLabel ?? null,
               botId: input.botId ?? null,
               channelId: input.channelId ?? null,
               defaultChatId: input.defaultChatId?.trim() || null,
@@ -4991,6 +7802,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                 ? (input.whatsappMode ?? prevWhatsAppMode)
                 : prevWhatsAppMode;
             let nextAccountLabel = existing.accountLabel;
+            let verifiedUpdate: VerifiedCredentialsInfo | null = null;
             const needsCloudVerify =
               existing.platform !== "whatsapp" || nextWhatsAppMode === "cloud";
             if (
@@ -5004,11 +7816,12 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
               if (!nextToken) {
                 return yield* refused("Bot / access token is required.");
               }
-              nextAccountLabel = yield* verifyCredentials({
+              verifiedUpdate = yield* verifyCredentials({
                 platform: existing.platform,
                 token: nextToken,
                 phoneNumberId: nextPhoneNumberId,
               });
+              nextAccountLabel = verifiedUpdate.accountLabel;
             }
             const nowIso = DateTime.formatIso(yield* DateTime.now);
             const nextDiscordGuildId =
@@ -5017,8 +7830,25 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                   ? input.discordGuildId?.trim() || null
                   : (existing.discordGuildId ?? null)
                 : undefined;
-            if (existing.platform === "discord" && nextDiscordGuildId) {
-              discordGuildIds.set(existing.id, nextDiscordGuildId);
+            if (existing.platform === "discord") {
+              if (nextDiscordGuildId) rememberDiscordGuild(existing.id, nextDiscordGuildId);
+              if (verifiedUpdate?.discordBotUserId) {
+                discordBotUserIds.set(existing.id, verifiedUpdate.discordBotUserId);
+              }
+            }
+            if (existing.platform === "slack" && verifiedUpdate) {
+              slackIdentities.set(existing.id, {
+                botUserId: verifiedUpdate.slackBotUserId ?? existing.slackBotUserId ?? "",
+                botId: verifiedUpdate.slackBotId ?? existing.slackBotId ?? "",
+                teamId: verifiedUpdate.slackTeamId ?? existing.slackTeamId ?? "",
+              });
+            }
+            if (existing.platform === "telegram" && verifiedUpdate) {
+              telegramBotIdentities.set(existing.id, {
+                botId: verifiedUpdate.telegramBotId ?? existing.telegramBotId ?? "",
+                botUsername:
+                  verifiedUpdate.telegramBotUsername ?? existing.telegramBotUsername ?? "",
+              });
             }
             const updated: StoredConnection = {
               ...existing,
@@ -5032,6 +7862,17 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                       input.appToken !== undefined
                         ? input.appToken?.trim() || null
                         : (existing.appToken ?? null),
+                    slackBotUserId:
+                      verifiedUpdate?.slackBotUserId ?? existing.slackBotUserId ?? null,
+                    slackBotId: verifiedUpdate?.slackBotId ?? existing.slackBotId ?? null,
+                    slackTeamId: verifiedUpdate?.slackTeamId ?? existing.slackTeamId ?? null,
+                  }
+                : {}),
+              ...(existing.platform === "telegram"
+                ? {
+                    telegramBotId: verifiedUpdate?.telegramBotId ?? existing.telegramBotId ?? null,
+                    telegramBotUsername:
+                      verifiedUpdate?.telegramBotUsername ?? existing.telegramBotUsername ?? null,
                   }
                 : {}),
               ...(existing.platform === "discord"
@@ -5041,6 +7882,8 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
                         ? input.gatewayEnabled
                         : (existing.gatewayEnabled ?? true),
                     discordGuildId: nextDiscordGuildId ?? null,
+                    discordBotUserId:
+                      verifiedUpdate?.discordBotUserId ?? existing.discordBotUserId ?? null,
                     discordAllowedRoles:
                       input.discordAllowedRoles !== undefined
                         ? [...input.discordAllowedRoles]
@@ -5283,30 +8126,31 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
       .pipe(Effect.ignore);
   });
 
-  const pollTelegramOnce = Effect.fn("OpenBot.messagingPollTelegram")(function* () {
+  const pollTelegramOnce = Effect.fn("OpenBot.messagingPollTelegram")(function* (
+    options: { readonly timeoutSeconds?: number } = {},
+  ) {
     const pollingConnections = connections.filter(
       (c) => c.platform === "telegram" && c.enabled && !c.signingSecret,
     );
+    const timeout = Math.min(Math.max(Math.floor(options.timeoutSeconds ?? 0), 0), 50);
     let offsetsChanged = false;
     for (const conn of pollingConnections) {
       const offset = telegramUpdateOffsets.get(conn.id);
-      const url = `https://api.telegram.org/bot${conn.token}/getUpdates?limit=25&timeout=0${
+      const url = `https://api.telegram.org/bot${conn.token}/getUpdates?limit=25&timeout=${timeout}${
         offset !== undefined ? `&offset=${offset}` : ""
       }`;
-      const response = yield* Effect.tryPromise({
-        try: () => httpFetch(url),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
+      const response = yield* fetchWithRateLimit(conn.id, "telegram", () => httpFetch(url));
       if (!response?.ok) continue;
       const body = (yield* Effect.tryPromise({
         try: () => response.json(),
         catch: () => null,
       }).pipe(Effect.orElseSucceed(() => null))) as {
         ok?: boolean;
-        result?: Array<{ update_id?: number; message?: Record<string, unknown> }>;
+        result?: Array<Record<string, unknown>>;
       } | null;
       if (!body?.ok || !Array.isArray(body.result)) continue;
       for (const update of body.result) {
+        if (!isRecord(update)) continue;
         if (typeof update.update_id === "number") {
           const prev = telegramUpdateOffsets.get(conn.id) ?? 0;
           if (update.update_id + 1 > prev) {
@@ -5314,7 +8158,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
             offsetsChanged = true;
           }
         }
-        yield* handleTelegramMessage(conn, update.message);
+        yield* handleTelegramUpdate(conn, update);
       }
     }
     if (offsetsChanged) {
@@ -5340,15 +8184,44 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     action,
     connectionOn: (connectionId: string) =>
       connections.some((c) => c.id === connectionId && c.enabled && !c.error),
+    getConnectionRateLimit: (connectionId: string) => rateLimitRetryAt.get(connectionId) ?? null,
+    getConnectionStatus: (connectionId: string) => {
+      const conn = connections.find((c) => c.id === connectionId);
+      if (!conn) return null;
+      const pub = toPublic(conn);
+      return {
+        ...pub,
+        retryAt: rateLimitRetryAt.get(connectionId) ?? null,
+      };
+    },
+    listDiscordGuilds: (connectionId: string) =>
+      [...(discordGuilds.get(connectionId)?.entries() ?? [])].map(([id, name]) => ({ id, name })),
+    onInteractiveAction: (listener: (action: ExternalInteractiveAction) => Effect.Effect<void>) => {
+      interactiveActionListeners.add(listener);
+      return () => {
+        interactiveActionListeners.delete(listener);
+      };
+    },
     post,
     postMessage,
     recordInboundRoute,
     claimInboundRoute,
     getInboundRoute: (targetKey: string) => routes.get(targetKey) ?? null,
+    getConversationRoute: (connectionId: string, chatId: string, threadKey?: string | null) =>
+      conversationRoutes.get(externalConversationKey(connectionId, chatId, threadKey)) ?? null,
+    isBoundThread,
+    bindThread,
     forwardReplyToExternal,
     sendStatusUpdate,
+    setStatusReaction,
+    postStatusMessage,
+    editStatusMessage,
+    deleteStatusMessage,
+    postPrivateReply,
     listHistory,
     listWhatsAppHistory: listHistory,
+    fetchSlackHistory,
+    fetchDiscordHistory,
     listPlaces,
     rememberPlatformNote,
     forgetPlatformNote,
