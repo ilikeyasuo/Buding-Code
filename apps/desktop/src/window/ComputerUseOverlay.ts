@@ -13,6 +13,12 @@ import * as Electron from "electron";
 import { msg } from "gt-i18n";
 import { m, onLocaleChange } from "../i18n/messages.ts";
 import { MENU_ACTION_CHANNEL } from "../ipc/channels.ts";
+import {
+  type ComputerUseTraySession,
+  updateActiveBackgroundTrayComputerUse,
+} from "./BackgroundTray.ts";
+
+export type { ComputerUseTraySession };
 
 const DEFAULT_POLL_INTERVAL_MS = 33;
 const SEARCH_POLL_INTERVAL_MS = 250;
@@ -20,7 +26,7 @@ const TARGET_BOUNDS_POLL_INTERVAL_MS = 250;
 const IDLE_OVERLAY_MS = 60_000;
 const LOAD_RETRY_MS = 5_000;
 const DEFAULT_CORNER_RADIUS = 12;
-const COMPUTER_USE_TRAY_LIMIT = 10;
+const NON_MAC_FALLBACK_INSET = 4;
 
 class HighlightOverlayLoadFailed extends Schema.TaggedError<HighlightOverlayLoadFailed>()(
   "HighlightOverlayLoadFailed",
@@ -59,7 +65,9 @@ export interface ComputerUseHighlightPlacement {
   readonly height: number;
   readonly cornerRadius: number;
   readonly windowTitle: string;
+  readonly badgeLabel: string;
   readonly cursor: ComputerUseCursorPoint | null;
+  readonly cursorName: string | null;
   readonly covered: readonly ComputerUseCoveredArea[];
 }
 
@@ -81,6 +89,7 @@ export interface ComputerUseHighlight {
   readonly id: string;
   readonly target: ComputerUseHighlightTarget;
   readonly cursor: ComputerUseCursorPoint | null;
+  readonly cursorName?: string | null;
 }
 
 export interface ComputerUseHighlightControllerOptions<
@@ -267,7 +276,7 @@ class ComputerUseHighlightController<W extends HighlightOverlayWindow = Electron
     const cornerRadius = this.#options.cornerRadius ?? DEFAULT_CORNER_RADIUS;
     this.#options.place(
       window,
-      highlights.map(({ id, target, cursor }) => ({
+      highlights.map(({ id, target, cursor, cursorName }) => ({
         id,
         x: target.bounds.x - display.x,
         y: target.bounds.y - display.y,
@@ -275,7 +284,11 @@ class ComputerUseHighlightController<W extends HighlightOverlayWindow = Electron
         height: target.bounds.height,
         cornerRadius,
         windowTitle: target.title,
+        badgeLabel: target.title
+          ? m(msg`Bot controlling ${{ windowTitle: target.title }}`)
+          : m(msg("Computer Use active")),
         cursor: cursorIn(cursor, display),
+        cursorName: cursorName ?? null,
         covered: target.covered.map((area) => inDisplay(area, display)),
       })),
     );
@@ -381,11 +394,45 @@ const OVERLAY_HTML = `<!doctype html>
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .cua-cursor {
+    position: absolute;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .cua-cursor-name {
+    margin-top: 14px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+  }
 </style>
 </head>
 <body>
 <div id="root"></div>
 <script>
+  function buildClipOutside(covered, frameX, frameY) {
+    if (!Array.isArray(covered) || covered.length === 0) return "";
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rectPath = function(x, y, w, h) {
+      return "M" + x + " " + y + "H" + (x + w) + "V" + (y + h) + "H" + x + "Z";
+    };
+    const holes = covered.map(function(area) {
+      return rectPath(area.x - frameX, area.y - frameY, area.width, area.height);
+    });
+    return 'path(evenodd, "' + [rectPath(-frameX, -frameY, vw, vh), ...holes].join(" ") + '")';
+  }
+
   window.__updateComputerUseHighlight = function(placements) {
     const root = document.getElementById("root");
     if (!root) return;
@@ -399,13 +446,42 @@ const OVERLAY_HTML = `<!doctype html>
       frame.style.width = item.width + "px";
       frame.style.height = item.height + "px";
       frame.style.borderRadius = (item.cornerRadius || 12) + "px";
-      if (item.windowTitle) {
+      const clip = buildClipOutside(item.covered, item.x, item.y);
+      if (clip) frame.style.clipPath = clip;
+      if (item.badgeLabel) {
         const badge = document.createElement("div");
         badge.className = "cua-badge";
-        badge.textContent = "Bot controlling " + item.windowTitle;
+        badge.textContent = item.badgeLabel;
         frame.appendChild(badge);
       }
       root.appendChild(frame);
+
+      if (item.cursor && typeof item.cursor.x === "number" && typeof item.cursor.y === "number") {
+        const cursor = document.createElement("div");
+        cursor.className = "cua-cursor";
+        cursor.style.transform = "translate(" + Math.round(item.cursor.x) + "px, " + Math.round(item.cursor.y) + "px)";
+        const cursorClip = buildClipOutside(item.covered, item.cursor.x, item.cursor.y);
+        if (cursorClip) cursor.style.clipPath = cursorClip;
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("width", "18");
+        svg.setAttribute("height", "20");
+        svg.setAttribute("viewBox", "0 0 18 20");
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", "M1.5 1.5L15.5 10.2L8.9 11.4L6.2 17.8L1.5 1.5Z");
+        path.setAttribute("fill", "#2563eb");
+        path.setAttribute("stroke", "#ffffff");
+        path.setAttribute("stroke-width", "1.5");
+        path.setAttribute("stroke-linejoin", "round");
+        svg.appendChild(path);
+        cursor.appendChild(svg);
+        if (item.cursorName) {
+          const nameTag = document.createElement("span");
+          nameTag.className = "cua-cursor-name";
+          nameTag.textContent = item.cursorName;
+          cursor.appendChild(nameTag);
+        }
+        root.appendChild(cursor);
+      }
     }
   };
 </script>
@@ -461,148 +537,6 @@ function createComputerUseHighlightWindow(
   window.webContents.setZoomFactor(1);
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   return window;
-}
-
-export interface ComputerUseTraySession {
-  readonly agentId: string;
-  readonly name: string;
-}
-
-export interface ComputerUseTrayItem {
-  readonly type?: "separator";
-  readonly label?: string;
-  readonly enabled?: boolean;
-  readonly agentId?: string;
-  readonly click?: () => void;
-  readonly submenu?: ComputerUseTrayItem[];
-}
-
-export interface ComputerUseTrayLabels {
-  readonly heading: string;
-  readonly more: string;
-  readonly stopAll: string;
-  readonly stop: (name: string) => string;
-}
-
-function resolveComputerUseTrayLabels(): ComputerUseTrayLabels {
-  return {
-    heading: m(msg("Computer Use active")),
-    more: m(msg("More active sessions")),
-    stopAll: m(msg("Emergency Stop All")),
-    stop: (name) => m(msg`Emergency Stop (${{ name }})`),
-  };
-}
-
-function computerUseTrayItems(
-  sessions: readonly ComputerUseTraySession[],
-  labels: ComputerUseTrayLabels,
-  stop: (agentId: string) => void,
-): ComputerUseTrayItem[] {
-  if (sessions.length === 0) return [];
-  const stopItem = ({ agentId, name }: ComputerUseTraySession): ComputerUseTrayItem => ({
-    label: labels.stop(name),
-    agentId,
-    click: () => stop(agentId),
-  });
-  const shown = sessions.slice(0, COMPUTER_USE_TRAY_LIMIT).map(stopItem);
-  const more = sessions.slice(COMPUTER_USE_TRAY_LIMIT).map(stopItem);
-  const stopAll = () => {
-    for (const session of sessions) stop(session.agentId);
-  };
-  return [
-    { label: labels.heading, enabled: false },
-    ...shown,
-    ...(more.length > 0 ? [{ label: labels.more, submenu: more }] : []),
-    ...(sessions.length > 1 ? [{ label: labels.stopAll, click: stopAll }] : []),
-    { type: "separator" },
-  ];
-}
-
-// 16x16 monochrome status dot PNG (template image on macOS) so the tray requires no disk asset.
-const TRAY_ICON_DATA_URL =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWElEQVR42mNgGAUw8B8f/v//Pz51////x6v5////+NRjM+D/f1wa/uNRjy4PN51Y8xH6iTWArAGETiAWwGgAwQMQGwBjAOoBgw4g2gBMD6AcIDQAEwMGGgAABv8s9fL7H0AAAAAASUVORK5CYII=";
-
-function createTrayIcon(platform: NodeJS.Platform): Electron.NativeImage {
-  const image = Electron.nativeImage.createFromDataURL(TRAY_ICON_DATA_URL);
-  if (platform === "darwin") {
-    image.setTemplateImage(true);
-  }
-  return image;
-}
-
-export interface ComputerUseTrayState {
-  readonly active: boolean;
-  readonly targetApp: string | null;
-  readonly sessions: readonly ComputerUseTraySession[];
-}
-
-export interface ComputerUseTrayController {
-  readonly update: (state: ComputerUseTrayState) => void;
-  readonly destroy: () => void;
-}
-
-function createComputerUseTray(options: {
-  readonly platform: NodeJS.Platform;
-  readonly onEmergencyStop: (agentId?: string) => void;
-  readonly onOpenMain: () => void;
-}): ComputerUseTrayController {
-  let tray: Electron.Tray | null = null;
-
-  function destroy(): void {
-    if (!tray) return;
-    tray.destroy();
-    tray = null;
-  }
-
-  function update(state: ComputerUseTrayState): void {
-    if (!state.active) {
-      destroy();
-      return;
-    }
-    if (!tray) {
-      tray = new Electron.Tray(createTrayIcon(options.platform));
-      tray.on("click", options.onOpenMain);
-    }
-    const statusLabel = state.targetApp
-      ? m(msg`Bot controlling ${{ app: state.targetApp }}`)
-      : m(msg("Computer Use active"));
-    tray.setToolTip(statusLabel);
-
-    const sessionItems = computerUseTrayItems(
-      state.sessions,
-      resolveComputerUseTrayLabels(),
-      (agentId) => options.onEmergencyStop(agentId),
-    );
-    const template: Electron.MenuItemConstructorOptions[] = [
-      ...(sessionItems.length > 0
-        ? sessionItems.map(toElectronMenuItem)
-        : [{ label: statusLabel, enabled: false }]),
-      {
-        label: m(msg("Emergency Stop")),
-        click: () => options.onEmergencyStop(),
-      },
-      { type: "separator" },
-      {
-        label: m(msg("Open Bud Code")),
-        click: options.onOpenMain,
-      },
-    ];
-    tray.setContextMenu(Electron.Menu.buildFromTemplate(template));
-  }
-
-  return { update, destroy };
-}
-
-function toElectronMenuItem(item: ComputerUseTrayItem): Electron.MenuItemConstructorOptions {
-  if (item.type === "separator") {
-    return { type: "separator" };
-  }
-  return {
-    ...(item.label !== undefined ? { label: item.label } : {}),
-    ...(item.enabled !== undefined ? { enabled: item.enabled } : {}),
-    ...(item.click !== undefined ? { click: item.click } : {}),
-    ...(item.submenu !== undefined ? { submenu: item.submenu.map(toElectronMenuItem) } : {}),
-  };
 }
 
 const JXA_TARGET_WINDOW_BOUNDS_SCRIPT = `
@@ -672,6 +606,36 @@ const readMacAppWindowBounds = (
     });
   });
 
+function fallbackDesktopBounds(): Electron.Rectangle | null {
+  try {
+    const primary = Electron.screen.getPrimaryDisplay();
+    const workArea = primary?.workArea ?? primary?.bounds;
+    if (!workArea || workArea.width <= 0 || workArea.height <= 0) return null;
+    const inset = NON_MAC_FALLBACK_INSET;
+    return {
+      x: workArea.x + inset,
+      y: workArea.y + inset,
+      width: Math.max(1, workArea.width - inset * 2),
+      height: Math.max(1, workArea.height - inset * 2),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readCurrentCursorPoint(): ComputerUseCursorPoint | null {
+  try {
+    if (typeof Electron.screen?.getCursorScreenPoint !== "function") return null;
+    const pt = Electron.screen.getCursorScreenPoint();
+    if (typeof pt?.x === "number" && typeof pt?.y === "number") {
+      return { x: Math.round(pt.x), y: Math.round(pt.y) };
+    }
+  } catch {
+    // Ignore cursor probe errors on headless or restricted environments.
+  }
+  return null;
+}
+
 export interface ComputerUseOverlayState {
   readonly active: boolean;
   readonly targetApp: string | null;
@@ -709,6 +673,8 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
     readTargets: Effect.fn("ComputerUseOverlay.readTargets")(function* () {
       if (!current.active) return [];
       const label = current.targetApp?.trim() || "";
+      const activeCursorName = current.sessions?.[0]?.name ?? null;
+      const cursor = readCurrentCursorPoint();
       const explicit = current.bounds ?? null;
       if (explicit && explicit.width > 0 && explicit.height > 0) {
         return [
@@ -716,27 +682,47 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
             id: "target-lock",
             target: {
               windowId: 1,
-              title: label || "Desktop",
+              title: label || m(msg("Desktop")),
               bounds: explicit,
               covered: [],
             },
-            cursor: null,
+            cursor,
+            cursorName: activeCursorName,
           },
         ];
       }
-      if (!label || platform !== "darwin") return [];
-      const resolved = yield* readMacAppWindowBounds(label);
-      if (!resolved) return [];
+      if (label && platform === "darwin") {
+        const resolved = yield* readMacAppWindowBounds(label);
+        if (resolved) {
+          return [
+            {
+              id: `app:${label}`,
+              target: {
+                windowId: 1,
+                title: label,
+                bounds: resolved,
+                covered: [],
+              },
+              cursor,
+              cursorName: activeCursorName,
+            },
+          ];
+        }
+      }
+      // On non-macOS (or when macOS cannot inspect target window bounds yet), show a clean workArea border.
+      const fallback = fallbackDesktopBounds();
+      if (!fallback) return [];
       return [
         {
-          id: `app:${label}`,
+          id: label ? `fallback:${label}` : "desktop-fallback",
           target: {
             windowId: 1,
-            title: label,
-            bounds: resolved,
+            title: label || m(msg("Desktop")),
+            bounds: fallback,
             covered: [],
           },
-          cursor: null,
+          cursor,
+          cursorName: activeCursorName,
         },
       ];
     }),
@@ -761,32 +747,51 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
     }
   };
 
-  const tray = createComputerUseTray({
-    platform,
-    onEmergencyStop: () => {
-      current = { active: false, targetApp: null, bounds: null, sessions: [] };
-      syncDisplaySleepBlocker(false);
-      highlight.stop();
-      tray.destroy();
-      if (!main.isDestroyed()) {
-        main.webContents.send(MENU_ACTION_CHANNEL, COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION);
+  function handleEmergencyStop(agentId?: string): void {
+    const trimmedAgentId = agentId?.trim();
+    if (trimmedAgentId) {
+      const remaining = (current.sessions ?? []).filter(
+        (session) => session.agentId !== trimmedAgentId,
+      );
+      if (remaining.length === 0) {
+        current = { active: false, targetApp: null, bounds: null, sessions: [] };
+        syncDisplaySleepBlocker(false);
+        highlight.stop();
+      } else {
+        current = { ...current, sessions: remaining };
       }
-    },
-    onOpenMain: () => {
-      if (main.isDestroyed()) return;
-      if (main.isMinimized()) main.restore();
-      main.show();
-      main.focus();
-    },
-  });
+      syncTray();
+      if (!main.isDestroyed()) {
+        main.webContents.send(
+          MENU_ACTION_CHANNEL,
+          `${COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION}:${trimmedAgentId}`,
+        );
+      }
+      return;
+    }
+
+    current = { active: false, targetApp: null, bounds: null, sessions: [] };
+    syncDisplaySleepBlocker(false);
+    highlight.stop();
+    syncTray();
+    if (!main.isDestroyed()) {
+      main.webContents.send(MENU_ACTION_CHANNEL, COMPUTER_USE_EMERGENCY_STOP_MENU_ACTION);
+    }
+  }
+
+  function syncTray(): void {
+    updateActiveBackgroundTrayComputerUse({
+      active: current.active,
+      targetApp: current.targetApp,
+      sessions: current.sessions ?? [],
+      onEmergencyStop: handleEmergencyStop,
+    });
+  }
 
   const unsubscribeLocale = onLocaleChange(() => {
     if (current.active) {
-      tray.update({
-        active: current.active,
-        targetApp: current.targetApp,
-        sessions: current.sessions ?? [],
-      });
+      syncTray();
+      Effect.runFork(highlight.refresh());
     }
   });
 
@@ -798,12 +803,8 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
       sessions: next.sessions ?? [],
     };
     syncDisplaySleepBlocker(current.active);
-    tray.update({
-      active: current.active,
-      targetApp: current.targetApp,
-      sessions: current.sessions ?? [],
-    });
-    if (!current.active || (!current.targetApp && !current.bounds)) {
+    syncTray();
+    if (!current.active) {
       highlight.stop();
       return;
     }
@@ -816,7 +817,11 @@ export function installComputerUseOverlay(main: Electron.BrowserWindow, platform
     unsubscribeLocale();
     syncDisplaySleepBlocker(false);
     highlight.destroy();
-    tray.destroy();
+    updateActiveBackgroundTrayComputerUse({
+      active: false,
+      targetApp: null,
+      sessions: [],
+    });
   }
 
   return { update, destroy };

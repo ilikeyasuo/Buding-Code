@@ -30,6 +30,7 @@ export function ExternalChannelsSettingsPanel() {
               <BotIntegrationsPanel
                 key={environment.environmentId}
                 environmentId={environment.environmentId}
+                defaultTab="messaging"
               />
             </div>
           </SettingsSection>

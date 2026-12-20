@@ -10,7 +10,13 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
+import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import {
+  getActiveBackgroundTray,
+  readBackgroundTrayPreference,
+  writeBackgroundTrayPreference,
+} from "../../window/BackgroundTray.ts";
 import {
   disposeClientComputerRunner,
   executeClientComputerCommand,
@@ -136,6 +142,38 @@ export const screenAskCaptureRegion = DesktopIpc.makeIpcMethod({
   result: Schema.NullOr(ScreenAskPayloadSchema),
   handler: Effect.fn("desktop.ipc.openbot.screenAskCaptureRegion")(function* (bounds) {
     return yield* Effect.promise(() => captureScreenRegion(bounds));
+  }),
+});
+
+export const backgroundTrayGet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BACKGROUND_TRAY_GET_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.backgroundTrayGet")(function* () {
+    const controller = getActiveBackgroundTray();
+    if (controller) {
+      return controller.getKeepRunningInBackground();
+    }
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const preference = yield* readBackgroundTrayPreference(environment.stateDir);
+    return preference.keepRunningInBackground;
+  }),
+});
+
+export const backgroundTraySet = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPENBOT_BACKGROUND_TRAY_SET_CHANNEL,
+  payload: Schema.Boolean,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.openbot.backgroundTraySet")(function* (enabled) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    yield* writeBackgroundTrayPreference(environment.stateDir, {
+      keepRunningInBackground: enabled,
+    });
+    const controller = getActiveBackgroundTray();
+    if (controller) {
+      controller.setKeepRunningInBackground(enabled, { persist: false });
+    }
+    return enabled;
   }),
 });
 

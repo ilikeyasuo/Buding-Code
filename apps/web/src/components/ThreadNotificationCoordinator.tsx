@@ -31,6 +31,12 @@ import {
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { openBotEnvironmentsAtom } from "../state/botProjects";
+import {
+  getBotNotificationLevel,
+  getChannelNotificationLevel,
+  isBotTimedMuted,
+  isChannelTimedMuted,
+} from "../botNotificationMatrixStore";
 import { useBotsSidebarStore, botItemKey } from "./sidebar/botsSidebarStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
@@ -134,11 +140,19 @@ function isBotSilencedForNotification(
 ): boolean {
   const { mutedBotKeys, hiddenBotKeys } = useBotsSidebarStore.getState();
   const key = botItemKey(environmentId, bot.id);
-  if (bot.notificationLevel === "nothing" || mutedBotKeys.includes(key)) return true;
+  const localLevel = getBotNotificationLevel(environmentId, bot.id);
+  const effectiveLevel = localLevel ?? bot.notificationLevel;
+  if (
+    effectiveLevel === "nothing" ||
+    mutedBotKeys.includes(key) ||
+    isBotTimedMuted(environmentId, bot.id)
+  ) {
+    return true;
+  }
   const hidden = bot.hiddenAt === undefined ? hiddenBotKeys.includes(key) : bot.hiddenAt != null;
   if (
     (kind === "completion" || status === "failed") &&
-    (bot.notificationLevel === "needs-me" || (bot.notificationLevel == null && hidden))
+    (effectiveLevel === "needs-me" || (effectiveLevel == null && hidden))
   ) {
     return true;
   }
@@ -826,6 +840,14 @@ export function startThreadNotifications(
         const lastMessage = channel.lastMessage;
         if (!lastMessage) continue;
         existing.notifiedAt.set(channel.id, lastMessage.at);
+        const channelLevel = getChannelNotificationLevel(environmentId, channel.id);
+        if (
+          isChannelTimedMuted(environmentId, channel.id) ||
+          channelLevel === "nothing" ||
+          channelLevel === "needs-me"
+        ) {
+          continue;
+        }
         if (lastMessage.author?.kind === "agent") {
           const authorBot = bots.find((entry) => entry.id === lastMessage.author?.id);
           if (

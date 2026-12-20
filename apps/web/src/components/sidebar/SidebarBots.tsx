@@ -47,7 +47,7 @@ import {
   SquarePenIcon,
   XIcon,
 } from "lucide-react";
-import { lazy, Suspense, type MouseEvent, useContext, useEffect, useState } from "react";
+import { type MouseEvent, useContext, useEffect, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
@@ -116,6 +116,7 @@ import {
   pinForHost,
 } from "./botsSidebarStore";
 import { ChannelRow, type ListedChannel, SidebarChannels } from "./SidebarChannels";
+import { ExternalBridgeBadges } from "./ExternalBridgeBadges";
 import { openOpenBotWorkspaceModal } from "./OpenBotWorkspaceModalsHost";
 import { SidebarFolderDialog, type SidebarFolderDialogRequest } from "./SidebarFolderDialog";
 
@@ -400,14 +401,6 @@ interface ListedBot {
 }
 
 /** Bots and channels: everything OpenBot adds, apart from the code projects. */
-const BotSchedule = lazy(() => import("./BotSchedule.tsx"));
-const BotWorkflows = lazy(() => import("./BotWorkflows.tsx"));
-const BotDashboard = lazy(() => import("./BotDashboard.tsx"));
-const BotVault = lazy(() => import("./BotVault.tsx"));
-const BotCrm = lazy(() => import("./BotCrm.tsx"));
-const BotIntegrations = lazy(() => import("./BotIntegrations.tsx"));
-const BotEmail = lazy(() => import("./BotEmail.tsx"));
-
 export function BotsSidebar() {
   const gt = useGT();
   const messages = useMessages();
@@ -416,13 +409,6 @@ export function BotsSidebar() {
   const [envFilter, setEnvFilter] = useState<EnvironmentId | null>(null);
   const [listFilter, setListFilter] = useState<SidebarFilter>(EMPTY_FILTER);
   const [searchQuery, setSearchQuery] = useState("");
-  const [schedule, setSchedule] = useState(false);
-  const [workflows, setWorkflows] = useState(false);
-  const [dashboard, setDashboard] = useState(false);
-  const [vault, setVault] = useState(false);
-  const [crm, setCrm] = useState(false);
-  const [integrations, setIntegrations] = useState(false);
-  const [email, setEmail] = useState(false);
   const [botsExpanded, setBotsExpanded] = useState(false);
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const [folderDialog, setFolderDialog] = useState<SidebarFolderDialogRequest | null>(null);
@@ -932,41 +918,6 @@ export function BotsSidebar() {
 
   return (
     <>
-      {schedule ? (
-        <Suspense fallback={null}>
-          <BotSchedule environments={shown} close={() => setSchedule(false)} />
-        </Suspense>
-      ) : null}
-      {workflows ? (
-        <Suspense fallback={null}>
-          <BotWorkflows environments={shown} close={() => setWorkflows(false)} />
-        </Suspense>
-      ) : null}
-      {dashboard ? (
-        <Suspense fallback={null}>
-          <BotDashboard environments={shown} close={() => setDashboard(false)} />
-        </Suspense>
-      ) : null}
-      {vault ? (
-        <Suspense fallback={null}>
-          <BotVault environments={shown} close={() => setVault(false)} />
-        </Suspense>
-      ) : null}
-      {crm ? (
-        <Suspense fallback={null}>
-          <BotCrm environments={shown} close={() => setCrm(false)} />
-        </Suspense>
-      ) : null}
-      {integrations ? (
-        <Suspense fallback={null}>
-          <BotIntegrations environments={shown} close={() => setIntegrations(false)} />
-        </Suspense>
-      ) : null}
-      {email ? (
-        <Suspense fallback={null}>
-          <BotEmail environments={shown} close={() => setEmail(false)} />
-        </Suspense>
-      ) : null}
       {environments.map(({ environmentId }) => (
         <SidebarPinSync key={environmentId} environmentId={environmentId} />
       ))}
@@ -1011,7 +962,7 @@ export function BotsSidebar() {
                     <MenuGroupLabel>
                       <T>Workspace</T>
                     </MenuGroupLabel>
-                    <MenuItem onClick={() => setDashboard(true)}>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("dashboard")}>
                       <LayoutDashboardIcon aria-hidden />
                       <T>Dashboard</T>
                     </MenuItem>
@@ -1019,7 +970,7 @@ export function BotsSidebar() {
                       <ListTodoIcon aria-hidden />
                       <T>Tasks</T>
                     </MenuItem>
-                    <MenuItem onClick={() => setSchedule(true)}>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("schedule")}>
                       <CalendarDaysIcon aria-hidden />
                       <T>Schedule</T>
                     </MenuItem>
@@ -1027,7 +978,7 @@ export function BotsSidebar() {
                       <CalendarClockIcon aria-hidden />
                       <T>Routine feed</T>
                     </MenuItem>
-                    <MenuItem onClick={() => setWorkflows(true)}>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("workflows")}>
                       <WorkflowIcon aria-hidden />
                       <T>Workflows</T>
                     </MenuItem>
@@ -1041,19 +992,23 @@ export function BotsSidebar() {
                     <MenuGroupLabel>
                       <T>Tools</T>
                     </MenuGroupLabel>
-                    <MenuItem onClick={() => setEmail(true)}>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("email")}>
                       <MailIcon aria-hidden />
                       <T>Email</T>
                     </MenuItem>
-                    <MenuItem onClick={() => setCrm(true)}>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("crm")}>
                       <UsersIcon aria-hidden />
                       <T>CRM</T>
                     </MenuItem>
-                    <MenuItem onClick={() => setVault(true)}>
+                    <MenuItem onClick={() => openOpenBotWorkspaceModal("vault")}>
                       <KeyRoundIcon aria-hidden />
                       <T>Vault</T>
                     </MenuItem>
-                    <MenuItem onClick={() => setIntegrations(true)}>
+                    <MenuItem
+                      onClick={() =>
+                        openOpenBotWorkspaceModal("integrations", { integrationsTab: "messaging" })
+                      }
+                    >
                       <PlugIcon aria-hidden />
                       <T>Connectors</T>
                     </MenuItem>
@@ -1789,6 +1744,7 @@ function BotCard(props: {
                 {bot.title}
               </span>
             ) : null}
+            <ExternalBridgeBadges environmentId={environmentId} botId={bot.id} compact />
             {muted ? (
               <BellOffIcon
                 aria-label={gt`Muted`}

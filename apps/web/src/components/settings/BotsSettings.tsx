@@ -31,7 +31,9 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { runtimeModeConfig } from "../chat/runtimeModeConfig";
-import type { OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { useEffect, useState } from "react";
+import { openBotMarketLink, type OpenBotMarketLink } from "@t3tools/shared/openbotLinks";
+import { subscribeOpenBotDeepLink } from "../../openBotDeepLinkStore";
 import { BotImport } from "./BotImport";
 import { BotMarketplace } from "./BotMarketplace";
 import { openBotDialog, useRemoveBot } from "../BotDialog";
@@ -51,13 +53,34 @@ export function BotsSettingsPanel({
   const { environment } = useSettingsScope();
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
+  const [queuedPreview, setQueuedPreview] = useState<OpenBotMarketLink | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to queued openbot:// agent-template or marketplace deep links from the external OS deep-link store.
+  useEffect(() => {
+    const handleMarketUrl = (url: string) => {
+      const parsed = openBotMarketLink(url);
+      if (parsed) setQueuedPreview(parsed);
+    };
+    const unsubTemplate = subscribeOpenBotDeepLink("agent-template", (entry) =>
+      handleMarketUrl(entry.url),
+    );
+    const unsubMarketplace = subscribeOpenBotDeepLink("marketplace", (entry) =>
+      handleMarketUrl(entry.url),
+    );
+    return () => {
+      unsubTemplate();
+      unsubMarketplace();
+    };
+  }, []);
+
+  const effectivePreview = preview ?? queuedPreview;
   return (
     <SettingsPageContainer>
       {connected ? (
         <EnvironmentBots
           key={environment.environmentId}
           environment={environment}
-          preview={preview}
+          preview={effectivePreview}
         />
       ) : (
         <SettingsSection {...setting("bots")}>
@@ -66,9 +89,7 @@ export function BotsSettingsPanel({
           </p>
         </SettingsSection>
       )}
-      {window.desktopBridge?.botPanels && (
-        <BotPanelSettings environmentId={environment?.environmentId} />
-      )}
+      <BotPanelSettings environmentId={environment?.environmentId} />
     </SettingsPageContainer>
   );
 }

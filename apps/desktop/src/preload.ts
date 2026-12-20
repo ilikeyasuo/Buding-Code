@@ -681,3 +681,18 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     },
   },
 } satisfies DesktopBridge);
+
+contextBridge.exposeInMainWorld("openbotDesktopBridge", {
+  getKeepRunningInBackground: () =>
+    ipcRenderer.invoke(IpcChannels.OPENBOT_BACKGROUND_TRAY_GET_CHANNEL),
+  setKeepRunningInBackground: (enabled: boolean) =>
+    ipcRenderer.invoke(IpcChannels.OPENBOT_BACKGROUND_TRAY_SET_CHANNEL, enabled),
+  onKeepRunningInBackgroundChange: (listener: (enabled: boolean) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, enabled: unknown) => {
+      if (typeof enabled === "boolean") listener(enabled);
+    };
+    ipcRenderer.on(IpcChannels.OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL, wrapped);
+    return () =>
+      ipcRenderer.removeListener(IpcChannels.OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL, wrapped);
+  },
+});

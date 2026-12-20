@@ -114,20 +114,29 @@ function Panels({
   );
 }
 
+const WEB_IN_WINDOW_SCREENS: DesktopBotScreens = {
+  displays: [],
+  support: "unsupported",
+};
+
 export default function BotPanelHost() {
+  const hasDesktopPanels =
+    typeof window !== "undefined" && Boolean(window.desktopBridge?.botPanels);
   const island = useIslandPreference();
   const dock = useDockPreference();
   const browserDock = useBrowserDockPreference();
   const enabled =
-    island[0].enabled ||
+    (hasDesktopPanels && island[0].enabled) ||
     dock[0].enabled ||
     browserDock[0].browserDockEnabled ||
     browserDock[0].browserDockAutoShow;
-  const screens = useBotDisplays(enabled);
+  const desktopScreens = useBotDisplays(hasDesktopPanels && enabled);
+  const screens = hasDesktopPanels ? desktopScreens : WEB_IN_WINDOW_SCREENS;
   const native =
-    island[0].enabled ||
-    (dock[0].enabled && dock[0].placement == "screen") ||
-    browserDock[0].browserDockEnabled;
+    hasDesktopPanels &&
+    (island[0].enabled ||
+      (dock[0].enabled && dock[0].placement == "screen") ||
+      browserDock[0].browserDockEnabled);
   const previous = useRef(native);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Return to Wayland on next launch when neither surface needs X11.
   useEffect(() => {

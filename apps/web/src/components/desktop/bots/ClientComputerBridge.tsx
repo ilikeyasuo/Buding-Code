@@ -1339,6 +1339,15 @@ export function ClientComputerBridge() {
       return;
     }
 
+    if (typeof window === "undefined" || !window.desktopBridge?.clientComputer) {
+      updateClientComputerRuntime({
+        connectionStatus: "error",
+        lastError: gt`Desktop app required for local control.`,
+        registeredEnvironmentId: null,
+      });
+      return;
+    }
+
     if (!targetEnvironmentId) {
       updateClientComputerRuntime({
         connectionStatus: "error",
