@@ -2,13 +2,18 @@ import { useAtomValue } from "@effect/atom-react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type {
+  AssistantCitation,
   ChatAttachment,
   EnvironmentId,
   OpenBotBot,
   OpenBotChannel,
   OpenBotChannelMessage,
 } from "@t3tools/contracts";
-import { ChatAttachmentId } from "@t3tools/contracts";
+import { ChatAttachmentId, OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH } from "@t3tools/contracts";
+import {
+  channelMessageCopyText,
+  serializeChannelCitations,
+} from "@t3tools/shared/openbotChannelCitations";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import {
   appendOpenBotMention,
@@ -20,17 +25,32 @@ import {
 } from "@t3tools/shared/openbotMentionDraft";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Pressable, ScrollView, TextInput, View } from "react-native";
+import { type ComponentProps, useEffect, useEffectEvent, useRef, useState } from "react";
+import { Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import Animated from "react-native-reanimated";
 
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
-import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import {
+  ComposerEditor,
+  type ComposerEditorHandle,
+  type ComposerEditorSelection,
+} from "../../components/ComposerEditor";
+import {
+  COMPOSER_BOTTOM_GUTTER,
+  ComposerSurface,
+  useComposerBottomInset,
+  useComposerTextStyle,
+} from "../../components/ComposerSurface";
+import { ComposerActionButton } from "../../components/ComposerToolbar";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { GlassSurface } from "../../components/ui/GlassSurface";
+import { usePreventHeaderMinimization } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
+import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
 import {
   pickComposerFiles,
   pickComposerMedia,
@@ -45,10 +65,11 @@ import {
   removeComposerDraftAttachment,
 } from "../../state/use-composer-drafts";
 import { serverEnvironment } from "../../state/server";
-import { ComposerActionButton } from "../../components/ComposerToolbar";
+import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
+import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";
+import { ComposerPopoverAnchor } from "../threads/ComposerPopoverAnchor";
 import { useVoiceConversation, VoiceConversationBar } from "../voice-input/VoiceConversation";
 import { readAloudController } from "../read-aloud/playback";
-import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";
 import {
   ComposerDictationButton,
   ComposerDictationError,
@@ -61,6 +82,9 @@ import { MemberAvatar } from "./OpenBotAvatars";
 /** Draft key under the environment, so the composer upload worker sends its files there. */
 const channelDraftKey = (environmentId: EnvironmentId, channelId: string) =>
   `${environmentId}:openbot-channel-${encodeURIComponent(channelId)}`;
+
+/** Preserves unsent text, mentions, and inline citations across channel navigation. */
+const channelBodyDrafts = new Map<string, OpenBotMentionDraft>();
 
 interface MentionQueryMatch {
   readonly start: number;
@@ -93,13 +117,116 @@ function findActiveMentionQuery(
   return { start, end, query: draft.text.slice(start + 1, end) };
 }
 
+function MentionPopover(props: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly showEveryoneOption: boolean;
+  readonly mentionMembers: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly title: string;
+  }>;
+  readonly selectedMentionIds: ReadonlySet<string>;
+  readonly style?: ComponentProps<typeof Animated.View>["style"];
+  readonly onPick: (agentId: string | null, label: string) => void;
+}) {
+  const gt = useGT();
+  // UIKit can treat the results as the screen's main scroll view and resize the menu mid-swipe.
+  usePreventHeaderMinimization();
+  return (
+    <Animated.View style={props.style}>
+      <GlassSurface
+        glassEffectStyle="clear"
+        tintColorClassName="accent-glass-surface"
+        style={{ flexShrink: 1, borderRadius: 16, overflow: "hidden" }}
+      >
+        <ScrollView
+          className="max-h-[200px]"
+          keyboardShouldPersistTaps="always"
+          showsVerticalScrollIndicator={false}
+        >
+          {props.showEveryoneOption ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Mention everyone`}
+              onPress={() => props.onPick(null, "everyone")}
+              className="flex-row items-center gap-2.5 border-border px-3.5 py-2.5 active:opacity-60"
+              style={{
+                borderBottomWidth: props.mentionMembers.length > 0 ? StyleSheet.hairlineWidth : 0,
+              }}
+            >
+              <View className="size-6 items-center justify-center rounded-full bg-subtle">
+                <SymbolView
+                  name="person.2"
+                  size={13}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              </View>
+              <View className="min-w-0 flex-1">
+                <Text className="font-t3-medium text-sm text-foreground">@everyone</Text>
+                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                  <T>Notify all channel members</T>
+                </Text>
+              </View>
+            </Pressable>
+          ) : null}
+          {props.mentionMembers.map((member, index) => {
+            const selected = props.selectedMentionIds.has(member.id);
+            const isLast = index === props.mentionMembers.length - 1;
+            return (
+              <Pressable
+                key={member.id}
+                accessibilityRole="button"
+                accessibilityLabel={`@${member.name}`}
+                onPress={() => props.onPick(member.id, member.name)}
+                className="flex-row items-center gap-2.5 border-border px-3.5 py-2.5 active:opacity-60"
+                style={{ borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth }}
+              >
+                <MemberAvatar
+                  environmentId={props.environmentId}
+                  bots={props.bots}
+                  id={member.id}
+                  name={member.name}
+                  size={24}
+                />
+                <View className="min-w-0 flex-1">
+                  <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
+                    @{member.name}
+                  </Text>
+                  {member.title ? (
+                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                      {member.title}
+                    </Text>
+                  ) : null}
+                </View>
+                {selected ? (
+                  <SymbolView name="checkmark" size={14} tintColorClassName="accent-primary" />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </GlassSurface>
+    </Animated.View>
+  );
+}
+
+export interface OpenBotChannelPendingCitation {
+  readonly citation: AssistantCitation;
+  readonly markdown: string;
+  readonly targetBot?: { readonly id: string; readonly name: string } | undefined;
+  readonly nonce: number;
+}
+
 export function OpenBotChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: Pick<OpenBotChannel, "id" | "name" | "members">;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly afterSequence: number;
   readonly replyTo: OpenBotChannelMessage | null;
-  readonly pendingCitation?: { readonly snippet: string; readonly nonce: number } | null;
+  readonly pendingCitation?: OpenBotChannelPendingCitation | null;
+  readonly bottomInset?: number;
+  readonly mentionPopoverStyle?: ComponentProps<typeof Animated.View>["style"];
   readonly canStop?: boolean;
   readonly stopping?: boolean;
   readonly onStop?: () => void;
@@ -112,27 +239,49 @@ export function OpenBotChannelComposer(props: {
   const m = useMessages();
   const { environmentId, channel } = props;
   const key = channelDraftKey(environmentId, channel.id);
-  const [body, setBody] = useState(emptyOpenBotMentionDraft);
-  const bodyRef = useRef<OpenBotMentionDraft>(emptyOpenBotMentionDraft);
+  const defaultBottomInset = useComposerBottomInset();
+  const bottomInset = props.bottomInset ?? defaultBottomInset;
+  const bodyText = useComposerTextRole();
+  const textStyle = useComposerTextStyle(bodyText);
+  const editorRef = useRef<ComposerEditorHandle>(null);
+
+  const [body, setBody] = useState<OpenBotMentionDraft>(
+    () => channelBodyDrafts.get(key) ?? emptyOpenBotMentionDraft,
+  );
+  const bodyRef = useRef<OpenBotMentionDraft>(body);
   const [dictated, setDictated] = useState(false);
   const [sending, setSending] = useState(false);
-  const [selection, setSelection] = useState<ComposerEditorSelection>({ start: 0, end: 0 });
+  const [contentHeight, setContentHeight] = useState(0);
+  const [selection, setSelection] = useState<ComposerEditorSelection>(() => ({
+    start: body.text.length,
+    end: body.text.length,
+  }));
+  const selectionRef = useRef<ComposerEditorSelection>(selection);
   const [manualMentionOpen, setManualMentionOpen] = useState(false);
   const attachments = useAtomValue(composerDraftsAtom)[key]?.attachments ?? [];
   const configs = useServerConfigs();
   const capabilities = configs.get(environmentId)?.environment.capabilities;
+
+  const minEditorHeight = Math.max(36, Math.ceil(bodyText.lineHeight + 8));
+  const maxEditorHeight = Math.max(128, Math.ceil(bodyText.lineHeight * 5));
+  const editorHeight = Math.max(
+    minEditorHeight,
+    Math.min(maxEditorHeight, body.text.length === 0 ? 0 : Math.ceil(contentHeight + 4)),
+  );
+
   const update = (next: OpenBotMentionDraft) => {
     bodyRef.current = next;
+    if (next.text.length > 0) channelBodyDrafts.set(key, next);
+    else channelBodyDrafts.delete(key);
     setBody(next);
     if (next.text.length === 0) setDictated(false);
   };
-  const setText = (text: string) => {
-    const prevLength = bodyRef.current.text.length;
+  const setSelectionBoth = (next: ComposerEditorSelection) => {
+    selectionRef.current = next;
+    setSelection(next);
+  };
+  const handleChangeText = (text: string) => {
     update(editOpenBotMentionDraft(bodyRef.current, text));
-    setSelection((current) => {
-      const nextPos = Math.max(0, Math.min(text.length, current.end + (text.length - prevLength)));
-      return { start: nextPos, end: nextPos };
-    });
   };
 
   const voice = useVoiceInputController({
@@ -140,9 +289,9 @@ export function OpenBotChannelComposer(props: {
     label: `#${channel.name}`,
     selection,
     readDraftMessage: () => bodyRef.current.text,
-    onChangeSelection: setSelection,
+    onChangeSelection: setSelectionBoth,
     onChangeDraftMessage: (text) => {
-      setText(text);
+      update(editOpenBotMentionDraft(bodyRef.current, text));
       setDictated(text.length > 0);
     },
     disabled: sending,
@@ -184,7 +333,9 @@ export function OpenBotChannelComposer(props: {
     const next = appendOpenBotMention(bodyRef.current, { id: reply.author.id, name: botName });
     if (next !== bodyRef.current) {
       update(next);
-      setSelection({ start: next.text.length, end: next.text.length });
+      const nextSelection = { start: next.text.length, end: next.text.length };
+      setSelectionBoth(nextSelection);
+      requestAnimationFrame(() => editorRef.current?.setSelection(nextSelection));
     }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-inserts @Bot mention when starting a reply to a bot message
@@ -194,17 +345,55 @@ export function OpenBotChannelComposer(props: {
 
   const lastCitationNonceRef = useRef<number>(0);
   const insertPendingCitation = useEffectEvent(
-    (citation: { readonly snippet: string; readonly nonce: number } | null | undefined) => {
-      if (!citation || citation.nonce === lastCitationNonceRef.current) return;
-      lastCitationNonceRef.current = citation.nonce;
-      const current = bodyRef.current;
-      const prefix = current.text.length === 0 || /\s$/.test(current.text) ? "" : " ";
-      const next = editOpenBotMentionDraft(current, `${current.text}${prefix}${citation.snippet} `);
-      update(next);
-      setSelection({ start: next.text.length, end: next.text.length });
+    (pending: OpenBotChannelPendingCitation | null | undefined) => {
+      if (!pending || pending.nonce === lastCitationNonceRef.current) return;
+      lastCitationNonceRef.current = pending.nonce;
+      let current = bodyRef.current;
+      let caretStart = Math.max(0, Math.min(selectionRef.current.start, current.text.length));
+      let caretEnd = Math.max(caretStart, Math.min(selectionRef.current.end, current.text.length));
+      if (
+        pending.targetBot &&
+        current.mentions.length === 0 &&
+        !/(?:^|\s)@everyone(?:\s|$)/u.test(current.text)
+      ) {
+        const beforeLength = current.text.length;
+        const withMention = insertOpenBotMention(current, pending.targetBot, 0, 0);
+        const delta = withMention.text.length - beforeLength;
+        current = withMention;
+        caretStart += delta;
+        caretEnd += delta;
+      }
+      const needsLeadingSpace = caretStart > 0 && !/\s/u.test(current.text[caretStart - 1]!);
+      const prefix = needsLeadingSpace ? " " : "";
+      const hasTrailingSpace = current.text[caretEnd] === " ";
+      const suffix = hasTrailingSpace ? "" : " ";
+      const inserted = `${prefix}${pending.markdown}${suffix}`;
+      const nextText = current.text.slice(0, caretStart) + inserted + current.text.slice(caretEnd);
+      const nextDraft = editOpenBotMentionDraft(current, nextText);
+      const serializedLength = serializeChannelCitations(
+        serializeOpenBotMentionDraft(nextDraft),
+      ).length;
+      if (
+        !assistantCitationDraftWithinLimit(nextText) ||
+        serializedLength > OPENBOT_CHANNEL_MESSAGE_MAX_LENGTH
+      ) {
+        Dialog.alert(
+          gt`Could not add quote`,
+          gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
+        );
+        return;
+      }
+      const nextCursor = caretStart + inserted.length + (hasTrailingSpace ? 1 : 0);
+      update(nextDraft);
+      const nextSelection = { start: nextCursor, end: nextCursor };
+      setSelectionBoth(nextSelection);
+      requestAnimationFrame(() => {
+        editorRef.current?.focus();
+        editorRef.current?.setSelection(nextSelection);
+      });
     },
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts a quoted passage from the channel timeline into the composer draft
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts a quoted passage from the channel timeline inline into the composer draft
   useEffect(() => {
     insertPendingCitation(pendingCitation);
   }, [pendingCitation]);
@@ -230,6 +419,7 @@ export function OpenBotChannelComposer(props: {
     channel.members.length > 1 &&
     (mentionFilter.length === 0 || "everyone".includes(mentionFilter));
   const hasMentionMatches = showEveryoneOption || mentionMembers.length > 0;
+  const selectedMentionIds = new Set(body.mentions.map(({ id }) => id));
 
   const pickMention = (agentId: string | null, label: string) => {
     const target = agentId == null ? null : { id: agentId, name: label };
@@ -243,14 +433,24 @@ export function OpenBotChannelComposer(props: {
       const inserted = target ? `@${target.name} ` : "@everyone ";
       const nextCursor = activeMention.start + inserted.length;
       update(next);
-      setSelection({ start: nextCursor, end: nextCursor });
+      const nextSelection = { start: nextCursor, end: nextCursor };
+      setSelectionBoth(nextSelection);
       setManualMentionOpen(false);
+      requestAnimationFrame(() => {
+        editorRef.current?.focus();
+        editorRef.current?.setSelection(nextSelection);
+      });
       return;
     }
     const next = appendOpenBotMention(bodyRef.current, target);
     if (next !== bodyRef.current) {
       update(next);
-      setSelection({ start: next.text.length, end: next.text.length });
+      const nextSelection = { start: next.text.length, end: next.text.length };
+      setSelectionBoth(nextSelection);
+      requestAnimationFrame(() => {
+        editorRef.current?.focus();
+        editorRef.current?.setSelection(nextSelection);
+      });
     }
     setManualMentionOpen(false);
   };
@@ -280,16 +480,14 @@ export function OpenBotChannelComposer(props: {
     }
   };
 
-  const text = serializeOpenBotMentionDraft(body).trim();
+  const serialized = serializeChannelCitations(serializeOpenBotMentionDraft(body)).trim();
   const uploading = attachments.some(
     (attachment) =>
       !attachment.uploadedAttachmentId || attachment.uploadEnvironmentId !== environmentId,
   );
-  const canSend =
-    (text.length > 0 || attachments.length > 0) && !sending && !voice.blocksSubmission;
-  const showsStop = Boolean(
-    props.canStop && props.onStop && text.length === 0 && attachments.length === 0 && !sending,
-  );
+  const hasPayload = serialized.length > 0 || attachments.length > 0;
+  const canSend = hasPayload && !sending && !voice.blocksSubmission;
+  const showsStop = Boolean(props.canStop && props.onStop && !hasPayload && !sending);
 
   const send = async () => {
     if (!canSend) return;
@@ -300,10 +498,15 @@ export function OpenBotChannelComposer(props: {
       );
       return;
     }
+    await editorRef.current?.flushPendingInput();
+    const fullText = serializeChannelCitations(
+      serializeOpenBotMentionDraft(bodyRef.current),
+    ).trim();
+    if (fullText.length === 0 && attachments.length === 0) return;
     setSending(true);
     const sent = await props
       .onSend(
-        text,
+        fullText,
         attachments.map((attachment) => ({
           type: attachment.type,
           id: ChatAttachmentId.make(attachment.uploadedAttachmentId!),
@@ -316,199 +519,216 @@ export function OpenBotChannelComposer(props: {
     if (!sent) return;
     conversation.call.dictated(dictated ? replySource() : null, conversation.scope);
     update(emptyOpenBotMentionDraft);
+    setSelectionBoth({ start: 0, end: 0 });
+    setContentHeight(0);
+    setManualMentionOpen(false);
     clearComposerDraft(key);
   };
 
-  if (conversation.open) return <VoiceConversationBar {...conversation} />;
+  if (conversation.open) {
+    return (
+      <View style={{ paddingBottom: bottomInset }}>
+        <VoiceConversationBar {...conversation} />
+      </View>
+    );
+  }
+
+  const showsMention = showMentionPopover && hasMentionMatches;
+  const showsDictationError = voice.state.phase === "error" && !showsMention;
+  const showsPopover = showsMention || showsDictationLevel || showsDictationError;
+
   return (
-    <View className="gap-2 border-t border-border-subtle bg-sheet px-4 py-3">
-      {props.replyTo ? (
-        <View className="flex-row items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-1.5">
-          <Pressable
-            accessibilityRole="button"
-            className="min-w-0 flex-1 active:opacity-70"
-            onPress={() => {
-              if (props.replyTo) props.onJumpToMessage?.(props.replyTo.id);
-            }}
-          >
-            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-              <T>
-                Replying to <Var>{props.replyTo.author.name}</Var>:{" "}
-                <Var>{openBotQuoteText(props.replyTo.message.text)}</Var>
-              </T>
-            </Text>
-          </Pressable>
-          <Pressable onPress={props.onCancelReply} hitSlop={6}>
-            <Text className="font-t3-medium text-xs text-primary-text">
-              <T>Cancel</T>
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
-      {showMentionPopover && hasMentionMatches ? (
-        <View className="overflow-hidden rounded-xl border border-border-subtle bg-screen">
-          <ScrollView
-            keyboardShouldPersistTaps="always"
-            nestedScrollEnabled
-            style={{ maxHeight: 192 }}
-          >
-            {showEveryoneOption ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Mention everyone`}
-                onPress={() => pickMention(null, "everyone")}
-                className="flex-row items-center gap-2.5 border-b border-border-subtle px-3 py-2 active:bg-subtle"
-              >
-                <View className="size-6 items-center justify-center rounded-full bg-subtle">
-                  <SymbolView
-                    name="person.2"
-                    size={13}
-                    tintColorClassName="accent-foreground-muted"
-                  />
-                </View>
-                <View className="min-w-0 flex-1">
-                  <Text className="font-t3-medium text-sm text-foreground">@everyone</Text>
-                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                    <T>Notify all channel members</T>
-                  </Text>
-                </View>
-              </Pressable>
-            ) : null}
-            {mentionMembers.map((member, index) => {
-              const selected = body.mentions.some(({ id }) => id === member.id);
-              const isLast = index === mentionMembers.length - 1;
-              return (
-                <Pressable
-                  key={member.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`@${member.name}`}
-                  onPress={() => pickMention(member.id, member.name)}
-                  className={cn(
-                    "flex-row items-center gap-2.5 px-3 py-2 active:bg-subtle",
-                    !isLast && "border-b border-border-subtle",
-                  )}
-                >
-                  <MemberAvatar
-                    environmentId={environmentId}
-                    bots={props.bots}
-                    id={member.id}
-                    name={member.name}
-                    size={24}
-                  />
-                  <View className="min-w-0 flex-1">
-                    <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
-                      @{member.name}
-                    </Text>
-                    {member.title ? (
-                      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                        {member.title}
-                      </Text>
-                    ) : null}
-                  </View>
-                  {selected ? (
-                    <SymbolView name="checkmark" size={14} tintColorClassName="accent-primary" />
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        </View>
-      ) : null}
-      {attachments.length > 0 ? (
-        <ComposerAttachmentStrip
-          environmentId={environmentId}
-          attachments={attachments}
-          onRemove={(id) => {
-            if (!sending) removeComposerDraftAttachment(key, id);
-          }}
-          onPressPreview={props.onPressPreview}
-        />
-      ) : null}
-      {showsDictationLevel ? <ComposerDictationLevelPill audioLevels={voice.audioLevels} /> : null}
-      <ComposerDictationError
-        error={voice.state.phase === "error" ? voice.state.error : null}
-        code={voice.state.phase === "error" ? voice.state.errorCode : undefined}
-        onDismiss={voice.cancel}
+    <View
+      className={Platform.OS === "android" ? "bg-screen px-3" : "px-3"}
+      style={{ paddingTop: 6, paddingBottom: bottomInset + COMPOSER_BOTTOM_GUTTER }}
+    >
+      <View
+        className={
+          Platform.OS === "android"
+            ? "hidden"
+            : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
+        }
+        pointerEvents="none"
       />
-      <View className="flex-row items-end gap-1">
-        {capabilities !== undefined ? (
-          <ComposerAttachmentButton
-            disabled={sending}
-            supportsFiles
-            onPickMedia={pick}
-            onPickFiles={() => pick("files")}
-          />
-        ) : null}
-        {channel.members.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Mention a member`}
-            accessibilityState={{ expanded: showMentionPopover }}
-            disabled={sending}
-            onPress={() => setManualMentionOpen((open) => !open)}
-            className={cn(
-              "size-10 items-center justify-center rounded-full active:opacity-70",
-              showMentionPopover ? "bg-primary/15" : "bg-transparent",
-            )}
+      <View className="relative gap-2">
+        {showsPopover ? (
+          <ComposerPopoverAnchor
+            passthrough={
+              !showsMention && (!showsDictationError || voice.state.errorCode === "no-speech")
+            }
           >
-            <Text
-              className={cn(
-                "font-t3-semibold text-base",
-                showMentionPopover ? "text-primary-text" : "text-foreground-muted",
-              )}
+            <View className="gap-2">
+              {showsMention ? (
+                <MentionPopover
+                  environmentId={environmentId}
+                  bots={props.bots}
+                  showEveryoneOption={showEveryoneOption}
+                  mentionMembers={mentionMembers}
+                  selectedMentionIds={selectedMentionIds}
+                  style={props.mentionPopoverStyle}
+                  onPick={pickMention}
+                />
+              ) : null}
+              {showsDictationLevel ? (
+                <ComposerDictationLevelPill audioLevels={voice.audioLevels} />
+              ) : null}
+              {showsDictationError ? (
+                <ComposerDictationError
+                  error={voice.state.error}
+                  code={voice.state.errorCode}
+                  onDismiss={voice.cancel}
+                />
+              ) : null}
+            </View>
+          </ComposerPopoverAnchor>
+        ) : null}
+
+        {props.replyTo ? (
+          <View className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-sheet/95 px-3 py-1.5">
+            <Pressable
+              accessibilityRole="button"
+              className="min-w-0 flex-1 active:opacity-70"
+              onPress={() => {
+                if (props.replyTo) props.onJumpToMessage?.(props.replyTo.id);
+              }}
             >
-              @
-            </Text>
-          </Pressable>
+              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                <T>
+                  Replying to <Var>{props.replyTo.author.name}</Var>:{" "}
+                  <Var>{openBotQuoteText(channelMessageCopyText(props.replyTo.message.text))}</Var>
+                </T>
+              </Text>
+            </Pressable>
+            <Pressable onPress={props.onCancelReply} hitSlop={6}>
+              <Text className="font-t3-medium text-xs text-primary-text">
+                <T>Cancel</T>
+              </Text>
+            </Pressable>
+          </View>
         ) : null}
-        <TextInput
-          value={body.text}
-          onChangeText={setText}
-          selection={selection}
-          onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
-          readOnly={voice.freezesEditor}
-          placeholder={gt`Message #${{ name: channel.name }}`}
-          placeholderTextColorClassName="accent-foreground-muted"
-          multiline
-          className="max-h-28 min-h-10 flex-1 rounded-xl border border-border-subtle bg-screen px-3 py-2 text-sm text-foreground"
-        />
-        {conversation.available && voice.isAvailable && !canSend && !sending && !showsStop ? (
-          <ComposerActionButton
-            accessibilityLabel={gt`Voice conversation`}
-            icon="headphones"
-            onPress={conversation.call.start}
+
+        {attachments.length > 0 ? (
+          <ComposerAttachmentStrip
+            environmentId={environmentId}
+            attachments={attachments}
+            onRemove={(id) => {
+              if (!sending) removeComposerDraftAttachment(key, id);
+            }}
+            onPressPreview={props.onPressPreview}
           />
         ) : null}
-        <ComposerDictationButton
-          state={voice.state}
-          statusLabel={presentation.statusLabel}
-          isAvailable={voice.isAvailable}
-          disabled={sending}
-          onStart={voice.start}
-          onStop={voice.stop}
-          onCancel={voice.cancel}
-        />
-        {showsStop ? (
-          <Button
-            size="compact"
-            tone="contrast"
-            icon="stop.fill"
-            label={gt`Stop`}
-            disabled={props.stopping}
-            loading={props.stopping}
-            onPress={() => props.onStop?.()}
-          />
-        ) : (
-          <Button
-            size="compact"
-            tone="primary"
-            icon="arrow.up"
-            label={gt`Send`}
-            disabled={!canSend}
-            loading={sending}
-            onPress={() => void send()}
-          />
-        )}
+
+        <ComposerSurface
+          animateLayout={false}
+          style={{
+            borderRadius: 24,
+            borderCurve: "circular",
+            overflow: "hidden",
+            paddingTop: 8,
+            paddingBottom: 4,
+            paddingHorizontal: 8,
+          }}
+        >
+          <View className="px-2">
+            <ComposerEditor
+              ref={editorRef}
+              inlineChips="citations-only"
+              environmentId={environmentId}
+              onGoToMessage={(citation) => props.onJumpToMessage?.(citation.messageId)}
+              multiline
+              value={body.text}
+              selection={selection}
+              readOnly={voice.freezesEditor || sending}
+              dictationEdit={voice.dictationEdit}
+              onChangeText={handleChangeText}
+              onSelectionChange={setSelectionBoth}
+              placeholder={gt`Message #${{ name: channel.name }}`}
+              singleLineCentered={false}
+              contentInsetVertical={0}
+              scrollEnabled={Platform.OS === "android" || contentHeight >= maxEditorHeight}
+              onContentSizeChange={({ height }) => setContentHeight(height)}
+              style={{ height: editorHeight }}
+              textStyle={textStyle}
+              onSubmit={() => void send()}
+              submitTitle={gt`Send`}
+            />
+          </View>
+          <View className="flex-row items-center justify-between pt-0.5">
+            <View className="flex-row items-center">
+              {capabilities !== undefined ? (
+                <ComposerAttachmentButton
+                  disabled={sending}
+                  supportsFiles
+                  onPickMedia={pick}
+                  onPickFiles={() => pick("files")}
+                />
+              ) : null}
+              {channel.members.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Mention a member`}
+                  accessibilityState={{ expanded: showMentionPopover }}
+                  disabled={sending}
+                  onPress={() => setManualMentionOpen((open) => !open)}
+                  className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
+                >
+                  <View
+                    className={cn(
+                      "size-8 items-center justify-center rounded-full",
+                      showMentionPopover ? "bg-primary/15" : "bg-transparent",
+                    )}
+                  >
+                    <Text
+                      className={cn(
+                        "font-t3-semibold text-base leading-none",
+                        showMentionPopover ? "text-primary-text" : "text-foreground-muted",
+                      )}
+                    >
+                      @
+                    </Text>
+                  </View>
+                </Pressable>
+              ) : null}
+            </View>
+            <View className="flex-row items-center">
+              {conversation.available && voice.isAvailable && !canSend && !sending && !showsStop ? (
+                <ComposerActionButton
+                  accessibilityLabel={gt`Voice conversation`}
+                  icon="headphones"
+                  onPress={conversation.call.start}
+                />
+              ) : null}
+              <ComposerDictationButton
+                state={voice.state}
+                statusLabel={presentation.statusLabel}
+                isAvailable={voice.isAvailable}
+                disabled={sending}
+                onStart={voice.start}
+                onStop={voice.stop}
+                onCancel={voice.cancel}
+              />
+              {sending || props.stopping ? (
+                <View className="size-[44px] shrink-0 items-center justify-center">
+                  <AppActivityIndicator size="small" />
+                </View>
+              ) : showsStop ? (
+                <ComposerActionButton
+                  accessibilityLabel={gt`Stop`}
+                  icon="stop.fill"
+                  variant="danger"
+                  onPress={() => props.onStop?.()}
+                />
+              ) : (
+                <ComposerActionButton
+                  accessibilityLabel={gt`Send`}
+                  icon="arrow.up"
+                  disabled={!canSend}
+                  onPress={() => void send()}
+                />
+              )}
+            </View>
+          </View>
+        </ComposerSurface>
       </View>
     </View>
   );

@@ -2,6 +2,12 @@ import { trackOpenBotChannelRead } from "@t3tools/client-runtime/state/thread-st
 import { AuthAccessWriteScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import type {
+  LegendListRef,
+  MaintainScrollAtEndOptions,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+} from "@legendapp/list/react";
 import {
   type AssistantCitation,
   type ChatAttachment,
@@ -32,6 +38,7 @@ import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
 import { resolveEffectiveReadAloudSettings } from "../../speech/dictatedBotReply";
 import { readAloudController } from "../../speech/readAloud";
@@ -70,7 +77,7 @@ import {
 } from "./ChannelNavigation";
 import { ChannelSearchBar } from "./ChannelSearchBar";
 import { ChannelSettingsSheet } from "./ChannelSettingsSheet";
-import { ChannelTimeline } from "./ChannelTimeline";
+import { ChannelTimeline, type ChannelTimelineActions } from "./ChannelTimeline";
 import {
   applyAutoMentionForMember,
   applyChannelCitationToDraft,
@@ -79,6 +86,7 @@ import {
   updateChannelDraft,
 } from "./channelDraftStore";
 import {
+  type ChannelRow,
   awaitingChannelReplies,
   channelReadAloudId,
   channelRows,
@@ -96,6 +104,44 @@ import {
 /** OpenBot's DICTATION_LIFETIME_MS: a reply after this long is not read aloud. */
 const DICTATED_REPLY_LIFETIME_MS = 10 * 60_000;
 const EMPTY_CHANNEL_THREADS: readonly OpenBotChannelThread[] = [];
+const EMPTY_WAITS: ReadonlyMap<string, ReadonlyArray<ReactNode>> = new Map();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const CHANNEL_TIMELINE_HEADER = <div aria-hidden className="h-3.5" />;
+const MAX_OLDER_JUMP_PAGES = 20;
+const CHANNEL_MAINTAIN_SCROLL_AT_END = {
+  animated: false,
+  on: {
+    dataChange: true,
+    footerLayout: false,
+    itemLayout: false,
+    layout: false,
+  },
+} as const satisfies MaintainScrollAtEndOptions;
+const CHANNEL_MAINTAIN_SCROLL_AT_END_STREAMING = {
+  animated: false,
+  on: {
+    dataChange: true,
+    footerLayout: false,
+    itemLayout: true,
+    layout: true,
+  },
+} as const satisfies MaintainScrollAtEndOptions;
+
+function rowsLikelyOverflow(rows: ReadonlyArray<ChannelRow>): boolean {
+  if (rows.length > 8) return true;
+  let estimatedPx = 0;
+  for (const row of rows) {
+    if (row.kind === "day" || row.kind === "routing" || row.kind === "reset") {
+      estimatedPx += 32;
+    } else {
+      const textLen = row.entry.message.text.length;
+      const attachmentPx = (row.entry.message.attachments?.length ?? 0) * 64;
+      estimatedPx += 64 + Math.ceil(textLen / 70) * 22 + attachmentPx;
+    }
+    if (estimatedPx > 600) return true;
+  }
+  return false;
+}
 
 interface PendingChannelSend {
   readonly id: string;
@@ -304,7 +350,8 @@ function ChannelView(props: {
   const draftKey = JSON.stringify([environmentId, channel.id]);
   const replyId = useChannelReplyId(draftKey);
   const inputRef = useRef<ComposerPromptEditorHandle>(null);
-  const [timelineViewport, setTimelineViewport] = useState<HTMLDivElement | null>(null);
+  const listRef = useRef<LegendListRef | null>(null);
+  const [timelineViewport, setTimelineViewport] = useState<HTMLElement | null>(null);
   const [expandedMessageIds, setExpandedMessageIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -316,6 +363,7 @@ function ChannelView(props: {
   const dragDepthRef = useRef(0);
   const [scrolledUpAtSequence, setScrolledUpAtSequence] = useState<number | null>(null);
   const [dismissedNewCountAtSequence, setDismissedNewCountAtSequence] = useState(0);
+  const [jumpingToTarget, setJumpingToTarget] = useState(false);
   const [replyReturn, setReplyReturn] = useState<{
     readonly fromMessageId: string;
     readonly scrollTop: number;
@@ -323,12 +371,26 @@ function ChannelView(props: {
   const [unreadBannerDismissed, setUnreadBannerDismissed] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
   const [continuingAll, setContinuingAll] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [readOnView] = useState(trackOpenBotChannelRead);
+  const [pageVisibleAndFocused, setPageVisibleAndFocused] = useState(
+    () =>
+      typeof document === "undefined" ||
+      (document.visibilityState === "visible" && document.hasFocus()),
+  );
   const highlightCleanupRef = useRef<(() => void) | null>(null);
   const jumpFrameRef = useRef<number | null>(null);
+  const jumpTokenRef = useRef(0);
+  const timelineViewportSizeRef = useRef<{
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
   const locale = useLocale();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels any active citation pulse, pending expand jump frame, and CSS range highlight on unmount
+  const waitText = useWaitText(channel.id, bots);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels any active citation pulse, pending jump frame, and CSS range highlight on unmount
   useEffect(
     () => () => {
+      jumpTokenRef.current += 1;
       if (jumpFrameRef.current !== null) {
         cancelAnimationFrame(jumpFrameRef.current);
         jumpFrameRef.current = null;
@@ -389,57 +451,91 @@ function ChannelView(props: {
       ]
     : page.messages;
   // Hide an optimistic bubble as soon as the persisted own message arrives on the live stream.
-  const visiblePendingSends = pendingSends.filter(
-    (pending) =>
-      !persistedMessages.some(
-        (entry) =>
-          entry.sequence > pending.afterSequence &&
-          isOwnOpenBotMessage(entry) &&
-          entry.message.text.trim() === pending.entry.message.text.trim() &&
-          (entry.message.attachments?.length ?? 0) ===
-            (pending.entry.message.attachments?.length ?? 0),
-      ),
-  );
+  const visiblePendingSends =
+    pendingSends.length === 0
+      ? pendingSends
+      : pendingSends.filter(
+          (pending) =>
+            !persistedMessages.some(
+              (entry) =>
+                entry.sequence > pending.afterSequence &&
+                isOwnOpenBotMessage(entry) &&
+                entry.message.text.trim() === pending.entry.message.text.trim() &&
+                (entry.message.attachments?.length ?? 0) ===
+                  (pending.entry.message.attachments?.length ?? 0),
+            ),
+        );
   const allMessages =
     visiblePendingSends.length > 0
       ? [...persistedMessages, ...visiblePendingSends.map((pending) => pending.entry)]
       : persistedMessages;
-  const pendingDecisionIds = new Set(
-    visiblePendingSends.filter((pending) => pending.decisionPending).map((pending) => pending.id),
-  );
-  const pendingSendingIds = new Set(
-    visiblePendingSends.filter((pending) => !pending.decisionPending).map((pending) => pending.id),
-  );
-  const reply = allMessages.find((entry) => entry.id == replyId) ?? null;
-  const rows = channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks);
+  const decisionPendingIds = visiblePendingSends
+    .filter((pending) => pending.decisionPending)
+    .map((pending) => pending.id);
+  const pendingDecisionIds =
+    decisionPendingIds.length > 0 ? new Set(decisionPendingIds) : EMPTY_STRING_SET;
+  const sendingPendingIds = visiblePendingSends
+    .filter((pending) => !pending.decisionPending)
+    .map((pending) => pending.id);
+  const pendingSendingIds =
+    sendingPendingIds.length > 0 ? new Set(sendingPendingIds) : EMPTY_STRING_SET;
+  const reply = replyId == null ? null : (allMessages.find((entry) => entry.id == replyId) ?? null);
   const olderCursor = history ? history.olderCursor : page.olderCursor;
   const olderCount = history ? history.olderCount : page.olderCount;
-  const unreadFromId =
-    unreadAtOpen > 0
-      ? (rows
-          .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
-          .at(-unreadAtOpen)?.key ??
-        rows.find((row) => row.kind != "day")?.key ??
-        null)
-      : null;
   const memberIds = channel.members.map((member) => member.agentId);
   const members = memberIds.flatMap((id) => bots.filter((bot) => bot.id === id));
   const lead = bots.find((bot) => bot.id === channel.leadAgentId);
   const nameOf = (id: string | null) =>
     id === null ? gt`A member` : (bots.find((bot) => bot.id === id)?.name ?? id);
-  const [readOnView] = useState(trackOpenBotChannelRead);
   const latestPersistedSequence = persistedMessages.at(-1)?.sequence ?? 0;
   const latestPersistedSequenceRef = useRef(latestPersistedSequence);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest sequence readable inside the passive scroll listener without re-attaching it on every message
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest sequence readable inside the scroll callback without re-creating it on every message
   useEffect(() => {
     latestPersistedSequenceRef.current = latestPersistedSequence;
   }, [latestPersistedSequence]);
 
-  const [pageVisibleAndFocused, setPageVisibleAndFocused] = useState(
-    () =>
-      typeof document === "undefined" ||
-      (document.visibilityState === "visible" && document.hasFocus()),
+  const setTimelineList = useStableCallback((list: LegendListRef | null) => {
+    listRef.current = list;
+    const scrollNode = list?.getScrollableNode() ?? null;
+    setTimelineViewport(scrollNode);
+    return () => {
+      if (listRef.current === list) listRef.current = null;
+      setTimelineViewport((current) => (current === scrollNode ? null : current));
+    };
+  });
+
+  const handleTimelineScroll = useStableCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      const scrollable = contentSize.height > layoutMeasurement.height + 80;
+      const distanceFromBottom = contentSize.height - layoutMeasurement.height - contentOffset.y;
+      const followingEnd = listRef.current?.getState().isFollowingEnd === true;
+      const away = scrollable && !followingEnd && distanceFromBottom > 80;
+      if (away) {
+        setScrolledUpAtSequence((current) => current ?? latestPersistedSequenceRef.current);
+      } else {
+        setScrolledUpAtSequence(null);
+        setDismissedNewCountAtSequence(0);
+        setJumpingToTarget(false);
+      }
+    },
   );
+
+  const handleTimelineLayout = useStableCallback(
+    (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
+      const { width, height } = event.nativeEvent.layout;
+      const previous = timelineViewportSizeRef.current;
+      timelineViewportSizeRef.current = { width, height };
+      if (previous === null || (previous.width === width && previous.height === height)) return;
+      if (searchOpen || jumpingToTarget || scrolledUpAtSequence !== null) return;
+      const list = listRef.current;
+      const scrollNode = list?.getScrollableNode();
+      if (scrollNode && scrollNode.scrollHeight > scrollNode.clientHeight + 2) {
+        void list?.scrollToEnd({ animated: false });
+      }
+    },
+  );
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks window focus and document visibility so channels are only marked read when actively viewed
   useEffect(() => {
     const view = timelineViewport?.ownerDocument.defaultView ?? window;
@@ -468,24 +564,6 @@ function ChannelView(props: {
       input,
     });
   }, [pageVisibleAndFocused, readOnView, summary, page.throughSequence, environmentId, markRead]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks scroll offset on the flex-col-reverse timeline viewport for ScrollToLatestButton
-  useEffect(() => {
-    if (!timelineViewport) return;
-    const onScroll = () => {
-      const scrollable = timelineViewport.scrollHeight > timelineViewport.clientHeight + 80;
-      const away = scrollable && Math.abs(timelineViewport.scrollTop) > 80;
-      if (away) {
-        setScrolledUpAtSequence((current) => current ?? latestPersistedSequenceRef.current);
-      } else {
-        setScrolledUpAtSequence(null);
-        setDismissedNewCountAtSequence(0);
-      }
-    };
-    onScroll();
-    timelineViewport.addEventListener("scroll", onScroll, { passive: true });
-    return () => timelineViewport.removeEventListener("scroll", onScroll);
-  }, [timelineViewport]);
 
   const openSearch = () => {
     setSearchOpen(true);
@@ -518,6 +596,18 @@ function ChannelView(props: {
     return () => view.removeEventListener("keydown", onKeyDown);
   }, [timelineViewport, searchOpen]);
 
+  const rows = channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks);
+  const initialScrollAtEnd = rowsLikelyOverflow(rows);
+  const rowKeys = new Set(rows.map((row) => row.key));
+  const unreadFromId =
+    unreadAtOpen > 0
+      ? (rows
+          .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
+          .at(-unreadAtOpen)?.key ??
+        rows.find((row) => row.kind != "day")?.key ??
+        null)
+      : null;
+
   const searchTerms = searchOpen
     ? searchQuery.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean)
     : [];
@@ -539,25 +629,40 @@ function ChannelView(props: {
   const searchMatchIds =
     searchOpen && searchMatchKeys.length > 0 ? new Set(searchMatchKeys) : undefined;
 
+  const scrollSearchMatchIntoView = useEffectEvent((matchKey: string) => {
+    const scrollNode = listRef.current?.getScrollableNode() ?? timelineViewport;
+    if (!scrollNode) return;
+    const doc = scrollNode.ownerDocument;
+    const target = doc.getElementById(`channel-row-${matchKey}`);
+    if (target) {
+      const view = doc.defaultView ?? window;
+      const topInset = Math.min(120, scrollNode.clientHeight / 3);
+      const targetTop =
+        scrollNode.scrollTop +
+        target.getBoundingClientRect().top -
+        scrollNode.getBoundingClientRect().top -
+        topInset;
+      scrollNode.scrollTo({
+        top: targetTop,
+        behavior: preferredChannelScrollBehavior(view),
+      });
+      return;
+    }
+    const rowIndex = rows.findIndex((row) => row.key === matchKey);
+    if (rowIndex >= 0) {
+      void listRef.current?.scrollToIndex({
+        index: rowIndex,
+        animated: false,
+        viewPosition: 0.35,
+      });
+    }
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the active search match into view when navigating search results
   useEffect(() => {
-    if (!activeSearchMatchId || !timelineViewport) return;
-    const target = timelineViewport.ownerDocument.getElementById(
-      `channel-row-${activeSearchMatchId}`,
-    );
-    if (!target) return;
-    const view = timelineViewport.ownerDocument.defaultView ?? window;
-    const topInset = Math.min(120, timelineViewport.clientHeight / 3);
-    const targetTop =
-      timelineViewport.scrollTop +
-      target.getBoundingClientRect().top -
-      timelineViewport.getBoundingClientRect().top -
-      topInset;
-    timelineViewport.scrollTo({
-      top: targetTop,
-      behavior: preferredChannelScrollBehavior(view),
-    });
-  }, [activeSearchMatchId, timelineViewport]);
+    if (!activeSearchMatchId) return;
+    scrollSearchMatchIntoView(activeSearchMatchId);
+  }, [activeSearchMatchId]);
 
   const isScrolledAway = scrolledUpAtSequence !== null;
   const newMessagesWhileScrolledUp =
@@ -569,10 +674,42 @@ function ChannelView(props: {
             !isOwnOpenBotMessage(entry),
         ).length;
 
+  const cancelPendingJump = () => {
+    jumpTokenRef.current += 1;
+    if (jumpFrameRef.current !== null) {
+      cancelAnimationFrame(jumpFrameRef.current);
+      jumpFrameRef.current = null;
+    }
+  };
+
+  const waitForElementAndRun = (
+    elementId: string,
+    token: number,
+    onFound: (element: HTMLElement) => void,
+    attemptsLeft = 16,
+  ) => {
+    if (jumpTokenRef.current !== token) return;
+    const doc = timelineViewport?.ownerDocument ?? document;
+    const element = doc.getElementById(elementId);
+    if (element) {
+      onFound(element);
+      return;
+    }
+    if (attemptsLeft <= 0) return;
+    jumpFrameRef.current = requestAnimationFrame(() => {
+      jumpFrameRef.current = null;
+      waitForElementAndRun(elementId, token, onFound, attemptsLeft - 1);
+    });
+  };
+
   const scrollToLatest = () => {
-    if (!timelineViewport) return;
-    const view = timelineViewport.ownerDocument.defaultView ?? window;
-    timelineViewport.scrollTo({ top: 0, behavior: preferredChannelScrollBehavior(view) });
+    cancelPendingJump();
+    setJumpingToTarget(false);
+    const list = listRef.current;
+    if (list) {
+      const view = timelineViewport?.ownerDocument.defaultView ?? window;
+      void list.scrollToEnd({ animated: preferredChannelScrollBehavior(view) === "smooth" });
+    }
     setScrolledUpAtSequence(null);
     setDismissedNewCountAtSequence(0);
     setReplyReturn(null);
@@ -580,19 +717,40 @@ function ChannelView(props: {
 
   const jumpToUnread = () => {
     setUnreadBannerDismissed(true);
-    if (!timelineViewport) return;
-    const doc = timelineViewport.ownerDocument;
+    setJumpingToTarget(true);
+    const scrollNode = listRef.current?.getScrollableNode() ?? timelineViewport;
+    if (!scrollNode) return;
+    const doc = scrollNode.ownerDocument;
+    const view = doc.defaultView ?? window;
+    const scrollToTarget = (target: HTMLElement) => {
+      const targetTop =
+        scrollNode.scrollTop +
+        target.getBoundingClientRect().top -
+        scrollNode.getBoundingClientRect().top -
+        16;
+      scrollNode.scrollTo({ top: targetTop, behavior: preferredChannelScrollBehavior(view) });
+    };
     const target =
       doc.getElementById("channel-unread-divider") ??
       (unreadFromId ? doc.getElementById(`channel-row-${unreadFromId}`) : null);
-    if (!target) return;
-    const view = doc.defaultView ?? window;
-    const targetTop =
-      timelineViewport.scrollTop +
-      target.getBoundingClientRect().top -
-      timelineViewport.getBoundingClientRect().top -
-      16;
-    timelineViewport.scrollTo({ top: targetTop, behavior: preferredChannelScrollBehavior(view) });
+    if (target) {
+      scrollToTarget(target);
+      return;
+    }
+    if (!unreadFromId) return;
+    const rowIndex = rows.findIndex((row) => row.key === unreadFromId);
+    if (rowIndex < 0 || !listRef.current) return;
+    cancelPendingJump();
+    const token = jumpTokenRef.current;
+    void listRef.current
+      .scrollToIndex({ index: rowIndex, animated: false, viewPosition: 0.15 })
+      .finally(() => {
+        if (jumpTokenRef.current !== token) return;
+        jumpFrameRef.current = requestAnimationFrame(() => {
+          jumpFrameRef.current = null;
+          waitForElementAndRun("channel-unread-divider", token, scrollToTarget);
+        });
+      });
   };
 
   const handleMarkBannerRead = async () => {
@@ -619,27 +777,35 @@ function ChannelView(props: {
   const returnToReply = () => {
     const saved = replyReturn;
     setReplyReturn(null);
-    if (!saved || !timelineViewport) return;
-    const doc = timelineViewport.ownerDocument;
+    const scrollNode = listRef.current?.getScrollableNode() ?? timelineViewport;
+    if (!saved || !scrollNode) return;
+    const doc = scrollNode.ownerDocument;
     const view = doc.defaultView ?? window;
+    const animated = preferredChannelScrollBehavior(view) === "smooth";
     const fromRow = doc.getElementById(`channel-row-${saved.fromMessageId}`);
     if (fromRow) {
-      const topInset = Math.min(120, timelineViewport.clientHeight / 3);
+      const topInset = Math.min(120, scrollNode.clientHeight / 3);
       const targetTop =
-        timelineViewport.scrollTop +
+        scrollNode.scrollTop +
         fromRow.getBoundingClientRect().top -
-        timelineViewport.getBoundingClientRect().top -
+        scrollNode.getBoundingClientRect().top -
         topInset;
-      timelineViewport.scrollTo({
+      scrollNode.scrollTo({
         top: targetTop,
         behavior: preferredChannelScrollBehavior(view),
       });
       return;
     }
-    timelineViewport.scrollTo({
-      top: saved.scrollTop,
-      behavior: preferredChannelScrollBehavior(view),
-    });
+    const rowIndex = rows.findIndex((row) => row.key === saved.fromMessageId);
+    if (rowIndex >= 0 && listRef.current) {
+      void listRef.current.scrollToIndex({
+        index: rowIndex,
+        animated,
+        viewPosition: 0.35,
+      });
+      return;
+    }
+    void listRef.current?.scrollToOffset({ offset: saved.scrollTop, animated });
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- archived channels close the shared settings sheet, including when another client archives them
@@ -674,6 +840,7 @@ function ChannelView(props: {
     attachments: ReadonlyArray<ChatAttachment>,
     byDictation: boolean,
   ) => {
+    setJumpingToTarget(false);
     const afterSequence = page.messages.at(-1)?.sequence ?? 0;
     const recipientAgentId = leadingAddress(text).mentions[0]?.id ?? null;
     const decisionPending =
@@ -729,7 +896,6 @@ function ChannelView(props: {
     return result._tag == "Success";
   };
   const activeRuns = openBotChannelActiveRuns(page);
-  const [stopping, setStopping] = useState(false);
   const stop = async (ids: ReadonlyArray<string>) => {
     if (stopping) return;
     setStopping(true);
@@ -778,37 +944,34 @@ function ChannelView(props: {
     if (!confirmed) return;
     await onTask(task.id, "cancel");
   };
-  const jumpToMessage = (
+
+  const revealLoadedMessage = (
     messageId: string,
     citation?: AssistantCitation,
     fromMessageId?: string,
-  ) => {
+  ): boolean => {
     const resolvedEntry = allMessages.find(
       (entry) => entry.id === messageId || entry.message.id === messageId,
     );
     const targetRowId = resolvedEntry?.id ?? messageId;
-    const target = document.getElementById(`channel-row-${targetRowId}`);
-    if (!target) {
-      toastManager.add({
-        type: "warning",
-        title:
-          olderCursor !== null
-            ? gt`Could not load the cited response`
-            : gt`The cited response is unavailable`,
-        ...(olderCursor !== null ? { description: gt`Click the citation to try again.` } : {}),
-      });
-      return;
-    }
+    const doc = timelineViewport?.ownerDocument ?? document;
+    const mountedTarget = doc.getElementById(`channel-row-${targetRowId}`);
+    const rowIndex = rows.findIndex((row) => row.key === targetRowId);
+    if (!mountedTarget && rowIndex < 0) return false;
+
+    cancelPendingJump();
+    const token = jumpTokenRef.current;
+    setJumpingToTarget(true);
+
     if (fromMessageId && fromMessageId !== targetRowId) {
+      const scrollNode = listRef.current?.getScrollableNode() ?? timelineViewport;
       setReplyReturn({
         fromMessageId,
-        scrollTop: timelineViewport?.scrollTop ?? 0,
+        scrollTop: scrollNode?.scrollTop ?? 0,
       });
     }
 
-    const reveal = () => {
-      const liveTarget = document.getElementById(`channel-row-${targetRowId}`);
-      if (!liveTarget) return;
+    const reveal = (liveTarget: HTMLElement) => {
       highlightCleanupRef.current?.();
       const source = citation
         ? Array.from(
@@ -819,11 +982,12 @@ function ChannelView(props: {
               element.dataset.assistantCitationSource === messageId,
           )
         : undefined;
+      const scrollContainer = listRef.current?.getScrollableNode() ?? timelineViewport;
       const dispose = revealCitationTarget({
         target: liveTarget,
         source,
         citation,
-        scrollContainer: timelineViewport,
+        scrollContainer,
         m: messages,
       });
       const cleanup = () => {
@@ -833,17 +997,11 @@ function ChannelView(props: {
       highlightCleanupRef.current = cleanup;
     };
 
-    if (jumpFrameRef.current !== null) {
-      cancelAnimationFrame(jumpFrameRef.current);
-      jumpFrameRef.current = null;
-    }
-
-    const targetEntry = resolvedEntry;
     const mayBeCollapsed =
-      targetEntry !== undefined &&
-      targetEntry.author.kind === "agent" &&
-      targetEntry.message.status !== "streaming" &&
-      isLongChannelMessage(expandChatTagReferences(targetEntry.message.text)) &&
+      resolvedEntry !== undefined &&
+      resolvedEntry.author.kind === "agent" &&
+      resolvedEntry.message.status !== "streaming" &&
+      isLongChannelMessage(expandChatTagReferences(resolvedEntry.message.text)) &&
       !expandedMessageIds.has(targetRowId);
 
     if (mayBeCollapsed) {
@@ -853,14 +1011,130 @@ function ChannelView(props: {
         next.add(targetRowId);
         return next;
       });
-      jumpFrameRef.current = requestAnimationFrame(() => {
-        jumpFrameRef.current = null;
-        reveal();
+    }
+
+    if (mountedTarget) {
+      if (mayBeCollapsed) {
+        jumpFrameRef.current = requestAnimationFrame(() => {
+          jumpFrameRef.current = null;
+          if (jumpTokenRef.current !== token) return;
+          const liveTarget = doc.getElementById(`channel-row-${targetRowId}`);
+          if (liveTarget) reveal(liveTarget);
+        });
+        return true;
+      }
+      reveal(mountedTarget);
+      return true;
+    }
+
+    const list = listRef.current;
+    if (!list) return true;
+    void list
+      .scrollToIndex({
+        index: rowIndex,
+        animated: false,
+        viewPosition: 0.35,
+      })
+      .finally(() => {
+        if (jumpTokenRef.current !== token) return;
+        jumpFrameRef.current = requestAnimationFrame(() => {
+          jumpFrameRef.current = null;
+          waitForElementAndRun(`channel-row-${targetRowId}`, token, reveal);
+        });
+      });
+    return true;
+  };
+
+  const revealLoadedMessageStable = useStableCallback(revealLoadedMessage);
+
+  const loadOlderUntilMessage = async (
+    messageId: string,
+    citation?: AssistantCitation,
+    fromMessageId?: string,
+  ) => {
+    cancelPendingJump();
+    const token = jumpTokenRef.current;
+    let cursor = olderCursor;
+    const seenIds = new Set(allMessages.map((entry) => entry.id));
+    const prependedMessageBatches: OpenBotChannelMessage[][] = [];
+    const prependedTaskBatches: ReadonlyArray<OpenBotChannelTask>[] = [];
+    let foundEntry: OpenBotChannelMessage | undefined;
+
+    for (let attempt = 0; attempt < MAX_OLDER_JUMP_PAGES && cursor !== null; attempt += 1) {
+      if (jumpTokenRef.current !== token) return;
+      const result = await readOlder({
+        environmentId,
+        input: { channelId: channel.id, beforeSequence: cursor },
+      });
+      if (jumpTokenRef.current !== token) return;
+      if (result._tag !== "Success") {
+        toastManager.add({
+          type: "warning",
+          title: gt`Could not load the cited response`,
+          description: gt`Click the citation to try again.`,
+        });
+        return;
+      }
+      const added: OpenBotChannelMessage[] = [];
+      for (const entry of result.value.messages) {
+        if (!seenIds.has(entry.id)) {
+          seenIds.add(entry.id);
+          added.push(entry);
+        }
+      }
+      prependedMessageBatches.unshift(added);
+      prependedTaskBatches.unshift(result.value.tasks);
+      const nextMessages = [...prependedMessageBatches.flat(), ...allMessages];
+      const nextTasks = [...prependedTaskBatches.flat(), ...(history?.tasks ?? [])].filter(
+        (task) =>
+          (task.state == "completed" || task.state == "cancelled") &&
+          !page.tasks.some((current) => current.id == task.id),
+      );
+      setOlder({
+        ...result.value,
+        messages: nextMessages,
+        tasks: nextTasks,
+      });
+      foundEntry = added.find((entry) => entry.id === messageId || entry.message.id === messageId);
+      if (foundEntry) break;
+      if (result.value.olderCursor === cursor) break;
+      cursor = result.value.olderCursor;
+    }
+
+    if (jumpTokenRef.current !== token) return;
+    if (!foundEntry) {
+      toastManager.add({
+        type: "warning",
+        title:
+          cursor !== null
+            ? gt`Could not load the cited response`
+            : gt`The cited response is unavailable`,
+        ...(cursor !== null ? { description: gt`Click the citation to try again.` } : {}),
       });
       return;
     }
+    const foundId = foundEntry.id;
+    jumpFrameRef.current = requestAnimationFrame(() => {
+      jumpFrameRef.current = null;
+      if (jumpTokenRef.current !== token) return;
+      revealLoadedMessageStable(foundId, citation, fromMessageId);
+    });
+  };
 
-    reveal();
+  const jumpToMessage = (
+    messageId: string,
+    citation?: AssistantCitation,
+    fromMessageId?: string,
+  ) => {
+    if (revealLoadedMessage(messageId, citation, fromMessageId)) return;
+    if (olderCursor !== null) {
+      void loadOlderUntilMessage(messageId, citation, fromMessageId);
+      return;
+    }
+    toastManager.add({
+      type: "warning",
+      title: gt`The cited response is unavailable`,
+    });
   };
 
   const applyPendingSearchJump = useEffectEvent(() => {
@@ -870,12 +1144,15 @@ function ChannelView(props: {
       (entry) => entry.id === pending.messageId || entry.message.id === pending.messageId,
     );
     const targetRowId = matched?.id ?? pending.messageId;
-    if (!document.getElementById(`channel-row-${targetRowId}`)) return;
+    const hasRow =
+      rows.some((row) => row.key === targetRowId) ||
+      Boolean(document.getElementById(`channel-row-${targetRowId}`));
+    if (!hasRow && olderCursor === null) return;
     clearChannelMessageJump(environmentId, channel.id, pending.messageId);
     jumpToMessage(targetRowId);
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to external global-search jump store and reveal the row once mounted.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to external global-search jump store and reveal the row once loaded.
   useEffect(() => {
     const schedule = () => {
       queueMicrotask(() => {
@@ -909,6 +1186,22 @@ function ChannelView(props: {
       end: nextText.length,
     });
     requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+  };
+
+  const handleReplyStable = useStableCallback(handleReply);
+  const handleDeleteStable = useStableCallback((entry: OpenBotChannelMessage) => {
+    void onDelete(entry);
+  });
+  const handleJumpToMessageStable = useStableCallback(
+    (messageId: string, fromMessageId?: string) => {
+      jumpToMessage(messageId, undefined, fromMessageId);
+    },
+  );
+  const handleCollapseMessageStable = useStableCallback(handleCollapseMessage);
+  const timelineActions: ChannelTimelineActions = {
+    onReply: handleReplyStable,
+    onDelete: handleDeleteStable,
+    onJumpToMessage: handleJumpToMessageStable,
   };
 
   const handleCiteChannelText = (
@@ -959,35 +1252,101 @@ function ChannelView(props: {
   };
   const working = channel.archived ? [] : openBotChannelWorkerIds(page);
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
-  const waits = new Map<string, ReactNode[]>();
+  const activeWaits = channel.archived ? undefined : page.waits;
+  let waits: ReadonlyMap<string, ReadonlyArray<ReactNode>> = EMPTY_WAITS;
   const notes = new Set<string>();
-  const waitText = useWaitText(channel.id, bots);
-  for (const wait of channel.archived ? [] : (page.waits ?? [])) {
-    const text = waitText(wait);
-    if (!text) continue;
-    const id = page.tasks.find((task) => task.id == wait.taskId)?.requestMessageId;
-    if (!id || !rows.some((row) => row.key == id)) {
-      notes.add(text);
-      continue;
+  if (activeWaits && activeWaits.length > 0) {
+    const nextWaits = new Map<string, ReactNode[]>();
+    for (const wait of activeWaits) {
+      const text = waitText(wait);
+      if (!text) continue;
+      const id = page.tasks.find((task) => task.id == wait.taskId)?.requestMessageId;
+      if (!id || !rowKeys.has(id)) {
+        notes.add(text);
+        continue;
+      }
+      const items = nextWaits.get(id) ?? [];
+      items.push(
+        <div
+          key={wait.taskId}
+          className="flex items-center justify-end gap-2 text-xs text-muted-foreground"
+        >
+          <span role="status">{text}</span>
+          {wait.reason == "agent-busy" ? (
+            <ReassignMenu
+              busy
+              members={members.filter((member) => member.id != wait.agentId)}
+              onPick={(agentId) => void onTask(wait.taskId, "reassign", agentId)}
+            />
+          ) : null}
+        </div>,
+      );
+      nextWaits.set(id, items);
     }
-    const items = waits.get(id) ?? [];
-    items.push(
-      <div
-        key={wait.taskId}
-        className="flex items-center justify-end gap-2 text-xs text-muted-foreground"
-      >
-        <span role="status">{text}</span>
-        {wait.reason == "agent-busy" ? (
-          <ReassignMenu
-            busy
-            members={members.filter((member) => member.id != wait.agentId)}
-            onPick={(agentId) => void onTask(wait.taskId, "reassign", agentId)}
-          />
-        ) : null}
-      </div>,
-    );
-    waits.set(id, items);
+    if (nextWaits.size > 0) waits = nextWaits;
   }
+
+  const handleTimelineLoad = useStableCallback(() => {
+    if (initialScrollAtEnd || searchOpen || jumpingToTarget) return;
+    const list = listRef.current;
+    const scrollNode = list?.getScrollableNode();
+    if (scrollNode && scrollNode.scrollHeight > scrollNode.clientHeight + 2) {
+      void list?.scrollToEnd({ animated: false });
+    }
+  });
+
+  const hasStreamingMessage = allMessages.some((entry) => entry.message.status === "streaming");
+  const timelineMaintainScrollAtEnd =
+    searchOpen || jumpingToTarget
+      ? false
+      : hasStreamingMessage
+        ? CHANNEL_MAINTAIN_SCROLL_AT_END_STREAMING
+        : CHANNEL_MAINTAIN_SCROLL_AT_END;
+  const timelineMaintainVisibleContentPosition = !searchOpen && !jumpingToTarget;
+  const timelineListHeader =
+    olderCursor === null && rows.length > 0 ? (
+      CHANNEL_TIMELINE_HEADER
+    ) : (
+      <div className="mx-auto w-full max-w-3xl px-4">
+        {olderCursor !== null ? (
+          <div className="flex justify-center pt-4 pb-2">
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={loadingOlder}
+              onClick={() => void loadOlder()}
+            >
+              {olderCount != undefined ? (
+                <T>
+                  Load <Var>{olderCount}</Var> older messages
+                </T>
+              ) : (
+                <T>Load older messages</T>
+              )}
+            </Button>
+          </div>
+        ) : null}
+        {rows.length === 0 ? (
+          <Empty className="my-16">
+            <EmptyHeader>
+              <EmptyMedia>
+                <ChannelAvatar
+                  environmentId={environmentId}
+                  channel={channel}
+                  bots={bots}
+                  className="size-14"
+                />
+              </EmptyMedia>
+              <EmptyTitle>{channel.name}</EmptyTitle>
+              {channel.title ? <EmptyDescription>{channel.title}</EmptyDescription> : null}
+              {channel.instructions ? (
+                <EmptyDescription>{channel.instructions}</EmptyDescription>
+              ) : null}
+            </EmptyHeader>
+          </Empty>
+        ) : null}
+      </div>
+    );
 
   const canDropFiles = !channel.archived && canSend;
   const showUnreadBanner = unreadAtOpen > 0 && !unreadBannerDismissed && unreadFromId !== null;
@@ -1140,74 +1499,31 @@ function ChannelView(props: {
               />
             </div>
           ) : null}
-          <div
-            ref={setTimelineViewport}
-            data-assistant-citation-viewport="true"
-            className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto"
-          >
-            <div>
-              {olderCursor !== null ? (
-                <div className="flex justify-center pt-4">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={loadingOlder}
-                    onClick={() => void loadOlder()}
-                  >
-                    {olderCount != undefined ? (
-                      <T>
-                        Load <Var>{olderCount}</Var> older messages
-                      </T>
-                    ) : (
-                      <T>Load older messages</T>
-                    )}
-                  </Button>
-                </div>
-              ) : null}
-              {rows.length === 0 ? (
-                <Empty className="my-16">
-                  <EmptyHeader>
-                    <EmptyMedia>
-                      <ChannelAvatar
-                        environmentId={environmentId}
-                        channel={channel}
-                        bots={bots}
-                        className="size-14"
-                      />
-                    </EmptyMedia>
-                    <EmptyTitle>{channel.name}</EmptyTitle>
-                    {channel.title ? <EmptyDescription>{channel.title}</EmptyDescription> : null}
-                    {channel.instructions ? (
-                      <EmptyDescription>{channel.instructions}</EmptyDescription>
-                    ) : null}
-                  </EmptyHeader>
-                </Empty>
-              ) : (
-                <ChannelTimeline
-                  environmentId={environmentId}
-                  rows={rows}
-                  messages={allMessages}
-                  bots={bots}
-                  unreadFromId={unreadFromId}
-                  archived={channel.archived}
-                  waits={waits}
-                  decisionRoutes={page.decisionRoutes}
-                  pendingDecisionIds={pendingDecisionIds}
-                  pendingSendingIds={pendingSendingIds}
-                  expandedMessageIds={expandedMessageIds}
-                  searchMatchIds={searchMatchIds}
-                  activeSearchMatchId={activeSearchMatchId}
-                  onCollapseMessage={handleCollapseMessage}
-                  actions={{
-                    onReply: handleReply,
-                    onDelete: (entry) => void onDelete(entry),
-                    onJumpToMessage: (messageId, fromMessageId) =>
-                      jumpToMessage(messageId, undefined, fromMessageId),
-                  }}
-                />
-              )}
-            </div>
-          </div>
+          <ChannelTimeline
+            environmentId={environmentId}
+            rows={rows}
+            messages={allMessages}
+            bots={bots}
+            unreadFromId={unreadFromId}
+            archived={channel.archived}
+            waits={waits}
+            decisionRoutes={page.decisionRoutes}
+            pendingDecisionIds={pendingDecisionIds}
+            pendingSendingIds={pendingSendingIds}
+            expandedMessageIds={expandedMessageIds}
+            searchMatchIds={searchMatchIds}
+            activeSearchMatchId={activeSearchMatchId}
+            onCollapseMessage={handleCollapseMessageStable}
+            actions={timelineActions}
+            listRef={setTimelineList}
+            initialScrollAtEnd={initialScrollAtEnd}
+            maintainScrollAtEnd={timelineMaintainScrollAtEnd}
+            maintainVisibleContentPosition={timelineMaintainVisibleContentPosition}
+            onScroll={handleTimelineScroll}
+            onLoad={handleTimelineLoad}
+            onLayout={handleTimelineLayout}
+            listHeader={timelineListHeader}
+          />
           {replyReturn !== null || isScrolledAway ? (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center gap-2 px-4">
               {replyReturn !== null ? (

@@ -45,6 +45,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
@@ -524,10 +525,33 @@ function EnvironmentOpenBotSection({
         >
           <ChannelAvatar environmentId={environmentId} channel={channel} bots={bots} />
           <View layout={{ flex: 1, gap: 2 }}>
-            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
-                {channel.name}
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text
+                fontSize={16}
+                fontWeight="medium"
+                color={theme.foreground}
+                numberOfLines={1}
+                layout={{ flexShrink: 1 }}
+              >
+                {`#${channel.name}`}
               </Text>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingLeft: 6,
+                  paddingRight: 6,
+                  paddingTop: 1,
+                  paddingBottom: 1,
+                }}
+                style={{ background: theme.subtle, cornerRadius: 8 }}
+              >
+                <Icon name="person.2" size={10} color={theme.secondary} />
+                <Text fontSize={11} fontWeight="medium" color={theme.secondary}>
+                  {String(channel.members.length)}
+                </Text>
+              </View>
               {channel.activeTasks > 0 ? (
                 <Text fontSize={12} fontWeight="medium" color={theme.primary}>
                   {m(msg("Working"))}
@@ -688,6 +712,32 @@ function EnvironmentOpenBotSection({
                               bots={bots}
                               size={48}
                             />
+                            {channel.members.length > 0 ? (
+                              <View
+                                layout={{
+                                  position: "absolute",
+                                  bottom: 0,
+                                  right: 0,
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  gap: 2,
+                                  paddingLeft: 4,
+                                  paddingRight: 4,
+                                  height: 16,
+                                  borderWidth: 1,
+                                }}
+                                style={{
+                                  background: theme.groupedCard,
+                                  borderColor: theme.border,
+                                  cornerRadius: 8,
+                                }}
+                              >
+                                <Icon name="person.2" size={9} color={theme.secondary} />
+                                <Text fontSize={10} fontWeight="semibold" color={theme.secondary}>
+                                  {String(channel.members.length)}
+                                </Text>
+                              </View>
+                            ) : null}
                             {showCount ? (
                               <View
                                 layout={{
@@ -731,7 +781,7 @@ function EnvironmentOpenBotSection({
                             textAlign="center"
                             numberOfLines={1}
                           >
-                            {channel.name}
+                            {`#${channel.name}`}
                           </Text>
                         </Pressable>
                       );

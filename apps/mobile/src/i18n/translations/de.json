@@ -2114,6 +2114,7 @@
   ],
   "464cc65a2e0e5981": "Quoted message isn't loaded yet.",
   "ae967e0a35efd1ae": "Quoted message is no longer in this channel.",
+  "00f2d6135b84489d": "Scroll to bottom",
   "7071c8e3ab521863": "Load older",
   "2240f79634b4ef97": ["Filter ", ["number"]],
   "22476fd7e2407d46": "Autor",
@@ -4669,6 +4670,8 @@
   "03f1112048414274": "No bots or channels yet",
   "ca08d9e0a3d11d85": "Create a bot or channel to start chatting.",
   "cd58fedc5527a0a1": ["Search messages for \"", ["query"], "\""],
+  "c0beddfa1f2c9a0b": "Channel",
+  "4eb9f15722252eaf": "Bot",
   "1b7c524fccf06537": "Needs you",
   "6922b9ed93bc5079": "Empty folder",
   "71d2de66b4bb2d90": "Loading bots and channels…",
@@ -6848,6 +6851,7 @@
       }
     ]
   ],
+  "6c1dfac5239933ad": ["Pinned messages (", ["count"], ")"],
   "6e1cf7870eb5af9c": "Paused",
   "6e1d559a3856612e": "Eingabe",
   "6e23c5cd99081fc7": "hat jemanden zugewiesen",
@@ -7271,6 +7275,9 @@
   "74e399545dcd6c39": "Nächsten Freitag",
   "74f297a7ce3240b7": "Die Ausführung konnte nicht abgebrochen werden",
   "74f2a3cac928b01b": "Alle anzeigen",
+  "075823c8fab1f48f": "Other chat",
+  "30b4bbcb8cf6365d": "Current chat",
+  "393530cc7a48162a": ["Pinned by ", ["name"]],
   "750644884d474a34": "Die t3.json des Repositorys oder den aktuellen Checkout verwenden.",
   "751a7c7e9d81ed38": "Ein Issue erstellen",
   "751b89fa8dee0f8e": "Username (optional)",
@@ -8389,6 +8396,8 @@
   "a84df6cdfcb1703f": "Connection not found.",
   "8610fc4ff4067d96": "Close editor",
   "1f765296ef3e450f": "Edit settings",
+  "c29990d0271f257c": "Pin important messages to find them quickly here.",
+  "dfcaa7a8efd41b6e": "You",
   "857121dd23c9e40b": "Export workflow",
   "857c47ff2907fa7a": "Abgebrochen",
   "85852bd4b2665f53": "Estimate cost",
@@ -11140,6 +11149,7 @@
   "aafa1688f71fffa6": "Restore version",
   "aafd11c2573b140b": "Geschlossen",
   "aafff7419638bdb2": "Du",
+  "9e7efc7aa9e65225": "Assistant",
   "ab1555e69ea98628": "Neuer Thread auf Branch",
   "ab1791be94df42b5": "Die Konnektivität des verwalteten Relays prüfen.",
   "ab1925265e8f195c": "Minuten",
@@ -12172,13 +12182,6 @@
   "bcc89d4ec2759476": ["Anhang · ", ["size"]],
   "bcd1d2e96d012db8": "Löse Konflikte, um zu mergen",
   "bcdbd67c1aa33eca": "Geschlossen",
-  "bce38c2ef6454666": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " arbeiten"
-  ],
   "00183a0bdc251da8": [
     {
       "i": 1,
@@ -13736,6 +13739,11 @@
   "d68415f421614d0b": ["Verknüpfen fehlgeschlagen: ", ["failure"]],
   "d69220a359d235f6": "Diagramm anzeigen",
   "d69a57a70661adbb": "Angeheftete Nachrichten",
+  "5e3bf891498cb522": ["Current chat (", ["count"], ")"],
+  "46694a7bc1cbc864": ["All (", ["count"], ")"],
+  "2b83d69214104fc8": "No pinned messages in this chat",
+  "df64f4cb76c98388": "No pinned messages",
+  "b42f27a4ab394008": [["count"], " pinned in other chats"],
   "d6b473a058bd2034": [
     [
       "count",
@@ -15711,6 +15719,7 @@
     ]
   ],
   "f3867dc4375508d8": "Nebenchats",
+  "62188cd5dea36d2d": [["count"], " total"],
   "f3884f4e29e50718": "Mit GitHub anmelden",
   "f39019c025583c31": "Link deaktivieren",
   "f398cfc4acb7b80c": ["Keine Threads in ", ["name"]],
@@ -15767,6 +15776,14 @@
       "v": "v"
     },
     " arbeitet"
+  ],
+  "e416533f5045075d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "are working"
   ],
   "f4482215b2e1d77f": "Anfrage wartet nicht mehr",
   "f4488cf0f532e8d7": [

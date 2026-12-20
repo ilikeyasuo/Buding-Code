@@ -46,6 +46,8 @@ export interface ComposerEditorProps {
       Partial<Pick<ServerProviderSkill, "path">>
   >;
   readonly models?: ReadonlyArray<SelectableMarkdownModel>;
+  /** Controls which inline tokens become native chips. Defaults to `"all"`. */
+  readonly inlineChips?: "all" | "citations-only";
   readonly selection?: ComposerEditorSelection;
   readonly placeholder?: string;
   /** Follows the placeholder, dimmed; the placeholder then wraps to show whole. */

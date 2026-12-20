@@ -8,7 +8,7 @@ import {
 import { openBotAvatar } from "@t3tools/shared/openbotAvatar";
 import { memberHue } from "@t3tools/shared/openbotChannelPresentation";
 import type { ReactNode } from "react";
-import { View } from "nitro-ui-renderer";
+import { Text, View } from "nitro-ui-renderer";
 
 import { useAssetUrl } from "../../state/assets.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -101,6 +101,34 @@ export function ChannelIconTile(props: {
   );
 }
 
+const COLLAGE_CELLS = 4;
+const COLLAGE_PITCH = 0.34;
+const COLLAGE_FACE = 0.63;
+const COLLAGE_COUNT = 0.46;
+
+type CollageCell = readonly [x: number, y: number];
+const COLLAGE_LEFT = -COLLAGE_PITCH / 2;
+const COLLAGE_RIGHT = COLLAGE_PITCH / 2;
+const COLLAGE_TOP = -COLLAGE_PITCH / 2;
+const COLLAGE_BOTTOM = COLLAGE_PITCH / 2;
+const COLLAGE_LAYOUTS: Readonly<Record<number, readonly CollageCell[]>> = {
+  2: [
+    [COLLAGE_LEFT, 0],
+    [COLLAGE_RIGHT, 0],
+  ],
+  3: [
+    [COLLAGE_LEFT, COLLAGE_TOP],
+    [COLLAGE_RIGHT, COLLAGE_TOP],
+    [0, COLLAGE_BOTTOM],
+  ],
+  4: [
+    [COLLAGE_LEFT, COLLAGE_TOP],
+    [COLLAGE_RIGHT, COLLAGE_TOP],
+    [COLLAGE_LEFT, COLLAGE_BOTTOM],
+    [COLLAGE_RIGHT, COLLAGE_BOTTOM],
+  ],
+};
+
 /** A custom picture takes priority over the generated face. */
 export function MemberAvatar(props: {
   readonly environmentId: EnvironmentId;
@@ -115,10 +143,13 @@ export function MemberAvatar(props: {
   const look = lookOf(props.bots, props.id);
   const avatar = openBotAvatar(look.seed, look.hue);
   const generated = (
-    <View layout={{ width: size, height: size }}>
-      <RemoteImage url={avatar.body} size={size} cornerRadius={0} />
+    <View
+      layout={{ width: size, height: size, overflow: "hidden" }}
+      style={{ cornerRadius: radius }}
+    >
+      <RemoteImage url={avatar.body} size={size} cornerRadius={radius} />
       <View layout={{ position: "absolute", left: 0, top: 0 }}>
-        <RemoteImage url={avatar.eyes} size={size} cornerRadius={0} />
+        <RemoteImage url={avatar.eyes} size={size} cornerRadius={radius} />
       </View>
     </View>
   );
@@ -133,37 +164,125 @@ export function MemberAvatar(props: {
   );
 }
 
-/** The channel's picture, its icon, or its first member's face. */
+function HiddenMemberCount(props: {
+  readonly count: number;
+  readonly size: number;
+  readonly cell: CollageCell;
+}) {
+  const theme = useTheme();
+  const disc = Math.round(props.size * COLLAGE_COUNT);
+  const [x, y] = props.cell;
+  const fontSize = Math.max(8, Math.round(disc * 0.55));
+  return (
+    <View
+      layout={{
+        position: "absolute",
+        left: props.count >= 10 ? 0 : props.size / 2 + x * props.size - disc / 2,
+        width: props.count >= 10 ? props.size : disc,
+        top: props.size / 2 + y * props.size - disc / 2,
+        alignItems: "center",
+      }}
+    >
+      <View
+        layout={{
+          minWidth: disc,
+          height: disc,
+          paddingLeft: 2,
+          paddingRight: 2,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+        style={{ background: theme.card, cornerRadius: disc / 2 }}
+      >
+        <Text fontSize={fontSize} fontWeight="semibold" color={theme.secondary} numberOfLines={1}>
+          {`+${props.count}`}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function ChannelMemberCollage(props: {
+  readonly environmentId: EnvironmentId;
+  readonly channel: Pick<OpenBotChannel, "members">;
+  readonly bots: ReadonlyArray<Look & Pick<OpenBotBot, "name">>;
+  readonly size: number;
+  readonly radius: number;
+}) {
+  const theme = useTheme();
+  const { size, radius } = props;
+  const total = props.channel.members.length;
+  const faceCount =
+    total <= COLLAGE_CELLS
+      ? total
+      : total - (COLLAGE_CELLS - 1) >= 10
+        ? COLLAGE_CELLS - 2
+        : COLLAGE_CELLS - 1;
+  const hidden = total - faceCount;
+  const single = total === 1;
+  const face = single ? Math.round(size * 0.82) : Math.round(size * COLLAGE_FACE);
+  const cells = COLLAGE_LAYOUTS[hidden > 0 ? faceCount + 1 : faceCount] ?? [[0, 0]];
+  return (
+    <View
+      layout={{
+        width: size,
+        height: size,
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+      }}
+      style={{ background: theme.subtle, cornerRadius: radius }}
+    >
+      {total === 0 ? <Icon name="person.2" size={size * 0.5} color={theme.secondary} /> : null}
+      {props.channel.members.slice(0, faceCount).map((member, index) => {
+        const [x, y] = cells[index] ?? [0, 0];
+        return (
+          <View
+            key={member.agentId}
+            layout={{
+              position: "absolute",
+              left: size / 2 + x * size - face / 2,
+              top: size / 2 + y * size - face / 2,
+            }}
+          >
+            <MemberAvatar
+              environmentId={props.environmentId}
+              bots={props.bots}
+              id={member.agentId}
+              name={props.bots.find((bot) => bot.id === member.agentId)?.name ?? member.agentId}
+              size={face}
+            />
+          </View>
+        );
+      })}
+      {hidden > 0 ? (
+        <HiddenMemberCount count={hidden} size={size} cell={cells[faceCount] ?? [0, 0]} />
+      ) : null}
+    </View>
+  );
+}
+
+/** The channel's picture, its icon, or a squircle collage of its members. */
 export function ChannelAvatar(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: Pick<OpenBotChannel, "members" | "icon" | "imageUrl">;
   readonly bots: ReadonlyArray<Look & Pick<OpenBotBot, "name">>;
   readonly size?: number;
 }) {
-  const theme = useTheme();
   const size = props.size ?? 36;
   const radius = size * 0.28;
   const { channel } = props;
-  const firstMember = channel.members[0]?.agentId;
   const fallback =
     channel.icon && CHANNEL_ICON_SYMBOLS[channel.icon.name] ? (
       <ChannelIconTile name={channel.icon.name} hue={channel.icon.hue} size={size} />
-    ) : firstMember ? (
-      <MemberAvatar
-        environmentId={props.environmentId}
-        bots={props.bots}
-        id={firstMember}
-        name={props.bots.find((bot) => bot.id === firstMember)?.name ?? firstMember}
-        size={size}
-        square
-      />
     ) : (
-      <View
-        layout={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}
-        style={{ background: theme.subtle, cornerRadius: radius }}
-      >
-        <Icon name="person.2" size={size * 0.5} color={theme.secondary} />
-      </View>
+      <ChannelMemberCollage
+        environmentId={props.environmentId}
+        channel={channel}
+        bots={props.bots}
+        size={size}
+        radius={radius}
+      />
     );
   return (
     <Picture

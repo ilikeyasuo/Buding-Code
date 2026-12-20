@@ -13,6 +13,11 @@ import {
   type OpenBotChannelRoutineRunStatus,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import {
+  assistantCitationLabel,
+  assistantCitationsToPlainText,
+  collectAssistantCitations,
+} from "@t3tools/shared/assistantCitations";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import {
@@ -37,7 +42,11 @@ import {
   UserMessageMedia,
 } from "../thread/MessageAttachments.tsx";
 import { ReadAloudButton } from "../voice/ReadAloud.tsx";
-import { openQuoteAssistantMessageSheet } from "../thread/AssistantCitationSheet.tsx";
+import {
+  citeSelection,
+  openAssistantCitationSheet,
+  openQuoteAssistantMessageSheet,
+} from "../thread/AssistantCitationSheet.tsx";
 import { MessageMarkdown } from "../thread/MessageMarkdown.tsx";
 import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars.tsx";
 
@@ -434,6 +443,8 @@ function MessageRow(props: {
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
   const text = expandChatTagReferences(message.text);
+  const citations = own ? collectAssistantCitations(text) : [];
+  const displayText = citations.length > 0 ? assistantCitationsToPlainText(text) : text;
   const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
   const hue = lookOf(props.bots, entry.author.id).hue;
   const quoted =
@@ -472,7 +483,7 @@ function MessageRow(props: {
         markdown: text,
         onCite: (citation) => props.actions.onCite?.(entry, citation),
       });
-    } else if (id === "copy") copyText(text);
+    } else if (id === "copy") copyText(displayText);
     else if (id === "delete") props.actions.onDelete(entry);
   };
   const time = formatMessageTimestamp(message.createdAt);
@@ -533,10 +544,11 @@ function MessageRow(props: {
         <View layout={{ alignItems: "flex-end", gap: 4, marginTop: continued ? 0 : 8 }}>
           {quote}
           {attachmentViews}
-          {message.text.trim().length > 0 ? (
+          {citations.length > 0 || displayText.trim().length > 0 ? (
             <View
               layout={{
                 maxWidth: "85%",
+                gap: 8,
                 paddingLeft: 14,
                 paddingRight: 14,
                 paddingTop: 10,
@@ -544,7 +556,53 @@ function MessageRow(props: {
               }}
               style={{ background: theme.userBubble, cornerRadius: 18 }}
             >
-              <MessageMarkdown threadRef={props.threadRef} text={text} variant="userBubble" />
+              {citations.length > 0 ? (
+                <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {citations.map((match) => (
+                    <Pressable
+                      key={`${match.start}:${match.end}`}
+                      onPress={() =>
+                        openAssistantCitationSheet({
+                          citation: match.citation,
+                          onOpenThread: (target) =>
+                            props.actions.onJumpToMessage?.(target.messageId),
+                        })
+                      }
+                      layout={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        paddingLeft: 8,
+                        paddingRight: 8,
+                        paddingTop: 4,
+                        paddingBottom: 4,
+                      }}
+                      style={{
+                        background: `${theme.userBubbleForeground}20`,
+                        cornerRadius: 10,
+                      }}
+                    >
+                      <Icon name="text.bubble" size={11} color={theme.userBubbleForeground} />
+                      <Text
+                        fontSize={12}
+                        fontWeight="medium"
+                        color={theme.userBubbleForeground}
+                        numberOfLines={1}
+                        iosRenderer="label"
+                      >
+                        {assistantCitationLabel(match.citation)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+              {displayText.trim().length > 0 ? (
+                <MessageMarkdown
+                  threadRef={props.threadRef}
+                  text={displayText}
+                  variant="userBubble"
+                />
+              ) : null}
             </View>
           ) : null}
           <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -600,7 +658,23 @@ function MessageRow(props: {
                   : { maxHeight: undefined, overflow: "visible" }
               }
             >
-              <MessageMarkdown threadRef={props.threadRef} text={text} streaming={streaming} />
+              <MessageMarkdown
+                threadRef={props.threadRef}
+                text={text}
+                streaming={streaming}
+                onCite={
+                  !props.archived && props.actions.onCite
+                    ? citeSelection(
+                        {
+                          environmentId,
+                          threadId: props.threadRef.threadId,
+                          messageId: MessageId.make(entry.id),
+                        },
+                        (citation) => props.actions.onCite?.(entry, citation),
+                      )
+                    : undefined
+                }
+              />
             </View>
           ) : null}
           {collapsible ? (

@@ -1,9 +1,4 @@
-import {
-  BotMessageProvider,
-  BotPins,
-  BotWaits,
-  BotSkillQuestion,
-} from "../openbot/BotMessageActions";
+import { BotMessageProvider, BotThreadBanners } from "../openbot/BotMessageActions";
 import { BrowserTakeoverCard } from "../browser/BrowserTakeoverCard";
 import { BotEmailConfirmCard } from "../openbot/BotEmailConfirmCard";
 import { BotAskUiCard } from "../openbot/BotAskUiCard";
@@ -1912,9 +1907,7 @@ function ThreadDetailBody(
                     thread={props.selectedThreadDetailRef}
                     projectId={props.selectedThread.projectId}
                   >
-                    <BotSkillQuestion />
-                    <BotWaits />
-                    <BotPins />
+                    <BotThreadBanners topInset={navigationHeaderHeight} />
                     {props.selectedThreadFeed !== undefined ? (
                       <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
                     ) : (

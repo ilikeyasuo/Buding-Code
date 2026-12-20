@@ -34,6 +34,7 @@ function contextAfter(suffix: string) {
 export function AssistantCitationSheet(props: {
   readonly citation: AssistantCitation;
   readonly onClose: () => void;
+  readonly onGoToMessage?: (citation: AssistantCitation) => void;
   readonly onRemove?: () => void;
   readonly onCommentChange?: (comment: string) => void;
   readonly canChangeComment?: (comment: string) => boolean;
@@ -112,6 +113,10 @@ export function AssistantCitationSheet(props: {
             onPress={() => {
               if (commentTooLong) return;
               close();
+              if (props.onGoToMessage) {
+                props.onGoToMessage(citation);
+                return;
+              }
               requestThreadMessageJump(scopedThreadKey(citation), citation.messageId);
               openLinkedThread(citation);
             }}

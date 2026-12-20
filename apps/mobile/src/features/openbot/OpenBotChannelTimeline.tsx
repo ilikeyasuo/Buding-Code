@@ -1,5 +1,3 @@
-import { AuthAccessWriteScope } from "@t3tools/contracts";
-import { useEnvironmentScope } from "../../state/session";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   ChatAttachmentId,
@@ -16,31 +14,38 @@ import {
 } from "@t3tools/contracts";
 import { createAssistantTextSelector } from "@t3tools/shared/assistantCitations";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { channelMessageCopyText } from "@t3tools/shared/openbotChannelCitations";
 import {
   formatHandoffMarkdown,
   isLongChannelMessage,
+  type ChannelRouting,
   type ChannelRow,
 } from "@t3tools/shared/openbotChannelPresentation";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
-import { T, useGT, Var } from "gt-react-native";
-import { Fragment, useState, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { T, useGT, useMessages, Var } from "gt-react-native";
+import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from "react";
+import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
-import { Menu } from "../../components/ui/Menu";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListSection } from "../../components/ui/ListSection";
+import { Menu } from "../../components/ui/Menu";
+import { Sheet } from "../../components/ui/Sheet";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
+import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
-import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import type { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { MessageAttachmentList } from "../threads/ThreadFeed";
-import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { hueName, lookOf, MemberAvatar } from "./OpenBotAvatars";
+
+type MarkdownNativeTextStyle = ReturnType<typeof useMarkdownPreviewStyles>["nativeTextStyle"];
 
 export interface ChannelTimelineActions {
   readonly onReply: (entry: OpenBotChannelMessage) => void;
@@ -49,6 +54,23 @@ export interface ChannelTimelineActions {
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onJumpToMessage?: (messageId: string) => void;
 }
+
+export interface ChannelTimelineContextValue {
+  readonly environmentId: EnvironmentId;
+  readonly canAdmin: boolean;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly archived: boolean;
+  readonly actions: ChannelTimelineActions;
+  readonly markdownTextStyle: MarkdownNativeTextStyle;
+  readonly formatTime: (iso: string) => string;
+  readonly onOpenLink: (href: string) => void;
+}
+
+const EMPTY_MESSAGES_BY_ID: ReadonlyMap<string, OpenBotChannelMessage> = new Map();
+
+export const ChannelTimelineContext = createContext<ChannelTimelineContextValue | null>(null);
+export const ChannelMessagesContext =
+  createContext<ReadonlyMap<string, OpenBotChannelMessage>>(EMPTY_MESSAGES_BY_ID);
 
 /** One id per channel message, scoped to its environment as the thread feed's ids are. */
 export const channelMessageReadAloudId = (
@@ -78,101 +100,205 @@ export function useRunStatusLabel() {
   };
 }
 
-export function ChannelTimeline(props: {
-  readonly environmentId: EnvironmentId;
-  readonly rows: ReadonlyArray<ChannelRow>;
-  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
-  readonly bots: ReadonlyArray<OpenBotBot>;
-  readonly waits: ReadonlyMap<string, ReactNode[]>;
-  readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
-  readonly unreadFromId: string | null;
-  readonly highlightedMessageId?: string | null;
-  readonly archived: boolean;
-  readonly onRowLayout?: (key: string, y: number) => void;
-  readonly actions: ChannelTimelineActions;
-}) {
-  const { rows, bots } = props;
-  const canAdmin = useEnvironmentScope(props.environmentId, AuthAccessWriteScope);
-  const statusLabel = useRunStatusLabel();
-  const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
+function decisionRoutesEqual(
+  a: OpenBotChannelDecisionRoute | undefined,
+  b: OpenBotChannelDecisionRoute | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
   return (
-    <View className="gap-1">
-      {rows.map((row) => (
-        <View
-          key={row.key}
-          className={cn(
-            row.key === props.highlightedMessageId && "-mx-2 rounded-2xl bg-primary/15 px-2 py-1",
-          )}
-          onLayout={
-            props.onRowLayout
-              ? ({ nativeEvent }) => props.onRowLayout?.(row.key, nativeEvent.layout.y)
-              : undefined
-          }
-        >
-          {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
-          {row.kind === "day" ? (
-            <DaySeparator at={row.at} />
-          ) : row.kind === "routing" ? (
-            <View className="flex-row flex-wrap items-center justify-center gap-1.5 py-1">
-              <Text className="text-xs text-foreground-muted">
-                {row.routing.action === "assigned" ? (
-                  <T context="a channel request went to this bot">Assigned to</T>
-                ) : (
-                  <T context="this bot keeps working on the channel request">Continuing with</T>
-                )}
-              </Text>
-              {row.routing.agentIds.map((agentId) => (
-                <Fragment key={agentId}>
-                  <MemberAvatar
-                    environmentId={props.environmentId}
-                    bots={bots}
-                    id={agentId}
-                    name={botName(agentId)}
-                    size={16}
-                  />
-                  <Text className="font-t3-medium text-xs text-foreground">{botName(agentId)}</Text>
-                </Fragment>
-              ))}
-            </View>
-          ) : row.kind === "routine" ? (
-            <Folded
-              label={row.entry.author.name}
-              badge={statusLabel(row.status)}
-              tone={row.status}
-              text={expandChatTagReferences(row.entry.message.text)}
-            />
-          ) : row.kind === "reset" ? (
-            <View className="flex-row items-center gap-3 py-2">
-              <View className="h-px flex-1 bg-border" />
-              <Text className="text-xs text-foreground-muted">
-                <T context="divider: members forgot the messages above">New conversation</T>
-              </Text>
-              <View className="h-px flex-1 bg-border" />
-            </View>
-          ) : row.kind === "notice" ? (
-            <Text className="self-center px-4 py-1 text-center text-xs text-foreground-muted">
-              {row.entry.message.text}
-            </Text>
-          ) : row.kind === "handoff" ? (
-            <Handoff entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
-          ) : row.kind === "commentary" ? (
-            <Commentary entry={row.entry} hue={lookOf(bots, row.entry.author.id).hue} />
-          ) : (
-            <MessageRow
-              canAdmin={canAdmin}
-              environmentId={props.environmentId}
-              entry={row.entry}
-              continued={row.continued}
-              messages={props.messages}
-              bots={bots}
-              decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
-              archived={props.archived}
-              actions={props.actions}
-            />
-          )}
-          {props.waits.get(row.key)}
-        </View>
+    a.mode === b.mode &&
+    a.confidence === b.confidence &&
+    a.reason === b.reason &&
+    a.modelLabel === b.modelLabel &&
+    a.targetBotIds.length === b.targetBotIds.length &&
+    a.targetBotIds.every((id, index) => id === b.targetBotIds[index]) &&
+    a.targetBotNames.length === b.targetBotNames.length &&
+    a.targetBotNames.every((name, index) => name === b.targetBotNames[index])
+  );
+}
+
+function channelMessagesEqual(a: OpenBotChannelMessage, b: OpenBotChannelMessage): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.sequence !== b.sequence ||
+    a.author.id !== b.author.id ||
+    a.author.name !== b.author.name ||
+    a.author.kind !== b.author.kind ||
+    a.message.text !== b.message.text ||
+    a.message.status !== b.message.status ||
+    a.message.createdAt !== b.message.createdAt ||
+    a.message.replyToMessageId !== b.message.replyToMessageId ||
+    a.message.itemType !== b.message.itemType ||
+    !decisionRoutesEqual(a.decisionRoute, b.decisionRoute)
+  ) {
+    return false;
+  }
+  const aAttachments = a.message.attachments;
+  const bAttachments = b.message.attachments;
+  if (aAttachments !== bAttachments) {
+    if ((aAttachments?.length ?? 0) !== (bAttachments?.length ?? 0)) return false;
+    if (aAttachments && bAttachments) {
+      for (let index = 0; index < aAttachments.length; index += 1) {
+        if (aAttachments[index]?.id !== bAttachments[index]?.id) return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function channelRowsEqual(prev: ChannelRow, next: ChannelRow): boolean {
+  if (prev === next) return true;
+  if (prev.kind !== next.kind || prev.key !== next.key) return false;
+  switch (prev.kind) {
+    case "day":
+      return prev.at === (next as typeof prev).at;
+    case "routing": {
+      const candidate = next as typeof prev;
+      return (
+        prev.routing.action === candidate.routing.action &&
+        prev.routing.agentIds.length === candidate.routing.agentIds.length &&
+        prev.routing.agentIds.every((id, index) => id === candidate.routing.agentIds[index])
+      );
+    }
+    case "routine": {
+      const candidate = next as typeof prev;
+      return prev.status === candidate.status && channelMessagesEqual(prev.entry, candidate.entry);
+    }
+    case "message": {
+      const candidate = next as typeof prev;
+      return (
+        prev.continued === candidate.continued && channelMessagesEqual(prev.entry, candidate.entry)
+      );
+    }
+    case "notice":
+    case "handoff":
+    case "reset":
+    case "commentary":
+      return channelMessagesEqual(prev.entry, (next as typeof prev).entry);
+  }
+}
+
+export interface ChannelTimelineRowProps {
+  readonly row: ChannelRow;
+  readonly showUnread: boolean;
+  readonly highlighted: boolean;
+  readonly decisionRoute?: OpenBotChannelDecisionRoute | undefined;
+  readonly waitNodes?: ReadonlyArray<ReactNode> | undefined;
+}
+
+function areChannelTimelineRowPropsEqual(
+  prev: ChannelTimelineRowProps,
+  next: ChannelTimelineRowProps,
+): boolean {
+  return (
+    prev.showUnread === next.showUnread &&
+    prev.highlighted === next.highlighted &&
+    prev.waitNodes === next.waitNodes &&
+    decisionRoutesEqual(prev.decisionRoute, next.decisionRoute) &&
+    channelRowsEqual(prev.row, next.row)
+  );
+}
+
+export const ChannelTimelineRow = memo(function ChannelTimelineRow(props: ChannelTimelineRowProps) {
+  const ctx = use(ChannelTimelineContext);
+  if (!ctx) return null;
+  const { row } = props;
+  return (
+    <View className="pb-1">
+      <View className={cn(props.highlighted && "-mx-2 rounded-2xl bg-primary/15 px-2 py-1")}>
+        {row.kind !== "day" && props.showUnread ? <UnreadDivider /> : null}
+        {row.kind === "day" ? (
+          <DaySeparator at={row.at} />
+        ) : row.kind === "routing" ? (
+          <RoutingRow environmentId={ctx.environmentId} bots={ctx.bots} routing={row.routing} />
+        ) : row.kind === "routine" ? (
+          <RoutineRow entry={row.entry} status={row.status} />
+        ) : row.kind === "reset" ? (
+          <ResetDivider />
+        ) : row.kind === "notice" ? (
+          <Text className="self-center px-4 py-1 text-center text-xs text-foreground-muted">
+            {row.entry.message.text}
+          </Text>
+        ) : row.kind === "handoff" ? (
+          <Handoff
+            entry={row.entry}
+            hue={lookOf(ctx.bots, row.entry.author.id).hue}
+            markdownTextStyle={ctx.markdownTextStyle}
+            onOpenLink={ctx.onOpenLink}
+            onJumpToMessage={ctx.actions.onJumpToMessage}
+          />
+        ) : row.kind === "commentary" ? (
+          <Commentary entry={row.entry} hue={lookOf(ctx.bots, row.entry.author.id).hue} />
+        ) : (
+          <MessageRow
+            entry={row.entry}
+            continued={row.continued}
+            decisionRoute={props.decisionRoute}
+            ctx={ctx}
+          />
+        )}
+        {props.waitNodes}
+      </View>
+    </View>
+  );
+}, areChannelTimelineRowPropsEqual);
+
+function RoutingRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly routing: ChannelRouting;
+}) {
+  const botName = (id: string) => props.bots.find((bot) => bot.id === id)?.name ?? id;
+  return (
+    <View className="flex-row flex-wrap items-center justify-center gap-1.5 py-1">
+      <Text className="text-xs text-foreground-muted">
+        {props.routing.action === "assigned" ? (
+          <T context="a channel request went to this bot">Assigned to</T>
+        ) : (
+          <T context="this bot keeps working on the channel request">Continuing with</T>
+        )}
+      </Text>
+      {props.routing.agentIds.map((agentId) => (
+        <Fragment key={agentId}>
+          <MemberAvatar
+            environmentId={props.environmentId}
+            bots={props.bots}
+            id={agentId}
+            name={botName(agentId)}
+            size={16}
+          />
+          <Text className="font-t3-medium text-xs text-foreground">{botName(agentId)}</Text>
+        </Fragment>
       ))}
+    </View>
+  );
+}
+
+function RoutineRow(props: {
+  readonly entry: OpenBotChannelMessage;
+  readonly status: OpenBotChannelRoutineRunStatus;
+}) {
+  const statusLabel = useRunStatusLabel();
+  return (
+    <Folded
+      label={props.entry.author.name}
+      badge={statusLabel(props.status)}
+      tone={props.status}
+      text={expandChatTagReferences(props.entry.message.text)}
+    />
+  );
+}
+
+function ResetDivider() {
+  return (
+    <View className="flex-row items-center gap-3 py-2">
+      <View className="h-px flex-1 bg-border" />
+      <Text className="text-xs text-foreground-muted">
+        <T context="divider: members forgot the messages above">New conversation</T>
+      </Text>
+      <View className="h-px flex-1 bg-border" />
     </View>
   );
 }
@@ -280,12 +406,47 @@ function Commentary({
   );
 }
 
+const ChannelMarkdown = memo(function ChannelMarkdown(props: {
+  readonly markdown: string;
+  readonly own: boolean;
+  readonly preserveSoftBreaks: boolean;
+  readonly textStyle: MarkdownNativeTextStyle;
+  readonly onLinkPress: (href: string) => void;
+  readonly onGoToMessage?: ((citation: AssistantCitation) => void) | undefined;
+  readonly onCiteText?: ((selection: string) => void) | undefined;
+}) {
+  return (
+    <SelectableMarkdownText
+      markdown={props.markdown}
+      userMessage={props.own}
+      textStyle={props.textStyle}
+      preserveSoftBreaks={props.preserveSoftBreaks}
+      onLinkPress={props.onLinkPress}
+      onGoToMessage={props.onGoToMessage}
+      onCiteText={props.onCiteText}
+    />
+  );
+});
+
 /** A bot's task assignment or handoff note, folded to one line and rendered as Markdown when opened. */
-function Handoff({ entry, hue }: { readonly entry: OpenBotChannelMessage; readonly hue: number }) {
+function Handoff({
+  entry,
+  hue,
+  markdownTextStyle,
+  onOpenLink,
+  onJumpToMessage,
+}: {
+  readonly entry: OpenBotChannelMessage;
+  readonly hue: number;
+  readonly markdownTextStyle: MarkdownNativeTextStyle;
+  readonly onOpenLink: (href: string) => void;
+  readonly onJumpToMessage?: ((messageId: string) => void) | undefined;
+}) {
   const [open, setOpen] = useState(false);
-  const styles = useMarkdownPreviewStyles();
-  const openLink = useOpenPullRequest();
   const text = formatHandoffMarkdown(expandChatTagReferences(entry.message.text));
+  const handleGoToMessage = useStableCallback((citation: AssistantCitation) => {
+    onJumpToMessage?.(citation.messageId);
+  });
   return (
     <View className="gap-1 py-0.5 ps-10">
       <Pressable
@@ -310,12 +471,13 @@ function Handoff({ entry, hue }: { readonly entry: OpenBotChannelMessage; readon
       </Pressable>
       {open ? (
         <View className="border-l-2 border-border pl-3">
-          <SelectableMarkdownText
+          <ChannelMarkdown
             markdown={text}
-            userMessage={false}
-            textStyle={styles.nativeTextStyle}
+            own={false}
             preserveSoftBreaks={false}
-            onLinkPress={(href) => void openLink(href)}
+            textStyle={markdownTextStyle}
+            onLinkPress={onOpenLink}
+            onGoToMessage={onJumpToMessage ? handleGoToMessage : undefined}
           />
         </View>
       ) : null}
@@ -357,38 +519,79 @@ function DecisionRoutePill({
   );
 }
 
+function QuotedMessagePreview(props: {
+  readonly replyToMessageId: string;
+  readonly onJumpToMessage?: ((messageId: string) => void) | undefined;
+}) {
+  const messagesById = use(ChannelMessagesContext);
+  const quoted = messagesById.get(props.replyToMessageId);
+  if (quoted) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => props.onJumpToMessage?.(quoted.id)}
+        className="mb-1 border-l-2 border-border pl-2 active:opacity-70"
+      >
+        <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+          <Text className="font-t3-medium text-xs text-foreground-muted">{quoted.author.name}</Text>{" "}
+          {openBotQuoteText(channelMessageCopyText(quoted.message.text))}
+        </Text>
+      </Pressable>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => props.onJumpToMessage?.(props.replyToMessageId)}
+      className="mb-1 border-l-2 border-border pl-2 active:opacity-70"
+    >
+      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+        <T>Replying to an earlier message</T>
+      </Text>
+    </Pressable>
+  );
+}
+
 function MessageRow(props: {
-  readonly canAdmin: boolean;
-  readonly environmentId: EnvironmentId;
   readonly entry: OpenBotChannelMessage;
   readonly continued: boolean;
-  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
-  readonly bots: ReadonlyArray<OpenBotBot>;
   readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
-  readonly archived: boolean;
-  readonly actions: ChannelTimelineActions;
+  readonly ctx: ChannelTimelineContextValue;
 }) {
   const gt = useGT();
-  const styles = useMarkdownPreviewStyles();
-  const openLink = useOpenPullRequest();
-  const formatTime = useMessageTimeFormatter();
+  const m = useMessages();
   const [expanded, setExpanded] = useState(true);
-  const { entry, continued } = props;
+  const [quoteSelection, setQuoteSelection] = useState<ReturnType<
+    typeof collectMobileAssistantTextSelectors
+  > | null>(null);
+  const { entry, continued, ctx } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
   const text = expandChatTagReferences(message.text);
-  const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
-  const hue = lookOf(props.bots, entry.author.id).hue;
-  const quoted =
-    message.replyToMessageId != null
-      ? props.messages.find((candidate) => candidate.id == message.replyToMessageId)
-      : undefined;
+  const bot = ctx.bots.find((candidate) => candidate.id === entry.author.id);
+  const hue = lookOf(ctx.bots, entry.author.id).hue;
   const streaming = message.status === "streaming";
   const collapsible = entry.author.kind === "agent" && !streaming && isLongChannelMessage(text);
   const collapsed = collapsible && !expanded;
   const readable = entry.author.kind == "agent" && !streaming && message.text.trim().length > 0;
+  const citeWithSelector = (selector: {
+    readonly text: string;
+    readonly start: number;
+    readonly end: number;
+    readonly prefix: string;
+    readonly suffix: string;
+  }) => {
+    ctx.actions.onCite?.(entry, {
+      version: 1,
+      environmentId: ctx.environmentId,
+      threadId: ThreadId.make(`openbot-channel:${entry.channelId}`),
+      messageId: MessageId.make(entry.id),
+      ...selector,
+    });
+    setQuoteSelection(null);
+  };
   const citeSelection = (rawSelection: string) => {
-    if (props.archived || !props.actions.onCite) return;
+    if (ctx.archived || !ctx.actions.onCite) return;
     const excerpt = rawSelection.trim();
     if (!excerpt) return;
     if (excerpt.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) {
@@ -398,27 +601,47 @@ function MessageRow(props: {
       );
       return;
     }
+    const selectors = collectMobileAssistantTextSelectors(text, "0:0", excerpt, m);
+    if (selectors.length === 1) {
+      citeWithSelector(selectors[0]!.selector);
+      return;
+    }
+    if (selectors.length > 1) {
+      setQuoteSelection(selectors);
+      return;
+    }
     const index = text.indexOf(excerpt);
     const selector =
       index >= 0
         ? createAssistantTextSelector(text, index, index + excerpt.length)
         : { text: excerpt, start: 0, end: excerpt.length, prefix: "", suffix: "" };
     if (!selector) return;
-    props.actions.onCite(entry, {
-      version: 1,
-      environmentId: props.environmentId,
-      threadId: ThreadId.make(`openbot-channel:${entry.channelId}`),
-      messageId: MessageId.make(entry.id),
-      ...selector,
-    });
+    citeWithSelector(selector);
   };
+  const stableCiteSelection = useStableCallback(citeSelection);
+  const stableGoToMessage = useStableCallback((citation: AssistantCitation) => {
+    ctx.actions.onJumpToMessage?.(citation.messageId);
+  });
+  const mappedAttachments = useMemo(
+    () =>
+      message.attachments && message.attachments.length > 0
+        ? message.attachments.map((attachment): ChatAttachment => ({
+            type: attachment.kind,
+            id: ChatAttachmentId.make(attachment.id),
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.size,
+          }))
+        : null,
+    [message.attachments],
+  );
   const actions = [
-    ...(props.archived ? [] : [{ id: "reply", title: gt`Reply`, image: "arrow.uturn.backward" }]),
-    ...(!props.archived && text.trim().length > 0 && props.actions.onCite
+    ...(ctx.archived ? [] : [{ id: "reply", title: gt`Reply`, image: "arrow.uturn.backward" }]),
+    ...(!ctx.archived && text.trim().length > 0 && ctx.actions.onCite
       ? [{ id: "quote", title: gt`Quote excerpt`, image: "text.quote" }]
       : []),
     ...(text.length > 0 ? [{ id: "copy", title: gt`Copy`, image: "doc.on.doc" }] : []),
-    ...(props.archived || streaming || (!own && !props.canAdmin)
+    ...(ctx.archived || streaming || (!own && !ctx.canAdmin)
       ? []
       : [
           {
@@ -433,7 +656,7 @@ function MessageRow(props: {
     <View className="flex-row items-center gap-1">
       {readable ? (
         <ReadAloudButton
-          id={channelMessageReadAloudId(props.environmentId, entry)}
+          id={channelMessageReadAloudId(ctx.environmentId, entry)}
           text={message.text}
           buttonSize={28}
           iconSize={14}
@@ -446,12 +669,15 @@ function MessageRow(props: {
           accessibilityLabel={gt`Message actions`}
           actions={actions}
           onPressAction={({ nativeEvent }) => {
-            if (nativeEvent.event === "reply") props.actions.onReply(entry);
+            if (nativeEvent.event === "reply") ctx.actions.onReply(entry);
             else if (nativeEvent.event === "quote") {
-              const snippet = openBotQuoteText(text).slice(0, 240).trim();
+              const snippet = openBotQuoteText(channelMessageCopyText(message.text))
+                .slice(0, 240)
+                .trim();
               if (snippet) citeSelection(snippet);
-            } else if (nativeEvent.event === "copy") copyTextWithHaptic(text);
-            else if (nativeEvent.event === "delete") props.actions.onDelete(entry);
+            } else if (nativeEvent.event === "copy")
+              copyTextWithHaptic(channelMessageCopyText(message.text));
+            else if (nativeEvent.event === "delete") ctx.actions.onDelete(entry);
           }}
         >
           <View className="size-7 items-center justify-center">
@@ -471,55 +697,56 @@ function MessageRow(props: {
         <T context="a channel message was cut short">Stopped</T>
       </Text>
     ) : null;
-  const quote = quoted ? (
-    <Pressable
-      accessibilityRole="button"
-      onPress={() => props.actions.onJumpToMessage?.(quoted.id)}
-      className="mb-1 border-l-2 border-border pl-2 active:opacity-70"
-    >
-      <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-        <Text className="font-t3-medium text-xs text-foreground-muted">{quoted.author.name}</Text>{" "}
-        {openBotQuoteText(quoted.message.text)}
-      </Text>
-    </Pressable>
-  ) : message.replyToMessageId != null ? (
-    <Pressable
-      accessibilityRole="button"
-      onPress={() => props.actions.onJumpToMessage?.(message.replyToMessageId!)}
-      className="mb-1 border-l-2 border-border pl-2 active:opacity-70"
-    >
-      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-        <T>Replying to an earlier message</T>
-      </Text>
-    </Pressable>
-  ) : null;
-  const attachments =
-    message.attachments && message.attachments.length > 0 ? (
-      <View className="w-full max-w-[280px]">
-        <MessageAttachmentList
-          environmentId={props.environmentId}
-          attachments={message.attachments.map((attachment): ChatAttachment => ({
-            type: attachment.kind,
-            id: ChatAttachmentId.make(attachment.id),
-            name: attachment.name,
-            mimeType: attachment.mimeType,
-            sizeBytes: attachment.size,
-          }))}
-          onPressPreview={props.actions.onPressPreview}
-          onPlaybackStart={() => undefined}
-        />
-      </View>
+  const quote =
+    message.replyToMessageId != null ? (
+      <QuotedMessagePreview
+        replyToMessageId={message.replyToMessageId}
+        onJumpToMessage={ctx.actions.onJumpToMessage}
+      />
     ) : null;
+  const attachments = mappedAttachments ? (
+    <View className="w-full max-w-[280px]">
+      <MessageAttachmentList
+        environmentId={ctx.environmentId}
+        attachments={mappedAttachments}
+        onPressPreview={ctx.actions.onPressPreview}
+        onPlaybackStart={() => undefined}
+      />
+    </View>
+  ) : null;
   const markdown = (
-    <SelectableMarkdownText
+    <ChannelMarkdown
       markdown={text}
-      userMessage={own}
-      textStyle={styles.nativeTextStyle}
+      own={own}
       preserveSoftBreaks={own}
-      onLinkPress={(href) => void openLink(href)}
-      onCiteText={!props.archived && props.actions.onCite ? citeSelection : undefined}
+      textStyle={ctx.markdownTextStyle}
+      onLinkPress={ctx.onOpenLink}
+      onGoToMessage={ctx.actions.onJumpToMessage ? stableGoToMessage : undefined}
+      onCiteText={!ctx.archived && ctx.actions.onCite ? stableCiteSelection : undefined}
     />
   );
+  const quoteChooserSheet =
+    quoteSelection && quoteSelection.length > 0 && ctx.actions.onCite ? (
+      <Sheet title={gt`Choose quote source`} onClose={() => setQuoteSelection(null)}>
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ padding: 20 }}
+        >
+          <ListSection
+            title={gt`This text appears more than once. Choose the passage you selected.`}
+          >
+            {quoteSelection.map((choice) => (
+              <ListActionRow
+                key={choice.selector.start}
+                label={gt`Occurrence ${{ index: choice.index + 1 }} of ${{ count: choice.count }}`}
+                description={`${choice.selector.prefix}${choice.selector.text}${choice.selector.suffix}`}
+                onPress={() => citeWithSelector(choice.selector)}
+              />
+            ))}
+          </ListSection>
+        </ScrollView>
+      </Sheet>
+    ) : null;
 
   if (own) {
     return (
@@ -533,14 +760,15 @@ function MessageRow(props: {
           {status}
           {tools}
           <Text className="text-xs tabular-nums text-foreground-muted">
-            {formatTime(message.createdAt)}
+            {ctx.formatTime(message.createdAt)}
           </Text>
         </View>
         {props.decisionRoute ? (
           <View className="self-end">
-            <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+            <DecisionRoutePill route={props.decisionRoute} bots={ctx.bots} />
           </View>
         ) : null}
+        {quoteChooserSheet}
       </View>
     );
   }
@@ -550,8 +778,8 @@ function MessageRow(props: {
       <View className="w-[30px]">
         {continued ? null : (
           <MemberAvatar
-            environmentId={props.environmentId}
-            bots={props.bots}
+            environmentId={ctx.environmentId}
+            bots={ctx.bots}
             id={entry.author.id}
             name={entry.author.name}
             size={30}
@@ -568,7 +796,7 @@ function MessageRow(props: {
               <Text className="text-xs text-foreground-muted">{bot.title}</Text>
             ) : null}
             <Text className="text-xs tabular-nums text-foreground-muted">
-              {formatTime(message.createdAt)}
+              {ctx.formatTime(message.createdAt)}
             </Text>
           </View>
         )}
@@ -592,13 +820,14 @@ function MessageRow(props: {
         ) : null}
         {attachments ? <View className="mt-1.5">{attachments}</View> : null}
         {props.decisionRoute ? (
-          <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+          <DecisionRoutePill route={props.decisionRoute} bots={ctx.bots} />
         ) : null}
         <View className="min-h-7 flex-row items-center gap-2">
           {status}
           {tools}
         </View>
       </View>
+      {quoteChooserSheet}
     </View>
   );
 }

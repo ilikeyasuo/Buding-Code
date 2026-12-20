@@ -1,6 +1,9 @@
 import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@t3tools/client-runtime/text-paste";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
-import { collectComposerInlineTokens } from "@t3tools/shared/composerInlineTokens";
+import {
+  collectComposerInlineTokens,
+  type ComposerInlineToken,
+} from "@t3tools/shared/composerInlineTokens";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import { fileDisplayName } from "@t3tools/shared/path";
 import { composerContextEditorTokens, composerSkillLabels } from "../lib/composerContext";
@@ -41,6 +44,9 @@ import type { ComposerEditorProps, ComposerEditorSelection } from "./T3ComposerE
 const NATIVE_MODULE_NAME = "T3ComposerEditor";
 const EMPTY_SKILLS: NonNullable<ComposerEditorProps["skills"]> = [];
 const EMPTY_MODELS: NonNullable<ComposerEditorProps["models"]> = [];
+const EMPTY_INLINE_TOKENS: readonly ComposerInlineToken[] = [];
+const EMPTY_SKILL_LABELS = new Map<string, string>();
+const EMPTY_MODEL_TOKENS: readonly [] = [];
 
 type NativeEditorEvent = NativeSyntheticEvent<{
   readonly dictationId?: number;
@@ -119,6 +125,7 @@ export function ComposerEditor({
   ref,
   skills = EMPTY_SKILLS,
   models = EMPTY_MODELS,
+  inlineChips = "all",
   selection,
   style,
   textStyle,
@@ -141,14 +148,17 @@ export function ComposerEditor({
   const [, forceNativeEventRender] = useState(0);
   // Start history empty so restored drafts or recycled views receive a non-echo controlled payload.
   const nativeEventSnapshotsRef = useRef<ComposerNativeEventSnapshot[]>([]);
+  const citationsOnly = inlineChips === "citations-only";
   // Tokens advance from the previous committed value; render-phase state keeps
   // an abandoned render from leaking a trailing token into the next one.
   const [confirmedTokens, setConfirmedTokens] = useState(() => ({
     value: props.value,
-    tokens: collectComposerInlineTokens(props.value, { findMath: markdownMathRanges }),
+    tokens: citationsOnly
+      ? EMPTY_INLINE_TOKENS
+      : collectComposerInlineTokens(props.value, { findMath: markdownMathRanges }),
   }));
-  let tokens = confirmedTokens.tokens;
-  if (confirmedTokens.value !== props.value) {
+  let tokens = citationsOnly ? EMPTY_INLINE_TOKENS : confirmedTokens.tokens;
+  if (!citationsOnly && confirmedTokens.value !== props.value) {
     tokens = collectComposerInlineTokens(props.value, {
       findMath: markdownMathRanges,
       preserveTrailingFrom: confirmedTokens.tokens,
@@ -159,11 +169,23 @@ export function ComposerEditor({
   const handlePaste = useNativePaste((uris) => onPasteImages?.(uris));
 
   const skillLabels = useMemo(() => composerSkillLabels(skills), [skills]);
-  const { modelsBySource, modelTokens } = useComposerModelTokens(props.value, models);
+  const { modelsBySource, modelTokens } = useComposerModelTokens(
+    props.value,
+    citationsOnly ? EMPTY_MODELS : models,
+  );
   const chipTextColor = createNativeComposerTheme(theme).text;
   const tokensJson = useMemo(() => {
+    const editorTokens = composerContextEditorTokens(
+      props.value,
+      citationsOnly ? EMPTY_INLINE_TOKENS : tokens,
+      citationsOnly ? EMPTY_SKILL_LABELS : skillLabels,
+      citationsOnly ? EMPTY_MODEL_TOKENS : modelTokens,
+    );
     return JSON.stringify(
-      composerContextEditorTokens(props.value, tokens, skillLabels, modelTokens).map((token) => {
+      (citationsOnly
+        ? editorTokens.filter((token) => token.type === "citation")
+        : editorTokens
+      ).map((token) => {
         const model = token.type === "model" ? modelsBySource.get(token.source) : undefined;
         const record =
           token.type === "context"
@@ -207,6 +229,7 @@ export function ComposerEditor({
     );
   }, [
     props.value,
+    citationsOnly,
     tokens,
     props.context,
     skillLabels,

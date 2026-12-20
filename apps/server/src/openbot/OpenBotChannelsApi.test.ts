@@ -2500,4 +2500,166 @@ describe("OpenBotChannelsApi", () => {
         }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir, source)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "bounds channel page sizes, prunes irrelevant historical tasks, and scopes decision routes to page messages",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-openbot-page-perf-" });
+
+        yield* Effect.gen(function* () {
+          const { bots, database, service } = yield* OpenBotChannels;
+          const api = yield* OpenBotChannelsApi;
+          bots.upsert(designBot);
+          const channel = yield* api.save({ draft });
+          const current = service.store.get(channel.id);
+
+          const startAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+          const messages = Array.from({ length: 110 }, (_, index) => {
+            const sequence = index + 1;
+            const id = `msg-${sequence}`;
+            return {
+              id,
+              channelId: channel.id,
+              sequence,
+              author: { kind: "member" as const, id: "local", name: "You" },
+              taskId:
+                sequence === 50 ? "task-older-page" : sequence === 105 ? "task-latest-page" : null,
+              superseded: false,
+              message: {
+                id,
+                author: "user" as const,
+                text: `Message ${sequence}`,
+                createdAt: DateTime.formatIso(DateTime.add(startAt, { seconds: sequence })),
+                status: "completed" as const,
+              },
+            };
+          });
+
+          const makeTask = (
+            id: string,
+            overrides: Partial<ReturnType<typeof service.store.tasks>[number]> = {},
+          ) => ({
+            id,
+            channelId: channel.id,
+            parentTaskId: null,
+            rootTaskId: id,
+            ownerAgentId: designBot.id,
+            requestMessageId: "msg-1",
+            instruction: `Task ${id}`,
+            attachmentDraftIds: [],
+            expectedResult: "Done",
+            sourceMessageIds: ["msg-1"],
+            dependencies: [],
+            resources: [],
+            state: "completed" as const,
+            revision: 0,
+            assignmentCount: 1,
+            error: null,
+            ...overrides,
+          });
+
+          const tasks = [
+            // Historical completed/cancelled tasks off the initial page — should be pruned.
+            makeTask("task-old-completed", { requestMessageId: "msg-1", state: "completed" }),
+            makeTask("task-old-cancelled", { requestMessageId: "msg-2", state: "cancelled" }),
+            makeTask("task-old-failed-no-error", {
+              requestMessageId: "msg-3",
+              state: "failed",
+              error: null,
+            }),
+            // Stopped task with error + sibling sharing rootTaskId — must stay on initial page.
+            makeTask("task-stopped-root", {
+              requestMessageId: "msg-4",
+              state: "paused",
+              error: "Rate limited",
+            }),
+            makeTask("task-stopped-sibling", {
+              requestMessageId: "msg-4",
+              rootTaskId: "task-stopped-root",
+              parentTaskId: "task-stopped-root",
+              state: "completed",
+            }),
+            // Active waiting task + dependency + child — must stay on initial page.
+            makeTask("task-dep", { requestMessageId: "msg-5", state: "completed" }),
+            makeTask("task-waiting", {
+              requestMessageId: "msg-6",
+              state: "waiting",
+              dependencies: ["task-dep"],
+            }),
+            makeTask("task-waiting-child", {
+              requestMessageId: "msg-6",
+              rootTaskId: "task-waiting",
+              parentTaskId: "task-waiting",
+              state: "completed",
+            }),
+            // Task linked to a message on the older page (seq 50) + its root sibling.
+            makeTask("task-older-page", { requestMessageId: "msg-50", state: "completed" }),
+            makeTask("task-older-sibling", {
+              requestMessageId: "msg-50",
+              rootTaskId: "task-older-page",
+              parentTaskId: "task-older-page",
+              state: "completed",
+            }),
+            // Task linked to a message on the latest page (seq 105).
+            makeTask("task-latest-page", { requestMessageId: "msg-105", state: "completed" }),
+          ];
+
+          service.store.update(current, { messages, tasks }, "seed-page-perf");
+
+          const insertRoute = database.connection.prepare(
+            "INSERT OR REPLACE INTO t3_channel_decision_routes(channel_id, message_id, payload) VALUES(?, ?, ?)",
+          );
+          const routePayload = (reason: string) =>
+            JSON.stringify({
+              mode: "decision",
+              targetBotIds: [designBot.id],
+              targetBotNames: [designBot.name],
+              confidence: 95,
+              reason,
+              modelLabel: "test-model",
+            });
+          insertRoute.run(channel.id, "msg-1", routePayload("very old route"));
+          insertRoute.run(channel.id, "msg-50", routePayload("older page route"));
+          insertRoute.run(channel.id, "msg-105", routePayload("latest page route"));
+
+          const latest = Option.getOrThrow(yield* Stream.runHead(api.page(channel.id)));
+          expect(latest.messages).toHaveLength(40);
+          expect(latest.messages[0]?.sequence).toBe(71);
+          expect(latest.messages.at(-1)?.sequence).toBe(110);
+          expect(latest.olderCursor).toBe(71);
+          expect(latest.olderCount).toBe(70);
+          expect(latest.tasks.map((task) => task.id).sort()).toEqual([
+            "task-dep",
+            "task-latest-page",
+            "task-stopped-root",
+            "task-stopped-sibling",
+            "task-waiting",
+            "task-waiting-child",
+          ]);
+          expect(Object.keys(latest.decisionRoutes ?? {})).toEqual(["msg-105"]);
+          expect(
+            latest.messages.find((entry) => entry.id === "msg-105")?.decisionRoute?.reason,
+          ).toBe("latest page route");
+
+          const older = yield* api.older(channel.id, latest.olderCursor!);
+          expect(older.messages).toHaveLength(60);
+          expect(older.messages[0]?.sequence).toBe(11);
+          expect(older.messages.at(-1)?.sequence).toBe(70);
+          expect(older.olderCursor).toBe(11);
+          expect(older.olderCount).toBe(10);
+          expect(older.waits).toBeUndefined();
+          expect(older.startingTaskIds).toBeUndefined();
+          expect(older.tasks.map((task) => task.id).sort()).toEqual([
+            "task-older-page",
+            "task-older-sibling",
+          ]);
+          expect(Object.keys(older.decisionRoutes ?? {})).toEqual(["msg-50"]);
+          expect(older.messages.find((entry) => entry.id === "msg-50")?.decisionRoute?.reason).toBe(
+            "older page route",
+          );
+        }).pipe(Effect.scoped, Effect.provide(apiAt(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

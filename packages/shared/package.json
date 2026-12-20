@@ -21,6 +21,7 @@
     "./openbotSkills": "./src/openbotSkills.ts",
     "./openbotProfile": "./src/openbotProfile.ts",
     "./openbotAvatar": "./src/openbotAvatar.ts",
+    "./openbotChannelCitations": "./src/openbotChannelCitations.ts",
     "./openbotChannelPresentation": "./src/openbotChannelPresentation.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {

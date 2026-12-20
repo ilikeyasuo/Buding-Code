@@ -121,6 +121,9 @@ import {
   CHANNEL_FOLDER_LIMIT,
   type ChannelCommand,
   type ChannelDraft,
+  type ChannelMessage,
+  type ChannelPage,
+  type ChannelTask,
   type RoutineSchedule,
   channelFolderCoverage,
   folderInside,
@@ -187,6 +190,77 @@ export const viewerForSession = Effect.fn("OpenBotChannelsApi.viewerForSession")
 });
 /** Streaming replies change a channel many times a second; clients get at most this often. */
 const PUSH_INTERVAL = Duration.millis(100);
+const CHANNEL_INITIAL_PAGE_LIMIT = 40;
+const CHANNEL_OLDER_PAGE_LIMIT = 60;
+
+const isActiveChannelTask = (task: ChannelTask): boolean =>
+  task.state === "queued" || task.state === "running" || task.state === "waiting";
+
+const isStoppedAttentionTask = (task: ChannelTask): boolean =>
+  (task.state === "paused" || task.state === "failed") && Boolean(task.error);
+
+const pruneChannelPageTasks = (params: {
+  readonly tasks: ReadonlyArray<ChannelTask>;
+  readonly messages: ReadonlyArray<ChannelMessage>;
+  readonly includeActive: boolean;
+  readonly waits?: ReadonlyArray<{ readonly taskId: string }>;
+  readonly startingTaskIds?: ReadonlyArray<string>;
+}): ChannelTask[] => {
+  const { tasks, messages, includeActive, waits, startingTaskIds } = params;
+  if (tasks.length === 0) return [];
+
+  const seedIds = new Set<string>();
+  const keepIds = new Set<string>();
+  const keepRootIds = new Set<string>();
+  const messageIds = new Set<string>();
+  const messageTaskIds = new Set<string>();
+
+  for (const entry of messages) {
+    messageIds.add(entry.id);
+    if (entry.taskId !== null) messageTaskIds.add(entry.taskId);
+  }
+
+  if (includeActive) {
+    if (waits) {
+      for (const wait of waits) seedIds.add(wait.taskId);
+    }
+    if (startingTaskIds) {
+      for (const taskId of startingTaskIds) seedIds.add(taskId);
+    }
+  }
+
+  const keepTask = (task: ChannelTask) => {
+    keepIds.add(task.id);
+    keepRootIds.add(task.rootTaskId);
+    if (task.parentTaskId !== null) keepIds.add(task.parentTaskId);
+    for (const dependencyId of task.dependencies) keepIds.add(dependencyId);
+  };
+
+  for (const task of tasks) {
+    if (
+      seedIds.has(task.id) ||
+      messageTaskIds.has(task.id) ||
+      messageIds.has(task.requestMessageId) ||
+      (includeActive && (isActiveChannelTask(task) || isStoppedAttentionTask(task)))
+    ) {
+      keepTask(task);
+    }
+  }
+
+  if (keepIds.size === 0 && keepRootIds.size === 0) return [];
+
+  for (const task of tasks) {
+    if (
+      keepIds.has(task.id) ||
+      keepRootIds.has(task.rootTaskId) ||
+      (task.parentTaskId !== null && keepIds.has(task.parentTaskId))
+    ) {
+      keepTask(task);
+    }
+  }
+
+  return tasks.filter((task) => keepIds.has(task.id) || keepRootIds.has(task.rootTaskId));
+};
 
 const failure = (reason: OpenBotChannelErrorReason, message: string) =>
   new OpenBotChannelError({ reason, message });
@@ -603,12 +677,15 @@ const make = Effect.gen(function* () {
   ): Map<string, OpenBotChannelDecisionRoute> => {
     const routes = new Map<string, OpenBotChannelDecisionRoute>();
     if (messageIds.size === 0) return routes;
+    const ids = [...messageIds];
+    const placeholders = ids.map(() => "?").join(", ");
     const rows = db
-      .prepare("SELECT message_id, payload FROM t3_channel_decision_routes WHERE channel_id=?")
-      .all(channelId);
+      .prepare(
+        `SELECT message_id, payload FROM t3_channel_decision_routes WHERE channel_id=? AND message_id IN (${placeholders})`,
+      )
+      .all(channelId, ...ids);
     for (const row of rows) {
       const messageId = String(row.message_id);
-      if (!messageIds.has(messageId)) continue;
       const decoded = decodeDecisionRoute(String(row.payload));
       if (Option.isSome(decoded)) routes.set(messageId, decoded.value);
     }
@@ -620,7 +697,35 @@ const make = Effect.gen(function* () {
     before?: number,
   ) {
     const viewer = yield* ChannelViewer;
-    const page = yield* attempt(() => service.page(channelId, before));
+    const limit = before === undefined ? CHANNEL_INITIAL_PAGE_LIMIT : CHANNEL_OLDER_PAGE_LIMIT;
+    const page = yield* attempt((): ChannelPage => {
+      const stored = service.store.page(channelId, before, limit);
+      if (before !== undefined) {
+        return {
+          ...stored,
+          tasks: pruneChannelPageTasks({
+            tasks: stored.tasks,
+            messages: stored.messages,
+            includeActive: false,
+          }),
+        };
+      }
+      const tasksWithSeen = service.store.withSeenDependencies(channelId, stored.tasks);
+      const waits = service.taskWaits(channelId, tasksWithSeen);
+      const startingTaskIds = service.startingTaskIds(channelId, tasksWithSeen);
+      return {
+        ...stored,
+        tasks: pruneChannelPageTasks({
+          tasks: tasksWithSeen,
+          messages: stored.messages,
+          includeActive: true,
+          waits,
+          startingTaskIds,
+        }),
+        ...(waits.length > 0 ? { waits } : {}),
+        ...(startingTaskIds.length > 0 ? { startingTaskIds } : {}),
+      };
+    });
     const decisionRoutingEnabled = yield* attempt(() => readDecisionRoutingEnabled(channelId));
     const messageIds = new Set(page.messages.map((entry) => entry.id));
     const routes = yield* attempt(() => readDecisionRoutesForChannel(channelId, messageIds));

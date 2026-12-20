@@ -17946,6 +17946,7 @@
   "a304b478ac9d5bd6": "サイドバーの背景",
   "a30bfdd2aa8ed3ad": "Device role tag",
   "a30c0c3311abd999": "ピン留めしたメッセージ",
+  "edc49e42e6e68c6f": "Current chat",
   "a30cf22729b62ba6": "キュー",
   "a30dc33a397d1c4f": [
     "Skipped (row limit): ",
@@ -18307,6 +18308,7 @@
   "a6528cf818473317": [["environment"], " に再接続しています"],
   "a659bed4106e7758": "Delete plan",
   "a65ad03dda72be9a": "All",
+  "8398158c2035eacf": "No pinned messages in this chat",
   "a65b3d08581f3b91": [
     [
       "term",
@@ -23773,6 +23775,7 @@
   "d68d8b376473e14c": "Bud Code が収集する仮名化された製品の使用状況データを含め、データの取り扱いについて。",
   "d69220a359d235f6": "図を表示",
   "d69a57a70661adbb": "Pinned messages",
+  "ce2d3ac4fec5745e": "Filter pinned messages",
   "d69bb0ef69e83d91": "Server link invite created",
   "d69e8b15bbce5a81": [["bot"], " failed in #", ["channel"]],
   "d6a3ce01f1a7330f": "このアプリ",

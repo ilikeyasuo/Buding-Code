@@ -19,6 +19,7 @@ import {
   type OpenBotUnreadChange,
 } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
+import { channelMessageCopyText } from "@t3tools/shared/openbotChannelCitations";
 import {
   compareHiddenBots,
   duplicateOpenBotFolder,
@@ -52,6 +53,7 @@ import { ListSection } from "../../components/ui/ListSection";
 import { Menu } from "../../components/ui/Menu";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
@@ -597,6 +599,7 @@ function EnvironmentOpenBotSection({
   );
 
   const [collapsed, setCollapsed] = useState<readonly string[]>([]);
+  const [kindFilter, setKindFilter] = useState<"all" | "channel" | "agent">("all");
   const [attentionOpen, setAttentionOpen] = useState(true);
   const [showArchived, setShowArchived] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
@@ -660,6 +663,7 @@ function EnvironmentOpenBotSection({
   const isSearching = normalizedQuery.length > 0;
 
   const matchesBot = (bot: OpenBotBot) => {
+    if (kindFilter === "channel") return false;
     if (!isSearching) return true;
     const latestTitle = reads.get(bot.id)?.latest?.title ?? "";
     return (
@@ -670,9 +674,10 @@ function EnvironmentOpenBotSection({
   };
 
   const matchesChannel = (channel: OpenBotChannelSummary) => {
+    if (kindFilter === "agent") return false;
     if (!isSearching) return true;
     const previewText = channel.lastMessage?.text
-      ? expandChatTagReferences(channel.lastMessage.text)
+      ? channelMessageCopyText(channel.lastMessage.text)
       : "";
     return (
       channel.name.toLocaleLowerCase().includes(normalizedQuery) ||
@@ -819,7 +824,7 @@ function EnvironmentOpenBotSection({
       channel.activeTasks > 0
         ? gt`Working · ${{ count: channel.activeTasks }} active`
         : channel.lastMessage?.text
-          ? expandChatTagReferences(channel.lastMessage.text)
+          ? channelMessageCopyText(channel.lastMessage.text)
           : gt`Unread messages`;
     attentionItems.push({
       key: `channel:${channel.id}`,
@@ -1169,7 +1174,7 @@ function EnvironmentOpenBotSection({
     const previewLine =
       item.kind === "channel"
         ? item.channel.lastMessage?.text
-          ? expandChatTagReferences(item.channel.lastMessage.text)
+          ? channelMessageCopyText(item.channel.lastMessage.text)
           : item.channel.title || gt`No messages yet`
         : reads.get(item.bot.id)?.latest?.title
           ? expandChatTagReferences(reads.get(item.bot.id)!.latest!.title)
@@ -1200,12 +1205,14 @@ function EnvironmentOpenBotSection({
             className="min-h-16 flex-row items-center gap-3 bg-grouped-card px-4 py-3"
           >
             {item.kind === "channel" ? (
-              <ChannelAvatar
-                environmentId={environmentId}
-                channel={item.channel}
-                bots={bots}
-                size={40}
-              />
+              <View className="size-10 overflow-hidden rounded-xl">
+                <ChannelAvatar
+                  environmentId={environmentId}
+                  channel={item.channel}
+                  bots={bots}
+                  size={40}
+                />
+              </View>
             ) : (
               <MemberAvatar
                 environmentId={environmentId}
@@ -1218,6 +1225,15 @@ function EnvironmentOpenBotSection({
 
             <View className="min-w-0 flex-1 gap-0.5">
               <View className="flex-row items-center gap-1.5">
+                {item.kind === "channel" ? (
+                  <Text
+                    textRole="body"
+                    className="font-t3-semibold text-primary-text"
+                    numberOfLines={1}
+                  >
+                    #
+                  </Text>
+                ) : null}
                 <Text
                   textRole="body"
                   className={cn(
@@ -1228,6 +1244,27 @@ function EnvironmentOpenBotSection({
                 >
                   {name}
                 </Text>
+                {item.kind === "channel" ? (
+                  <View className="flex-row items-center gap-0.5 rounded-md bg-primary/10 px-1.5 py-0.5">
+                    <Text textRole="micro" className="font-t3-medium text-primary-text">
+                      <T>Channel</T>
+                    </Text>
+                    {item.channel.members.length > 0 ? (
+                      <Text
+                        textRole="micro"
+                        className="font-t3-medium text-primary-text tabular-nums"
+                      >
+                        · {item.channel.members.length}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : (
+                  <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                    <Text textRole="micro" className="font-t3-medium text-foreground-muted">
+                      <T>Bot</T>
+                    </Text>
+                  </View>
+                )}
                 {isFolderPinned ? (
                   <SymbolView name="pin" size={11} tintColorClassName="accent-foreground-muted" />
                 ) : null}
@@ -1311,6 +1348,18 @@ function EnvironmentOpenBotSection({
         />
       ) : null}
 
+      {activeChannels.length > 0 && visibleBots.length > 0 ? (
+        <SegmentedControl
+          selected={kindFilter}
+          onSelect={setKindFilter}
+          options={[
+            { value: "all", label: gt`All` },
+            { value: "channel", label: gt`Channels` },
+            { value: "agent", label: gt`Bots` },
+          ]}
+        />
+      ) : null}
+
       {pinnedItems.length > 0 ? (
         <View className="-mx-1 flex-row flex-wrap">
           {pinnedItems.map((item) => {
@@ -1340,7 +1389,7 @@ function EnvironmentOpenBotSection({
                   >
                     <View className="relative size-[52px]">
                       {item.kind === "channel" ? (
-                        <View className="size-[52px] overflow-hidden rounded-full">
+                        <View className="size-[52px] overflow-hidden rounded-2xl">
                           <ChannelAvatar
                             environmentId={environmentId}
                             channel={item.channel}
@@ -1357,6 +1406,13 @@ function EnvironmentOpenBotSection({
                           size={52}
                         />
                       )}
+                      {item.kind === "channel" ? (
+                        <View className="absolute -bottom-0.5 -left-0.5 size-4 items-center justify-center rounded-md border border-screen bg-primary">
+                          <Text textRole="micro" className="font-t3-bold text-primary-foreground">
+                            #
+                          </Text>
+                        </View>
+                      ) : null}
                       {item.kind === "channel" && item.unreadCount > 0 ? (
                         <View className="absolute -top-0.5 -right-0.5 min-w-5 items-center justify-center rounded-full border-2 border-screen bg-primary px-1 py-0.5">
                           <Text
@@ -1445,12 +1501,14 @@ function EnvironmentOpenBotSection({
                       className="min-h-14 flex-row items-center gap-3 bg-grouped-card px-4 py-2.5"
                     >
                       {entry.kind === "channel" ? (
-                        <ChannelAvatar
-                          environmentId={environmentId}
-                          channel={entry.channel}
-                          bots={bots}
-                          size={36}
-                        />
+                        <View className="size-9 overflow-hidden rounded-xl">
+                          <ChannelAvatar
+                            environmentId={environmentId}
+                            channel={entry.channel}
+                            bots={bots}
+                            size={36}
+                          />
+                        </View>
                       ) : (
                         <MemberAvatar
                           environmentId={environmentId}
@@ -1461,13 +1519,33 @@ function EnvironmentOpenBotSection({
                         />
                       )}
                       <View className="min-w-0 flex-1 gap-0.5">
-                        <Text
-                          textRole="footnote"
-                          className="font-t3-semibold text-foreground"
-                          numberOfLines={1}
-                        >
-                          {entry.kind === "channel" ? entry.channel.name : entry.bot.name}
-                        </Text>
+                        <View className="flex-row items-center gap-1.5">
+                          <Text
+                            textRole="footnote"
+                            className="shrink font-t3-semibold text-foreground"
+                            numberOfLines={1}
+                          >
+                            {entry.kind === "channel" ? `# ${entry.channel.name}` : entry.bot.name}
+                          </Text>
+                          <View
+                            className={cn(
+                              "rounded-md px-1.5 py-0.5",
+                              entry.kind === "channel" ? "bg-primary/10" : "bg-subtle",
+                            )}
+                          >
+                            <Text
+                              textRole="micro"
+                              className={cn(
+                                "font-t3-medium",
+                                entry.kind === "channel"
+                                  ? "text-primary-text"
+                                  : "text-foreground-muted",
+                              )}
+                            >
+                              {entry.kind === "channel" ? <T>Channel</T> : <T>Bot</T>}
+                            </Text>
+                          </View>
+                        </View>
                         <Text
                           textRole="caption"
                           className={

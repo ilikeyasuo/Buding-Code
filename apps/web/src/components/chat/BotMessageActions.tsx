@@ -63,6 +63,7 @@ import {
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { toastManager } from "../ui/toast";
+import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 
 type Action = OpenBotMessageChange["change"];
 
@@ -309,7 +310,7 @@ function BotPinnedMessagesScope({
   const botId = bot?.id ?? "code";
   return (
     <BotPinnedMessagesPopover
-      key={botId}
+      key={`${thread.environmentId}:${botId}:${thread.threadId}`}
       thread={thread}
       botId={botId}
       botName={bot?.name ?? null}
@@ -318,6 +319,8 @@ function BotPinnedMessagesScope({
     />
   );
 }
+
+type PinnedMessagesScopeFilter = "current" | "all";
 
 function BotPinnedMessagesPopover({
   thread,
@@ -342,9 +345,13 @@ function BotPinnedMessagesPopover({
   const state = AsyncResult.getOrElse(snapshot, () => null);
   const jump = useOpenBotMessage();
   const [open, setOpen] = useState(false);
+  const [scope, setScope] = useState<PinnedMessagesScopeFilter>("current");
 
-  const pins = state?.pins ?? [];
-  if (!hasBot && pins.length === 0) return null;
+  const allPins = state?.pins ?? [];
+  const currentPins = allPins.filter((pin) => pin.threadId === threadId);
+  if (!hasBot && allPins.length === 0) return null;
+
+  const visiblePins = scope === "current" ? currentPins : allPins;
 
   const unpin = async (messageId: MessageId, sourceThreadId: ThreadId) => {
     if (!canOperate) return;
@@ -356,16 +363,24 @@ function BotPinnedMessagesPopover({
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) {
+          setScope("current");
+        }
+      }}
+    >
       <PopoverTrigger
         render={
           <Button
             type="button"
-            size={pins.length > 0 ? "xs" : "icon-xs"}
+            size={currentPins.length > 0 ? "xs" : "icon-xs"}
             variant="ghost"
             aria-label={
-              pins.length > 0
-                ? gt`Pinned messages (${{ count: pins.length }})`
+              currentPins.length > 0
+                ? gt`Pinned messages (${{ count: currentPins.length }})`
                 : gt`Pinned messages`
             }
             title={gt`Pinned messages`}
@@ -373,17 +388,46 @@ function BotPinnedMessagesPopover({
         }
       >
         <PinIcon aria-hidden />
-        {pins.length > 0 ? <span className="tabular-nums">{pins.length}</span> : null}
+        {currentPins.length > 0 ? <span className="tabular-nums">{currentPins.length}</span> : null}
       </PopoverTrigger>
-      <PopoverPopup align="end" className="w-80">
-        <PopoverTitle>
-          <T>Pinned messages</T>
-        </PopoverTitle>
-        {pins.length === 0 ? (
+      <PopoverPopup align="end" width="md">
+        <div className="flex flex-col gap-2">
+          <PopoverTitle>
+            <T>Pinned messages</T>
+          </PopoverTitle>
+          <ToggleGroup
+            className="w-full *:flex-1"
+            aria-label={gt`Filter pinned messages`}
+            value={[scope]}
+            onValueChange={([next]) => {
+              if (next === "current" || next === "all") {
+                setScope(next);
+              }
+            }}
+          >
+            <ToggleGroupItem value="current">
+              <T>Current chat</T>
+              {currentPins.length > 0 ? (
+                <span className="tabular-nums opacity-70">{currentPins.length}</span>
+              ) : null}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="all">
+              <T>All</T>
+              {allPins.length > 0 ? (
+                <span className="tabular-nums opacity-70">{allPins.length}</span>
+              ) : null}
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+        {visiblePins.length === 0 ? (
           <div className="flex flex-col items-center gap-1.5 py-6 text-center" role="status">
             <PinIcon className="size-5 text-muted-foreground/60" aria-hidden />
             <p className="text-sm font-medium">
-              <T>No pinned messages</T>
+              {scope === "current" ? (
+                <T>No pinned messages in this chat</T>
+              ) : (
+                <T>No pinned messages</T>
+              )}
             </p>
             <p className="text-xs text-muted-foreground">
               <T>Pin important messages to find them quickly here.</T>
@@ -391,11 +435,14 @@ function BotPinnedMessagesPopover({
           </div>
         ) : (
           <div className="mt-2 max-h-80 divide-y overflow-y-auto">
-            {pins.map((pin) => {
+            {visiblePins.map((pin) => {
               const authorLabel =
                 pin.author === "user"
                   ? gt({ context: "author of the user's own message" })`You`
                   : (botName ?? gt`Bot`);
+              const meta = [authorLabel, scope === "all" ? pin.threadTitle : null, pin.pinnedBy]
+                .filter((part): part is string => Boolean(part))
+                .join(" · ");
               return (
                 <div
                   className="flex items-start gap-2 py-2"
@@ -413,9 +460,7 @@ function BotPinnedMessagesPopover({
                       jump({ environmentId, threadId: pin.threadId, messageId: pin.messageId });
                     }}
                   >
-                    <span className="truncate text-xs text-muted-foreground">
-                      {authorLabel} · {pin.threadTitle} · {pin.pinnedBy}
-                    </span>
+                    <span className="truncate text-xs text-muted-foreground">{meta}</span>
                     <span className="line-clamp-3 wrap-anywhere">{pin.text}</span>
                   </button>
                   {canOperate ? (

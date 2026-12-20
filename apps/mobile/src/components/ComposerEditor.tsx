@@ -7,7 +7,7 @@ import { AsyncResult } from "effect/reactivity";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useMessages, T, useGT, plural, part } from "gt-react-native";
 import { useEffect, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { AssistantCitation, EnvironmentId } from "@t3tools/contracts";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { resolveComposerChipRange } from "@t3tools/shared/composerInlineTokens";
@@ -60,9 +60,12 @@ export type ComposerEditorProps = NativeComposerEditorProps & {
   readonly environmentId?: EnvironmentId;
   readonly onOpenMention?: (path: string) => void;
   readonly onOpenAttachment?: (attachment: ComposerDocumentAttachment) => void;
+  readonly onGoToMessage?: (citation: AssistantCitation) => void;
   readonly chipsInert?: boolean;
   readonly onInertChipPress?: () => void;
 };
+
+const EMPTY_MODELS: NonNullable<NativeComposerEditorProps["models"]> = [];
 
 export function ComposerEditor({
   acceptPendingContextPaste,
@@ -72,6 +75,7 @@ export function ComposerEditor({
   environmentId,
   onOpenMention,
   onOpenAttachment,
+  onGoToMessage,
   chipsInert,
   onInertChipPress,
   ...props
@@ -282,7 +286,7 @@ export function ComposerEditor({
       <NativeComposerEditor
         key={hidden ? "hidden" : "visible"}
         {...props}
-        models={models}
+        models={props.inlineChips === "citations-only" ? EMPTY_MODELS : models}
         enterBehavior={props.enterBehavior ?? preferredEnterBehavior}
         onChangeText={changeText}
         readResetGeneration={readResetGeneration}
@@ -296,20 +300,22 @@ export function ComposerEditor({
             onInertChipPress?.();
             return;
           }
-          const path = composerMentionPath(selection.source, draft.context);
-          if (path && onOpenMention) {
-            onOpenMention(path);
-            return;
-          }
-          const model = enrichedModelReference(selection.source, models);
-          if (model) {
-            Dialog.alert(model.label, enrichedModelDetails(model));
-            return;
-          }
-          const document = composerDocumentAttachment(selection.source, draft.context);
-          if (document && onOpenAttachment) {
-            onOpenAttachment(document);
-            return;
+          if (props.inlineChips !== "citations-only") {
+            const path = composerMentionPath(selection.source, draft.context);
+            if (path && onOpenMention) {
+              onOpenMention(path);
+              return;
+            }
+            const model = enrichedModelReference(selection.source, models);
+            if (model) {
+              Dialog.alert(model.label, enrichedModelDetails(model));
+              return;
+            }
+            const document = composerDocumentAttachment(selection.source, draft.context);
+            if (document && onOpenAttachment) {
+              onOpenAttachment(document);
+              return;
+            }
           }
           setOpened({ ...selection, original: props.value, generation: readResetGeneration() });
         }}
@@ -332,6 +338,7 @@ export function ComposerEditor({
         <AssistantCitationSheet
           citation={selectedCitation}
           onClose={() => setOpened(null)}
+          onGoToMessage={onGoToMessage}
           onRemove={removeSelected}
           onCommentChange={commentSelectedCitation}
           canChangeComment={

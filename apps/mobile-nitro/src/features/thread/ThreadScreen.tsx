@@ -1,10 +1,10 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import {
   BotMessageProvider,
-  BotPins,
   BotSkillQuestion,
   BotWaits,
   takePendingBotPinJump,
+  useBotPins,
 } from "../openbot/BotMessageActions.tsx";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -750,9 +750,48 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : []),
   ];
 
+  const botPins = useBotPins(threadRef, projectId);
+  const [unreadMessage, setUnreadMessage] = useState<MessageId | null>(null);
+  const [pinJumpMessage, setPinJumpMessage] = useState<MessageId | null>(() =>
+    takePendingBotPinJump(environmentId, threadId),
+  );
+  const [pinJumpNonce, setPinJumpNonce] = useState(0);
+  const openBotPins = useCallback(() => {
+    botPins?.openSheet({
+      open: (id) => {
+        if (id !== threadId) {
+          navigation.push("Thread", {
+            environmentId,
+            threadId: id,
+            title: "",
+            subtitle: "",
+          });
+        }
+      },
+      onJump: (messageId) => {
+        setPinJumpMessage(messageId);
+        setPinJumpNonce((count) => count + 1);
+      },
+    });
+  }, [botPins, environmentId, navigation, threadId]);
+
   // apps/mobile reaches these from its command palette and the thread row; Nitro has no palette.
   const threadMenuItems = [
     ...activityMenuItems,
+    ...(botPins !== null && botPins.totalCount > 0
+      ? [
+          {
+            id: "thread-bot-pins",
+            title: m(msg("Pinned messages")),
+            icon: "pin",
+            subtitle:
+              botPins.currentCount > 0
+                ? String(botPins.currentCount)
+                : m(msg`${{ count: botPins.totalCount }} total`),
+            onPress: openBotPins,
+          },
+        ]
+      : []),
     ...(hasDevin && editorCwd !== null
       ? [
           {
@@ -1104,6 +1143,18 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             systemImage: "exclamationmark.triangle",
           },
         ]),
+    ...(botPins !== null && botPins.totalCount > 0 && inspectorPreview === undefined
+      ? [
+          {
+            id: "bot-pins",
+            title:
+              botPins.currentCount > 0
+                ? m(msg`Pinned messages (${{ count: botPins.currentCount }})`)
+                : m(msg("Pinned messages")),
+            systemImage: "pin",
+          },
+        ]
+      : []),
     ...(devicePreviewCount > 0 && inspectorPreview === undefined
       ? [
           {
@@ -1242,14 +1293,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       userInput,
     ],
   );
-  const [unreadMessage, setUnreadMessage] = useState<MessageId | null>(null);
-  const [pinJumpMessage, setPinJumpMessage] = useState<MessageId | null>(() =>
-    takePendingBotPinJump(environmentId, threadId),
-  );
-  const [pinJumpNonce, setPinJumpNonce] = useState(0);
   const composerAccessory = useMemo(
     () => (
       <>
+        <BotSkillQuestion />
+        <BotWaits />
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
@@ -1370,6 +1418,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                         inspectorPreview?.onMaximize();
                       } else if (id === "host-pressure" && hostPressure !== null) {
                         showThreadHostPressureNote(hostPressure);
+                      } else if (id === "bot-pins") {
+                        openBotPins();
                       } else if (id === "devices") {
                         openDevicePreview();
                       } else if (id === "browser") {
@@ -1389,23 +1439,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                     },
                   },
                 })}
-          />
-          <BotSkillQuestion />
-          <BotWaits />
-          <BotPins
-            open={(id) => {
-              if (id != threadId)
-                navigation.push("Thread", {
-                  environmentId,
-                  threadId: id,
-                  title: "",
-                  subtitle: "",
-                });
-            }}
-            onJump={(messageId) => {
-              setPinJumpMessage(messageId);
-              setPinJumpNonce((count) => count + 1);
-            }}
           />
           <ThreadTimelinePane
             threadRef={threadRef}

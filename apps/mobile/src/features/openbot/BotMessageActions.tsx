@@ -32,9 +32,16 @@ import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { reportOpenBotFailure } from "./openbotHelpers";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { msg, useMessages } from "gt-react-native";
-import { Alert, View } from "react-native";
+import { msg, useGT, useMessages } from "gt-react-native";
+import { Alert, Platform, Pressable, View } from "react-native";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { IconButton } from "../../components/ui/IconButton";
+import { ListSection } from "../../components/ui/ListSection";
 import { Menu } from "../../components/ui/Menu";
+import { RowPressable } from "../../components/ui/RowPressable";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { Sheet } from "../../components/ui/Sheet";
+import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -48,6 +55,7 @@ const BotActions = createContext<{
   state: OpenBotMessageState;
   deletedMessageIds: ReadonlySet<MessageId>;
   botId: string;
+  botName: string;
   thread: ScopedThreadRef;
   markUnread: (messageId: MessageId) => void;
   apply: (messageId: MessageId, change: Action, source?: ThreadId) => Promise<void>;
@@ -63,13 +71,12 @@ export function useDeletedBotMessageIds(): ReadonlySet<MessageId> {
 type Props = { thread: ScopedThreadRef | null; projectId: ProjectId | null; children: ReactNode };
 
 export function BotMessageProvider({ thread, projectId, children }: Props) {
-  const botId = useAtomValue(
-    botProjects(thread?.environmentId ?? null),
-    (bots) => bots?.find((bot) => bot.projectId == projectId)?.id,
+  const bot = useAtomValue(botProjects(thread?.environmentId ?? null), (bots) =>
+    bots?.find((entry) => entry.projectId == projectId),
   );
-  if (!thread || !botId || isOpenBotWorkThreadId(thread.threadId)) return children;
+  if (!thread || !bot || isOpenBotWorkThreadId(thread.threadId)) return children;
   return (
-    <BotSession thread={thread} botId={botId}>
+    <BotSession thread={thread} botId={bot.id} botName={bot.name}>
       {children}
     </BotSession>
   );
@@ -78,10 +85,12 @@ export function BotMessageProvider({ thread, projectId, children }: Props) {
 function BotSession({
   thread,
   botId,
+  botName,
   children,
 }: {
   thread: ScopedThreadRef;
   botId: string;
+  botName: string;
   children: ReactNode;
 }) {
   const m = useMessages();
@@ -163,6 +172,7 @@ function BotSession({
               deletedMessageIds,
               thread,
               botId,
+              botName,
               apply,
               deleteMessage,
               canOperate,
@@ -261,7 +271,7 @@ function SkillQuestion({
     setBusy(false);
   };
   return (
-    <View className="gap-1 border-b border-border-subtle px-4 py-2">
+    <View className="gap-1 px-4 py-2">
       <Text numberOfLines={1} className="text-sm font-medium text-foreground">
         {m(msg("Skill learning"))} · {suggestion.name}
       </Text>
@@ -286,52 +296,171 @@ function SkillQuestion({
   );
 }
 
+export function BotThreadBanners({ topInset = 0 }: { readonly topInset?: number }) {
+  const chat = use(BotActions);
+  const canRead = useEnvironmentScope(chat?.thread.environmentId ?? null, AuthFilesystemReadScope);
+  const hasSkillQuestion = Boolean(chat?.canOperate && canRead && chat.state.skillSuggestion);
+  const hasWaits = Boolean(chat?.state.waits?.length);
+  const hasPins = Boolean(chat?.state.pins.length);
+  if (!hasSkillQuestion && !hasWaits && !hasPins) return null;
+  return (
+    <View
+      style={topInset > 0 ? { paddingTop: topInset } : undefined}
+      className={
+        Platform.OS === "android"
+          ? "border-b border-border-subtle bg-thread-canvas"
+          : "border-b border-border-subtle bg-screen"
+      }
+    >
+      <BotSkillQuestion />
+      {hasWaits || hasPins ? (
+        <View
+          className={
+            hasSkillQuestion
+              ? "flex-row flex-wrap items-center border-t border-border-subtle"
+              : "flex-row flex-wrap items-center"
+          }
+        >
+          <BotWaits />
+          <BotPins />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+type PinnedMessagesScopeFilter = "current" | "all";
+
 export function BotPins() {
   const chat = use(BotActions);
-  const m = useMessages();
-  const open = useOpenLinkedThread();
-  if (!chat?.state.pins.length) return null;
-  const pins = chat.state.pins;
-  const title = m(msg("Pinned messages"));
-  const select = (id: string) => {
-    const [index, action] = id.split("/");
-    const pin = pins[Number(index)];
-    if (!pin) return;
-    if (action == "unpin") {
-      void chat.apply(pin.messageId, { _tag: "pin", pinned: false }, pin.threadId);
-      return;
-    }
+  const gt = useGT();
+  const openLinkedThread = useOpenLinkedThread();
+  const [open, setOpen] = useState(false);
+  const [scope, setScope] = useState<PinnedMessagesScopeFilter>("current");
+  const allPins = chat?.state.pins ?? [];
+  if (!chat || !allPins.length) return null;
+  const currentPins = allPins.filter((pin) => pin.threadId === chat.thread.threadId);
+  const visiblePins = scope === "current" ? currentPins : allPins;
+  const title = gt`Pinned messages`;
+  const triggerLabel =
+    currentPins.length > 0 ? gt`Pinned messages (${{ count: currentPins.length }})` : title;
+  const jumpToPin = (pin: OpenBotMessageState["pins"][number]) => {
+    setOpen(false);
     const ref = { environmentId: chat.thread.environmentId, threadId: pin.threadId };
     requestThreadMessageJump(scopedThreadKey(ref), pin.messageId);
-    if (pin.threadId != chat.thread.threadId) open(ref);
+    if (pin.threadId !== chat.thread.threadId) openLinkedThread(ref);
   };
   return (
-    <Menu
-      accessible
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      actions={pins.map((pin, i) => ({
-        id: String(i),
-        title: pin.text,
-        subtitle: pin.threadTitle,
-        ...(chat.canOperate
-          ? {
-              subactions: [
-                { id: i + "/jump", title: m(msg("Go to message")) },
-                { id: i + "/unpin", title: m(msg("Unpin message")), image: "pin.slash" },
-              ],
-            }
-          : {}),
-      }))}
-      onPressAction={({ nativeEvent }) => select(nativeEvent.event)}
-    >
-      <View className="flex-row items-center gap-2 px-4 py-2">
+    <>
+      <Pressable
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={triggerLabel}
+        onPress={() => {
+          setScope("current");
+          setOpen(true);
+        }}
+        className="flex-row items-center gap-2 px-4 py-2 active:opacity-70"
+      >
         <SymbolView name="pin" size={14} tintColorClassName="accent-foreground-muted" />
-        <Text className="text-sm text-foreground-muted">
-          {title} ({pins.length})
-        </Text>
-      </View>
-    </Menu>
+        <Text className="text-sm text-foreground-muted">{triggerLabel}</Text>
+      </Pressable>
+      {open ? (
+        <Sheet title={title} onClose={() => setOpen(false)}>
+          <SheetScrollView
+            contentContainerStyle={{
+              paddingHorizontal: 20,
+              paddingTop: 12,
+              gap: 16,
+            }}
+          >
+            <SegmentedControl
+              role="tab"
+              options={[
+                {
+                  value: "current" as const,
+                  label:
+                    currentPins.length > 0
+                      ? gt`Current chat (${{ count: currentPins.length }})`
+                      : gt`Current chat`,
+                },
+                {
+                  value: "all" as const,
+                  label: allPins.length > 0 ? gt`All (${{ count: allPins.length }})` : gt`All`,
+                },
+              ]}
+              selected={scope}
+              onSelect={setScope}
+            />
+            {visiblePins.length === 0 ? (
+              <EmptyState
+                variant="plain"
+                title={
+                  scope === "current" ? gt`No pinned messages in this chat` : gt`No pinned messages`
+                }
+                detail={gt`Pin important messages to find them quickly here.`}
+              />
+            ) : (
+              <ListSection>
+                {visiblePins.map((pin, index) => {
+                  const authorLabel =
+                    pin.author === "user"
+                      ? gt({ context: "author of the user's own message" })`You`
+                      : chat.botName || gt`Bot`;
+                  const meta = [authorLabel, scope === "all" ? pin.threadTitle : null, pin.pinnedBy]
+                    .filter((part): part is string => Boolean(part))
+                    .join(" · ");
+                  return (
+                    <View key={`${pin.threadId}:${pin.messageId}`}>
+                      {index > 0 ? <View className="ml-4 h-hairline bg-border-subtle" /> : null}
+                      <View className="flex-row items-center bg-grouped-card pr-2">
+                        <RowPressable
+                          accessibilityRole="button"
+                          accessibilityLabel={[meta, pin.text].filter(Boolean).join(", ")}
+                          className="min-w-0 flex-1 px-4 py-3"
+                          onPress={() => jumpToPin(pin)}
+                        >
+                          {meta ? (
+                            <Text
+                              numberOfLines={1}
+                              textRole="footnote"
+                              className="text-foreground-muted"
+                            >
+                              {meta}
+                            </Text>
+                          ) : null}
+                          <Text
+                            numberOfLines={3}
+                            textRole="body"
+                            className="mt-0.5 text-foreground"
+                          >
+                            {pin.text}
+                          </Text>
+                        </RowPressable>
+                        {chat.canOperate ? (
+                          <IconButton
+                            accessibilityLabel={gt`Unpin message`}
+                            icon="pin.slash"
+                            tintColorClassName="accent-foreground-muted"
+                            onPress={() =>
+                              void chat.apply(
+                                pin.messageId,
+                                { _tag: "pin", pinned: false },
+                                pin.threadId,
+                              )
+                            }
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </ListSection>
+            )}
+          </SheetScrollView>
+        </Sheet>
+      ) : null}
+    </>
   );
 }
 

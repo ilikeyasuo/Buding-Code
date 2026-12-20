@@ -1,5 +1,5 @@
 import { waitMessages } from "@t3tools/shared/openbotRoutineSchedule";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
@@ -12,7 +12,9 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
+import { T3UIKit } from "app-t3uikit";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { Button } from "../../ui/Button.tsx";
 import { useIsFocused } from "../../lib/screenState.ts";
@@ -30,12 +32,17 @@ import { botProjects } from "../../state/botProjects.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { reportOpenBotFailure } from "./openbotHelpers.ts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { Text, View } from "nitro-ui-renderer";
-import { useMessages } from "../../i18n/messages.ts";
+import { renderRoot, Text, View, ViewController } from "nitro-ui-renderer";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
+import { GroupedSection } from "../../ui/Grouped.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { ScrollPage } from "../../ui/ScrollPage.tsx";
+import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { confirmAlert, showAlert } from "../../ui/uikit.ts";
 import { useTheme } from "../../ui/theme.ts";
 
@@ -208,10 +215,31 @@ export function BotWaits() {
     if (index == 1) await cancel(id);
   };
   return (
-    <View layout={{ padding: 8 }}>
-      <Text color={theme.secondary} fontSize={13}>
-        {title} ({String(waits.length)})
-      </Text>
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 10,
+        paddingBottom: 10,
+        borderWidth: 1,
+      }}
+      style={{
+        background: theme.groupedCard,
+        borderColor: theme.border,
+        cornerRadius: 14,
+      }}
+    >
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+        <Icon name="clock" size={14} color={theme.secondary} />
+        <Text color={theme.foreground} fontSize={13} fontWeight="medium" numberOfLines={1}>
+          {`${title} (${String(waits.length)})`}
+        </Text>
+      </View>
+      <Icon name="chevron.up.chevron.down" size={12} color={theme.iconMuted} />
       <MenuOverlay
         accessibilityTitle={title}
         items={waits.map((wait) => ({
@@ -265,8 +293,22 @@ function SkillQuestion({
     setBusy(false);
   };
   return (
-    <View layout={{ gap: 4, paddingHorizontal: 14, paddingVertical: 8 }}>
-      <Text fontSize={14} color={theme.primaryText} numberOfLines={1}>
+    <View
+      layout={{
+        gap: 6,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 10,
+        paddingBottom: 10,
+        borderWidth: 1,
+      }}
+      style={{
+        background: theme.groupedCard,
+        borderColor: theme.border,
+        cornerRadius: 14,
+      }}
+    >
+      <Text fontSize={14} fontWeight="medium" color={theme.primaryText} numberOfLines={1}>
         {m(msg("Skill learning"))} · {suggestion.name}
       </Text>
       <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
@@ -305,6 +347,296 @@ export function takePendingBotPinJump(environmentId: string, threadId: ThreadId)
   return value;
 }
 
+interface BotPinsSheetTarget {
+  readonly session: number;
+  readonly thread: ScopedThreadRef;
+  readonly botId: string;
+  readonly canOperate: boolean;
+  readonly onOpenThread: (id: ThreadId) => void;
+  readonly onJump?: (messageId: MessageId) => void;
+}
+
+const EMPTY_BOT_MESSAGE_STATE_ATOM = Atom.make(AsyncResult.initial<OpenBotMessageState, never>());
+const pinsSheetTargetAtom = Atom.make<BotPinsSheetTarget | null>(null).pipe(Atom.keepAlive);
+let pinsSheet: ViewController | undefined;
+let nativeUIKit: T3UIKit | undefined;
+let pinsSheetSessions = 0;
+const uikit = () => (nativeUIKit ??= new T3UIKit());
+
+function dismissBotPinsSheet(session: number) {
+  if (appAtomRegistry.get(pinsSheetTargetAtom)?.session !== session) return;
+  appAtomRegistry.set(pinsSheetTargetAtom, null);
+  uikit().dismissSheet();
+}
+
+export function openBotPinsSheet(input: Omit<BotPinsSheetTarget, "session">): void {
+  const session = ++pinsSheetSessions;
+  appAtomRegistry.set(pinsSheetTargetAtom, { session, ...input });
+  if (pinsSheet === undefined) {
+    pinsSheet = new ViewController();
+    renderRoot(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <BotPinsSheetHost />
+      </RegistryContext.Provider>,
+      pinsSheet,
+    );
+  }
+  uikit().presentSheet(
+    pinsSheet,
+    mNow(msg("Pinned messages")),
+    "",
+    () => {},
+    () => {
+      if (appAtomRegistry.get(pinsSheetTargetAtom)?.session === session) {
+        appAtomRegistry.set(pinsSheetTargetAtom, null);
+      }
+    },
+  );
+}
+
+function BotPinsSheetHost() {
+  const target = useAtomValue(pinsSheetTargetAtom);
+  if (target === null) return null;
+  return (
+    <BotPinsSheetContent
+      key={target.session}
+      target={target}
+      onClose={() => dismissBotPinsSheet(target.session)}
+    />
+  );
+}
+
+function BotPinsSheetContent(props: {
+  readonly target: BotPinsSheetTarget;
+  readonly onClose: () => void;
+}) {
+  const { target, onClose } = props;
+  const { thread, botId, canOperate } = target;
+  const theme = useTheme();
+  const m = useMessages();
+  const [scope, setScope] = useState<"current" | "all">("current");
+  const state = AsyncResult.getOrElse(
+    useAtomValue(
+      serverEnvironment.openbotMessageState({
+        environmentId: thread.environmentId,
+        input: { botId, threadId: thread.threadId },
+      }),
+    ),
+    () => null,
+  );
+  const allPins = state?.pins ?? [];
+  const currentPins = allPins.filter((pin) => pin.threadId === thread.threadId);
+  const visiblePins = scope === "current" ? currentPins : allPins;
+
+  const openPin = (pin: OpenBotMessageState["pins"][number]) => {
+    onClose();
+    if (pin.threadId !== thread.threadId) {
+      requestBotPinJump(thread.environmentId, pin.threadId, pin.messageId);
+      target.onOpenThread(pin.threadId);
+    } else {
+      target.onJump?.(pin.messageId);
+    }
+  };
+
+  const unpin = async (pin: OpenBotMessageState["pins"][number]) => {
+    if (!canOperate) return;
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.changeOpenBotMessage, {
+      environmentId: thread.environmentId,
+      input: {
+        botId,
+        threadId: pin.threadId,
+        messageId: pin.messageId,
+        change: { _tag: "pin", pinned: false },
+      },
+    });
+    reportOpenBotFailure(m(msg("Could not update the message.")), result, m);
+  };
+
+  return (
+    <ScrollPage
+      lazy
+      gap={16}
+      paddingTop={16}
+      paddingBottom={24}
+      paddingHorizontal={20}
+      background={theme.sheet}
+    >
+      <SegmentedControl
+        selected={scope}
+        onSelect={setScope}
+        options={[
+          {
+            value: "current",
+            label: m(msg`Current chat (${{ count: currentPins.length }})`),
+          },
+          {
+            value: "all",
+            label: m(msg`All (${{ count: allPins.length }})`),
+          },
+        ]}
+      />
+      {visiblePins.length === 0 ? (
+        <View
+          layout={{
+            alignItems: "center",
+            gap: 8,
+            paddingTop: 40,
+            paddingBottom: 40,
+            paddingLeft: 16,
+            paddingRight: 16,
+          }}
+        >
+          <View
+            layout={{
+              width: 48,
+              height: 48,
+              alignItems: "center",
+              justifyContent: "center",
+              marginBottom: 4,
+            }}
+            style={{ background: theme.groupedCard, cornerRadius: 24 }}
+          >
+            <Icon name="pin" size={20} color={theme.secondary} />
+          </View>
+          <Text fontSize={15} fontWeight="semibold" color={theme.foreground} textAlign="center">
+            {scope === "current"
+              ? m(msg("No pinned messages in this chat"))
+              : m(msg("No pinned messages"))}
+          </Text>
+          {scope === "current" && allPins.length > 0 ? (
+            <>
+              <Text fontSize={13} color={theme.secondary} textAlign="center">
+                {m(msg`${{ count: allPins.length }} pinned in other chats`)}
+              </Text>
+              <Button
+                compact
+                tone="secondary"
+                label={m(msg("Show all"))}
+                onPress={() => setScope("all")}
+              />
+            </>
+          ) : null}
+        </View>
+      ) : (
+        <GroupedSection>
+          {visiblePins.map((pin) => {
+            const isOther = pin.threadId !== thread.threadId;
+            const meta = [
+              scope === "all"
+                ? pin.threadTitle || (isOther ? m(msg("Other chat")) : m(msg("Current chat")))
+                : null,
+              pin.pinnedBy ? m(msg`Pinned by ${{ name: pin.pinnedBy }}`) : null,
+            ]
+              .filter((part): part is string => part !== null && part.length > 0)
+              .join(" · ");
+            return (
+              <View
+                key={`${pin.threadId}:${pin.messageId}`}
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingLeft: 16,
+                  paddingRight: 12,
+                  paddingTop: 12,
+                  paddingBottom: 12,
+                  gap: 10,
+                }}
+              >
+                <Pressable layout={{ flex: 1, gap: 4 }} onPress={() => openPin(pin)}>
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text
+                      fontSize={14}
+                      fontWeight="semibold"
+                      color={theme.foreground}
+                      numberOfLines={1}
+                      layout={{ flexShrink: 1 }}
+                    >
+                      {pin.author === "user" ? m(msg("You")) : m(msg("Assistant"))}
+                    </Text>
+                    <Text fontSize={12} color={theme.secondary}>
+                      {formatMessageTimestamp(pin.createdAt)}
+                    </Text>
+                  </View>
+                  <View layout={{ flexDirection: "row", gap: 8 }}>
+                    <View
+                      layout={{ width: 2 }}
+                      style={{ background: theme.primary, cornerRadius: 1 }}
+                    />
+                    <Text
+                      fontSize={14}
+                      color={theme.secondary}
+                      numberOfLines={2}
+                      layout={{ flex: 1 }}
+                    >
+                      {pin.text}
+                    </Text>
+                  </View>
+                  {meta ? (
+                    <Text fontSize={12} color={theme.muted} numberOfLines={1}>
+                      {meta}
+                    </Text>
+                  ) : null}
+                </Pressable>
+                {canOperate ? (
+                  <Pressable
+                    onPress={() => void unpin(pin)}
+                    layout={{
+                      width: 34,
+                      height: 34,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Icon name="pin.slash" size={16} color={theme.secondary} />
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })}
+        </GroupedSection>
+      )}
+    </ScrollPage>
+  );
+}
+
+export function useBotPins(thread: ScopedThreadRef, projectId: ProjectId | null) {
+  const botId = useAtomValue(botProjects(thread.environmentId), (bots) =>
+    isOpenBotWorkThreadId(thread.threadId)
+      ? undefined
+      : bots?.find((bot) => bot.projectId == projectId)?.id,
+  );
+  const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  const state = AsyncResult.getOrElse(
+    useAtomValue(
+      botId
+        ? serverEnvironment.openbotMessageState({
+            environmentId: thread.environmentId,
+            input: { botId, threadId: thread.threadId },
+          })
+        : EMPTY_BOT_MESSAGE_STATE_ATOM,
+    ),
+    () => null,
+  );
+  if (!botId || !state) return null;
+  const currentCount = state.pins.filter((pin) => pin.threadId === thread.threadId).length;
+  const totalCount = state.pins.length;
+  return {
+    currentCount,
+    totalCount,
+    openSheet: (handlers: {
+      readonly open: (id: ThreadId) => void;
+      readonly onJump?: (messageId: MessageId) => void;
+    }) =>
+      openBotPinsSheet({
+        thread,
+        botId,
+        canOperate,
+        onOpenThread: handlers.open,
+        ...(handlers.onJump ? { onJump: handlers.onJump } : {}),
+      }),
+  };
+}
+
 export function BotPins({
   open,
   onJump,
@@ -317,48 +649,44 @@ export function BotPins({
   const theme = useTheme();
   if (!chat?.state.pins.length) return null;
   const pins = chat.state.pins;
+  const currentCount = pins.filter((pin) => pin.threadId === chat.thread.threadId).length;
   const title = m(msg("Pinned messages"));
-  const select = async (id: string) => {
-    const pin = pins[Number(id)];
-    if (!pin) return;
-    const options = [{ title: m(msg("Cancel")), style: "cancel" as const }];
-    const other = pin.threadId != chat.thread.threadId;
-    const canJumpHere = !other && onJump !== undefined;
-    const primaryLabel = other ? m(msg("Open thread")) : m(msg("Go to message"));
-    const hasPrimary = other || canJumpHere;
-    const index = await showAlert(pin.threadTitle, pin.text, [
-      ...options,
-      ...(hasPrimary ? [{ title: primaryLabel }] : []),
-      ...(chat.canOperate ? [{ title: m(msg("Unpin message")) }] : []),
-    ]);
-    if (index == 1 && hasPrimary) {
-      if (other) {
-        requestBotPinJump(chat.thread.environmentId, pin.threadId, pin.messageId);
-        open(pin.threadId);
-      } else {
-        onJump?.(pin.messageId);
-      }
-    } else if (index == (hasPrimary ? 2 : 1) && chat.canOperate) {
-      await chat.apply(pin.messageId, { _tag: "pin", pinned: false }, pin.threadId);
-    }
-  };
   return (
-    <View layout={{ padding: 8 }}>
-      <Text color={theme.secondary} fontSize={13}>
-        📌 {title} ({String(pins.length)})
-      </Text>
-      <MenuOverlay
-        accessibilityTitle={title}
-        items={pins.map((pin, i) => ({
-          id: String(i),
-          title: pin.text,
-          subtitle: pin.threadTitle,
-          on: false,
-          group: "pins",
-        }))}
-        onSelect={(id) => void select(id)}
-      />
-    </View>
+    <Pressable
+      onPress={() =>
+        openBotPinsSheet({
+          thread: chat.thread,
+          botId: chat.botId,
+          canOperate: chat.canOperate,
+          onOpenThread: open,
+          ...(onJump ? { onJump } : {}),
+        })
+      }
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 10,
+        paddingBottom: 10,
+        borderWidth: 1,
+      }}
+      style={{
+        background: theme.groupedCard,
+        borderColor: theme.border,
+        cornerRadius: 14,
+      }}
+    >
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+        <Icon name="pin" size={14} color={theme.secondary} />
+        <Text color={theme.foreground} fontSize={13} fontWeight="medium" numberOfLines={1}>
+          {currentCount > 0 ? `${title} (${String(currentCount)})` : title}
+        </Text>
+      </View>
+      <Icon name="chevron.right" size={12} color={theme.iconMuted} />
+    </Pressable>
   );
 }
 

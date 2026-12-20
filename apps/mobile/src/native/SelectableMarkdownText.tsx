@@ -22,7 +22,7 @@ export type {
   SelectableMarkdownSkill,
 } from "./SelectableMarkdownText.types";
 
-export function SelectableMarkdownText(props: SelectableMarkdownTextProps) {
+export function SelectableMarkdownText({ onGoToMessage, ...props }: SelectableMarkdownTextProps) {
   const [citation, setCitation] = useState<AssistantCitation | null>(null);
   const gt = useGT();
   const hasCitations = props.markdown.includes("t3-citation:");
@@ -74,7 +74,11 @@ export function SelectableMarkdownText(props: SelectableMarkdownTextProps) {
         }
       />
       {citation ? (
-        <AssistantCitationSheet citation={citation} onClose={() => setCitation(null)} />
+        <AssistantCitationSheet
+          citation={citation}
+          onClose={() => setCitation(null)}
+          onGoToMessage={onGoToMessage}
+        />
       ) : null}
     </>
   );

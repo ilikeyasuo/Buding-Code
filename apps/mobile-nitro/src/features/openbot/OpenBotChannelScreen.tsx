@@ -5,6 +5,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   OPENBOT_CHANNEL_ASSIGNMENT_LIMIT_ERROR,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   isOwnOpenBotMessage,
   openBotChannelActiveRuns,
   openBotChannelWorkerIds,
@@ -23,8 +24,19 @@ import {
   type OpenBotChannelWorkStep,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
+import {
+  assistantCitationLabel,
+  collectAssistantCitations,
+  serializeAssistantCitation,
+  withAssistantCitationComment,
+} from "@t3tools/shared/assistantCitations";
 import { leadingAddress } from "@t3tools/shared/chat-tag-references";
+import { resolveComposerChipRange } from "@t3tools/shared/composerInlineTokens";
+import {
+  flattenThemeColor,
+  isDarkThemeColor,
+  themeAccentWithContrast,
+} from "@t3tools/shared/mobileTheme";
 import {
   awaitingChannelReplies,
   channelRows,
@@ -47,12 +59,14 @@ import { msg } from "gt-i18n";
 import {
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type ComponentRef,
   type ReactNode,
 } from "react";
+import { Platform } from "nitro-ui-core";
+import { LiquidGlassView } from "nitro-ui-glass";
 import { useNavigation, useRoute, type StackNavigationProp } from "nitro-ui-navigation";
 import {
   List,
@@ -60,12 +74,12 @@ import {
   ScrollView,
   ScrollViewContent,
   Text,
-  TextInput,
   View,
   type ListRenderers,
 } from "nitro-ui-renderer";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { useIsSplitExpanded } from "../../navigation/splitView.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
@@ -79,20 +93,41 @@ import {
   useAttachmentUploadStatuses,
   useDraftAttachments,
 } from "../../state/composerAttachments.ts";
+import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
+import { useIOSChromePosture, usesLargeIOSComposerControls } from "../../ui/chromePosture.ts";
+import {
+  ComposerEditor,
+  type ComposerChip,
+  type ComposerEditorHandle,
+} from "../../ui/ComposerEditor.tsx";
+import { useAppearanceTypography } from "../../ui/fonts.ts";
+import { Icon } from "../../ui/Icon.tsx";
+import { chipIcons } from "../../ui/icons/chipIcons.ts";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
-import { useTheme } from "../../ui/theme.ts";
-import { alert, chooseOption, confirmAlert } from "../../ui/uikit.ts";
+import { type Theme, useTheme } from "../../ui/theme.ts";
+import {
+  alert,
+  androidBottomChromeLine,
+  chooseOption,
+  confirmAlert,
+  showAlert,
+} from "../../ui/uikit.ts";
+import {
+  assistantCitationDraftWithinLimit,
+  openAssistantCitationSheet,
+} from "../thread/AssistantCitationSheet.tsx";
 import { AttachButton, AttachmentStrip } from "../thread/AttachmentStrip.tsx";
+import { nextComposerTextSize } from "../thread/composerTextSize.logic.ts";
+import { useDictation } from "../thread/dictation.ts";
+import { useThreadContentInsets } from "../thread/embedWidth.ts";
 import { readAloudController } from "../voice/ReadAloud.tsx";
 import { useVoiceConversation, VoiceConversationBar } from "../voice/VoiceConversation.tsx";
-import { Icon } from "../../ui/Icon.tsx";
-import { useDictation } from "../thread/dictation.ts";
 import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
 import { ChannelAvatar, MemberAvatar } from "./OpenBotAvatars.tsx";
 import { OpenBotChannelRequests } from "./OpenBotChannelRequests.tsx";
@@ -177,9 +212,37 @@ const channelListRenderers: ListRenderers<ChannelListRows> = {
   ),
 };
 
+const sameOlderRow = (
+  left: { readonly data: ChannelListRows["older"] },
+  right: { readonly data: ChannelListRows["older"] },
+) => left.data.label === right.data.label && left.data.loading === right.data.loading;
+
+const sameEmptyRow = (
+  left: { readonly data: ChannelListRows["empty"] },
+  right: { readonly data: ChannelListRows["empty"] },
+) =>
+  left.data.channel === right.data.channel &&
+  left.data.bots === right.data.bots &&
+  left.data.foregroundColor === right.data.foregroundColor &&
+  left.data.secondaryColor === right.data.secondaryColor;
+
+const sameChannelRow = (
+  left: { readonly data: ChannelListRows["row"] },
+  right: { readonly data: ChannelListRows["row"] },
+) =>
+  left.data.row === right.data.row &&
+  left.data.messages === right.data.messages &&
+  left.data.bots === right.data.bots &&
+  left.data.waits === right.data.waits &&
+  left.data.decisionRoutes === right.data.decisionRoutes &&
+  left.data.unreadFromId === right.data.unreadFromId &&
+  left.data.archived === right.data.archived &&
+  left.data.actions === right.data.actions;
+
 export function OpenBotChannelScreen() {
   const m = useMessages();
   const theme = useTheme();
+  const topInset = useSafeArea("top").top;
   const { environmentId, channelId } = useRoute().params as SettingsRoutes["OpenBotChannel"];
   const pageResult = useAtomValue(
     serverEnvironment.openbotChannelLive({ environmentId, input: { channelId } }),
@@ -197,7 +260,11 @@ export function OpenBotChannelScreen() {
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <NavigationBar title={{ text: m(msg("Channel")) }} />
-      <Text fontSize={15} color={theme.secondary} layout={{ padding: 16 }}>
+      <Text
+        fontSize={15}
+        color={theme.secondary}
+        layout={{ paddingTop: topInset + 16, paddingLeft: 16, paddingRight: 16, paddingBottom: 16 }}
+      >
         {pageResult._tag === "Failure"
           ? m(msg("Could not load the channel."))
           : m(msg("Loading channel…"))}
@@ -213,6 +280,26 @@ function ChannelView(props: {
   const m = useMessages();
   const theme = useTheme();
   const locale = useFormattingLocale();
+  const insets = useSafeArea("bottom");
+  const contentSides = useThreadContentInsets();
+  const splitExpanded = useIsSplitExpanded();
+  const chromePosture = useIOSChromePosture();
+  const usesLargeControls =
+    Platform.OS === "ios" && usesLargeIOSComposerControls(chromePosture, splitExpanded);
+  const duoPortraitOffset = chromePosture === "duo-unfolded-portrait" ? -3 : 0;
+  const composerBottom =
+    Platform.OS === "ios"
+      ? Math.max(
+          0,
+          (usesLargeControls
+            ? Math.max(insets.bottom, 12) + 2
+            : Math.max(insets.bottom, 12) +
+              (chromePosture === "phone" || chromePosture === "duo-folded" ? 6 : 0)) +
+            duoPortraitOffset,
+        )
+      : splitExpanded
+        ? androidBottomChromeLine() + 2
+        : insets.bottom + 8;
   const navigation = useNavigation<Navigation>();
   const { environmentId, page } = props;
   const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
@@ -229,22 +316,16 @@ function ChannelView(props: {
   const [older, setOlder] = useState<OpenBotChannelPage | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [replyTo, setReplyTo] = useState<OpenBotChannelMessage | null>(null);
-  const [pendingCitation, setPendingCitation] = useState<{
-    readonly snippet: string;
-    readonly nonce: number;
-  } | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [awaitingOpen, setAwaitingOpen] = useState(false);
   const [stoppedOpen, setStoppedOpen] = useState(false);
-  const [nearBottom, setNearBottom] = useState(true);
   const [jumpTarget, setJumpTarget] = useState<{
     readonly key: string;
     readonly nonce: number;
   } | null>(null);
-  const maxScrollYRef = useRef(0);
-  const lastScrollYRef = useRef(0);
   const autoMentionRef = useRef<((agentId: string, name: string) => void) | null>(null);
+  const citeRef = useRef<((citation: AssistantCitation) => void) | null>(null);
   // The unread count when the channel opened marks where the divider goes; reading clears it.
   const [unreadAtOpen] = useState(() => summary?.unreadCount ?? 0);
   // Attachments and links resolve against the environment; this ref only names the channel.
@@ -264,25 +345,41 @@ function ChannelView(props: {
   }, [readOnView, summary, page.throughSequence, environmentId]);
 
   const history = page.olderCursor == null ? null : older;
-  const allMessages = history
-    ? [
-        ...history.messages.filter((entry) => entry.sequence < page.messages[0]!.sequence),
-        ...page.messages,
-      ]
-    : page.messages;
-  const rows = channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks);
+  const allMessages = useMemo(
+    () =>
+      history
+        ? [
+            ...history.messages.filter((entry) => entry.sequence < page.messages[0]!.sequence),
+            ...page.messages,
+          ]
+        : page.messages,
+    [history, page.messages],
+  );
+  const rows = useMemo(
+    () => channelRows(allMessages, history ? [...history.tasks, ...page.tasks] : page.tasks),
+    [allMessages, history, page.tasks],
+  );
   const olderCursor = history ? history.olderCursor : page.olderCursor;
   const olderCount = history ? history.olderCount : page.olderCount;
-  const unreadFromId =
-    unreadAtOpen > 0
-      ? (rows
-          .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
-          .at(-unreadAtOpen)?.key ??
-        rows.find((row) => row.kind != "day")?.key ??
-        null)
-      : null;
-  const memberIds = channel.members.map((member) => member.agentId);
-  const members = memberIds.flatMap((id) => bots.filter((bot) => bot.id === id));
+  const unreadFromId = useMemo(
+    () =>
+      unreadAtOpen > 0
+        ? (rows
+            .filter((row) => row.kind == "message" && !isOwnOpenBotMessage(row.entry))
+            .at(-unreadAtOpen)?.key ??
+          rows.find((row) => row.kind != "day")?.key ??
+          null)
+        : null,
+    [rows, unreadAtOpen],
+  );
+  const memberIds = useMemo(
+    () => channel.members.map((member) => member.agentId),
+    [channel.members],
+  );
+  const members = useMemo(
+    () => memberIds.flatMap((id) => bots.filter((bot) => bot.id === id)),
+    [memberIds, bots],
+  );
   const nameOf = (id: string | null) =>
     id === null ? m(msg("A member")) : (bots.find((bot) => bot.id === id)?.name ?? id);
   const listOf = (names: ReadonlyArray<string>) => new Intl.ListFormat(locale).format(names);
@@ -330,7 +427,6 @@ function ChannelView(props: {
     if (result._tag !== "Success") return false;
     setReplyTo(null);
     setJumpTarget(null);
-    setNearBottom(true);
     return true;
   };
   const onTask = async (
@@ -413,50 +509,56 @@ function ChannelView(props: {
   }
   const multiWorker = new Set([...working, ...workingSteps.map((step) => step.agentId)]).size > 1;
   const awaiting = channel.archived ? [] : awaitingChannelReplies(page.tasks);
+  const reassignRef = useRef(reassign);
+  useLayoutEffect(() => {
+    reassignRef.current = reassign;
+  });
   const waitText = useWaitText(channel.id, bots);
-  const waits = new Map<string, ReactNode[]>();
-  const notes = new Set<string>();
-  for (const wait of channel.archived ? [] : (page.waits ?? [])) {
-    const text = waitText(wait);
-    if (!text) continue;
-    const id = page.tasks.find((task) => task.id == wait.taskId)?.requestMessageId;
-    if (!id || !rows.some((row) => row.key == id)) {
-      notes.add(text);
-      continue;
+  const { waits, notes } = useMemo(() => {
+    const waitMap = new Map<string, ReactNode[]>();
+    const noteSet = new Set<string>();
+    for (const wait of channel.archived ? [] : (page.waits ?? [])) {
+      const text = waitText(wait);
+      if (!text) continue;
+      const id = page.tasks.find((task) => task.id == wait.taskId)?.requestMessageId;
+      if (!id || !rows.some((row) => row.key == id)) {
+        noteSet.add(text);
+        continue;
+      }
+      const others = members.filter((member) => member.id != wait.agentId);
+      const items = waitMap.get(id) ?? [];
+      items.push(
+        <View
+          key={wait.taskId}
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            gap: 8,
+            paddingTop: 2,
+            paddingBottom: 2,
+          }}
+        >
+          <Text fontSize={12} color={theme.secondary} numberOfLines={0} layout={{ flexShrink: 1 }}>
+            {text}
+          </Text>
+          {wait.reason == "agent-busy" && others.length > 0 ? (
+            <Button
+              compact
+              tone="text"
+              label={m(msg("Ask someone else"))}
+              onPress={() => void reassignRef.current(wait.taskId, others, true)}
+            />
+          ) : null}
+        </View>,
+      );
+      waitMap.set(id, items);
     }
-    const others = members.filter((member) => member.id != wait.agentId);
-    const items = waits.get(id) ?? [];
-    items.push(
-      <View
-        key={wait.taskId}
-        layout={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          gap: 8,
-          paddingTop: 2,
-          paddingBottom: 2,
-        }}
-      >
-        <Text fontSize={12} color={theme.secondary} numberOfLines={0} layout={{ flexShrink: 1 }}>
-          {text}
-        </Text>
-        {wait.reason == "agent-busy" && others.length > 0 ? (
-          <Button
-            compact
-            tone="text"
-            label={m(msg("Ask someone else"))}
-            onPress={() => void reassign(wait.taskId, others, true)}
-          />
-        ) : null}
-      </View>,
-    );
-    waits.set(id, items);
-  }
+    return { waits: waitMap, notes: noteSet };
+  }, [channel.archived, page.waits, page.tasks, rows, members, waitText, theme.secondary, m]);
 
   const jumpToMessage = (messageId: string) => {
     if (!rows.some((row) => row.key === messageId)) return;
-    setNearBottom(false);
     setJumpTarget((prev) => ({ key: messageId, nonce: (prev?.nonce ?? 0) + 1 }));
   };
 
@@ -467,28 +569,47 @@ function ChannelView(props: {
     }
   };
 
-  const handleCite = (entry: OpenBotChannelMessage, citation: AssistantCitation) => {
-    handleReply(entry);
-    const label =
-      citation.text
-        .replace(/\s+/g, " ")
-        .trim()
-        .replace(/[\\[\]]/g, "\\$&") || "Assistant quote";
-    const { comment, ...baseCitation } = citation;
-    const snippet = comment
-      ? `[${label}](${formatAssistantCitationHref(baseCitation)}) ${comment}`
-      : `[${label}](${formatAssistantCitationHref(citation)})`;
-    setPendingCitation((prev) => ({ snippet, nonce: (prev?.nonce ?? 0) + 1 }));
+  const handleCite = (_entry: OpenBotChannelMessage, citation: AssistantCitation) => {
+    citeRef.current?.(citation);
   };
 
-  const [listDataSource] = useState(() => new ListDataSource<ChannelListRows>());
-  useEffect(() => {
-    const timelineActions: ChannelTimelineActions = {
+  const timelineHandlersRef = useRef({
+    onReply: handleReply,
+    onCite: handleCite,
+    onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
+    onJumpToMessage: jumpToMessage,
+    loadOlder: () => void loadOlder(),
+  });
+  useLayoutEffect(() => {
+    timelineHandlersRef.current = {
       onReply: handleReply,
       onCite: handleCite,
-      onDelete: (entry) => void onDelete(entry),
+      onDelete: (entry: OpenBotChannelMessage) => void onDelete(entry),
       onJumpToMessage: jumpToMessage,
+      loadOlder: () => void loadOlder(),
     };
+  });
+  const timelineActions = useMemo<ChannelTimelineActions>(
+    () => ({
+      onReply: (entry) => timelineHandlersRef.current.onReply(entry),
+      onCite: (entry, citation) => timelineHandlersRef.current.onCite(entry, citation),
+      onDelete: (entry) => timelineHandlersRef.current.onDelete(entry),
+      onJumpToMessage: (messageId) => timelineHandlersRef.current.onJumpToMessage(messageId),
+    }),
+    [],
+  );
+
+  const [listDataSource] = useState(
+    () =>
+      new ListDataSource<ChannelListRows>({
+        isContentEqualByType: {
+          older: sameOlderRow,
+          empty: sameEmptyRow,
+          row: sameChannelRow,
+        },
+      }),
+  );
+  useEffect(() => {
     const items: Array<
       | { type: "older"; key: string; data: ChannelListRows["older"] }
       | { type: "empty"; key: string; data: ChannelListRows["empty"] }
@@ -504,10 +625,7 @@ function ChannelView(props: {
               ? m(msg`Load ${{ count: olderCount }} older messages`)
               : m(msg("Load older messages")),
           loading: loadingOlder,
-          onPress: () => {
-            setNearBottom(false);
-            void loadOlder();
-          },
+          onPress: () => timelineHandlersRef.current.loadOlder(),
         },
       });
     }
@@ -543,18 +661,33 @@ function ChannelView(props: {
       }
     }
     listDataSource.replaceData(items);
-  });
+  }, [
+    allMessages,
+    bots,
+    channel,
+    environmentId,
+    listDataSource,
+    loadingOlder,
+    m,
+    olderCount,
+    olderCursor,
+    page.decisionRoutes,
+    rows,
+    theme.foreground,
+    theme.secondary,
+    threadRef,
+    timelineActions,
+    unreadFromId,
+    waits,
+  ]);
 
-  const lastRowKey = rows.at(-1)?.key;
   const listAnchor = jumpTarget
     ? {
         type: "row" as const,
         key: jumpTarget.key,
         alignment: jumpTarget.nonce % 2 === 0 ? 0.5 : 0.499,
       }
-    : nearBottom && lastRowKey
-      ? { type: "row" as const, key: lastRowKey, alignment: 1 }
-      : undefined;
+    : undefined;
 
   const subtitle = [channel.title, m(msg`${{ count: memberIds.length }} members`)]
     .filter(Boolean)
@@ -568,61 +701,23 @@ function ChannelView(props: {
     paddingBottom: 8,
   } as const;
 
-  return (
-    <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
-      <NavigationBar
-        title={{ text: channel.name, subtitle }}
-        actions={
-          channel.archived
-            ? undefined
-            : {
-                items: [
-                  { id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" },
-                ],
-                onSelect: (id) => {
-                  if (id === "settings") {
-                    navigation.push("OpenBotChannelSettings", {
-                      environmentId,
-                      channelId: channel.id,
-                    });
-                  }
-                },
-              }
-        }
-      />
-
-      <List
-        dataSource={listDataSource}
-        renderers={channelListRenderers}
-        estimatedItemSize={88}
-        {...(listAnchor ? { anchorItem: listAnchor } : {})}
-        contentPadding={{ left: 16, right: 16, top: 12, bottom: 16 }}
-        onScroll={(event) => {
-          const y = event.contentOffset.y;
-          if (y > maxScrollYRef.current) maxScrollYRef.current = y;
-          const movingUp = y < lastScrollYRef.current - 4;
-          lastScrollYRef.current = y;
-          if (movingUp && maxScrollYRef.current - y > 64) {
-            setNearBottom(false);
-          } else if (maxScrollYRef.current - y <= 48) {
-            setNearBottom(true);
-            setJumpTarget(null);
-          }
-        }}
-        layout={{ flex: 1 }}
-      />
-
-      {(!channel.archived && memberIds.length === 0) ||
-      awaiting.length > 0 ||
-      working.length > 0 ||
-      workingSteps.length > 0 ||
-      notes.size > 0 ||
-      stopped.length > 0 ? (
-        <View
-          layout={{ gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 4 }}
-        >
+  const hasStatusCards =
+    (!channel.archived && memberIds.length === 0) ||
+    awaiting.length > 0 ||
+    working.length > 0 ||
+    workingSteps.length > 0 ||
+    notes.size > 0 ||
+    stopped.length > 0;
+  const channelAccessory = channel.archived ? null : (
+    <>
+      {hasStatusCards ? (
+        <View layout={{ gap: 6 }}>
           {!channel.archived && memberIds.length == 0 ? (
-            <Text fontSize={12} color={theme.secondary}>
+            <Text
+              fontSize={12}
+              color={theme.secondary}
+              layout={{ paddingLeft: 4, paddingRight: 4 }}
+            >
               {m(msg("Add bots in the channel settings to start working."))}
             </Text>
           ) : null}
@@ -698,7 +793,10 @@ function ChannelView(props: {
           {working.length > 0 || workingSteps.length > 0 ? (
             <View layout={{ gap: 6 }}>
               {workingSteps.length > 0 ? (
-                <Pressable onPress={() => setStepsOpen((current) => !current)} layout={{ gap: 2 }}>
+                <Pressable
+                  onPress={() => setStepsOpen((current) => !current)}
+                  layout={{ gap: 2, paddingLeft: 4, paddingRight: 4 }}
+                >
                   <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <View
                       layout={{ width: 6, height: 6 }}
@@ -747,7 +845,15 @@ function ChannelView(props: {
                   ) : null}
                 </Pressable>
               ) : (
-                <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingLeft: 4,
+                    paddingRight: 4,
+                  }}
+                >
                   <View
                     layout={{ width: 6, height: 6 }}
                     style={{ background: "#22c55e", cornerRadius: 3 }}
@@ -858,7 +964,13 @@ function ChannelView(props: {
             </View>
           ) : null}
           {[...notes].map((note) => (
-            <Text key={note} fontSize={12} color={theme.secondary} numberOfLines={0}>
+            <Text
+              key={note}
+              fontSize={12}
+              color={theme.secondary}
+              numberOfLines={0}
+              layout={{ paddingLeft: 4, paddingRight: 4 }}
+            >
               {note}
             </Text>
           ))}
@@ -962,18 +1074,61 @@ function ChannelView(props: {
             : null}
         </View>
       ) : null}
+      <OpenBotChannelRequests
+        environmentId={environmentId}
+        channelId={channel.id}
+        tasks={page.tasks}
+        threads={summary?.threads ?? []}
+        members={members}
+      />
+    </>
+  );
 
-      {!channel.archived ? (
-        <OpenBotChannelRequests
-          environmentId={environmentId}
-          channelId={channel.id}
-          tasks={page.tasks}
-          threads={summary?.threads ?? []}
-          members={members}
-        />
-      ) : null}
+  return (
+    <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      <NavigationBar
+        minimization="automatic"
+        title={{ text: channel.name, subtitle }}
+        actions={
+          channel.archived
+            ? undefined
+            : {
+                items: [
+                  { id: "settings", title: m(msg("Channel settings")), systemImage: "gearshape" },
+                ],
+                onSelect: (id) => {
+                  if (id === "settings") {
+                    navigation.push("OpenBotChannelSettings", {
+                      environmentId,
+                      channelId: channel.id,
+                    });
+                  }
+                },
+              }
+        }
+      />
+
+      <List
+        dataSource={listDataSource}
+        renderers={channelListRenderers}
+        estimatedItemSize={88}
+        {...(listAnchor ? { anchorItem: listAnchor } : {})}
+        contentPadding={{
+          left: contentSides.left + 16,
+          right: contentSides.right + 16,
+          top: 12,
+          bottom: 16,
+        }}
+        layout={{ flex: 1 }}
+      />
+
       {channel.archived ? (
-        <ArchivedBar onRestore={canAdmin ? () => void restore() : undefined} />
+        <ArchivedBar
+          left={contentSides.left + 12}
+          right={contentSides.right + 12}
+          bottom={composerBottom}
+          onRestore={canAdmin ? () => void restore() : undefined}
+        />
       ) : (
         <ChannelComposer
           afterSequence={page.throughSequence}
@@ -981,13 +1136,18 @@ function ChannelView(props: {
           channel={channel}
           bots={bots}
           replyTo={replyTo}
-          pendingCitation={pendingCitation}
           canStop={working.length > 0 || activeRuns.length > 0}
           stopping={stopping}
           onStop={() => void stop(activeRuns)}
           onCancelReply={() => setReplyTo(null)}
           onJumpToMessage={jumpToMessage}
           autoMentionRef={autoMentionRef}
+          citeRef={citeRef}
+          left={contentSides.left + 12}
+          right={contentSides.right + 12}
+          bottom={composerBottom}
+          usesLargeControls={usesLargeControls}
+          accessory={channelAccessory}
           onSend={onSend}
         />
       )}
@@ -995,34 +1155,81 @@ function ChannelView(props: {
   );
 }
 
-function ArchivedBar(props: { readonly onRestore: (() => void) | undefined }) {
+/** apps/mobile's composer surface: untinted glass on iOS; elevated card surface + border on Android. */
+function ChannelComposerSurface(props: { readonly radius: number; readonly children: ReactNode }) {
+  const theme = useTheme();
+  return (
+    <View
+      style={{
+        cornerRadius: props.radius,
+        ...(Platform.OS === "android"
+          ? {
+              background: theme.composerSurface,
+              borderWidth: 1,
+              borderColor: theme.composerBorder,
+            }
+          : {
+              boxShadow: [{ offsetX: 0, offsetY: 6, blurRadius: 28, color: theme.composerShadow }],
+            }),
+      }}
+    >
+      <View style={{ cornerRadius: props.radius }} layout={{ overflow: "hidden" }}>
+        {Platform.OS === "android" ? null : (
+          <LiquidGlassView
+            interactive={false}
+            isUserInteractionEnabled={false}
+            style={{ cornerRadius: props.radius }}
+            layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+          />
+        )}
+        {props.children}
+      </View>
+    </View>
+  );
+}
+
+function ArchivedBar(props: {
+  readonly left: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly onRestore: (() => void) | undefined;
+}) {
   const m = useMessages();
   const theme = useTheme();
-  const insets = useSafeArea();
   return (
     <View
       layout={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 12,
-        paddingLeft: 16,
-        paddingRight: 16,
-        paddingTop: 12,
-        paddingBottom: Math.max(12, insets.bottom),
+        position: "absolute",
+        left: props.left,
+        right: props.right,
+        bottom: props.bottom,
       }}
-      style={{ background: theme.groupedCard }}
     >
-      <Text fontSize={14} color={theme.secondary} numberOfLines={0} layout={{ flex: 1 }}>
-        {m(msg("This channel was deleted. You can read it, but not post in it."))}
-      </Text>
-      {props.onRestore ? (
-        <Button
-          compact
-          tone="secondary"
-          label={m(msg("Restore channel"))}
-          onPress={props.onRestore}
-        />
-      ) : null}
+      <ChannelComposerSurface radius={20}>
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 12,
+            paddingLeft: 16,
+            paddingRight: 16,
+            paddingTop: 12,
+            paddingBottom: 12,
+          }}
+        >
+          <Text fontSize={14} color={theme.secondary} numberOfLines={0} layout={{ flex: 1 }}>
+            {m(msg("This channel was deleted. You can read it, but not post in it."))}
+          </Text>
+          {props.onRestore ? (
+            <Button
+              compact
+              tone="secondary"
+              label={m(msg("Restore channel"))}
+              onPress={props.onRestore}
+            />
+          ) : null}
+        </View>
+      </ChannelComposerSurface>
     </View>
   );
 }
@@ -1058,12 +1265,152 @@ function findActiveMentionQuery(
   return { start, end, query: draft.text.slice(start + 1, end) };
 }
 
+const COMPOSER_BUTTON = 44;
+const COMPOSER_MAX_INPUT_HEIGHT = 140;
+const COMPOSER_FONT_SIZE = 16;
+const COMPOSER_LINE_HEIGHT = 23;
+const COMPOSER_TEXT_INSET = (COMPOSER_BUTTON - COMPOSER_LINE_HEIGHT) / 2;
+const COMPOSER_MIN_MEASURABLE_WIDTH = 3 * COMPOSER_FONT_SIZE;
+const COMPOSER_EXPANDED_TEXT_INSET = 14;
+const EDITOR_FILL_LAYOUT = { flex: 1 } as const;
+
+const readableChannelChipAccents = new WeakMap<Theme, Map<string, string>>();
+
+function channelChipColor(theme: Theme, accent: string): string {
+  if (accent === "") return theme.foreground;
+  let cache = readableChannelChipAccents.get(theme);
+  if (cache === undefined) {
+    cache = new Map();
+    readableChannelChipAccents.set(theme, cache);
+  }
+  let color = cache.get(accent);
+  if (color === undefined) {
+    const v = theme.variables;
+    const darkText = isDarkThemeColor(v["--color-foreground"]);
+    const surfaces = (
+      [
+        ["--color-user-bubble", "--color-user-bubble-foreground"],
+        ["--color-thread-canvas", "--color-md-body"],
+        ["--color-composer-surface", "--color-foreground"],
+      ] as const
+    )
+      .filter(([, text]) => isDarkThemeColor(v[text]) === darkText)
+      .map(([surface]) => flattenThemeColor(v[surface], v["--color-screen"]));
+    color = themeAccentWithContrast(accent, surfaces, 5);
+    cache.set(accent, color);
+  }
+  return color;
+}
+
+function channelComposerChips(
+  draft: OpenBotMentionDraft,
+  theme: Theme,
+): ReadonlyArray<ComposerChip> {
+  const citations = collectAssistantCitations(draft.text);
+  const overlapsCitation = (start: number, end: number) =>
+    citations.some((citation) => start < citation.end && end > citation.start);
+  const citationColor = channelChipColor(theme, "#8a70dd");
+  const mentionColor = channelChipColor(theme, "#0096af");
+  const chips: ComposerChip[] = [
+    ...citations.map((match) => ({
+      source: match.source,
+      start: match.start,
+      end: match.end,
+      label: assistantCitationLabel(match.citation),
+      detail: "",
+      systemImage: "text.bubble",
+      iconAsset: chipIcons["message-circle"]?.asset ?? "",
+      tintsIcon: true,
+      color: citationColor,
+    })),
+    ...draft.mentions.flatMap((mention) => {
+      const source = `@${mention.name}`;
+      const start = mention.start;
+      const end = start + source.length;
+      if (draft.text.slice(start, end) !== source || overlapsCitation(start, end)) return [];
+      return [
+        {
+          source,
+          start,
+          end,
+          label: source,
+          detail: "",
+          systemImage: "at",
+          iconAsset: chipIcons["bot"]?.asset ?? "",
+          tintsIcon: true,
+          color: mentionColor,
+        },
+      ];
+    }),
+  ];
+  return chips.sort((left, right) => left.start - right.start);
+}
+
+function ChannelRoundButton(props: {
+  readonly icon: string;
+  readonly onPress: () => void;
+  readonly filled: boolean;
+  readonly large?: boolean;
+  readonly enabled?: boolean;
+  readonly tone?: "danger";
+}) {
+  const theme = useTheme();
+  const enabled = props.enabled ?? true;
+  const danger = props.tone === "danger";
+  const sendSize = props.large ? 42 : 30;
+  const sendIconSize = props.large ? 19 : 15;
+  const iconSize = props.large ? 20 : 18;
+  return (
+    <Pressable
+      onPress={() => {
+        if (enabled) props.onPress();
+      }}
+      layout={{
+        width: props.filled && props.large ? 52 : COMPOSER_BUTTON,
+        height: COMPOSER_BUTTON,
+        justifyContent: "center",
+        alignItems: "center",
+      }}
+    >
+      {props.filled ? (
+        <View
+          layout={{
+            width: sendSize,
+            height: sendSize,
+            justifyContent: "center",
+            alignItems: "center",
+          }}
+          style={{
+            background: !enabled
+              ? theme.composerSendDisabled
+              : danger
+                ? theme.dangerBackground
+                : theme.primary,
+            cornerRadius: sendSize / 2,
+          }}
+        >
+          <Icon
+            name={props.icon}
+            size={sendIconSize}
+            color={!enabled ? theme.tertiary : danger ? theme.danger : theme.primaryForeground}
+          />
+        </View>
+      ) : (
+        <Icon
+          name={props.icon}
+          size={iconSize}
+          color={enabled ? theme.foreground : theme.tertiary}
+        />
+      )}
+    </Pressable>
+  );
+}
+
 function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly channel: OpenBotChannel;
   readonly bots: ReadonlyArray<OpenBotBot>;
   readonly replyTo: OpenBotChannelMessage | null;
-  readonly pendingCitation: { readonly snippet: string; readonly nonce: number } | null;
   readonly afterSequence: number;
   readonly canStop?: boolean;
   readonly stopping?: boolean;
@@ -1071,19 +1418,32 @@ function ChannelComposer(props: {
   readonly onCancelReply: () => void;
   readonly onJumpToMessage?: (messageId: string) => void;
   readonly autoMentionRef: { current: ((agentId: string, name: string) => void) | null };
+  readonly citeRef: { current: ((citation: AssistantCitation) => void) | null };
+  readonly left: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly usesLargeControls: boolean;
+  readonly accessory?: ReactNode;
   readonly onSend: (text: string, attachments: ReadonlyArray<ChatAttachment>) => Promise<boolean>;
 }) {
   const m = useMessages();
   const theme = useTheme();
-  const insets = useSafeArea();
-  const { environmentId, channel } = props;
+  const { uiFonts } = useAppearanceTypography();
+  const composerEnterBehavior = useAtomValue(preferencesAtom, (p) => p.composerEnterBehavior);
+  const { environmentId, channel, usesLargeControls } = props;
   const draftKey = `openbot-channel:${environmentId}:${channel.id}`;
   const [body, setBody] = useState(emptyOpenBotMentionDraft);
   const bodyRef = useRef<OpenBotMentionDraft>(emptyOpenBotMentionDraft);
+  const selectionRef = useRef<{ readonly start: number; readonly end: number } | null>(null);
   const [cursorEnd, setCursorEnd] = useState(0);
   const [manualMentionOpen, setManualMentionOpen] = useState(false);
   const [dictated, setDictated] = useState(false);
-  const inputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const editorRef = useRef<ComposerEditorHandle | null>(null);
+  const [textSize, setTextSize] = useState({
+    height: COMPOSER_LINE_HEIGHT,
+    expanded: false,
+    inlineWidth: 0,
+  });
   const replySource = () => ({
     channel: serverEnvironment.openbotChannelLive({
       environmentId,
@@ -1104,12 +1464,25 @@ function ChannelComposer(props: {
     (config) => config !== null,
   );
   const botById = new Map(props.bots.map((bot) => [bot.id, bot]));
+  const chipsFor = (draft: OpenBotMentionDraft) => channelComposerChips(draft, theme);
   const applyDraft = (next: OpenBotMentionDraft, nextCursor?: number) => {
+    const caret = Math.max(0, Math.min(nextCursor ?? next.text.length, next.text.length));
     bodyRef.current = next;
+    selectionRef.current = { start: caret, end: caret };
     setBody(next);
-    if (next.text.length === 0) setDictated(false);
-    inputRef.current?.setText(next.text);
-    setCursorEnd(nextCursor ?? next.text.length);
+    if (next.text.length === 0) {
+      setDictated(false);
+      setTextSize((current) => ({
+        height: COMPOSER_LINE_HEIGHT,
+        expanded: false,
+        inlineWidth: current.inlineWidth,
+      }));
+    }
+    editorRef.current?.setDocument(
+      { text: next.text, selectionStart: caret, selectionEnd: caret },
+      chipsFor(next),
+    );
+    setCursorEnd(caret);
   };
   const replace = (text: string) => {
     applyDraft(editOpenBotMentionDraft(bodyRef.current, text));
@@ -1121,7 +1494,10 @@ function ChannelComposer(props: {
     readDraft: () => ({
       ownerKey: draftKey,
       text: bodyRef.current.text,
-      selection: { start: bodyRef.current.text.length, end: bodyRef.current.text.length },
+      selection: selectionRef.current ?? {
+        start: bodyRef.current.text.length,
+        end: bodyRef.current.text.length,
+      },
     }),
     commitDraft: (text) => {
       replace(text);
@@ -1133,17 +1509,11 @@ function ChannelComposer(props: {
   const transcribing = phase === "transcribing" || phase === "post-processing";
   const block = attachmentSendBlockReason(environmentId, attachments, uploadStatuses, m);
   const text = serializeOpenBotMentionDraft(body).trim();
-  const canSend =
-    (text.length > 0 || attachments.length > 0) &&
-    block === null &&
-    !sending &&
-    !capturing &&
-    !transcribing;
-  const showsStop = Boolean(
-    props.canStop && props.onStop && text.length === 0 && attachments.length === 0 && !sending,
-  );
+  const hasPayload = text.length > 0 || attachments.length > 0;
+  const canSend = hasPayload && block === null && !sending && !capturing && !transcribing;
+  const showsStop = Boolean(props.canStop && props.onStop && !hasPayload && !sending);
 
-  const { autoMentionRef, pendingCitation } = props;
+  const { autoMentionRef, citeRef } = props;
   const insertAutoMention = useEffectEvent((agentId: string, name: string) => {
     const current = bodyRef.current;
     if (current.mentions.some((entry) => entry.id === agentId)) return;
@@ -1157,20 +1527,79 @@ function ChannelComposer(props: {
     };
   }, [autoMentionRef]);
 
-  const lastCitationNonceRef = useRef<number>(0);
-  const insertPendingCitation = useEffectEvent(
-    (citation: { readonly snippet: string; readonly nonce: number } | null) => {
-      if (!citation || citation.nonce === lastCitationNonceRef.current) return;
-      lastCitationNonceRef.current = citation.nonce;
-      const current = bodyRef.current;
-      const prefix = current.text.length === 0 || /\s$/.test(current.text) ? "" : " ";
-      const next = editOpenBotMentionDraft(current, `${current.text}${prefix}${citation.snippet} `);
-      applyDraft(next);
-    },
-  );
+  const insertCitation = useEffectEvent((citation: AssistantCitation) => {
+    if (sending) return;
+    const current = bodyRef.current;
+    const range = selectionRef.current ?? {
+      start: current.text.length,
+      end: current.text.length,
+    };
+    const prefix = range.start > 0 && !/\s/.test(current.text[range.start - 1]!) ? " " : "";
+    const inserted = `${prefix}${serializeAssistantCitation(citation)} `;
+    const nextText = current.text.slice(0, range.start) + inserted + current.text.slice(range.end);
+    if (!assistantCitationDraftWithinLimit(nextText)) {
+      void showAlert(
+        m(msg("Could not add quote")),
+        m(
+          msg(
+            "This quote would make the message too long to send. Shorten the draft or select less text.",
+          ),
+        ),
+      );
+      return;
+    }
+    const next = editOpenBotMentionDraft(current, nextText);
+    applyDraft(next, range.start + inserted.length);
+    editorRef.current?.focus();
+  });
   useEffect(() => {
-    insertPendingCitation(pendingCitation);
-  }, [pendingCitation]);
+    citeRef.current = insertCitation;
+    return () => {
+      citeRef.current = null;
+    };
+  }, [citeRef]);
+
+  const openChip = (source: string, start: number, end: number) => {
+    const cited = collectAssistantCitations(source)[0];
+    if (cited === undefined) return;
+    const citation = cited.citation;
+    const original = bodyRef.current.text;
+    const liveRange = () => {
+      if (sending) return null;
+      return resolveComposerChipRange(original, bodyRef.current.text, { source, start, end });
+    };
+    const withComment = (comment: string) => {
+      const range = liveRange();
+      if (!range) return null;
+      const updated = serializeAssistantCitation(withAssistantCitationComment(citation, comment));
+      const hasTrailingSpace = range.current[range.end] === " ";
+      const nextText =
+        range.current.slice(0, range.start) + updated + range.current.slice(range.end);
+      return assistantCitationDraftWithinLimit(nextText)
+        ? { nextText, caret: range.start + updated.length + (hasTrailingSpace ? 1 : 0) }
+        : null;
+    };
+    openAssistantCitationSheet({
+      citation,
+      onRemove: () => {
+        const range = liveRange();
+        if (!range) return;
+        const after = range.current[range.end] === " " ? range.end + 1 : range.end;
+        const nextText = range.current.slice(0, range.start) + range.current.slice(after);
+        applyDraft(editOpenBotMentionDraft(bodyRef.current, nextText), range.start);
+      },
+      onCommentChange: (comment) => {
+        const change = withComment(comment);
+        if (change) {
+          applyDraft(editOpenBotMentionDraft(bodyRef.current, change.nextText), change.caret);
+        }
+      },
+      canChangeComment: (comment) => withComment(comment) !== null,
+      onOpenThread: (target) => {
+        props.onJumpToMessage?.(target.messageId);
+      },
+    });
+  };
 
   const activeMention = channel.members.length > 0 ? findActiveMentionQuery(body, cursorEnd) : null;
   const showMentionPopover =
@@ -1215,6 +1644,7 @@ function ChannelComposer(props: {
   const send = async () => {
     if (!canSend) return;
     const sendingAttachments = attachments;
+    const fullText = serializeOpenBotMentionDraft(bodyRef.current).trim();
     setSending(true);
     const uploaded = await uploadAttachmentsForSend(environmentId, sendingAttachments);
     if (uploaded._tag === "Failed") {
@@ -1223,7 +1653,7 @@ function ChannelComposer(props: {
       return;
     }
     const release = takeDraftAttachments(draftKey, environmentId, sendingAttachments);
-    const sent = await props.onSend(text, uploaded.references).finally(() => setSending(false));
+    const sent = await props.onSend(fullText, uploaded.references).finally(() => setSending(false));
     release();
     if (!sent) {
       restoreDraftAttachments(draftKey, environmentId, sendingAttachments);
@@ -1236,49 +1666,175 @@ function ChannelComposer(props: {
     setManualMentionOpen(false);
   };
 
-  if (conversation.open) return <VoiceConversationBar {...conversation} />;
-  return (
-    <View
-      layout={{
-        gap: 8,
-        paddingLeft: 16,
-        paddingRight: 16,
-        paddingTop: 10,
-        paddingBottom: Math.max(12, insets.bottom),
-      }}
-      style={{ background: theme.groupedCard }}
-    >
-      {props.replyTo ? (
-        <View
+  const minHeight = usesLargeControls ? 62 : 48;
+  const rowPadding = usesLargeControls ? 9 : 0;
+  const rowPaddingVertical = usesLargeControls ? 9 : 2;
+  const pillRadius = minHeight / 2;
+  const expanded = textSize.expanded && body.text !== "";
+  const editorHeight = Math.min(
+    COMPOSER_MAX_INPUT_HEIGHT,
+    Math.max(COMPOSER_BUTTON, textSize.height + 2 * COMPOSER_TEXT_INSET),
+  );
+  const editorScrolls = textSize.height + 2 * COMPOSER_TEXT_INSET > COMPOSER_MAX_INPUT_HEIGHT;
+
+  const outerLayout = useMemo(
+    () => ({
+      position: "absolute" as const,
+      left: props.left,
+      right: props.right,
+      bottom: props.bottom,
+      gap: 6,
+    }),
+    [props.left, props.right, props.bottom],
+  );
+  const pillContainerLayout = useMemo(
+    () => ({
+      minHeight,
+      paddingLeft: rowPadding,
+      paddingRight: rowPadding,
+      paddingTop: rowPaddingVertical,
+      paddingBottom: rowPaddingVertical,
+    }),
+    [minHeight, rowPadding, rowPaddingVertical],
+  );
+  const textLayout = useMemo(
+    () => ({
+      flex: 1,
+      minWidth: expanded || attachments.length > 0 ? 0 : ("40%" as const),
+      height: editorHeight,
+      marginLeft: expanded ? COMPOSER_EXPANDED_TEXT_INSET - rowPadding : 2,
+      marginRight: expanded ? COMPOSER_EXPANDED_TEXT_INSET - rowPadding : 0,
+    }),
+    [expanded, attachments.length, editorHeight, rowPadding],
+  );
+
+  if (conversation.open) {
+    return (
+      <View
+        layout={{
+          position: "absolute",
+          left: props.left,
+          right: props.right,
+          bottom: props.bottom,
+        }}
+      >
+        <VoiceConversationBar {...conversation} />
+      </View>
+    );
+  }
+
+  const leadingControls = (
+    <>
+      <AttachButton
+        size={COMPOSER_BUTTON}
+        enabled={!sending}
+        supportsFiles={hasServerConfig}
+        onPick={(source) => void pickDraftAttachments({ key: draftKey, environmentId, source })}
+      />
+      {channel.members.length > 0 ? (
+        <Pressable
+          disabled={sending}
+          onPress={() => setManualMentionOpen((open) => !open)}
           layout={{
-            flexDirection: "row",
+            width: 34,
+            height: COMPOSER_BUTTON,
             alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
+            justifyContent: "center",
           }}
         >
-          <Pressable
-            layout={{ flex: 1 }}
-            onPress={() => {
-              if (props.replyTo) props.onJumpToMessage?.(props.replyTo.id);
+          <View
+            layout={{
+              width: 28,
+              height: 28,
+              alignItems: "center",
+              justifyContent: "center",
             }}
+            style={showMentionPopover ? { background: theme.subtle, cornerRadius: 14 } : undefined}
           >
-            <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
-              {`${m(msg("Replying to"))} ${props.replyTo.author.name}: ${openBotQuoteText(props.replyTo.message.text)}`}
+            <Text
+              fontSize={16}
+              fontWeight="semibold"
+              color={showMentionPopover ? theme.primaryText : theme.secondary}
+            >
+              @
             </Text>
-          </Pressable>
-          <Pressable onPress={props.onCancelReply}>
-            <Text fontSize={12} color={theme.primary}>
-              {m(msg("Cancel"))}
-            </Text>
-          </Pressable>
-        </View>
+          </View>
+        </Pressable>
       ) : null}
+    </>
+  );
+
+  const trailingControls = (
+    <>
+      {expanded ? <View layout={{ flex: 1 }} /> : null}
+      {conversation.available &&
+      dictation.isAvailable &&
+      !text &&
+      !attachments.length &&
+      !sending &&
+      !showsStop ? (
+        <ChannelRoundButton
+          icon="headphones"
+          onPress={conversation.call.start}
+          filled={false}
+          large={usesLargeControls}
+        />
+      ) : null}
+      {dictation.isAvailable ? (
+        <ChannelRoundButton
+          icon="mic"
+          onPress={() => {
+            readAloudController.stop();
+            dictation.start();
+          }}
+          filled={false}
+          large={usesLargeControls}
+          enabled={!sending}
+        />
+      ) : null}
+      {showsStop ? (
+        <ChannelRoundButton
+          icon="stop.fill"
+          onPress={() => props.onStop?.()}
+          filled
+          large={usesLargeControls}
+          enabled={!props.stopping}
+          tone="danger"
+        />
+      ) : (
+        <ChannelRoundButton
+          icon="arrow.up"
+          onPress={() => void send()}
+          filled
+          large={usesLargeControls}
+          enabled={canSend}
+        />
+      )}
+    </>
+  );
+
+  return (
+    <View layout={outerLayout}>
+      {props.accessory}
       {showMentionPopover && hasMentionMatches ? (
         <View
-          layout={{ overflow: "hidden", maxHeight: 192 }}
-          style={{ background: theme.screen, cornerRadius: 12 }}
+          style={{
+            cornerRadius: 16,
+            ...(Platform.OS === "android"
+              ? { background: theme.glassFallback, borderWidth: 1, borderColor: theme.border }
+              : {}),
+          }}
+          layout={{ overflow: "hidden" }}
         >
+          {Platform.OS === "android" ? null : (
+            <LiquidGlassView
+              effect="clear"
+              tintColor={theme.glassSurface}
+              interactive={false}
+              isUserInteractionEnabled={false}
+              layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+            />
+          )}
           <ScrollView layout={{ flex: undefined, maxHeight: 192 }}>
             <ScrollViewContent>
               {showEveryoneOption ? (
@@ -1288,10 +1844,10 @@ function ChannelComposer(props: {
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 10,
-                    paddingLeft: 12,
-                    paddingRight: 12,
-                    paddingTop: 8,
-                    paddingBottom: 8,
+                    paddingLeft: 14,
+                    paddingRight: 14,
+                    paddingTop: 10,
+                    paddingBottom: 10,
                   }}
                 >
                   <View
@@ -1315,186 +1871,220 @@ function ChannelComposer(props: {
                   </View>
                 </Pressable>
               ) : null}
-              {mentionMembers.map((member) => {
+              {mentionMembers.map((member, index) => {
                 const selected = body.mentions.some(({ id }) => id === member.id);
                 return (
-                  <Pressable
-                    key={member.id}
-                    onPress={() => pickMention(member.id, member.name)}
-                    layout={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 10,
-                      paddingLeft: 12,
-                      paddingRight: 12,
-                      paddingTop: 8,
-                      paddingBottom: 8,
-                    }}
-                  >
-                    <MemberAvatar
-                      environmentId={environmentId}
-                      bots={props.bots}
-                      id={member.id}
-                      name={member.name}
-                      size={24}
-                    />
-                    <View layout={{ flex: 1 }}>
-                      <Text
-                        fontSize={14}
-                        fontWeight="medium"
-                        color={theme.foreground}
-                        numberOfLines={1}
-                      >
-                        {`@${member.name}`}
-                      </Text>
-                      {member.title ? (
-                        <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
-                          {member.title}
+                  <View key={member.id}>
+                    {showEveryoneOption || index > 0 ? (
+                      <View layout={{ height: 0.5 }} style={{ background: theme.border }} />
+                    ) : null}
+                    <Pressable
+                      onPress={() => pickMention(member.id, member.name)}
+                      layout={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 10,
+                        paddingLeft: 14,
+                        paddingRight: 14,
+                        paddingTop: 10,
+                        paddingBottom: 10,
+                      }}
+                    >
+                      <MemberAvatar
+                        environmentId={environmentId}
+                        bots={props.bots}
+                        id={member.id}
+                        name={member.name}
+                        size={24}
+                      />
+                      <View layout={{ flex: 1 }}>
+                        <Text
+                          fontSize={14}
+                          fontWeight="medium"
+                          color={theme.foreground}
+                          numberOfLines={1}
+                        >
+                          {`@${member.name}`}
                         </Text>
-                      ) : null}
-                    </View>
-                    {selected ? <Icon name="checkmark" size={14} color={theme.primary} /> : null}
-                  </Pressable>
+                        {member.title ? (
+                          <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                            {member.title}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {selected ? <Icon name="checkmark" size={14} color={theme.primary} /> : null}
+                    </Pressable>
+                  </View>
                 );
               })}
             </ScrollViewContent>
           </ScrollView>
         </View>
       ) : null}
-      <AttachmentStrip
-        environmentId={environmentId}
-        attachments={attachments}
-        queued={[]}
-        enabled={!sending}
-        onRemove={(id) => removeDraftAttachment(draftKey, environmentId, id)}
-        onRemoveQueued={() => undefined}
-        onPreview={(id) => previewDraftAttachments(attachments, id)}
-        onPreviewQueued={() => undefined}
-      />
       {block !== null || dictation.state.error ? (
-        <Text fontSize={12} color={theme.danger} numberOfLines={0}>
+        <Text
+          fontSize={12}
+          color={theme.danger}
+          numberOfLines={3}
+          layout={{ paddingLeft: 16, paddingRight: 16 }}
+        >
           {dictation.state.error ?? block ?? ""}
         </Text>
       ) : null}
-      <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        {capturing || transcribing ? (
-          <>
-            <Text fontSize={15} color={theme.secondary} layout={{ flex: 1 }}>
-              {resolveVoiceComposerPresentation(dictation.state, m).statusLabel ?? ""}
-            </Text>
-            <Button compact tone="text" label={m(msg("Cancel"))} onPress={dictation.cancel} />
-            <Button
-              compact
-              tone="primary"
-              icon="checkmark"
-              label={m(msg("Done"))}
-              disabled={phase !== "recording"}
-              onPress={dictation.stop}
-            />
-          </>
-        ) : (
-          <>
-            <AttachButton
-              size={32}
+      <ChannelComposerSurface radius={pillRadius}>
+        {props.replyTo ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingLeft: 16,
+              paddingRight: 14,
+              paddingTop: 10,
+              paddingBottom: 2,
+            }}
+          >
+            <Pressable
+              layout={{ flex: 1 }}
+              onPress={() => {
+                if (props.replyTo) props.onJumpToMessage?.(props.replyTo.id);
+              }}
+            >
+              <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                {`${m(msg("Replying to"))} ${props.replyTo.author.name}: ${openBotQuoteText(props.replyTo.message.text)}`}
+              </Text>
+            </Pressable>
+            <Pressable onPress={props.onCancelReply}>
+              <Text fontSize={12} fontWeight="medium" color={theme.primaryText}>
+                {m(msg("Cancel"))}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {attachments.length > 0 ? (
+          <View layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 10, paddingBottom: 2 }}>
+            <AttachmentStrip
+              environmentId={environmentId}
+              attachments={attachments}
+              queued={[]}
               enabled={!sending}
-              supportsFiles={hasServerConfig}
-              onPick={(source) =>
-                void pickDraftAttachments({ key: draftKey, environmentId, source })
-              }
+              onRemove={(id) => removeDraftAttachment(draftKey, environmentId, id)}
+              onRemoveQueued={() => undefined}
+              onPreview={(id) => previewDraftAttachments(attachments, id)}
+              onPreviewQueued={() => undefined}
             />
-            {channel.members.length > 0 ? (
-              <Pressable
-                disabled={sending}
-                onPress={() => setManualMentionOpen((open) => !open)}
-                layout={{
-                  width: 32,
-                  height: 32,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-                style={
-                  showMentionPopover ? { background: theme.subtle, cornerRadius: 16 } : undefined
-                }
-              >
-                <Text
-                  fontSize={17}
-                  fontWeight="semibold"
-                  color={showMentionPopover ? theme.primaryText : theme.secondary}
-                >
-                  @
-                </Text>
-              </Pressable>
-            ) : null}
+          </View>
+        ) : null}
+        <View layout={pillContainerLayout}>
+          {capturing || transcribing ? (
             <View
               layout={{
-                flex: 1,
-                paddingLeft: 12,
-                paddingRight: 12,
-                paddingTop: 6,
-                paddingBottom: 6,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingLeft: 14,
+                paddingRight: 8,
+                minHeight: COMPOSER_BUTTON,
               }}
-              style={{ background: theme.screen, cornerRadius: 14 }}
             >
-              <TextInput
-                ref={inputRef}
-                defaultValue=""
-                placeholder={m(msg`Message ${{ channel: channel.name }}`)}
-                multiline
-                onTextChanged={(change) => {
-                  if (!change.text) setDictated(false);
-                  const next = editOpenBotMentionDraft(bodyRef.current, change.text);
-                  bodyRef.current = next;
-                  setBody(next);
-                  setCursorEnd(change.selectedTextRange?.end ?? change.text.length);
-                }}
-                onSelectionChanged={(change) => {
-                  setCursorEnd(change.selectedTextRange?.end ?? change.text.length);
-                }}
-                layout={{ minHeight: 32 }}
-              />
-            </View>
-            {conversation.available &&
-            dictation.isAvailable &&
-            !text &&
-            !attachments.length &&
-            !sending &&
-            !showsStop ? (
-              <Pressable onPress={conversation.call.start} layout={{ padding: 8 }}>
-                <Icon name="headphones" size={18} color={theme.primaryText} />
-              </Pressable>
-            ) : null}
-            {dictation.isAvailable ? (
-              <Pressable
-                onPress={() => {
-                  readAloudController.stop();
-                  dictation.start();
-                }}
-                layout={{ padding: 8 }}
-              >
-                <Icon name="mic" size={18} color={theme.primaryText} />
-              </Pressable>
-            ) : null}
-            {showsStop ? (
-              <Button
-                compact
-                tone="contrast"
-                icon="stop.fill"
-                label={m(msg("Stop"))}
-                disabled={props.stopping}
-                onPress={() => props.onStop?.()}
-              />
-            ) : (
+              <Text fontSize={15} color={theme.secondary} layout={{ flex: 1 }}>
+                {resolveVoiceComposerPresentation(dictation.state, m).statusLabel ?? ""}
+              </Text>
+              <Button compact tone="text" label={m(msg("Cancel"))} onPress={dictation.cancel} />
               <Button
                 compact
                 tone="primary"
-                label={m(msg("Send"))}
-                disabled={!canSend}
-                onPress={() => void send()}
+                icon="checkmark"
+                label={m(msg("Done"))}
+                disabled={phase !== "recording"}
+                onPress={dictation.stop}
               />
-            )}
-          </>
-        )}
-      </View>
+            </View>
+          ) : (
+            <>
+              <View layout={{ flexDirection: "row", alignItems: "flex-end", gap: 2 }}>
+                {expanded ? null : leadingControls}
+                <View layout={textLayout}>
+                  <ComposerEditor
+                    placeholder={m(msg`Message ${{ channel: channel.name }}`)}
+                    textColor={theme.foreground}
+                    placeholderColor={theme.secondary}
+                    fontSize={COMPOSER_FONT_SIZE}
+                    font={uiFonts.regular}
+                    lineHeight={COMPOSER_LINE_HEIGHT}
+                    contentInsetVertical={COMPOSER_TEXT_INSET}
+                    editable={!sending}
+                    scrollEnabled={editorScrolls}
+                    enterBehavior={composerEnterBehavior}
+                    submitTitle={m(msg("Send"))}
+                    alternateSubmitTitle={m(msg("Send"))}
+                    textPasteThresholdBytes={0}
+                    maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
+                    onAttach={(handle) => {
+                      editorRef.current = handle;
+                      const current = bodyRef.current;
+                      handle.setDocument(
+                        {
+                          text: current.text,
+                          selectionStart: selectionRef.current?.start ?? current.text.length,
+                          selectionEnd: selectionRef.current?.end ?? current.text.length,
+                        },
+                        chipsFor(current),
+                      );
+                      return () => {
+                        if (editorRef.current === handle) editorRef.current = null;
+                      };
+                    }}
+                    onChange={(state) => {
+                      if (!state.text) setDictated(false);
+                      const next = editOpenBotMentionDraft(bodyRef.current, state.text);
+                      bodyRef.current = next;
+                      selectionRef.current = {
+                        start: state.selectionStart,
+                        end: state.selectionEnd,
+                      };
+                      setBody(next);
+                      setCursorEnd(state.selectionEnd);
+                      editorRef.current?.setChips(next.text, chipsFor(next));
+                    }}
+                    onSelectionChange={(state) => {
+                      selectionRef.current = {
+                        start: state.selectionStart,
+                        end: state.selectionEnd,
+                      };
+                      setCursorEnd(state.selectionEnd);
+                    }}
+                    onSubmit={() => void send()}
+                    onChipPress={openChip}
+                    onContentSizeChange={(width, height, viewWidth) => {
+                      setTextSize((size) =>
+                        nextComposerTextSize(
+                          size,
+                          { width, height, viewWidth },
+                          bodyRef.current.text,
+                          {
+                            lineHeight: COMPOSER_LINE_HEIGHT,
+                            minMeasurableWidth: COMPOSER_MIN_MEASURABLE_WIDTH,
+                          },
+                        ),
+                      );
+                    }}
+                    layout={EDITOR_FILL_LAYOUT}
+                  />
+                </View>
+                {expanded ? null : trailingControls}
+              </View>
+              {expanded ? (
+                <View layout={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                  {leadingControls}
+                  {trailingControls}
+                </View>
+              ) : null}
+            </>
+          )}
+        </View>
+      </ChannelComposerSurface>
     </View>
   );
 }
@@ -1521,33 +2111,35 @@ function workStepIcon(kind: OpenBotChannelStepKind): string {
 function useWaitText(channelId: string, bots: ReadonlyArray<OpenBotBot>) {
   const m = useMessages();
   const locale = useFormattingLocale();
-  const nameOf = (id: string | undefined) => bots.find((bot) => bot.id == id)?.name;
-  return (wait: OpenBotChannelTaskWait) => {
-    const name = nameOf(wait.agentId);
-    if (!name) return null;
-    if (wait.reason == "resource") {
-      const holder = nameOf(wait.holderAgentId);
-      if (holder && wait.resource == "browser")
-        return m(msg`Waiting - ${{ holder }} uses the browser before ${{ name }}`);
-      if (holder && wait.folderName)
-        return m(
-          msg`Waiting - ${{ holder }} uses the folder ${{ folder: wait.folderName }} before ${{ name }}`,
-        );
-    }
-    if (wait.reason == "channel-full") {
-      const names = (wait.workingAgentIds ?? []).flatMap((id) => nameOf(id) ?? []);
-      if (names.length)
-        return m(
-          msg`Waiting - ${{ name }} starts when a place is free. Working now: ${{ working: new Intl.ListFormat(locale).format(names) }}`,
-        );
-    }
-    if (wait.reason == "agent-working")
-      return m(msg`Waiting - ${{ name }} starts after its current work`);
-    if (wait.reason == "agent-busy") {
-      return wait.channelId != channelId && wait.channelName
-        ? m(msg`Waiting - ${{ name }} is working in ${{ channel: wait.channelName }}`)
-        : m(msg`Waiting - ${{ name }} finishes another task first`);
-    }
-    return m(msg`Waiting - ${{ name }} starts when a running task ends`);
-  };
+  return useMemo(() => {
+    const nameOf = (id: string | undefined) => bots.find((bot) => bot.id == id)?.name;
+    return (wait: OpenBotChannelTaskWait) => {
+      const name = nameOf(wait.agentId);
+      if (!name) return null;
+      if (wait.reason == "resource") {
+        const holder = nameOf(wait.holderAgentId);
+        if (holder && wait.resource == "browser")
+          return m(msg`Waiting - ${{ holder }} uses the browser before ${{ name }}`);
+        if (holder && wait.folderName)
+          return m(
+            msg`Waiting - ${{ holder }} uses the folder ${{ folder: wait.folderName }} before ${{ name }}`,
+          );
+      }
+      if (wait.reason == "channel-full") {
+        const names = (wait.workingAgentIds ?? []).flatMap((id) => nameOf(id) ?? []);
+        if (names.length)
+          return m(
+            msg`Waiting - ${{ name }} starts when a place is free. Working now: ${{ working: new Intl.ListFormat(locale).format(names) }}`,
+          );
+      }
+      if (wait.reason == "agent-working")
+        return m(msg`Waiting - ${{ name }} starts after its current work`);
+      if (wait.reason == "agent-busy") {
+        return wait.channelId != channelId && wait.channelName
+          ? m(msg`Waiting - ${{ name }} is working in ${{ channel: wait.channelName }}`)
+          : m(msg`Waiting - ${{ name }} finishes another task first`);
+      }
+      return m(msg`Waiting - ${{ name }} starts when a running task ends`);
+    };
+  }, [bots, channelId, locale, m]);
 }

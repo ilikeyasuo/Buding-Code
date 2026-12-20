@@ -1,4 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  LegendList,
+  type LegendListProps,
+  type LegendListRef,
+  type MaintainScrollAtEndOptions,
+} from "@legendapp/list/react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthAccessWriteScope,
@@ -8,21 +14,34 @@ import {
   type OpenBotBot,
   type OpenBotChannelDecisionRoute,
   type OpenBotChannelMessage,
+  type OpenBotChannelRoutineRunStatus,
 } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
 import { T, useGT, useLocale, Var } from "gt-react";
 import { ChevronRightIcon, CornerUpLeftIcon, RouteIcon, Trash2Icon } from "lucide-react";
-import { Fragment, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  createContext,
+  Fragment,
+  memo,
+  use,
+  useState,
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { formatShortTimestamp } from "../../timestampFormat";
+
+type TimestampFormat = Parameters<typeof formatShortTimestamp>[1];
 import ChatMarkdown from "../ChatMarkdown";
 import {
   focusCitationTargetIfIdle,
@@ -55,16 +74,12 @@ export interface ChannelTimelineActions {
   readonly onJumpToMessage?: (messageId: string, fromMessageId?: string) => void;
 }
 
-const nameTint = (id: string, hue?: number | null) => ({
-  color: `oklch(0.55 0.14 ${hue ?? memberHue(id)})`,
-});
-
-export function ChannelTimeline(props: {
+export interface ChannelTimelineProps {
   readonly environmentId: EnvironmentId;
   readonly rows: ReadonlyArray<ChannelRow>;
   readonly messages: ReadonlyArray<OpenBotChannelMessage>;
   readonly bots: ReadonlyArray<OpenBotBot>;
-  readonly waits: ReadonlyMap<string, ReactNode[]>;
+  readonly waits: ReadonlyMap<string, ReadonlyArray<ReactNode>>;
   readonly unreadFromId: string | null;
   readonly archived: boolean;
   readonly decisionRoutes?: Readonly<Record<string, OpenBotChannelDecisionRoute>> | undefined;
@@ -75,127 +90,376 @@ export function ChannelTimeline(props: {
   readonly activeSearchMatchId?: string | null | undefined;
   readonly onCollapseMessage?: ((messageId: string) => void) | undefined;
   readonly actions: ChannelTimelineActions;
-}) {
-  const { rows, bots } = props;
-  const canAdmin = useEnvironmentScope(props.environmentId, AuthAccessWriteScope);
-  const canSend = useAtomValue(
-    serverEnvironment.sendOpenBotChannelMessage.permissionAtom(props.environmentId),
-  );
-  const canDeleteMessage = useAtomValue(
-    serverEnvironment.deleteOpenBotChannelMessage.permissionAtom(props.environmentId),
-  );
-  const { open: openBotDm } = useBotDirectMessages();
-  const statusLabel = useRunStatusLabel();
-  const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
+  readonly listRef?: ((list: LegendListRef | null) => (() => void) | void) | undefined;
+  readonly maintainScrollAtEnd?: boolean | MaintainScrollAtEndOptions | undefined;
+  readonly maintainVisibleContentPosition?: boolean | undefined;
+  readonly initialScrollAtEnd?: boolean | undefined;
+  readonly onScroll?: LegendListProps<ChannelRow>["onScroll"];
+  readonly onLoad?: LegendListProps<ChannelRow>["onLoad"];
+  readonly onLayout?: LegendListProps<ChannelRow>["onLayout"];
+  readonly listHeader?: ReactElement | null | undefined;
+}
+
+interface ChannelTimelineRowContextValue {
+  readonly environmentId: EnvironmentId;
+  readonly archived: boolean;
+  readonly canAdmin: boolean;
+  readonly canSend: boolean;
+  readonly canDeleteMessage: boolean;
+  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly botsById: ReadonlyMap<string, OpenBotBot>;
+  readonly timestampFormat: TimestampFormat;
+  readonly statusLabel: (status: OpenBotChannelRoutineRunStatus) => string;
+  readonly actions: ChannelTimelineActions;
+  readonly onOpenBotDm: (bot: OpenBotBot) => void;
+  readonly onCollapseMessage: ((messageId: string) => void) | undefined;
+}
+
+const ChannelTimelineRowContext = createContext<ChannelTimelineRowContextValue | null>(null);
+
+const channelRowKeyExtractor = (row: ChannelRow) => row.key;
+const channelRowItemType = (row: ChannelRow) => row.kind;
+
+const nameTint = (id: string, hue?: number | null) => ({
+  color: `oklch(0.55 0.14 ${hue ?? memberHue(id)})`,
+});
+
+function decisionRoutesEqual(
+  a: OpenBotChannelDecisionRoute | undefined,
+  b: OpenBotChannelDecisionRoute | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
   return (
-    <ol className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-4 py-4">
-      {rows.map((row) => {
-        const isActiveSearchMatch = props.activeSearchMatchId === row.key;
-        const isSearchMatch = isActiveSearchMatch || props.searchMatchIds?.has(row.key) === true;
-        return (
-          <li
-            key={row.key}
-            id={`channel-row-${row.key}`}
-            tabIndex={-1}
-            data-search-match={isActiveSearchMatch ? "active" : isSearchMatch ? "match" : undefined}
-            className={cn(
-              "-mx-2 rounded-xl px-2 outline-none transition-colors",
-              isActiveSearchMatch
-                ? "bg-primary/10 ring-1 ring-primary/50"
-                : isSearchMatch
-                  ? "bg-primary/5"
-                  : undefined,
-            )}
-          >
-            {row.kind !== "day" && row.key === props.unreadFromId ? <UnreadDivider /> : null}
-            {row.kind === "day" ? (
-              <DaySeparator at={row.at} />
-            ) : row.kind === "routing" ? (
-              <p className="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
-                {row.routing.action === "assigned" ? (
-                  <T context="a channel request went to this bot">Assigned to</T>
-                ) : (
-                  <T context="this bot keeps working on the channel request">Continuing with</T>
-                )}
-                {row.routing.agentIds.map((agentId) => (
-                  <Fragment key={agentId}>
-                    <MemberAvatar
-                      id={agentId}
-                      name={botName(agentId)}
-                      {...botLook(props.environmentId, bots, agentId)}
-                      className="size-4 text-3xs"
-                    />
-                    <span className="font-medium text-foreground">{botName(agentId)}</span>
-                  </Fragment>
-                ))}
-              </p>
-            ) : row.kind == "routine" ? (
-              <details className="mx-auto w-fit max-w-full py-1 text-xs text-muted-foreground">
-                <summary className="cursor-pointer">
-                  <span className="me-2 font-medium text-foreground">{row.entry.author.name}</span>
-                  <Badge size="sm" variant={runStatusVariant(row.status)}>
-                    {statusLabel(row.status)}
-                  </Badge>
-                </summary>
-                <p className="mt-1 whitespace-pre-wrap">
-                  {expandChatTagReferences(row.entry.message.text)}
-                </p>
-              </details>
-            ) : row.kind === "reset" ? (
-              <div className="flex items-center gap-3 py-2 text-xs text-muted-foreground">
-                <span className="h-px flex-1 bg-border" />
-                <T context="divider: members forgot the messages above">New conversation</T>
-                <span className="h-px flex-1 bg-border" />
-              </div>
-            ) : row.kind === "notice" ? (
-              <p
-                dir="auto"
-                className="mx-auto max-w-xl py-1 text-center text-xs whitespace-pre-wrap text-muted-foreground"
-              >
-                {row.entry.message.text}
-              </p>
-            ) : row.kind === "handoff" ? (
-              <Handoff
-                environmentId={props.environmentId}
-                entry={row.entry}
-                bot={bots.find((bot) => bot.id === row.entry.author.id)}
-              />
-            ) : row.kind === "commentary" ? (
-              <Commentary
-                entry={row.entry}
-                hue={bots.find((bot) => bot.id === row.entry.author.id)?.avatarHue}
-              />
-            ) : (
-              <MessageRow
-                canAdmin={canAdmin}
-                canSend={canSend}
-                canDeleteMessage={canDeleteMessage}
-                environmentId={props.environmentId}
-                entry={row.entry}
-                continued={row.continued}
-                messages={props.messages}
-                bots={bots}
-                archived={props.archived}
-                decisionRoute={row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]}
-                pendingDecision={props.pendingDecisionIds?.has(row.entry.id) === true}
-                pendingSending={props.pendingSendingIds?.has(row.entry.id) === true}
-                forceExpanded={props.expandedMessageIds?.has(row.entry.id) === true}
-                onCollapseForced={
-                  props.onCollapseMessage
-                    ? () => props.onCollapseMessage?.(row.entry.id)
-                    : undefined
-                }
-                onOpenBotDm={(targetBot) => void openBotDm(props.environmentId, targetBot)}
-                actions={props.actions}
-              />
-            )}
-            {props.waits.get(row.key)}
-          </li>
-        );
-      })}
-    </ol>
+    a.mode === b.mode &&
+    a.confidence === b.confidence &&
+    a.reason === b.reason &&
+    a.modelLabel === b.modelLabel &&
+    a.targetBotIds.length === b.targetBotIds.length &&
+    a.targetBotIds.every((id, index) => id === b.targetBotIds[index]) &&
+    a.targetBotNames.length === b.targetBotNames.length &&
+    a.targetBotNames.every((name, index) => name === b.targetBotNames[index])
   );
 }
+
+function channelMessagesEqual(
+  a: OpenBotChannelMessage | undefined,
+  b: OpenBotChannelMessage | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.id !== b.id ||
+    a.channelId !== b.channelId ||
+    a.sequence !== b.sequence ||
+    a.taskId !== b.taskId ||
+    a.superseded !== b.superseded ||
+    a.own !== b.own ||
+    a.author.kind !== b.author.kind ||
+    a.author.id !== b.author.id ||
+    a.author.name !== b.author.name ||
+    !decisionRoutesEqual(a.decisionRoute, b.decisionRoute)
+  ) {
+    return false;
+  }
+  const am = a.message;
+  const bm = b.message;
+  if (
+    am.id !== bm.id ||
+    am.author !== bm.author ||
+    am.text !== bm.text ||
+    am.createdAt !== bm.createdAt ||
+    am.status !== bm.status ||
+    am.itemType !== bm.itemType ||
+    am.replyToMessageId !== bm.replyToMessageId
+  ) {
+    return false;
+  }
+  const aa = am.attachments;
+  const ba = bm.attachments;
+  if (aa === ba) return true;
+  if (!aa || !ba || aa.length !== ba.length) return false;
+  for (let index = 0; index < aa.length; index += 1) {
+    const left = aa[index]!;
+    const right = ba[index]!;
+    if (
+      left.id !== right.id ||
+      left.name !== right.name ||
+      left.size !== right.size ||
+      left.previewUrl !== right.previewUrl
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function channelRowsEqual(a: ChannelRow, b: ChannelRow): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key) return false;
+  switch (a.kind) {
+    case "day":
+      return b.kind === "day" && a.at === b.at;
+    case "routing":
+      return (
+        b.kind === "routing" &&
+        a.routing.action === b.routing.action &&
+        a.routing.agentIds.length === b.routing.agentIds.length &&
+        a.routing.agentIds.every((id, index) => id === b.routing.agentIds[index])
+      );
+    case "routine":
+      return (
+        b.kind === "routine" && a.status === b.status && channelMessagesEqual(a.entry, b.entry)
+      );
+    case "message":
+      return (
+        b.kind === "message" &&
+        a.continued === b.continued &&
+        channelMessagesEqual(a.entry, b.entry)
+      );
+    case "notice":
+    case "handoff":
+    case "reset":
+    case "commentary":
+      return b.kind === a.kind && channelMessagesEqual(a.entry, b.entry);
+  }
+}
+
+interface ChannelTimelineRowProps {
+  readonly row: ChannelRow;
+  readonly quoted: OpenBotChannelMessage | undefined;
+  readonly showUnreadDivider: boolean;
+  readonly searchMatch: "active" | "match" | undefined;
+  readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
+  readonly pendingDecision: boolean;
+  readonly pendingSending: boolean;
+  readonly forceExpanded: boolean;
+  readonly waitNodes: ReadonlyArray<ReactNode> | undefined;
+}
+
+function areChannelTimelineRowPropsEqual(
+  prev: ChannelTimelineRowProps,
+  next: ChannelTimelineRowProps,
+): boolean {
+  return (
+    prev.showUnreadDivider === next.showUnreadDivider &&
+    prev.searchMatch === next.searchMatch &&
+    prev.pendingDecision === next.pendingDecision &&
+    prev.pendingSending === next.pendingSending &&
+    prev.forceExpanded === next.forceExpanded &&
+    prev.waitNodes === next.waitNodes &&
+    decisionRoutesEqual(prev.decisionRoute, next.decisionRoute) &&
+    channelMessagesEqual(prev.quoted, next.quoted) &&
+    channelRowsEqual(prev.row, next.row)
+  );
+}
+
+const ChannelTimelineRow = memo(function ChannelTimelineRow(props: ChannelTimelineRowProps) {
+  const ctx = use(ChannelTimelineRowContext);
+  if (!ctx) return null;
+  const { row, searchMatch } = props;
+  const botName = (id: string) => ctx.botsById.get(id)?.name ?? id;
+
+  return (
+    <div className="mx-auto w-full max-w-3xl px-4 py-0.5">
+      <div
+        id={`channel-row-${row.key}`}
+        tabIndex={-1}
+        data-search-match={searchMatch}
+        className={cn(
+          "-mx-2 rounded-xl px-2 outline-none transition-colors",
+          searchMatch === "active"
+            ? "bg-primary/10 ring-1 ring-primary/50"
+            : searchMatch === "match"
+              ? "bg-primary/5"
+              : undefined,
+        )}
+      >
+        {props.showUnreadDivider ? <UnreadDivider /> : null}
+        {row.kind === "day" ? (
+          <DaySeparator at={row.at} />
+        ) : row.kind === "routing" ? (
+          <p className="flex items-center justify-center gap-1.5 py-1 text-xs text-muted-foreground">
+            {row.routing.action === "assigned" ? (
+              <T context="a channel request went to this bot">Assigned to</T>
+            ) : (
+              <T context="this bot keeps working on the channel request">Continuing with</T>
+            )}
+            {row.routing.agentIds.map((agentId) => (
+              <Fragment key={agentId}>
+                <MemberAvatar
+                  id={agentId}
+                  name={botName(agentId)}
+                  {...botLook(ctx.environmentId, ctx.bots, agentId)}
+                  className="size-4 text-3xs"
+                />
+                <span className="font-medium text-foreground">{botName(agentId)}</span>
+              </Fragment>
+            ))}
+          </p>
+        ) : row.kind === "routine" ? (
+          <details className="mx-auto w-fit max-w-full py-1 text-xs text-muted-foreground">
+            <summary className="cursor-pointer">
+              <span className="me-2 font-medium text-foreground">{row.entry.author.name}</span>
+              <Badge size="sm" variant={runStatusVariant(row.status)}>
+                {ctx.statusLabel(row.status)}
+              </Badge>
+            </summary>
+            <p className="mt-1 whitespace-pre-wrap">
+              {expandChatTagReferences(row.entry.message.text)}
+            </p>
+          </details>
+        ) : row.kind === "reset" ? (
+          <div className="flex items-center gap-3 py-2 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <T context="divider: members forgot the messages above">New conversation</T>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        ) : row.kind === "notice" ? (
+          <p
+            dir="auto"
+            className="mx-auto max-w-xl py-1 text-center text-xs whitespace-pre-wrap text-muted-foreground"
+          >
+            {row.entry.message.text}
+          </p>
+        ) : row.kind === "handoff" ? (
+          <Handoff
+            environmentId={ctx.environmentId}
+            entry={row.entry}
+            bot={ctx.botsById.get(row.entry.author.id)}
+          />
+        ) : row.kind === "commentary" ? (
+          <Commentary entry={row.entry} hue={ctx.botsById.get(row.entry.author.id)?.avatarHue} />
+        ) : (
+          <MessageRow
+            canAdmin={ctx.canAdmin}
+            canSend={ctx.canSend}
+            canDeleteMessage={ctx.canDeleteMessage}
+            environmentId={ctx.environmentId}
+            entry={row.entry}
+            continued={row.continued}
+            quoted={props.quoted}
+            bot={ctx.botsById.get(row.entry.author.id)}
+            bots={ctx.bots}
+            botsById={ctx.botsById}
+            timestampFormat={ctx.timestampFormat}
+            archived={ctx.archived}
+            decisionRoute={props.decisionRoute}
+            pendingDecision={props.pendingDecision}
+            pendingSending={props.pendingSending}
+            forceExpanded={props.forceExpanded}
+            onCollapseMessage={ctx.onCollapseMessage}
+            onOpenBotDm={ctx.onOpenBotDm}
+            actions={ctx.actions}
+          />
+        )}
+        {props.waitNodes}
+      </div>
+    </div>
+  );
+}, areChannelTimelineRowPropsEqual);
+
+export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimelineProps) {
+  const { rows, bots, environmentId } = props;
+  const canAdmin = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const canSend = useAtomValue(
+    serverEnvironment.sendOpenBotChannelMessage.permissionAtom(environmentId),
+  );
+  const canDeleteMessage = useAtomValue(
+    serverEnvironment.deleteOpenBotChannelMessage.permissionAtom(environmentId),
+  );
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const { open: openBotDm } = useBotDirectMessages();
+  const statusLabel = useRunStatusLabel();
+  const handleOpenBotDm = useStableCallback((targetBot: OpenBotBot) => {
+    void openBotDm(environmentId, targetBot);
+  });
+
+  // Built after the last hook so React Compiler can memoize lookups and row context cleanly.
+  const botsById = new Map(bots.map((bot) => [bot.id, bot]));
+  const messagesById = new Map(props.messages.map((entry) => [entry.id, entry]));
+  const rowContext: ChannelTimelineRowContextValue = {
+    environmentId,
+    archived: props.archived,
+    canAdmin,
+    canSend,
+    canDeleteMessage,
+    bots,
+    botsById,
+    timestampFormat,
+    statusLabel,
+    actions: props.actions,
+    onOpenBotDm: handleOpenBotDm,
+    onCollapseMessage: props.onCollapseMessage,
+  };
+
+  const renderItem = ({ item: row }: { item: ChannelRow }) => {
+    const isActiveSearchMatch = props.activeSearchMatchId === row.key;
+    const isSearchMatch = isActiveSearchMatch || props.searchMatchIds?.has(row.key) === true;
+    const searchMatch = isActiveSearchMatch ? "active" : isSearchMatch ? "match" : undefined;
+    const isMessage = row.kind === "message";
+    const quoted =
+      isMessage && row.entry.message.replyToMessageId != null
+        ? messagesById.get(row.entry.message.replyToMessageId)
+        : undefined;
+    return (
+      <ChannelTimelineRow
+        row={row}
+        quoted={quoted}
+        showUnreadDivider={row.kind !== "day" && row.key === props.unreadFromId}
+        searchMatch={searchMatch}
+        decisionRoute={
+          isMessage ? (row.entry.decisionRoute ?? props.decisionRoutes?.[row.entry.id]) : undefined
+        }
+        pendingDecision={isMessage && props.pendingDecisionIds?.has(row.entry.id) === true}
+        pendingSending={isMessage && props.pendingSendingIds?.has(row.entry.id) === true}
+        forceExpanded={isMessage && props.expandedMessageIds?.has(row.entry.id) === true}
+        waitNodes={props.waits.get(row.key)}
+      />
+    );
+  };
+
+  const listExtraData = {
+    unreadFromId: props.unreadFromId,
+    searchMatchIds: props.searchMatchIds,
+    activeSearchMatchId: props.activeSearchMatchId,
+    expandedMessageIds: props.expandedMessageIds,
+    pendingDecisionIds: props.pendingDecisionIds,
+    pendingSendingIds: props.pendingSendingIds,
+    decisionRoutes: props.decisionRoutes,
+    waits: props.waits,
+    rowContext,
+  };
+
+  return (
+    <ChannelTimelineRowContext value={rowContext}>
+      <LegendList<ChannelRow>
+        {...(props.listRef ? { ref: props.listRef } : {})}
+        data={rows}
+        extraData={listExtraData}
+        keyExtractor={channelRowKeyExtractor}
+        getItemType={channelRowItemType}
+        itemsAreEqual={channelRowsEqual}
+        renderItem={renderItem}
+        estimatedItemSize={96}
+        drawDistance={600}
+        recycleItems={false}
+        initialScrollAtEnd={props.initialScrollAtEnd ?? true}
+        maintainScrollAtEnd={props.maintainScrollAtEnd ?? true}
+        maintainVisibleContentPosition={props.maintainVisibleContentPosition ?? true}
+        {...(props.onScroll ? { onScroll: props.onScroll } : {})}
+        {...(props.onLoad ? { onLoad: props.onLoad } : {})}
+        {...(props.onLayout ? { onLayout: props.onLayout } : {})}
+        // LegendList defaults this to true and writes inline overflowX: "auto", overriding overflow-x-hidden.
+        showsHorizontalScrollIndicator={false}
+        data-assistant-citation-viewport="true"
+        className="min-h-0 flex-1 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
+        contentContainerClassName="pb-3.5"
+        ListHeaderComponent={props.listHeader}
+      />
+    </ChannelTimelineRowContext>
+  );
+});
 
 function UnreadDivider() {
   return (
@@ -312,15 +576,15 @@ function Handoff({
 
 function DecisionRoutePill({
   route,
-  bots,
+  botsById,
 }: {
   readonly route: OpenBotChannelDecisionRoute;
-  readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly botsById: ReadonlyMap<string, OpenBotBot>;
 }) {
   const names =
     route.targetBotNames.length > 0
       ? route.targetBotNames
-      : route.targetBotIds.map((id) => bots.find((bot) => bot.id === id)?.name ?? id);
+      : route.targetBotIds.map((id) => botsById.get(id)?.name ?? id);
   if (names.length === 0) return null;
   const targets = names.join(", ");
   const confidence = Math.round(Math.min(100, Math.max(0, route.confidence)));
@@ -357,34 +621,31 @@ function MessageRow(props: {
   readonly environmentId: EnvironmentId;
   readonly entry: OpenBotChannelMessage;
   readonly continued: boolean;
-  readonly messages: ReadonlyArray<OpenBotChannelMessage>;
+  readonly quoted: OpenBotChannelMessage | undefined;
+  readonly bot: OpenBotBot | undefined;
   readonly bots: ReadonlyArray<OpenBotBot>;
+  readonly botsById: ReadonlyMap<string, OpenBotBot>;
+  readonly timestampFormat: TimestampFormat;
   readonly archived: boolean;
   readonly decisionRoute: OpenBotChannelDecisionRoute | undefined;
   readonly pendingDecision: boolean;
   readonly pendingSending: boolean;
   readonly forceExpanded?: boolean | undefined;
-  readonly onCollapseForced?: (() => void) | undefined;
+  readonly onCollapseMessage?: ((messageId: string) => void) | undefined;
   readonly onOpenBotDm: (bot: OpenBotBot) => void;
   readonly actions: ChannelTimelineActions;
 }) {
   const gt = useGT();
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { copyToClipboard } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: gt`Copied` }),
   });
   const [expanded, setExpanded] = useState(true);
-  const { entry, continued } = props;
+  const { entry, continued, bot, quoted, timestampFormat } = props;
   const message = entry.message;
   const own = isOwnOpenBotMessage(entry);
   const isPending = props.pendingDecision || props.pendingSending;
   const text = expandChatTagReferences(message.text);
   const copyText = channelMessageCopyText(message.text);
-  const bot = props.bots.find((candidate) => candidate.id === entry.author.id);
-  const quoted =
-    message.replyToMessageId != null
-      ? props.messages.find((candidate) => candidate.id == message.replyToMessageId)
-      : undefined;
   const time = formatShortTimestamp(message.createdAt, timestampFormat);
   const streaming = message.status === "streaming";
   const collapsible = entry.author.kind === "agent" && !streaming && isLongChannelMessage(text);
@@ -564,7 +825,7 @@ function MessageRow(props: {
               </span>
             </span>
           ) : props.decisionRoute ? (
-            <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+            <DecisionRoutePill route={props.decisionRoute} botsById={props.botsById} />
           ) : null}
           <time dateTime={message.createdAt}>{time}</time>
         </div>
@@ -632,7 +893,7 @@ function MessageRow(props: {
         {quote}
         {props.decisionRoute ? (
           <div className="mt-0.5 mb-1">
-            <DecisionRoutePill route={props.decisionRoute} bots={props.bots} />
+            <DecisionRoutePill route={props.decisionRoute} botsById={props.botsById} />
           </div>
         ) : null}
         <div className={cn(collapsed && "relative max-h-72 overflow-hidden")}>
@@ -666,7 +927,7 @@ function MessageRow(props: {
               onClick={() => {
                 if (isExpanded) {
                   setExpanded(false);
-                  if (props.forceExpanded) props.onCollapseForced?.();
+                  if (props.forceExpanded) props.onCollapseMessage?.(entry.id);
                 } else {
                   setExpanded(true);
                 }
