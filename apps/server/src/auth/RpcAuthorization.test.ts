@@ -44,22 +44,50 @@ import {
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
-  it("protects local calendar and routine automation controls", () => {
+  it("protects local calendar and routine automation controls while keeping read-only OpenBot streams unblocked on the client", () => {
     for (const method of [
-      WS_METHODS.openbotWorkflows,
-      WS_METHODS.openbotWorkflowDetail,
-      WS_METHODS.openbotWorkflowRuns,
       WS_METHODS.openbotWorkflowAction,
       WS_METHODS.openbotWebhooks,
       WS_METHODS.openbotWebhookChange,
       WS_METHODS.openbotRoutineFeed,
       WS_METHODS.openbotRoutineFeedChange,
       WS_METHODS.openbotRoutineAutomation,
+      WS_METHODS.openbotGoogleAppsAction,
+      WS_METHODS.openbotApprovalAutomationAction,
+      WS_METHODS.openbotAccessAction,
+      WS_METHODS.openbotClientBrowserAction,
     ]) {
       expect(clientRpcRequiredScopes(method, {})).toEqual([
         AuthAccessWriteScope,
         AuthOrchestrationOperateScope,
       ]);
+    }
+    for (const method of [
+      WS_METHODS.openbotWorkflows,
+      WS_METHODS.openbotWorkflowDetail,
+      WS_METHODS.openbotWorkflowRuns,
+      WS_METHODS.openbotVault,
+      WS_METHODS.openbotCrm,
+      WS_METHODS.openbotGitHub,
+      WS_METHODS.openbotMessaging,
+      WS_METHODS.openbotEmail,
+      WS_METHODS.openbotComputerUse,
+      WS_METHODS.openbotExtensions,
+      WS_METHODS.openbotDashboardPages,
+      WS_METHODS.openbotWidgets,
+      WS_METHODS.openbotAgentExtras,
+      WS_METHODS.openbotMcpAccess,
+      WS_METHODS.openbotClientComputer,
+      WS_METHODS.openbotLibrary,
+      WS_METHODS.openbotAdminPolicies,
+      WS_METHODS.openbotBrowserProfiles,
+      WS_METHODS.openbotGoogleApps,
+      WS_METHODS.openbotApprovalAutomation,
+      WS_METHODS.openbotAccess,
+      WS_METHODS.openbotClientBrowser,
+      WS_METHODS.openbotMobileBridge,
+    ]) {
+      expect(clientRpcRequiredScopes(method, {})).toEqual([]);
     }
   });
   it("requires an administrator with file and thread access for OpenBot marketplace sessions and imports", () => {
