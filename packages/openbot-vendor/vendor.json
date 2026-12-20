@@ -240,6 +240,7 @@
     "src/main/prompt-suggestions-preference-store.ts",
     "src/backend/agent/api-reference.ts",
     "resources/plugin-catalog/catalog.json",
+    "src/backend/browser-profiles/browser-profile-store.ts",
     "src/backend/browser-profiles/browser-proxy-store.ts",
     "src/backend/browser-profiles/browser-proxy-relay.ts"
   ],
@@ -6388,7 +6389,7 @@
       "status": "verbatim"
     },
     "resources/managed-skills/openbot-skill-creator/SKILL.md": {
-      "status": "patched"
+      "status": "verbatim"
     },
     "resources/plugin-catalog/catalog.json": {
       "status": "verbatim"
@@ -6574,6 +6575,9 @@
       "status": "verbatim"
     },
     "src/backend/browser-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/browser-profiles/browser-profile-store.ts": {
       "status": "verbatim"
     },
     "src/backend/browser-profiles/browser-proxy-relay.ts": {

@@ -407,4 +407,59 @@ describe("BotGitHub & BotGitHubMcpProxy", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "blocks SSRF origins in restRequest and enforces redirect: 'error' on GitHub REST calls",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-github-ssrf-" });
+          const seenRequests: Array<{ url: string; redirect?: string }> = [];
+
+          const mockFetch: typeof fetch = async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            seenRequests.push({ url, ...(init?.redirect ? { redirect: init.redirect } : {}) });
+            if (url === "https://api.github.com/user") {
+              return makeJsonResponse({ login: "octocat", avatar_url: null });
+            }
+            if (url.startsWith("https://api.github.com/user/repos")) {
+              return makeJsonResponse([]);
+            }
+            if (url === "https://api.github.com/repos/acme/app") {
+              return makeJsonResponse({ full_name: "acme/app" });
+            }
+            return makeJsonResponse({ message: "Not Found" }, 404);
+          };
+
+          yield* Effect.gen(function* () {
+            const github = yield* makeBotGitHub(baseDir, () => {}, mockFetch);
+            yield* github.action({ _tag: "connect", token: "ghp_ssrf_secret" });
+
+            for (const badPath of [
+              "https://evil.example/steal",
+              "http://api.github.com/repos/acme/app",
+              "//evil.example/steal",
+            ]) {
+              const res = yield* github
+                .restRequest({ method: "GET", apiPath: badPath })
+                .pipe(Effect.result);
+              expect(Result.isFailure(res) && res.failure.reason).toBe("refused");
+            }
+            expect(seenRequests.some((r) => r.url.includes("evil.example"))).toBe(false);
+
+            const ok = yield* github.restRequest({
+              method: "GET",
+              apiPath: "https://api.github.com/repos/acme/app",
+            });
+            expect(ok).toEqual({ full_name: "acme/app" });
+            const restCall = seenRequests.find(
+              (r) => r.url === "https://api.github.com/repos/acme/app",
+            );
+            expect(restCall?.redirect).toBe("error");
+          }).pipe(Effect.provide(testLayer("t3-bot-github-ssrf-cfg-")));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
