@@ -36,6 +36,7 @@ function identifierFromNotificationResponse(response: unknown): string | null {
 
 const OPENBOT_SECTIONS = new Set([
   "search",
+  "followUps",
   "tasks",
   "dashboard",
   "workflows",
@@ -51,6 +52,7 @@ const OPENBOT_SECTIONS = new Set([
   "integrations",
   "marketplace",
   "policies",
+  "archivedThreads",
   "transfer",
 ]);
 
