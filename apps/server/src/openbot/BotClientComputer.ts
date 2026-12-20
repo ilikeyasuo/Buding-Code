@@ -529,7 +529,9 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
     computerId?: string | null,
   ): Effect.fn.Return<OpenBotClientComputerCommandResult, OpenBotChannelError> {
     const tapId = remoteComputerUseId(agent.serverId, agent.agentId);
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    const approvalDeadline = DateTime.toEpochMillis(now) + 120_000;
     if (hasExternalRemoteDriver) {
       const refusedError = remote.refusal(agent, tool);
       if (refusedError !== null) {
@@ -548,7 +550,7 @@ export const makeBotClientComputer = Effect.fn("OpenBot.clientComputer")(functio
         });
         changed();
       }
-      return yield* remote.call(agent, tool, args).pipe(
+      return yield* remote.call(agent, tool, args, approvalDeadline).pipe(
         Effect.catchTags({
           ClientComputerFailed: (error) => Effect.fail(mapClientComputerFailure(error)),
         }),

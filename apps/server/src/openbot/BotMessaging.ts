@@ -1889,6 +1889,7 @@ export const makeBotMessaging = Effect.fn("OpenBot.messaging")(function* (
     );
 
   whatsappRuntime.setPolicy({
+    locale: () => "en",
     rules: (workspaceId) => {
       const conn = findPersonalWhatsAppByWorkspace(workspaceId);
       if (!conn) {

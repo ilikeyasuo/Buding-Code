@@ -1928,6 +1928,7 @@ echo '{"wakeAgent": false}'
                 return { ok: true as const, ref: { folderPath: "Drafts", uid: 1 } };
               }),
             templates: () => Effect.succeed({ templates: [], signatures: [], defaults: [] }),
+            messageLink: () => Effect.succeed({ messageId: null }),
             saveTemplate: () =>
               Effect.succeed({
                 ok: true as const,

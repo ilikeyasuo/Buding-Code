@@ -62,6 +62,10 @@ function optionalFile(path: string) {
   });
 }
 
+function grantAddress(url: string | null, config: string | null) {
+  return { ...(url ? { url } : {}), ...(config ? { config } : {}) };
+}
+
 export class McpAccess {
   readonly writes = Semaphore.makeUnsafe(1);
   readonly #logWrites = Semaphore.makeUnsafe(1);
@@ -354,28 +358,9 @@ export class McpAccess {
           2,
         );
       } else {
-        const remotePrefix = grant.remoteOrigin ? (this.remote?.mountPrefix ?? "") : "";
-        state.connection = {
-          url: `${grant.remoteOrigin ? `${grant.remoteOrigin}${remotePrefix}` : `http://127.0.0.1:${port}`}/mcp`,
-          apiKey: token,
-        };
+        state.connection = { url: this.#grantUrl(grant, port) ?? `http://127.0.0.1:${port}/mcp`, apiKey: token };
       }
-      if (!redirectUri && !remoteKey) {
-        const cli = this.options.cli ?? resolve("resources/cli/openbot-mcp.mjs");
-        state.config = JSON.stringify(
-          {
-            mcpServers: {
-              [`openbot-${grant.name}`]: {
-                command: "node",
-                args: [cli, "serve", grant.name],
-                env: { OPENBOT_MCP_DIR: this.root },
-              },
-            },
-          },
-          null,
-          2,
-        );
-      }
+      if (!redirectUri && !remoteKey) state.config = this.#stdioConfig(grant.name);
     } else if (input.action === "redeem") {
       if (!this.options.savePeer) return yield* invalid();
       const config = yield* redeemOpenBotMcpInvite(input.invite, `peer-${randomUUID().slice(0, 8)}`);
@@ -405,6 +390,7 @@ export class McpAccess {
         throw error;
       }
     });
+    const port = names.length ? yield* this.#savedPort() : null;
     for (const name of names) {
       if (!grantSchema.shape.name.safeParse(name).success) continue;
       const entry = yield* this.#existing(name);
@@ -423,6 +409,10 @@ export class McpAccess {
         ...(budgetUsd === undefined ? {} : { budgetUsd }),
         ...(maxConcurrent === undefined ? {} : { maxConcurrent }),
         ...(unknown ? {} : { costUsd }),
+        ...grantAddress(
+          this.#grantUrl(entry.grant, port),
+          entry.grant.oauth || remote ? null : this.#stdioConfig(name),
+        ),
       });
     }
     state.activity = yield* this.#activity();
@@ -435,6 +425,32 @@ export class McpAccess {
       }));
     }
     return state;
+  }).bind(this);
+
+  #grantUrl(grant: McpTaskGrant, port: number | null): string | null {
+    const remotePrefix = this.remote?.mountPrefix ?? "";
+    if (grant.remoteOrigin) return `${grant.remoteOrigin}${remotePrefix}/mcp`;
+    if (grant.oauth) return this.remote ? `${this.remote.origin}${remotePrefix}/mcp` : null;
+    return port ? `http://127.0.0.1:${port}/mcp` : null;
+  }
+
+  #stdioConfig(name: string): string {
+    const cli = this.options.cli ?? resolve("resources/cli/openbot-mcp.mjs");
+    return JSON.stringify(
+      {
+        mcpServers: {
+          [`openbot-${name}`]: { command: "node", args: [cli, "serve", name], env: { OPENBOT_MCP_DIR: this.root } },
+        },
+      },
+      null,
+      2,
+    );
+  }
+
+  readonly #savedPort = Effect.fn("McpAccess.savedPort")(function* (this: McpAccess) {
+    const text = yield* optionalFile(join(this.root, "port"));
+    const port = Number(text?.trim());
+    return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
   }).bind(this);
 
   readonly previous = Effect.fn("McpAccess.previous")(function* (this: McpAccess, key: string) {

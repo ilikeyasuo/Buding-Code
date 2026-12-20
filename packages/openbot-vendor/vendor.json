@@ -1,5 +1,5 @@
 {
-  "upstreamSha": "e9c7c4d382e7ab337f155ef6c400358701b0aba7",
+  "upstreamSha": "690e5c44166097b22eb0c0e9f618c45bf24b89aa",
   "entries": [
     "src/backend/channel-service.ts",
     "src/backend/claude-workspace-sandbox.ts",
@@ -29,7 +29,7 @@
     "src/backend/dashboard-refresher.ts",
     "src/backend/agent/dashboard-tools.ts",
     "src/main/dashboard-service.ts",
-    "apps/mobile/src/features/dashboard/model/chart-view-document.generated.ts",
+    "apps/mobile/src/shared/components/chart-view-document.generated.ts",
     "src/backend/agent/data-tools.ts",
     "src/backend/agent-data/agent-tables.ts",
     "src/backend/agent-data/agent-database-supervisor.ts",
@@ -238,7 +238,10 @@
     "src/main/background-compaction-preference-store.ts",
     "src/backend/agent/prompt-suggestions.ts",
     "src/main/prompt-suggestions-preference-store.ts",
-    "src/backend/agent/api-reference.ts"
+    "src/backend/agent/api-reference.ts",
+    "resources/plugin-catalog/catalog.json",
+    "src/backend/browser-profiles/browser-proxy-store.ts",
+    "src/backend/browser-profiles/browser-proxy-relay.ts"
   ],
   "cuts": [
     "src/backend/mailbox-store.ts",
@@ -276,9 +279,12 @@
     "src/main/host-release-service.ts",
     "src/main/host-service.ts",
     "src/main/requested-update.ts",
-    "src/main/team-api/dependencies.ts"
+    "src/main/team-api/dependencies.ts",
+    "src/backend/follow-ups/service.ts",
+    "src/backend/follow-ups/sources.ts"
   ],
   "packages": {
+    "@openbot/brand": "packages/brand",
     "@openbot/contracts": "packages/contracts",
     "@openbot/i18n": "packages/i18n",
     "@openbot/logging": "packages/logging",
@@ -288,9 +294,6 @@
     "@openbot/whatsapp": "packages/whatsapp"
   },
   "files": {
-    "apps/mobile/src/features/dashboard/model/chart-view-document.generated.ts": {
-      "status": "verbatim"
-    },
     "apps/mobile/src/features/workflows/model/workflow-add.ts": {
       "status": "verbatim"
     },
@@ -301,6 +304,9 @@
       "status": "verbatim"
     },
     "apps/mobile/src/features/workflows/model/workflow-ports.ts": {
+      "status": "verbatim"
+    },
+    "apps/mobile/src/shared/components/chart-view-document.generated.ts": {
       "status": "verbatim"
     },
     "packages/brand/src/email-designs.ts": {
@@ -357,6 +363,9 @@
     "packages/contracts/src/attachment-references.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/avatar-color.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/avatar-images.ts": {
       "status": "verbatim"
     },
@@ -402,6 +411,9 @@
     "packages/contracts/src/custom-widgets.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/email-links.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/event-filter-value.ts": {
       "status": "verbatim"
     },
@@ -409,6 +421,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/feedback.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/follow-up-preferences.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/google-apps-usage.ts": {
@@ -633,6 +648,9 @@
     "packages/contracts/src/ipc-github-skills.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/ipc-global-shortcut.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/ipc-hermes-import.ts": {
       "status": "verbatim"
     },
@@ -759,6 +777,9 @@
     "packages/contracts/src/ipc-screen-ask.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/ipc-selection-speech.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/ipc-server-audit.ts": {
       "status": "verbatim"
     },
@@ -873,6 +894,9 @@
     "packages/contracts/src/mobile-connect.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/model-id-encoding.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/openbot-mcp.ts": {
       "status": "verbatim"
     },
@@ -969,6 +993,9 @@
     "packages/contracts/src/team-protocol/events-v1.ts": {
       "status": "verbatim"
     },
+    "packages/contracts/src/team-protocol/follow-ups-v1.ts": {
+      "status": "verbatim"
+    },
     "packages/contracts/src/team-protocol/gemini-live-voice-v1.ts": {
       "status": "verbatim"
     },
@@ -988,6 +1015,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/near-wallet-v1.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/proactive-assistance-v1.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/provider-account-pool-strategy-v1.ts": {
@@ -1018,6 +1048,9 @@
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/route-pathname.ts": {
+      "status": "verbatim"
+    },
+    "packages/contracts/src/team-protocol/routine-calendar-v1.ts": {
       "status": "verbatim"
     },
     "packages/contracts/src/team-protocol/routine-recovery-v1.ts": {
@@ -1225,6 +1258,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/ar/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ar/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/ar/format.ts": {
@@ -1512,6 +1548,9 @@
     "packages/i18n/src/messages/de/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/de/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/de/format.ts": {
       "status": "verbatim"
     },
@@ -1795,6 +1834,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/en/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/en/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/en/format.ts": {
@@ -2082,6 +2124,9 @@
     "packages/i18n/src/messages/es/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/es/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/es/format.ts": {
       "status": "verbatim"
     },
@@ -2365,6 +2410,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/fr/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/fr/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/fr/format.ts": {
@@ -2652,6 +2700,9 @@
     "packages/i18n/src/messages/he/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/he/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/he/format.ts": {
       "status": "verbatim"
     },
@@ -2935,6 +2986,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/it/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/it/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/it/format.ts": {
@@ -3222,6 +3276,9 @@
     "packages/i18n/src/messages/ja/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/ja/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/ja/format.ts": {
       "status": "verbatim"
     },
@@ -3505,6 +3562,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/ko/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ko/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/ko/format.ts": {
@@ -3792,6 +3852,9 @@
     "packages/i18n/src/messages/nl/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/nl/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/nl/format.ts": {
       "status": "verbatim"
     },
@@ -4075,6 +4138,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/pl/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/pl/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/pl/format.ts": {
@@ -4362,6 +4428,9 @@
     "packages/i18n/src/messages/pt/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/pt/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/pt/format.ts": {
       "status": "verbatim"
     },
@@ -4645,6 +4714,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/ru/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/ru/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/ru/format.ts": {
@@ -4932,6 +5004,9 @@
     "packages/i18n/src/messages/th/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/th/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/th/format.ts": {
       "status": "verbatim"
     },
@@ -5215,6 +5290,9 @@
       "status": "verbatim"
     },
     "packages/i18n/src/messages/tr/files.ts": {
+      "status": "verbatim"
+    },
+    "packages/i18n/src/messages/tr/followUps.ts": {
       "status": "verbatim"
     },
     "packages/i18n/src/messages/tr/format.ts": {
@@ -5502,6 +5580,9 @@
     "packages/i18n/src/messages/zh-Hant/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/zh-Hant/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/zh-Hant/format.ts": {
       "status": "verbatim"
     },
@@ -5787,6 +5868,9 @@
     "packages/i18n/src/messages/zh/files.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messages/zh/followUps.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/messages/zh/format.ts": {
       "status": "verbatim"
     },
@@ -5922,6 +6006,9 @@
     "packages/i18n/src/messages/zh/wrapped.ts": {
       "status": "verbatim"
     },
+    "packages/i18n/src/messaging-status.ts": {
+      "status": "verbatim"
+    },
     "packages/i18n/src/mobile.ts": {
       "status": "shim"
     },
@@ -5952,6 +6039,9 @@
     "packages/team-client/src/account-bookmark.ts": {
       "status": "verbatim"
     },
+    "packages/team-client/src/account-retry-after.ts": {
+      "status": "verbatim"
+    },
     "packages/team-client/src/client-runtime.ts": {
       "status": "verbatim"
     },
@@ -5980,9 +6070,6 @@
       "status": "verbatim"
     },
     "packages/telemetry/src/transport.ts": {
-      "status": "verbatim"
-    },
-    "packages/user-errors/src/index.ts": {
       "status": "verbatim"
     },
     "packages/user-errors/src/reference.ts": {
@@ -6030,19 +6117,22 @@
     "packages/whatsapp/src/signal/session-record.ts": {
       "status": "verbatim"
     },
-    "packages/whatsapp/vendor/baileys/WAProto/index.d.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/WAProto/index.js": {
-      "status": "verbatim"
-    },
     "packages/whatsapp/vendor/baileys/src/Defaults/baileys-version.json": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Defaults/index.ts": {
       "status": "verbatim"
     },
+    "packages/whatsapp/vendor/baileys/src/index.ts": {
+      "status": "verbatim"
+    },
     "packages/whatsapp/vendor/baileys/src/Signal/lid-mapping.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/business.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Socket/chats.ts": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Socket/Client/index.ts": {
@@ -6052,12 +6142,6 @@
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Socket/Client/websocket.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/Socket/business.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/Socket/chats.ts": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Socket/communities.ts": {
@@ -6102,7 +6186,13 @@
     "packages/whatsapp/vendor/baileys/src/Types/Events.ts": {
       "status": "verbatim"
     },
+    "packages/whatsapp/vendor/baileys/src/Types/globals.d.ts": {
+      "status": "verbatim"
+    },
     "packages/whatsapp/vendor/baileys/src/Types/GroupMetadata.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/index.ts": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Types/Label.ts": {
@@ -6115,6 +6205,9 @@
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Types/Mex.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/Types/optional-modules.d.ts": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Types/Product.ts": {
@@ -6130,15 +6223,6 @@
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Types/USync.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/Types/globals.d.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/Types/index.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/Types/optional-modules.d.ts": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/Utils/auth-utils.ts": {
@@ -6264,6 +6348,15 @@
     "packages/whatsapp/vendor/baileys/src/WAM/index.ts": {
       "status": "verbatim"
     },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/index.ts": {
+      "status": "verbatim"
+    },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncBotProfileProtocol.ts": {
+      "status": "verbatim"
+    },
     "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncContactProtocol.ts": {
       "status": "verbatim"
     },
@@ -6273,19 +6366,13 @@
     "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncDisappearingModeProtocol.ts": {
       "status": "verbatim"
     },
+    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncLIDProtocol.ts": {
+      "status": "verbatim"
+    },
     "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncStatusProtocol.ts": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/USyncUsernameProtocol.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncBotProfileProtocol.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/UsyncLIDProtocol.ts": {
-      "status": "verbatim"
-    },
-    "packages/whatsapp/vendor/baileys/src/WAUSync/Protocols/index.ts": {
       "status": "verbatim"
     },
     "packages/whatsapp/vendor/baileys/src/WAUSync/USyncQuery.ts": {
@@ -6294,14 +6381,20 @@
     "packages/whatsapp/vendor/baileys/src/WAUSync/USyncUser.ts": {
       "status": "verbatim"
     },
-    "packages/whatsapp/vendor/baileys/src/WAUSync/index.ts": {
+    "packages/whatsapp/vendor/baileys/WAProto/index.d.ts": {
       "status": "verbatim"
     },
-    "packages/whatsapp/vendor/baileys/src/index.ts": {
+    "packages/whatsapp/vendor/baileys/WAProto/index.js": {
       "status": "verbatim"
     },
     "resources/managed-skills/openbot-skill-creator/SKILL.md": {
       "status": "patched"
+    },
+    "resources/plugin-catalog/catalog.json": {
+      "status": "verbatim"
+    },
+    "scripts/agent-runtime-lock.ts": {
+      "status": "verbatim"
     },
     "src/backend/agent-api-keys.ts": {
       "status": "verbatim"
@@ -6474,7 +6567,19 @@
     "src/backend/atomic-json-file.ts": {
       "status": "verbatim"
     },
+    "src/backend/attachment-effects.ts": {
+      "status": "verbatim"
+    },
     "src/backend/automation-command.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/browser-effects.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/browser-profiles/browser-proxy-relay.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/browser-profiles/browser-proxy-store.ts": {
       "status": "verbatim"
     },
     "src/backend/channel-effects.ts": {
@@ -6567,6 +6672,9 @@
     "src/backend/database/legacy-conversation-message.ts": {
       "status": "verbatim"
     },
+    "src/backend/database/message-search-indexer.ts": {
+      "status": "verbatim"
+    },
     "src/backend/database/sqlite-transaction.ts": {
       "status": "verbatim"
     },
@@ -6592,6 +6700,15 @@
       "status": "verbatim"
     },
     "src/backend/file-hash.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/follow-ups/service.ts": {
+      "status": "shim"
+    },
+    "src/backend/follow-ups/sources.ts": {
+      "status": "shim"
+    },
+    "src/backend/follow-ups/store.ts": {
       "status": "verbatim"
     },
     "src/backend/grok-media.ts": {
@@ -6907,6 +7024,24 @@
       "status": "verbatim"
     },
     "src/backend/migrations/0080-workflow-concurrency.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0081-query-indexes.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0082-proactive-follow-ups.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0083-channel-message-turns.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0084-deferred-message-search.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0085-agent-memory-archive.ts": {
+      "status": "verbatim"
+    },
+    "src/backend/migrations/0086-proactive-assistance.ts": {
       "status": "verbatim"
     },
     "src/backend/migrations/migration.ts": {
