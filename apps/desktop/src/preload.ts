@@ -695,6 +695,38 @@ contextBridge.exposeInMainWorld("openbotDesktopBridge", {
     return () =>
       ipcRenderer.removeListener(IpcChannels.OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL, wrapped);
   },
+  getShowInDock: () => ipcRenderer.invoke(IpcChannels.OPENBOT_SHOW_IN_DOCK_GET_CHANNEL),
+  setShowInDock: (enabled: boolean) =>
+    ipcRenderer.invoke(IpcChannels.OPENBOT_SHOW_IN_DOCK_SET_CHANNEL, enabled),
+  onShowInDockChange: (listener: (enabled: boolean) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, enabled: unknown) => {
+      if (typeof enabled === "boolean") listener(enabled);
+    };
+    ipcRenderer.on(IpcChannels.OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL, wrapped);
+    return () =>
+      ipcRenderer.removeListener(IpcChannels.OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL, wrapped);
+  },
+  selectionSpeech: {
+    getConfig: () => ipcRenderer.invoke(IpcChannels.OPENBOT_SELECTION_SPEECH_GET_CHANNEL),
+    setConfig: (config: { readonly enabled: boolean; readonly accelerator: string | null }) =>
+      ipcRenderer.invoke(IpcChannels.OPENBOT_SELECTION_SPEECH_SET_CHANNEL, config),
+    onTrigger: (
+      listener: (payload: { readonly text: string; readonly fromFocusedApp: boolean }) => void,
+    ) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        const candidate = payload as { text?: unknown; fromFocusedApp?: unknown };
+        if (typeof candidate.text !== "string") return;
+        listener({
+          text: candidate.text,
+          fromFocusedApp: candidate.fromFocusedApp === true,
+        });
+      };
+      ipcRenderer.on(IpcChannels.OPENBOT_SELECTION_SPEECH_TRIGGER_CHANNEL, wrapped);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.OPENBOT_SELECTION_SPEECH_TRIGGER_CHANNEL, wrapped);
+    },
+  },
   browserPip: {
     open: (descriptor: unknown) =>
       ipcRenderer.invoke(IpcChannels.OPENBOT_BROWSER_PIP_OPEN_CHANNEL, descriptor),

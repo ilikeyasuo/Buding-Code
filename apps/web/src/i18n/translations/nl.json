@@ -7063,6 +7063,7 @@
     ". Every thread with this bot reads it."
   ],
   "f2f37e7938ea2ed7": "Publish to Marketplace",
+  "caba814f204b40ac": "Share card",
   "c8e5d8e9e51be6fb": "Herladen",
   "9eb2dbf6073def42": "Opslaan",
   "9158eae47c21b730": "Bot model",
@@ -10775,6 +10776,7 @@
   "19eaab0f8c742cb5": "The cited response is unavailable",
   "86a54b5fcb1e78e9": [["count"], " members"],
   "5bd3a6003b025c1c": "Zijvraag",
+  "3d80cdac15d22d05": "Share card",
   "e33d833421eaad1d": "Berichten zoeken",
   "b410518d98128241": "Kanaalinstellingen",
   "6443dfe78733c390": [["name"], "'s task stopped"],
@@ -11082,6 +11084,33 @@
   "bf902cf99215e348": "Toegewezen aan",
   "9719d634380ae7b9": "Verder met",
   "0ae6282b8624e9c1": "Nieuw gesprek",
+  "a9a91eb02c97f636": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " routine run"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " consecutive routine runs"
+        ]
+      },
+      "t": "p"
+    }
+  },
   "c38aa24f9076a41a": "Nieuwe berichten",
   "f5ce5e8a7effa7ad": [
     "Fallback route · ",
@@ -11258,6 +11287,7 @@
   ],
   "a87212dee280b4c9": "Geen",
   "025538a612b475ea": "Overslaan",
+  "9ad1962d028c5c08": "Allow for this request",
   "d3cf0e3438d7519a": "Quick starters",
   "490e920fc6f42605": ["Copied ", ["address"]],
   "31374f6dfa521e99": ["Copy ", ["address"]],
@@ -11657,6 +11687,7 @@
   "b4707ca271ed6492": "Weigeren",
   "bf587ec07350b1ba": "Always allow this session",
   "a33947f17a81a235": "Goedkeuren",
+  "d906a857bc7314bf": "Allow for this request",
   "a8175464e9a87042": "More approval options",
   "6c11f1262e9345cf": "Show the question and its options",
   "8d81f55316b149aa": "Hide the question and its options",
@@ -13986,6 +14017,8 @@
   "a564398735bcccfe": "Received Slack workspace authorization",
   "9bbdda06824ea10a": "Received Discord server authorization",
   "778974ab6b1dfd1e": "Received NEAR wallet signature callback",
+  "ba27d6f23812c0b9": "No selected text found to read aloud",
+  "0d8694914b819514": "Could not read selected text aloud",
   "558601d482b1febd": "The captured window is too large to attach.",
   "93fbb6b070dc4427": "Remove an attachment, then try this capture again.",
   "1da8e254fec84eb7": "The captured window could not be saved to the draft.",
@@ -20934,6 +20967,7 @@
   "ef17f1556922239b": "Notifications are unavailable in this browser. Sound only is still available.",
   "9ee6f063bf6f5ed6": "Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.",
   "492e983fffbd2d95": "Thread notifications",
+  "cb82c7412b377512": "Only my agents",
   "c6f267a3911cf4d5": "Bot & channel notification rules",
   "9af2e060a4dbb94a": "Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.",
   "604f981c3cf90f10": ["Muted (", ["minutes"], "m)"],
@@ -20953,6 +20987,8 @@
     },
     ")"
   ],
+  "cb4d963add82e80f": "Other member",
+  "c2d0da879985fbf0": "My agent",
   "e27f68ed7052ab79": [
     "Channels (",
     {
@@ -20961,6 +20997,7 @@
     },
     ")"
   ],
+  "3c4374b192ed146e": "Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots. Messages in channels you joined still notify you.",
   "a4620bf76d66be52": "Toestaan",
   "efc2eb36edee473b": "Inherit",
   "fc45654e13ca4d90": ["Computer Use override for ", ["agent"]],
@@ -22249,6 +22286,8 @@
   "febc555a10f41f81": "Prefer GPT Live",
   "2f1d68f8cdc518e3": "Use a Codex account for live bot calls. Audio goes directly to OpenAI.",
   "887e8539c28d9150": "GPT Live voice",
+  "61b9a2b64c6a3639": "Read selected text aloud",
+  "823721b59119f30b": "Selection read-aloud shortcut",
   "41713934f94f2521": [
     "Using your file at ",
     {
@@ -22292,6 +22331,9 @@
   "6793112a0a873441": "Manage key",
   "172bd168010e1783": "No speech model matches.",
   "15cf1e5f6faf65ee": "No voice matches.",
+  "8a99d69dbf01f3ba": "Global shortcut could not be registered. Choose another accelerator below so another app does not conflict with it.",
+  "642776d83743170d": "Press the global shortcut in any app to read your currently selected text aloud using your Read Aloud voice. Press again to stop.",
+  "05e245c500b50fd2": "Electron accelerator format, such as CommandOrControl+Shift+R or Alt+Shift+S.",
   "19d01b0a6db1c5e9": "Remote code copied",
   "6c5296012e188c8e": "Could not copy remote code",
   "c73efc25a073561c": "Temporary code copied",
@@ -23136,6 +23178,7 @@
   "d270fb0473096c24": "Reset quit shortcut behavior to default",
   "3d5b9f9cfd475dd8": "Quit shortcut behavior",
   "3842cf7f1da52541": "Keep running in background",
+  "3b4f4766c06a8593": "Show in Dock",
   "5800d26cbadde60a": "Scherm",
   "39b83a62239554fc": "Reset usage limit bar direction to default",
   "62510e88066336b3": "Reset language to default",
@@ -23278,6 +23321,8 @@
   "ca169211b232a6c4": "Ask before closing terminals and stopping their running processes.",
   "3fc130f1e8170073": "Hold mode also quits on two quick presses.",
   "c8d0d2b3e5442b21": "Keep the app active in the system tray when closing the main window so bots, schedules, and external channels stay online.",
+  "9f0f669edb709b56": "When off, the Dock icon hides after you close the main window and the app stays accessible from the menu bar.",
+  "ed5c31aaea80d8b1": "Turn on Keep running in background first so the app remains reachable from the menu bar when hidden from the Dock.",
   "3c6389b97a0c96f7": "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
   "72c7fda6ae301e6d": "System default follows your browser or OS language.",
   "b9ebecdb8db71466": "System default follows your browser or OS clock preference.",
@@ -24867,6 +24912,19 @@
   "53c0ce4fa5106512": "Toegevoegd",
   "3b7f35692d960ae2": "Unsupported",
   "fa5c248366807681": "Toevoegen",
+  "5c6ac8a876a32c07": "Light",
+  "a7628bd52300e168": "Regular",
+  "dfe57fb00c099496": "Medium",
+  "aabaae13c6e26d5e": "Tight",
+  "77b9b79874b55c1e": "Regular",
+  "37fc38306fb5f8d9": "Wide",
+  "9d88cdb847731c6b": "Small",
+  "9ea42f09193d06b4": "Regular",
+  "831cb163084bd062": "Large",
+  "13422cec31580df6": "Larger",
+  "16349f3171ae9a55": "Compact",
+  "f22665bf04babcd5": "Regular",
+  "6929453a7e43daf0": "Relaxed",
   "885c3f0f158e54e3": "System monospace",
   "fcb3d30a4941a9ff": "Reset interface font to default",
   "cd06083d34011f56": "Everything outside code blocks and the terminal.",
@@ -24890,6 +24948,18 @@
   "cad6c828ced1ad68": "Monospace font",
   "ffa99661c1bed786": "Reset monospace font to default",
   "aa30e856573729b0": "Code blocks, diffs, file previews, and the terminal.",
+  "e19cbdef13dea1a7": "Text weight",
+  "886d7d40b92a5b9f": "Adjust the stroke weight of body text across the app.",
+  "f951672e98aa51a1": "Reset text weight to default",
+  "12e72bb6c7bdd471": "Letter spacing",
+  "d4c35b9a78e9f75e": "Adjust spacing between characters in interface and chat prose.",
+  "7f9d8bc2c1af4d4d": "Reset letter spacing to default",
+  "b41023e9f5c4f28a": "Chat text size",
+  "2d3b9f72a048a400": "Scale message text and inline code in chats and channels.",
+  "51883c3e7dc9e015": "Reset chat text size to default",
+  "fd424d1bcb5888a8": "Chat line spacing",
+  "2b1b59e942ac9643": "Adjust line height for messages in chats and channels.",
+  "60d42f1936e1d8c3": "Reset chat line spacing to default",
   "08b028810a47dcf4": "Typography",
   "a1fdf30827883729": [["title"], " family"],
   "f185179de4cad4e1": [
@@ -25725,11 +25795,12 @@
   "d5c8fa1b5d3127db": "Mapnaam",
   "8ca471c3c26831bd": "Emoji icon (optional)",
   "036c18c60c7bc7af": ["Delete folder \"", ["_gt_1"], "\" and its contents?"],
-  "2a5f10414a0f681d": "To (comma-separated)",
-  "b4f234009d78cf31": "Cc (comma-separated)",
-  "dfd8290f2963d1a6": "Bcc (comma-separated)",
+  "4158dce23d51b1b6": "Add recipients…",
+  "db43238f0144b840": "Cc",
+  "f1eaca4e3de7b30b": "Add Cc recipients…",
+  "9f174b73369abe15": "Bcc",
+  "7cb1b3edf9d5f129": "Add Bcc recipients…",
   "2a1452701deecc97": "Write your message…",
-  "e6803f5e38930d4f": "Cc toevoegen",
   "f2c1353fca23ff2e": "Remove attachment",
   "6527715dda81daf9": "Email Center",
   "fdfc0d61a16dba76": "Connect IMAP/SMTP mailboxes, organize folders, tags, and rules, and manage templates and signatures.",
@@ -25740,6 +25811,7 @@
   "ddd0622b9a252ab5": "Tags & Rules",
   "3f10cacfb0a6e0e9": "Templates & Signatures",
   "8a135e63b19b5636": "Instellingen",
+  "91a9a9ac4ad4d609": "All Inboxes",
   "bc4f01ff3b6d1be9": "Compose",
   "ac57aac2e368ef70": "Set default",
   "13b4ff4d2fd913ee": "No mailboxes connected yet. Add an IMAP/SMTP account to begin syncing.",
@@ -25833,8 +25905,7 @@
   "01e0499110394de2": "Mark all read",
   "cbb2828e292dcf3b": "Map verwijderen",
   "2e197a009bb232c8": "Compose email",
-  "49067d05f28c2fbd": "Cc toevoegen",
-  "15e0f848242303f1": "Bcc toevoegen",
+  "bfc4cfdeefc581f7": "Fix or remove invalid email addresses before sending.",
   "f8afcba92ecf7d5e": [
     "You can send to at most ",
     {
@@ -25843,7 +25914,6 @@
     },
     " recipients."
   ],
-  "bd54f73080ec02af": "Cc",
   "73a32a25ab455e52": "Polishing…",
   "df34624f7130f525": "Polish with AI",
   "9cd78ac72e781339": "Undo AI",
@@ -26344,6 +26414,33 @@
   "f7a49be890fb7d05": "No files match your filters.",
   "03efa8ac320d7ac1": "No starred files yet.",
   "2257dfe26873e24f": "No files in this folder yet.",
+  "45ff5da3edbbf30d": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " file"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " files"
+        ]
+      },
+      "t": "p"
+    }
+  },
   "88717643c113e401": "Storage usage by owner",
   "0db8de7eb3d6d424": [
     {
@@ -26584,6 +26681,9 @@
   "ef223aaea3da3b35": "No preview image available yet.",
   "688c300fe84e1832": "No items yet",
   "492f76ba8db526cd": "No custom widgets yet. Ask a bot to create a custom widget to display it here.",
+  "b03b458bb4b76891": ["Invalid email address: ", ["address"]],
+  "8e660d5a06d07f5f": ["Edit recipient ", ["address"]],
+  "230aa2480586048b": ["Remove recipient ", ["address"]],
   "0339578b6769f187": ["Bridged to ", ["platform"], " (", ["status"], "). Open connectors"],
   "08ab66c39fe23872": [["count"], " more bridged channels"],
   "32696f67bdc7779a": [
@@ -26603,6 +26703,16 @@
     }
   ],
   "b4e0e625ecdbf2a1": "Automated runs and privileged bot tools are paused until Safe Mode is exited.",
+  "df686d069edfd2c7": "Summary copied",
+  "bfcec8b4d55fa8ba": "Could not render share card image",
+  "847a8fc1363ecc29": "Share card image copied",
+  "acf4e5ffad075de3": "Could not copy share card image",
+  "35ec6db65a8470e5": "Image clipboard is not supported in this browser",
+  "6db1a5098b3778b6": "Share card preview",
+  "c8d211d43840e700": "Export a clean summary card to share with your team without exposing private prompts or instructions.",
+  "eaed43a6432d2420": "Copy summary",
+  "7bd0b4e85c75c8ae": "Copy image",
+  "49d29fd5095c1bc6": "Download PNG",
   "3f6a1f9946cdd3ae": "Shared tables",
   "0a3d479e381400cc": "Inspect and manage shared SQLite tables accessible across bots.",
   "219965578bafc372": "Routine calendar feed (iCal)",

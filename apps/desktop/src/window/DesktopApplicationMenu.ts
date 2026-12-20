@@ -472,6 +472,25 @@ export const make = Effect.gen(function* () {
           },
           { type: "separator" },
           {
+            label: m(msg("Previous Bot or Channel")),
+            click: () =>
+              runMenuEffect("openbot.previous-agent", dispatchMenuAction("openbot.previous-agent")),
+          },
+          {
+            label: m(msg("Next Bot or Channel")),
+            click: () =>
+              runMenuEffect("openbot.next-agent", dispatchMenuAction("openbot.next-agent")),
+          },
+          {
+            label: m(msg("Start or Stop Dictation")),
+            click: () =>
+              runMenuEffect(
+                "openbot.toggle-dictation",
+                dispatchMenuAction("openbot.toggle-dictation"),
+              ),
+          },
+          { type: "separator" },
+          {
             label: m(msg("Open Workspace Tools")),
             submenu: [
               {

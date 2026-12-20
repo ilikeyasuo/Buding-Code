@@ -10,9 +10,17 @@ export interface TimedMuteEntry {
 }
 
 interface BotNotificationMatrixState {
+  readonly onlyMyAgents: boolean;
+  readonly otherAgentKeys: ReadonlyArray<string>;
   readonly botLevels: Readonly<Record<string, NotificationMatrixLevel>>;
   readonly channelLevels: Readonly<Record<string, NotificationMatrixLevel>>;
   readonly mutedEntries: Readonly<Record<string, TimedMuteEntry>>;
+  readonly setOnlyMyAgents: (enabled: boolean) => void;
+  readonly setBotOtherMember: (
+    environmentId: EnvironmentId,
+    botId: string,
+    isOther: boolean,
+  ) => void;
   readonly setBotLevel: (
     environmentId: EnvironmentId,
     botId: string,
@@ -36,9 +44,23 @@ export const channelMuteKey = (environmentId: EnvironmentId, channelId: string) 
 export const useBotNotificationMatrixStore = create<BotNotificationMatrixState>()(
   persist(
     (set) => ({
+      onlyMyAgents: false,
+      otherAgentKeys: [],
       botLevels: {},
       channelLevels: {},
       mutedEntries: {},
+      setOnlyMyAgents: (enabled) => set({ onlyMyAgents: enabled }),
+      setBotOtherMember: (environmentId, botId, isOther) =>
+        set((state) => {
+          const key = botMuteKey(environmentId, botId);
+          const has = state.otherAgentKeys.includes(key);
+          if (isOther === has) return state;
+          return {
+            otherAgentKeys: isOther
+              ? [...state.otherAgentKeys, key]
+              : state.otherAgentKeys.filter((entry) => entry !== key),
+          };
+        }),
       setBotLevel: (environmentId, botId, level) =>
         set((state) => ({
           botLevels: {
@@ -118,4 +140,14 @@ export function getChannelNotificationLevel(
       channelMuteKey(environmentId, channelId)
     ] ?? "all"
   );
+}
+
+export function isOnlyMyAgentsEnabled(): boolean {
+  return useBotNotificationMatrixStore.getState().onlyMyAgents;
+}
+
+export function isBotMarkedOtherMember(environmentId: EnvironmentId, botId: string): boolean {
+  return useBotNotificationMatrixStore
+    .getState()
+    .otherAgentKeys.includes(botMuteKey(environmentId, botId));
 }

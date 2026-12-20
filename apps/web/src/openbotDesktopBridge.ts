@@ -66,10 +66,36 @@ export type OpenBotBrowserWindowEvent =
       readonly tabId: string | null;
     };
 
+export interface OpenBotSelectionSpeechConfig {
+  readonly enabled: boolean;
+  readonly accelerator: string | null;
+}
+
+export interface OpenBotSelectionSpeechState extends OpenBotSelectionSpeechConfig {
+  readonly registered: boolean;
+}
+
+export interface OpenBotSelectionSpeechTriggerPayload {
+  readonly text: string;
+  readonly fromFocusedApp: boolean;
+}
+
 export interface OpenBotDesktopBridge {
   readonly getKeepRunningInBackground: () => Promise<boolean>;
   readonly setKeepRunningInBackground: (enabled: boolean) => Promise<boolean>;
   readonly onKeepRunningInBackgroundChange: (listener: (enabled: boolean) => void) => () => void;
+  readonly getShowInDock?: () => Promise<boolean>;
+  readonly setShowInDock?: (enabled: boolean) => Promise<boolean>;
+  readonly onShowInDockChange?: (listener: (enabled: boolean) => void) => () => void;
+  readonly selectionSpeech?: {
+    readonly getConfig: () => Promise<OpenBotSelectionSpeechState>;
+    readonly setConfig: (
+      config: OpenBotSelectionSpeechConfig,
+    ) => Promise<OpenBotSelectionSpeechState>;
+    readonly onTrigger: (
+      listener: (payload: OpenBotSelectionSpeechTriggerPayload) => void,
+    ) => () => void;
+  };
   readonly browserPip?: {
     readonly open: (
       descriptor: OpenBotBrowserSessionDescriptor,
@@ -220,5 +246,117 @@ export function useKeepRunningInBackground() {
     saving,
     enabled,
     setKeepRunningInBackground,
+  } as const;
+}
+
+export function useShowInDock() {
+  const bridge = readOpenBotDesktopBridge();
+  const supported = Boolean(
+    bridge?.getShowInDock && bridge?.setShowInDock && bridge?.onShowInDockChange,
+  );
+  const [enabled, setEnabled] = useState(true);
+  const [loaded, setLoaded] = useState(!supported);
+  const [saving, setSaving] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize macOS Dock visibility preference with Electron main process background-tray.json and tray menu.
+  useEffect(() => {
+    if (!bridge?.getShowInDock || !bridge?.onShowInDockChange) return;
+    let active = true;
+    void bridge
+      .getShowInDock()
+      .then((value) => {
+        if (!active) return;
+        setEnabled(value !== false);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    const unsubscribe = bridge.onShowInDockChange((next) => {
+      if (active) {
+        setEnabled(Boolean(next));
+        setLoaded(true);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [bridge]);
+
+  const setShowInDock = async (next: boolean) => {
+    if (!bridge?.setShowInDock) return;
+    setEnabled(next);
+    setSaving(true);
+    const settled = await bridge.setShowInDock(next).catch(() => null);
+    setSaving(false);
+    if (typeof settled === "boolean") {
+      setEnabled(settled);
+    }
+  };
+
+  return {
+    supported,
+    loaded,
+    saving,
+    enabled,
+    setShowInDock,
+  } as const;
+}
+
+export const DEFAULT_SELECTION_SPEECH_ACCELERATOR = "CommandOrControl+Shift+R";
+
+export function useSelectionSpeechConfig() {
+  const bridge = readOpenBotDesktopBridge();
+  const api = bridge?.selectionSpeech;
+  const [state, setState] = useState<OpenBotSelectionSpeechState>({
+    enabled: false,
+    accelerator: DEFAULT_SELECTION_SPEECH_ACCELERATOR,
+    registered: false,
+  });
+  const [loaded, setLoaded] = useState(!api);
+  const [saving, setSaving] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize global selection read-aloud shortcut state with Electron main process.
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    void api
+      .getConfig()
+      .then((initial) => {
+        if (!active) return;
+        setState(initial);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const updateConfig = async (patch: Partial<OpenBotSelectionSpeechConfig>) => {
+    if (!api) return null;
+    const next: OpenBotSelectionSpeechConfig = {
+      enabled: patch.enabled ?? state.enabled,
+      accelerator: patch.accelerator !== undefined ? patch.accelerator : state.accelerator,
+    };
+    setState((current) => ({ ...current, ...next }));
+    setSaving(true);
+    const settled = await api.setConfig(next).catch(() => null);
+    setSaving(false);
+    if (settled) {
+      setState(settled);
+    }
+    return settled;
+  };
+
+  return {
+    supported: Boolean(api),
+    loaded,
+    saving,
+    state,
+    updateConfig,
   } as const;
 }

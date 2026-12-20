@@ -17,6 +17,7 @@ import { m, onLocaleChange } from "../i18n/messages.ts";
 import {
   OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL,
   OPENBOT_SCREEN_ASK_TRIGGER_CHANNEL,
+  OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL,
 } from "../ipc/channels.ts";
 import { openScreenAskOverlay } from "../openbot/screenAskWindow.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
@@ -36,6 +37,7 @@ const COMPUTER_USE_TRAY_ICON_DATA_URL =
 const BackgroundTrayPreferenceSchema = Schema.fromJsonString(
   Schema.Struct({
     keepRunningInBackground: Schema.Boolean,
+    showInDock: Schema.optionalKey(Schema.Boolean),
   }),
 );
 const decodePreference = Schema.decodeEffect(BackgroundTrayPreferenceSchema);
@@ -45,6 +47,7 @@ const { logWarning: logTrayWarning } = makeComponentLogger("desktop-background-t
 
 export interface BackgroundTrayPreference {
   readonly keepRunningInBackground: boolean;
+  readonly showInDock?: boolean;
 }
 
 export interface ComputerUseTraySession {
@@ -63,6 +66,7 @@ export interface BackgroundTrayOptions {
   readonly platform: NodeJS.Platform;
   readonly appName: string;
   readonly initialKeepRunningInBackground?: boolean;
+  readonly initialShowInDock?: boolean;
   readonly icon?: Electron.NativeImage;
   readonly isWindowVisible: () => boolean;
   readonly isQuitting: () => boolean;
@@ -73,12 +77,15 @@ export interface BackgroundTrayOptions {
   readonly onQuickCapture: () => void;
   readonly onOpenSettings: () => void;
   readonly onKeepRunningInBackgroundChange?: (enabled: boolean) => void;
+  readonly onShowInDockChange?: (enabled: boolean) => void;
   readonly onQuit: () => void;
 }
 
 export interface BackgroundTrayController {
   readonly getKeepRunningInBackground: () => boolean;
   readonly setKeepRunningInBackground: (enabled: boolean, options?: { persist?: boolean }) => void;
+  readonly getShowInDock: () => boolean;
+  readonly setShowInDock: (enabled: boolean, options?: { persist?: boolean }) => void;
   readonly setComputerUseState: (state: BackgroundTrayComputerUseState) => void;
   readonly attachWindow: (window: Electron.BrowserWindow) => void;
   readonly refresh: () => void;
@@ -107,6 +114,19 @@ function broadcastKeepRunningInBackground(enabled: boolean): void {
     for (const win of Electron.BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
         win.webContents.send(OPENBOT_BACKGROUND_TRAY_CHANGED_CHANNEL, enabled);
+      }
+    }
+  } catch {
+    // Ignore broadcast failures during shutdown or unit tests.
+  }
+}
+
+function broadcastShowInDock(enabled: boolean): void {
+  try {
+    if (typeof Electron.BrowserWindow?.getAllWindows !== "function") return;
+    for (const win of Electron.BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(OPENBOT_SHOW_IN_DOCK_CHANGED_CHANNEL, enabled);
       }
     }
   } catch {
@@ -187,6 +207,7 @@ function buildComputerUseMenuItems(
 
 export function createBackgroundTray(options: BackgroundTrayOptions): BackgroundTrayController {
   let keepRunningInBackground = options.initialKeepRunningInBackground ?? false;
+  let showInDock = options.initialShowInDock ?? true;
   let computerUse: BackgroundTrayComputerUseState = {
     active: false,
     targetApp: null,
@@ -195,8 +216,63 @@ export function createBackgroundTray(options: BackgroundTrayOptions): Background
   let hiddenInBackground = false;
   let tray: Electron.Tray | null = null;
   let destroyed = false;
+  let pendingDockShow: Promise<void> | null = null;
+  let anyWindowShown = false;
   const attachedWindows = new WeakSet<Electron.BrowserWindow>();
   const detachHandlers: Array<() => void> = [];
+
+  function shouldHideMacDock(): boolean {
+    if (destroyed || options.platform !== "darwin") return false;
+    return keepRunningInBackground && !showInDock && !options.isWindowVisible();
+  }
+
+  function showMacDock(): Promise<void> {
+    if (options.platform !== "darwin") return Promise.resolve();
+    const dock = Electron.app?.dock;
+    if (!dock) return Promise.resolve();
+    if (pendingDockShow) return pendingDockShow;
+    try {
+      if (typeof dock.isVisible === "function" && dock.isVisible()) {
+        return Promise.resolve();
+      }
+      if (typeof Electron.app.setActivationPolicy === "function") {
+        Electron.app.setActivationPolicy("regular");
+      }
+      const shown = Promise.resolve(dock.show())
+        .catch(() => undefined)
+        .finally(() => {
+          pendingDockShow = null;
+        });
+      pendingDockShow = shown;
+      return shown;
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  function syncMacDock(): void {
+    if (options.platform !== "darwin") return;
+    const dock = Electron.app?.dock;
+    if (!dock) return;
+    if (pendingDockShow) {
+      void pendingDockShow.then(() => syncMacDock());
+      return;
+    }
+    if (!shouldHideMacDock()) {
+      void showMacDock();
+      return;
+    }
+    if (!anyWindowShown) return;
+    try {
+      if (typeof Electron.app.setActivationPolicy === "function") {
+        Electron.app.setActivationPolicy("accessory");
+      } else if (typeof dock.hide === "function") {
+        dock.hide();
+      }
+    } catch {
+      // Ignore Dock hide failures in headless tests or restricted environments.
+    }
+  }
 
   function shouldShowTray(): boolean {
     if (destroyed || !isElectronTraySupported()) return false;
@@ -251,6 +327,20 @@ export function createBackgroundTray(options: BackgroundTrayOptions): Background
           setKeepRunningInBackground(menuItem.checked, { persist: true });
         },
       },
+      ...(options.platform === "darwin"
+        ? [
+            {
+              id: "show-in-dock",
+              label: m(msg("Show in Dock")),
+              type: "checkbox" as const,
+              checked: showInDock,
+              enabled: keepRunningInBackground,
+              click: (menuItem: Electron.MenuItem) => {
+                setShowInDock(menuItem.checked, { persist: true });
+              },
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         id: "quit",
@@ -267,6 +357,11 @@ export function createBackgroundTray(options: BackgroundTrayOptions): Background
       const keepItem = menu.getMenuItemById("keep-running-in-background");
       if (keepItem) {
         keepItem.checked = keepRunningInBackground;
+      }
+      const dockItem = menu.getMenuItemById("show-in-dock");
+      if (dockItem) {
+        dockItem.checked = showInDock;
+        dockItem.enabled = keepRunningInBackground;
       }
     });
     return menu;
@@ -304,6 +399,7 @@ export function createBackgroundTray(options: BackgroundTrayOptions): Background
 
   function refresh(): void {
     syncTray();
+    syncMacDock();
   }
 
   function setKeepRunningInBackground(enabled: boolean, opts?: { persist?: boolean }): void {
@@ -314,6 +410,18 @@ export function createBackgroundTray(options: BackgroundTrayOptions): Background
     }
     broadcastKeepRunningInBackground(enabled);
     syncTray();
+    syncMacDock();
+  }
+
+  function setShowInDock(enabled: boolean, opts?: { persist?: boolean }): void {
+    if (showInDock === enabled) return;
+    showInDock = enabled;
+    if (opts?.persist !== false) {
+      options.onShowInDockChange?.(enabled);
+    }
+    broadcastShowInDock(enabled);
+    syncTray();
+    syncMacDock();
   }
 
   function setComputerUseState(next: BackgroundTrayComputerUseState): void {
@@ -339,26 +447,39 @@ export function createBackgroundTray(options: BackgroundTrayOptions): Background
         window.hide();
       }
       syncTray();
+      syncMacDock();
     };
     const onShow = () => {
+      anyWindowShown = true;
       hiddenInBackground = false;
       syncTray();
+      void showMacDock();
     };
     const onHide = () => {
       if (keepRunningInBackground) {
         hiddenInBackground = true;
       }
       syncTray();
+      syncMacDock();
     };
+    const onClosed = () => {
+      syncMacDock();
+    };
+
+    if (window.isVisible()) {
+      anyWindowShown = true;
+    }
 
     window.on("close", onClose);
     window.on("show", onShow);
     window.on("hide", onHide);
+    window.on("closed", onClosed);
     detachHandlers.push(() => {
       if (window.isDestroyed()) return;
       window.removeListener("close", onClose);
       window.removeListener("show", onShow);
       window.removeListener("hide", onHide);
+      window.removeListener("closed", onClosed);
     });
   }
 
@@ -376,6 +497,8 @@ export function createBackgroundTray(options: BackgroundTrayOptions): Background
   return {
     getKeepRunningInBackground: () => keepRunningInBackground,
     setKeepRunningInBackground,
+    getShowInDock: () => showInDock,
+    setShowInDock,
     setComputerUseState,
     attachWindow,
     refresh,
@@ -392,7 +515,7 @@ export const readBackgroundTrayPreference = Effect.fn("desktop.backgroundTray.re
     const preferencePath = path.join(stateDir, BACKGROUND_TRAY_STATE_FILE);
     return yield* fileSystem.readFileString(preferencePath).pipe(
       Effect.flatMap((raw) => decodePreference(raw)),
-      Effect.orElseSucceed(() => ({ keepRunningInBackground: false })),
+      Effect.orElseSucceed(() => ({ keepRunningInBackground: false, showInDock: true })),
     );
   },
 );
@@ -442,6 +565,7 @@ export const installBackgroundTray: Effect.Effect<
       platform: environment.platform,
       appName: environment.displayName,
       initialKeepRunningInBackground: preference.keepRunningInBackground,
+      initialShowInDock: preference.showInDock !== false,
       isWindowVisible: () => false,
       isQuitting: () => false,
       onShowWindow: () => {},
@@ -487,6 +611,7 @@ export const installBackgroundTray: Effect.Effect<
     platform: environment.platform,
     appName: environment.displayName,
     initialKeepRunningInBackground: preference.keepRunningInBackground,
+    initialShowInDock: preference.showInDock !== false,
     isWindowVisible,
     isQuitting,
     isMainWindow: (window) => currentMain() === window,
@@ -546,6 +671,15 @@ export const installBackgroundTray: Effect.Effect<
       runFork(
         writeBackgroundTrayPreference(environment.stateDir, {
           keepRunningInBackground: enabled,
+          showInDock: controller.getShowInDock(),
+        }),
+      );
+    },
+    onShowInDockChange: (enabled) => {
+      runFork(
+        writeBackgroundTrayPreference(environment.stateDir, {
+          keepRunningInBackground: controller.getKeepRunningInBackground(),
+          showInDock: enabled,
         }),
       );
     },

@@ -2921,3 +2921,105 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Text style readability preferences (#33510) */
+:root[data-openbot-text-weight="light"] body {
+  font-weight: 380;
+}
+:root[data-openbot-text-weight="medium"] body {
+  font-weight: 480;
+}
+:root[data-openbot-letter-spacing="tight"] body {
+  letter-spacing: -0.01em;
+}
+:root[data-openbot-letter-spacing="wide"] body {
+  letter-spacing: 0.025em;
+}
+:where(code, pre, kbd, samp, .xterm) {
+  letter-spacing: 0;
+}
+:root[data-openbot-chat-text-size="small"] .chat-markdown {
+  font-size: calc(1rem * 14 / 15);
+}
+:root[data-openbot-chat-text-size="large"] .chat-markdown {
+  font-size: calc(1rem * 16 / 15);
+}
+:root[data-openbot-chat-text-size="larger"] .chat-markdown {
+  font-size: calc(1rem * 18 / 15);
+}
+:root[data-openbot-chat-line-spacing="compact"] .chat-markdown {
+  line-height: 1.45;
+}
+:root[data-openbot-chat-line-spacing="relaxed"] .chat-markdown {
+  line-height: 1.85;
+}
+
+/* Library folder glass front & spring fan cards (#33266) */
+.library-folder-card {
+  --library-fan-ease: cubic-bezier(0.22, 1.35, 0.36, 1);
+  --library-settle-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --library-sheet-ease: var(--library-settle-ease);
+  --library-sheet-duration: 420ms;
+}
+
+.library-folder-card-sheet {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  width: min(56%, 116px);
+  aspect-ratio: 4 / 3;
+  transform: translateX(-50%);
+  transition:
+    transform var(--library-sheet-duration) var(--library-sheet-ease),
+    translate var(--library-sheet-duration) var(--library-sheet-ease),
+    scale var(--library-sheet-duration) var(--library-sheet-ease);
+}
+
+.library-folder-card-sheet:nth-child(1) {
+  z-index: 2;
+  transform-origin: 50% 100%;
+}
+
+.library-folder-card-sheet:nth-child(2) {
+  z-index: 1;
+  transform: translate(-74%, 6px) rotate(-6deg);
+}
+
+.library-folder-card-sheet:nth-child(3) {
+  z-index: 1;
+  transform: translate(-26%, 6px) rotate(6deg);
+}
+
+.library-folder-card-front {
+  position: relative;
+  z-index: 3;
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  background: color-mix(in srgb, var(--card) 68%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.7);
+  backdrop-filter: blur(16px) saturate(1.7);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .library-folder-card:hover .library-folder-card-sheet,
+  .library-folder-card:focus-within .library-folder-card-sheet {
+    --library-sheet-ease: var(--library-fan-ease);
+    --library-sheet-duration: 550ms;
+  }
+
+  .library-folder-card:hover .library-folder-card-sheet:nth-child(1),
+  .library-folder-card:focus-within .library-folder-card-sheet:nth-child(1) {
+    transform: translate(-50%, -34px);
+  }
+
+  .library-folder-card:hover .library-folder-card-sheet:nth-child(2),
+  .library-folder-card:focus-within .library-folder-card-sheet:nth-child(2) {
+    transform: translate(-96%, -20px) rotate(-11deg);
+    transition-delay: 30ms;
+  }
+
+  .library-folder-card:hover .library-folder-card-sheet:nth-child(3),
+  .library-folder-card:focus-within .library-folder-card-sheet:nth-child(3) {
+    transform: translate(-4%, -20px) rotate(11deg);
+    transition-delay: 60ms;
+  }
+}

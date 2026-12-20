@@ -36,6 +36,7 @@ import {
   PaperclipIcon,
   SearchIcon,
   Settings2Icon,
+  Share2Icon,
   UsersRoundIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
@@ -88,6 +89,7 @@ import {
 } from "./ChannelNavigation";
 import { ChannelSearchBar } from "./ChannelSearchBar";
 import { ChannelSettingsSheet } from "./ChannelSettingsSheet";
+import { openOpenBotShareCard } from "../sidebar/OpenBotShareCard";
 import { ChannelTimeline, type ChannelTimelineActions } from "./ChannelTimeline";
 import {
   applyAutoMentionForMember,
@@ -1485,6 +1487,22 @@ function ChannelView(props: {
                 />
               </>
             ) : null}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt`Share card`}
+              title={gt`Share card`}
+              onClick={() =>
+                openOpenBotShareCard({
+                  kind: "channel",
+                  name: channel.name,
+                  title: channel.title,
+                  memberNames: members.map((member) => member.name),
+                })
+              }
+            >
+              <Share2Icon aria-hidden />
+            </Button>
             <Button
               size="icon-sm"
               variant="ghost"

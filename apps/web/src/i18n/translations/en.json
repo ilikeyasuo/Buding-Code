@@ -272,6 +272,7 @@
   "024ec064a9f0b185": "Guide",
   "0252b24c45880c93": "Could not register relay live activity.",
   "025538a612b475ea": "Skip",
+  "9ad1962d028c5c08": "Allow for this request",
   "02580e4a29a07979": "Open",
   "025dcc42eb22e58a": "Open threads at your last message",
   "026237597d7cf82d": "Waiting on a monitor",
@@ -405,6 +406,11 @@
   "0359226e01475e50": "November",
   "035b7343f23df8b2": "T3 Connect is not available in this build.",
   "036c18c60c7bc7af": ["Delete folder \"", ["_gt_1"], "\" and its contents?"],
+  "4158dce23d51b1b6": "Add recipients…",
+  "db43238f0144b840": "Cc",
+  "f1eaca4e3de7b30b": "Add Cc recipients…",
+  "9f174b73369abe15": "Bcc",
+  "7cb1b3edf9d5f129": "Add Bcc recipients…",
   "03728d59d210ff9e": "Browser device toolbar",
   "0379c50b189c248a": "Browser viewport",
   "037a4916bf2b0460": ["Could not decode the local connection catalog: ", ["cause"]],
@@ -1230,6 +1236,33 @@
   "0ad343123a7c449b": "Clipboard API is unavailable while copying Provider sign-in link.",
   "0add2129da5668a3": "Username or email",
   "0ae6282b8624e9c1": "New conversation",
+  "a9a91eb02c97f636": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " routine run"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " consecutive routine runs"
+        ]
+      },
+      "t": "p"
+    }
+  },
   "0aec0587f838a979": ["Could not set connection enabled: ", ["cause"]],
   "0aed6e958d5fffcd": "Could not save grouping rule",
   "0af5347acc9ee0af": "Edit Expo host",
@@ -2379,6 +2412,9 @@
   "15c3625e1fb38d6f": "Scroll tabs left",
   "15c880499b66f931": "rocket",
   "15cf1e5f6faf65ee": "No voice matches.",
+  "8a99d69dbf01f3ba": "Global shortcut could not be registered. Choose another accelerator below so another app does not conflict with it.",
+  "642776d83743170d": "Press the global shortcut in any app to read your currently selected text aloud using your Read Aloud voice. Press again to stop.",
+  "05e245c500b50fd2": "Electron accelerator format, such as CommandOrControl+Shift+R or Alt+Shift+S.",
   "15cf3d003cde7ed7": [
     {
       "i": 1,
@@ -2390,7 +2426,6 @@
   "15d3e7167dfd5d77": "1Password service account token (ops_…)",
   "15d6b137becbec62": "Unavailable",
   "15dd6ee655517763": "Could not resume speech.",
-  "15e0f848242303f1": "Add Bcc",
   "15e7a1936d3cab03": "No memories yet. The bots save what they learn in this channel here.",
   "15eb78d09462585e": "A walk through the diff and what to read closely.",
   "15ee8bc75c1646fe": "Select a pull request first",
@@ -3688,6 +3723,33 @@
   "224e9839195b63b2": "Revoke",
   "2251f0d3881496b8": "Change snapshot shortcut",
   "2257dfe26873e24f": "No files in this folder yet.",
+  "45ff5da3edbbf30d": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " file"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " files"
+        ]
+      },
+      "t": "p"
+    }
+  },
   "225e23812ccb1c74": "Platform & Workspace",
   "226262f481b2a7c7": "Host-wide operating instructions and compliance rules appended to every bot run.",
   "226888126dc34606": "Could not load Home Screen Widgets.",
@@ -4600,7 +4662,6 @@
     "."
   ],
   "2a5a8df8e48a6371": "Progress",
-  "2a5f10414a0f681d": "To (comma-separated)",
   "2a61b633ec5035a5": "No agents yet",
   "2a620f110cd844fd": "Subscribe on the host computer to see each scheduled run in the next 30 days. Paused routines are hidden.",
   "2a69e5a7c987613a": "Computer use",
@@ -5039,6 +5100,7 @@
   "2e109cbe2e177777": "Quick question about the sidebar",
   "2e169f0eee115b89": "Loading 2FA codes…",
   "2e197a009bb232c8": "Compose email",
+  "bfc4cfdeefc581f7": "Fix or remove invalid email addresses before sending.",
   "2e27dde274c005b2": "No checks reported",
   "2e281fa90f45f417": "The state could not be changed",
   "2e2d1910c9859536": "No repositories match",
@@ -6987,6 +7049,7 @@
   "3d5a80b3632103bb": "A community color theme for your editor.",
   "3d5b9f9cfd475dd8": "Quit shortcut behavior",
   "3842cf7f1da52541": "Keep running in background",
+  "3b4f4766c06a8593": "Show in Dock",
   "3d6039f3e56f6448": "Waiting for host state",
   "3d6868c98d7d9bc1": "collapsed expanded collapse expand files pull request pr code tab",
   "3d6d8e586fa21d85": "Toolbar border",
@@ -7353,6 +7416,8 @@
   "3fbf44d30a514d17": "Approve & Fill",
   "3fc130f1e8170073": "Hold mode also quits on two quick presses.",
   "c8d0d2b3e5442b21": "Keep the app active in the system tray when closing the main window so bots, schedules, and external channels stay online.",
+  "9f0f669edb709b56": "When off, the Dock icon hides after you close the main window and the app stays accessible from the menu bar.",
+  "ed5c31aaea80d8b1": "Turn on Keep running in background first so the app remains reachable from the menu bar when hidden from the Dock.",
   "3fc19bfee09f966f": "Removed notification exception",
   "3fc4fa1f4a620f24": "Copy image",
   "3fc68f501cc416c3": "steps",
@@ -8665,7 +8730,6 @@
     ]
   ],
   "48e6bdb566eb0932": "Use a JSON Pointer such as /repository/name, or leave it blank for the entire event data.",
-  "49067d05f28c2fbd": "Add Cc",
   "490be4c634be6a14": "Upload failed",
   "490e920fc6f42605": ["Copied ", ["address"]],
   "491653697c4e2e32": "Remove filter",
@@ -8674,6 +8738,7 @@
   "491887c4084c9d9a": "Could not disconnect server",
   "492a438bf9dbd45d": "This side chat was deleted.",
   "492e983fffbd2d95": "Thread notifications",
+  "cb82c7412b377512": "Only my agents",
   "c6f267a3911cf4d5": "Bot & channel notification rules",
   "9af2e060a4dbb94a": "Choose which bots and channels notify you for all replies, only when they need your input or approval, or nothing, or mute them temporarily.",
   "604f981c3cf90f10": ["Muted (", ["minutes"], "m)"],
@@ -8693,6 +8758,8 @@
     },
     ")"
   ],
+  "cb4d963add82e80f": "Other member",
+  "c2d0da879985fbf0": "My agent",
   "e27f68ed7052ab79": [
     "Channels (",
     {
@@ -8701,7 +8768,11 @@
     },
     ")"
   ],
+  "3c4374b192ed146e": "Silence direct notifications, questions, and approvals from agents belonging to other members or hidden bots. Messages in channels you joined still notify you.",
   "492f76ba8db526cd": "No custom widgets yet. Ask a bot to create a custom widget to display it here.",
+  "b03b458bb4b76891": ["Invalid email address: ", ["address"]],
+  "8e660d5a06d07f5f": ["Edit recipient ", ["address"]],
+  "230aa2480586048b": ["Remove recipient ", ["address"]],
   "0339578b6769f187": ["Bridged to ", ["platform"], " (", ["status"], "). Open connectors"],
   "08ab66c39fe23872": [["count"], " more bridged channels"],
   "32696f67bdc7779a": [
@@ -8721,6 +8792,16 @@
     }
   ],
   "b4e0e625ecdbf2a1": "Automated runs and privileged bot tools are paused until Safe Mode is exited.",
+  "df686d069edfd2c7": "Summary copied",
+  "bfcec8b4d55fa8ba": "Could not render share card image",
+  "847a8fc1363ecc29": "Share card image copied",
+  "acf4e5ffad075de3": "Could not copy share card image",
+  "35ec6db65a8470e5": "Image clipboard is not supported in this browser",
+  "6db1a5098b3778b6": "Share card preview",
+  "c8d211d43840e700": "Export a clean summary card to share with your team without exposing private prompts or instructions.",
+  "eaed43a6432d2420": "Copy summary",
+  "7bd0b4e85c75c8ae": "Copy image",
+  "49d29fd5095c1bc6": "Download PNG",
   "49318e1b23f9a511": [["count"], " new message"],
   "49336f518559291d": "Use global default",
   "493685e264877b13": "Showing access for",
@@ -14072,6 +14153,8 @@
   "778771cda9fabf61": "a machine",
   "77890f0fabaebe46": "Folders every member can change files and run commands in.",
   "778974ab6b1dfd1e": "Received NEAR wallet signature callback",
+  "ba27d6f23812c0b9": "No selected text found to read aloud",
+  "0d8694914b819514": "Could not read selected text aloud",
   "778996e87f60995b": "Device controls",
   "778f3284af2b6990": "This file is not a picture we can use.",
   "7791742364cd45b9": [
@@ -15767,6 +15850,7 @@
   "86a2917f997a6e61": "Allow",
   "86a54b5fcb1e78e9": [["count"], " members"],
   "5bd3a6003b025c1c": "Side question",
+  "3d80cdac15d22d05": "Share card",
   "86ae93641ba184ad": [
     {
       "i": 1,
@@ -16036,6 +16120,8 @@
   "8875da1dd20012e8": "Reset response streaming to default",
   "887c46ae45aa6f39": "No bots found in this environment.",
   "887e8539c28d9150": "GPT Live voice",
+  "61b9a2b64c6a3639": "Read selected text aloud",
+  "823721b59119f30b": "Selection read-aloud shortcut",
   "887fed5de9d3348f": "Unfold device",
   "88800e359e197493": ["For the new ", ["tracker"], " account."],
   "8884cc0b9558c120": [
@@ -16227,6 +16313,7 @@
   "8a0d63098b57730b": "Default workspace",
   "8a0ee30310422da0": "Apple Speech handles silence itself.",
   "8a135e63b19b5636": "Settings",
+  "91a9a9ac4ad4d609": "All Inboxes",
   "8a14edbbeff4ced8": ["Could not update environment cloud preferences: ", ["detail"]],
   "8a180a194cd718f9": "Orientation",
   "8a1f9bbe21d7c3c8": "Previous",
@@ -18925,6 +19012,7 @@
   "a32bedfa7112003e": "Optional marker shown in the picker.",
   "a338ec1b5745c745": [["count"], "s"],
   "a33947f17a81a235": "Approve",
+  "d906a857bc7314bf": "Allow for this request",
   "a33b873abd6964bd": "Custom scope key…",
   "a33cdfb565a4cde6": "bot activity approvals questions replies displays haptics",
   "a34017c7bb90d72b": "Use Take snapshot from the command palette to choose a window.",
@@ -19896,6 +19984,18 @@
   "aa2bccb8210fafaa": "Connection timed out",
   "aa2ce9df34ac4c58": "Device name",
   "aa30e856573729b0": "Code blocks, diffs, file previews, and the terminal.",
+  "e19cbdef13dea1a7": "Text weight",
+  "886d7d40b92a5b9f": "Adjust the stroke weight of body text across the app.",
+  "f951672e98aa51a1": "Reset text weight to default",
+  "12e72bb6c7bdd471": "Letter spacing",
+  "d4c35b9a78e9f75e": "Adjust spacing between characters in interface and chat prose.",
+  "7f9d8bc2c1af4d4d": "Reset letter spacing to default",
+  "b41023e9f5c4f28a": "Chat text size",
+  "2d3b9f72a048a400": "Scale message text and inline code in chats and channels.",
+  "51883c3e7dc9e015": "Reset chat text size to default",
+  "fd424d1bcb5888a8": "Chat line spacing",
+  "2b1b59e942ac9643": "Adjust line height for messages in chats and channels.",
+  "60d42f1936e1d8c3": "Reset chat line spacing to default",
   "aa32886149a65e0e": "default",
   "aa33f1bf18961089": "Review requested",
   "aa39617918698ec0": [
@@ -21126,7 +21226,6 @@
       }
     ]
   ],
-  "b4f234009d78cf31": "Cc (comma-separated)",
   "b4f2e68371e5be85": [["provider"], " base URL"],
   "b4f559305d53abfa": "Label",
   "b4f7b1026cc9d789": "Loading repositories...",
@@ -22052,7 +22151,6 @@
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "m"],
   "bd4f319919f61b8c": "Run interrupted",
   "bd53877ec7b77c03": "Backup model",
-  "bd54f73080ec02af": "Cc",
   "bd552766bcbbe3b3": "Desktop app",
   "bd5b049b93e60696": "Pause when host is locked",
   "bd65c3908eec3568": "Browser takeover requested",
@@ -26101,7 +26199,6 @@
       }
     ]
   ],
-  "dfd8290f2963d1a6": "Bcc (comma-separated)",
   "dfdca07d37c3e27b": [
     ["label"],
     " runs Bud Code ",
@@ -26725,7 +26822,6 @@
   ],
   "e67452f247cc5272": "Disable extension",
   "e67ee465aa5f4640": "Pause on client low power",
-  "e6803f5e38930d4f": "Add Cc",
   "e680f3baa388d993": "Search issues",
   "e68324912c65361b": "Enterprise Edition",
   "e68641b96cc3941d": [
@@ -28338,6 +28434,7 @@
   "f2e505be20625869": "Pick what the bot runs on, then who it is. It gets its own project, and its duties go into the rules file there.",
   "f2e60853b738f9df": "List simulators and emulators",
   "f2f37e7938ea2ed7": "Publish to Marketplace",
+  "caba814f204b40ac": "Share card",
   "f2fa64d0e10aef83": "Time",
   "f2fb5b61a63f3149": "Accepted",
   "f2fd6e03515d9abc": "Filter by involvement",
@@ -29133,6 +29230,19 @@
   "fa542920632a5a63": "Send test message",
   "fa5a58bf48e9107b": "Terminal output copied",
   "fa5c248366807681": "Add",
+  "5c6ac8a876a32c07": "Light",
+  "a7628bd52300e168": "Regular",
+  "dfe57fb00c099496": "Medium",
+  "aabaae13c6e26d5e": "Tight",
+  "77b9b79874b55c1e": "Regular",
+  "37fc38306fb5f8d9": "Wide",
+  "9d88cdb847731c6b": "Small",
+  "9ea42f09193d06b4": "Regular",
+  "831cb163084bd062": "Large",
+  "13422cec31580df6": "Larger",
+  "16349f3171ae9a55": "Compact",
+  "f22665bf04babcd5": "Regular",
+  "6929453a7e43daf0": "Relaxed",
   "fa5e7cd6b78fa81f": "That extension package does not match the selected Open VSX theme.",
   "fa6acf99c39dab2a": "Notification Defaults",
   "fa6f16ce77941aee": [

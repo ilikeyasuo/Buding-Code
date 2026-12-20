@@ -46,6 +46,7 @@ import {
   PlusIcon,
   SearchIcon,
   SendIcon,
+  Share2Icon,
   ShieldIcon,
   StarIcon,
   StoreIcon,
@@ -81,6 +82,7 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DashboardCustomWidgetsSection } from "./CustomWidgetCard";
+import { openOpenBotShareCard } from "./OpenBotShareCard";
 
 export type BotDashboardTab = "cards" | "widgets" | "pages";
 
@@ -241,7 +243,25 @@ function DashboardGrid({
   };
   return (
     <section className="@container">
-      {showLabel ? <h3 className="mb-2 font-medium">{environment.label}</h3> : null}
+      <div className="mb-2 flex items-center justify-between gap-2">
+        {showLabel ? <h3 className="font-medium">{environment.label}</h3> : <span />}
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() =>
+            openOpenBotShareCard({
+              kind: "dashboard",
+              label: environment.label,
+              cardCount: cards.length,
+              highlights: cards.slice(0, 4).map((card) => card.title),
+            })
+          }
+        >
+          <Share2Icon className="size-3.5" aria-hidden />
+          <T>Share card</T>
+        </Button>
+      </div>
       {!cards.length ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
           <T>Ask a bot to add a number, note or chart to your dashboard.</T>

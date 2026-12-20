@@ -29,7 +29,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { openBotSidebarFolders } from "@t3tools/shared/openbotChannelPresentation";
 import { MemberAvatar } from "./channels/ChannelAvatar";
-import { BotIcon, StoreIcon } from "lucide-react";
+import { openOpenBotShareCard } from "./sidebar/OpenBotShareCard";
+import { BotIcon, Share2Icon, StoreIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
 
@@ -720,18 +721,36 @@ function BotDialog({ request }: { readonly request: BotDialogRequest }) {
           </div>
         </DialogPanel>
         <DialogFooter>
-          {canUseMarketplace ? (
+          <div className="me-auto flex flex-wrap items-center gap-2">
+            {canUseMarketplace ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setPublishOpen(true)}
+              >
+                <StoreIcon aria-hidden />
+                <T>Publish to Marketplace</T>
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="outline"
-              className="me-auto"
               disabled={busy}
-              onClick={() => setPublishOpen(true)}
+              onClick={() =>
+                openOpenBotShareCard({
+                  kind: "bot",
+                  name: trimmedName || editing.name,
+                  title: title.trim(),
+                  avatarHue: appearance?.avatarHue ?? editing.avatarHue,
+                  modelLabel: editing.modelSelection?.model ?? null,
+                })
+              }
             >
-              <StoreIcon aria-hidden />
-              <T>Publish to Marketplace</T>
+              <Share2Icon aria-hidden />
+              <T>Share card</T>
             </Button>
-          ) : null}
+          </div>
           <Button type="button" variant="outline" disabled={busy} onClick={close}>
             <T>Cancel</T>
           </Button>

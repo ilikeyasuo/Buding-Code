@@ -18,8 +18,14 @@ import {
 } from "@t3tools/contracts";
 import { expandChatTagReferences } from "@t3tools/shared/chat-tag-references";
 import { openBotQuoteText } from "@t3tools/shared/openbotQuote";
-import { T, useGT, useLocale, Var } from "gt-react";
-import { ChevronRightIcon, CornerUpLeftIcon, RouteIcon, Trash2Icon } from "lucide-react";
+import { Plural, T, useGT, useLocale, Var } from "gt-react";
+import {
+  ChevronRightIcon,
+  CornerUpLeftIcon,
+  LayersIcon,
+  RouteIcon,
+  Trash2Icon,
+} from "lucide-react";
 import {
   createContext,
   Fragment,
@@ -122,8 +128,51 @@ interface ChannelTimelineRowContextValue {
 
 const ChannelTimelineRowContext = createContext<ChannelTimelineRowContextValue | null>(null);
 
-const channelRowKeyExtractor = (row: ChannelRow) => row.key;
-const channelRowItemType = (row: ChannelRow) => row.kind;
+type RoutineChannelRow = Extract<ChannelRow, { readonly kind: "routine" }>;
+
+type DisplayChannelRow =
+  | ChannelRow
+  | {
+      readonly kind: "routine-group";
+      readonly key: string;
+      readonly items: ReadonlyArray<RoutineChannelRow>;
+    };
+
+function foldConsecutiveRoutineRuns(
+  rows: ReadonlyArray<ChannelRow>,
+  unreadFromId: string | null,
+): ReadonlyArray<DisplayChannelRow> {
+  const result: DisplayChannelRow[] = [];
+  let runBatch: RoutineChannelRow[] = [];
+
+  const flushBatch = () => {
+    if (runBatch.length === 0) return;
+    if (runBatch.length === 1) {
+      result.push(runBatch[0]!);
+    } else {
+      result.push({
+        kind: "routine-group",
+        key: `routine-group:${runBatch[0]!.key}`,
+        items: runBatch,
+      });
+    }
+    runBatch = [];
+  };
+
+  for (const row of rows) {
+    if (row.kind === "routine" && row.key !== unreadFromId) {
+      runBatch.push(row);
+    } else {
+      flushBatch();
+      result.push(row);
+    }
+  }
+  flushBatch();
+  return result;
+}
+
+const channelRowKeyExtractor = (row: DisplayChannelRow) => row.key;
+const channelRowItemType = (row: DisplayChannelRow) => row.kind;
 
 const nameTint = (id: string, hue?: number | null) => ({
   color: `oklch(0.55 0.14 ${hue ?? memberHue(id)})`,
@@ -199,7 +248,7 @@ function channelMessagesEqual(
   return true;
 }
 
-function channelRowsEqual(a: ChannelRow, b: ChannelRow): boolean {
+function channelRowsEqual(a: DisplayChannelRow, b: DisplayChannelRow): boolean {
   if (a === b) return true;
   if (a.kind !== b.kind || a.key !== b.key) return false;
   switch (a.kind) {
@@ -216,6 +265,17 @@ function channelRowsEqual(a: ChannelRow, b: ChannelRow): boolean {
       return (
         b.kind === "routine" && a.status === b.status && channelMessagesEqual(a.entry, b.entry)
       );
+    case "routine-group":
+      return (
+        b.kind === "routine-group" &&
+        a.items.length === b.items.length &&
+        a.items.every(
+          (item, index) =>
+            item.key === b.items[index]!.key &&
+            item.status === b.items[index]!.status &&
+            channelMessagesEqual(item.entry, b.items[index]!.entry),
+        )
+      );
     case "message":
       return (
         b.kind === "message" &&
@@ -231,7 +291,7 @@ function channelRowsEqual(a: ChannelRow, b: ChannelRow): boolean {
 }
 
 interface ChannelTimelineRowProps {
-  readonly row: ChannelRow;
+  readonly row: DisplayChannelRow;
   readonly quoted: OpenBotChannelMessage | undefined;
   readonly showUnreadDivider: boolean;
   readonly searchMatch: "active" | "match" | undefined;
@@ -302,6 +362,13 @@ const ChannelTimelineRow = memo(function ChannelTimelineRow(props: ChannelTimeli
               </Fragment>
             ))}
           </p>
+        ) : row.kind === "routine-group" ? (
+          <RoutineRunGroup
+            items={row.items}
+            statusLabel={ctx.statusLabel}
+            timestampFormat={ctx.timestampFormat}
+            forceExpanded={props.forceExpanded}
+          />
         ) : row.kind === "routine" ? (
           <details className="mx-auto w-fit max-w-full py-1 text-xs text-muted-foreground">
             <summary className="cursor-pointer">
@@ -381,6 +448,7 @@ export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimel
   });
 
   // Built after the last hook so React Compiler can memoize lookups and row context cleanly.
+  const displayRows = foldConsecutiveRoutineRuns(rows, props.unreadFromId);
   const botsById = new Map(bots.map((bot) => [bot.id, bot]));
   const messagesById = new Map(props.messages.map((entry) => [entry.id, entry]));
   const rowContext: ChannelTimelineRowContextValue = {
@@ -398,9 +466,15 @@ export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimel
     onCollapseMessage: props.onCollapseMessage,
   };
 
-  const renderItem = ({ item: row }: { item: ChannelRow }) => {
-    const isActiveSearchMatch = props.activeSearchMatchId === row.key;
-    const isSearchMatch = isActiveSearchMatch || props.searchMatchIds?.has(row.key) === true;
+  const renderItem = ({ item: row }: { item: DisplayChannelRow }) => {
+    const isRoutineGroup = row.kind === "routine-group";
+    const groupHasActiveMatch =
+      isRoutineGroup && row.items.some((item) => props.activeSearchMatchId === item.key);
+    const groupHasSearchMatch =
+      isRoutineGroup && row.items.some((item) => props.searchMatchIds?.has(item.key) === true);
+    const isActiveSearchMatch = props.activeSearchMatchId === row.key || groupHasActiveMatch;
+    const isSearchMatch =
+      isActiveSearchMatch || props.searchMatchIds?.has(row.key) === true || groupHasSearchMatch;
     const searchMatch = isActiveSearchMatch ? "active" : isSearchMatch ? "match" : undefined;
     const isMessage = row.kind === "message";
     const quoted =
@@ -418,7 +492,11 @@ export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimel
         }
         pendingDecision={isMessage && props.pendingDecisionIds?.has(row.entry.id) === true}
         pendingSending={isMessage && props.pendingSendingIds?.has(row.entry.id) === true}
-        forceExpanded={isMessage && props.expandedMessageIds?.has(row.entry.id) === true}
+        forceExpanded={
+          (isMessage && props.expandedMessageIds?.has(row.entry.id) === true) ||
+          groupHasActiveMatch ||
+          groupHasSearchMatch
+        }
         waitNodes={props.waits.get(row.key)}
       />
     );
@@ -438,9 +516,9 @@ export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimel
 
   return (
     <ChannelTimelineRowContext value={rowContext}>
-      <LegendList<ChannelRow>
+      <LegendList<DisplayChannelRow>
         {...(props.listRef ? { ref: props.listRef } : {})}
-        data={rows}
+        data={displayRows}
         extraData={listExtraData}
         keyExtractor={channelRowKeyExtractor}
         getItemType={channelRowItemType}
@@ -465,6 +543,96 @@ export const ChannelTimeline = memo(function ChannelTimeline(props: ChannelTimel
     </ChannelTimelineRowContext>
   );
 });
+
+function RoutineRunGroup({
+  items,
+  statusLabel,
+  timestampFormat,
+  forceExpanded,
+}: {
+  readonly items: ReadonlyArray<RoutineChannelRow>;
+  readonly statusLabel: (status: OpenBotChannelRoutineRunStatus) => string;
+  readonly timestampFormat: TimestampFormat;
+  readonly forceExpanded: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const open = expanded || forceExpanded;
+  const latest = items[items.length - 1]!;
+  const latestTime = formatShortTimestamp(latest.entry.message.createdAt, timestampFormat);
+  const failedCount = items.filter((item) => item.status === "failed").length;
+
+  return (
+    <div className="mx-auto my-1 w-full max-w-xl rounded-lg border border-border/60 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setExpanded((value) => !value)}
+        className="flex w-full items-center gap-2 rounded-md text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <ChevronRightIcon
+          aria-hidden
+          className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+        />
+        <LayersIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="font-medium text-foreground">
+          <T>
+            <Plural
+              n={items.length}
+              one={
+                <>
+                  <Var>{items.length}</Var> routine run
+                </>
+              }
+            >
+              <Var>{items.length}</Var> consecutive routine runs
+            </Plural>
+          </T>
+        </span>
+        {failedCount > 0 ? (
+          <Badge size="sm" variant="error">
+            <T>
+              <Var>{failedCount}</Var> failed
+            </T>
+          </Badge>
+        ) : (
+          <Badge size="sm" variant={runStatusVariant(latest.status)}>
+            {statusLabel(latest.status)}
+          </Badge>
+        )}
+        <time dateTime={latest.entry.message.createdAt} className="ms-auto shrink-0 tabular-nums">
+          {latestTime}
+        </time>
+      </button>
+      {open ? (
+        <div className="mt-2 space-y-1.5 border-t border-border/50 pt-2">
+          {items.map((item) => (
+            <details
+              key={item.key}
+              id={`channel-row-${item.key}`}
+              className="rounded-md bg-background/60 px-2.5 py-1.5"
+            >
+              <summary className="flex cursor-pointer items-center gap-2">
+                <span className="font-medium text-foreground">{item.entry.author.name}</span>
+                <Badge size="sm" variant={runStatusVariant(item.status)}>
+                  {statusLabel(item.status)}
+                </Badge>
+                <time
+                  dateTime={item.entry.message.createdAt}
+                  className="ms-auto shrink-0 tabular-nums"
+                >
+                  {formatShortTimestamp(item.entry.message.createdAt, timestampFormat)}
+                </time>
+              </summary>
+              <p className="mt-1 whitespace-pre-wrap text-foreground/90">
+                {expandChatTagReferences(item.entry.message.text)}
+              </p>
+            </details>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function UnreadDivider() {
   return (

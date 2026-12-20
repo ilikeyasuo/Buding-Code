@@ -297,7 +297,6 @@ export function ChannelComposer(props: {
     disabled: sending || !canOperate,
     terminalOpen: false,
     modelPickerOpen: false,
-    targetRef: composerBoxRef,
   });
   const recording = speech.state.phase === "recording";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- OpenBot stops a reply being read aloud when the user dictates again

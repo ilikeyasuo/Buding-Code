@@ -42,6 +42,8 @@ import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
 import { OpenBotDesktopMenuBridge } from "../components/desktop/OpenBotDesktopMenuBridge";
+import { OpenBotNavigationShortcuts } from "../components/sidebar/OpenBotNavigationShortcuts";
+import { OpenBotShareCardHost } from "../components/sidebar/OpenBotShareCard";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { isShellLessPage } from "../components/sidebar/mainAppLocation";
@@ -214,6 +216,7 @@ function RootRouteBranch() {
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
       {isElectron ? <OpenBotDesktopMenuBridge /> : null}
+      <OpenBotNavigationShortcuts />
       <RelayClientInstallDialog />
       <ConnectOnboardingDialog />
       <SshPasswordPromptDialog />
@@ -226,6 +229,7 @@ function RootRouteBranch() {
       <ThreadGroupDialogHost />
       <BotDialogHost />
       <BotDashboardHost />
+      <OpenBotShareCardHost />
       <OpenBotWorkspaceModalsHost />
       <RemoteDesktopWorkspaceHost />
       <ChannelDialogHost />

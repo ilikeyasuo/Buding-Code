@@ -76,6 +76,10 @@ import { ModelCatalogToolbar } from "./ModelCatalogToolbar";
 import { orderSpeechLanguages, useSpeechModelSizeFormatter } from "./SpeechModelComparison";
 import { languageLabel } from "./SpeechLanguageSelect";
 import { preferredSpeechLanguages } from "../../speech/preferredSpeechLanguages";
+import {
+  DEFAULT_SELECTION_SPEECH_ACCELERATOR,
+  useSelectionSpeechConfig,
+} from "../../openbotDesktopBridge";
 import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
 import { SpeechProviderIcon } from "./SpeechProviderIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -1107,6 +1111,112 @@ export function ReadAloudSettingsSection() {
           </Select>
         }
       />
+      <SelectionReadAloudSettingsRows />
     </SettingsSection>
+  );
+}
+
+function SelectionReadAloudSettingsRows() {
+  const gt = useGT();
+  const selectionSpeech = useSelectionSpeechConfig();
+  const [draftShortcut, setDraftShortcut] = useState<string | null>(null);
+
+  if (!selectionSpeech.supported) return null;
+
+  const shortcutValue =
+    draftShortcut ?? selectionSpeech.state.accelerator ?? DEFAULT_SELECTION_SPEECH_ACCELERATOR;
+
+  const commitShortcut = async (nextAccelerator: string) => {
+    const trimmed = nextAccelerator.trim() || DEFAULT_SELECTION_SPEECH_ACCELERATOR;
+    setDraftShortcut(null);
+    await selectionSpeech.updateConfig({
+      enabled: selectionSpeech.state.enabled,
+      accelerator: trimmed,
+    });
+  };
+
+  return (
+    <>
+      <SettingsRow
+        title={gt`Read selected text aloud`}
+        description={
+          selectionSpeech.state.enabled && !selectionSpeech.state.registered ? (
+            <T>
+              Global shortcut could not be registered. Choose another accelerator below so another
+              app does not conflict with it.
+            </T>
+          ) : (
+            <T>
+              Press the global shortcut in any app to read your currently selected text aloud using
+              your Read Aloud voice. Press again to stop.
+            </T>
+          )
+        }
+        devicePreference
+        control={
+          <Switch
+            aria-label={gt`Read selected text aloud`}
+            checked={selectionSpeech.state.enabled}
+            disabled={!selectionSpeech.loaded || selectionSpeech.saving}
+            onCheckedChange={(checked) => {
+              void selectionSpeech.updateConfig({
+                enabled: Boolean(checked),
+                accelerator:
+                  selectionSpeech.state.accelerator ?? DEFAULT_SELECTION_SPEECH_ACCELERATOR,
+              });
+            }}
+          />
+        }
+      />
+      {selectionSpeech.state.enabled ? (
+        <SettingsRow
+          title={gt`Selection read-aloud shortcut`}
+          description={
+            <T>Electron accelerator format, such as CommandOrControl+Shift+R or Alt+Shift+S.</T>
+          }
+          devicePreference
+          control={
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                size="sm"
+                className="w-52"
+                aria-label={gt`Selection read-aloud shortcut`}
+                value={shortcutValue}
+                disabled={selectionSpeech.saving}
+                onChange={(event) => setDraftShortcut(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void commitShortcut(shortcutValue);
+                  } else if (event.key === "Escape") {
+                    setDraftShortcut(null);
+                  }
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={selectionSpeech.saving}
+                onClick={() => void commitShortcut(shortcutValue)}
+              >
+                <T>Save</T>
+              </Button>
+              {shortcutValue !== DEFAULT_SELECTION_SPEECH_ACCELERATOR ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={selectionSpeech.saving}
+                  onClick={() => void commitShortcut(DEFAULT_SELECTION_SPEECH_ACCELERATOR)}
+                >
+                  <T>Reset</T>
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
+      ) : null}
+    </>
   );
 }

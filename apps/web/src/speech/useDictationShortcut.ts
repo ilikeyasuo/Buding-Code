@@ -238,6 +238,14 @@ export function useDictationShortcut(input: ShortcutInput) {
         }),
       });
       if (command !== "composer.dictation") return;
+      if (
+        !current.current.targetRef &&
+        !current.current.ownsFocus &&
+        isElementOfAnyWindow(event.target) &&
+        openLayerOutside(event.target, null, modelPickerOpen)
+      ) {
+        return;
+      }
       const canStart = speech.state.phase === "idle" || speech.state.phase === "error";
       if (canStart && (!speech.available || disabled)) return;
       event.preventDefault();
@@ -270,11 +278,27 @@ export function useDictationShortcut(input: ShortcutInput) {
       keyup: relay,
       blur: releaseHoldOnBlur,
     });
+    const onMenuToggleDictation = () => {
+      if (!ownsShortcut(targets, id.current, view)) return;
+      if (isCommandPaletteOpen(view)) return;
+      const { speech, disabled } = current.current;
+      const canStart = speech.state.phase === "idle" || speech.state.phase === "error";
+      if (canStart && (!speech.available || disabled)) return;
+      endHold();
+      holdGeneration += 1;
+      if (speech.state.phase === "recording") {
+        void speech.stop();
+      } else if (canStart) {
+        void speech.start();
+      }
+    };
     view.addEventListener("keydown", onKeyDown, true);
+    view.addEventListener("bud:toggle-dictation", onMenuToggleDictation);
     return () => {
       targets.delete(id.current);
       unsubscribe?.();
       view.removeEventListener("keydown", onKeyDown, true);
+      view.removeEventListener("bud:toggle-dictation", onMenuToggleDictation);
     };
   }, [mode, subscribeKeys, view]);
 

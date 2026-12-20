@@ -63,6 +63,10 @@ export function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           isResponding={responding}
           canRespond={approval.responseCapability === "live"}
           disabled={!canRespond}
+          allowForRequest={
+            !approval.pushHooks &&
+            (approval.requestKind === "permission" || approval.requestKind === "mcp-elicitation")
+          }
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {
             if (!canRespond || responding) return;

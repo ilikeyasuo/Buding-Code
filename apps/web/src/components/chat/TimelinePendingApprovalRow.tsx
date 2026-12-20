@@ -107,6 +107,11 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
               disabled={!canOperateThread}
               isResponding={respondingRequestIds.includes(approval.requestId)}
               canRespond={canRespond}
+              allowForRequest={
+                !pushHooks &&
+                (approval.requestKind === "permission" ||
+                  approval.requestKind === "mcp-elicitation")
+              }
               options={approval.options}
               onRespondToApproval={onRespondToApproval}
             />

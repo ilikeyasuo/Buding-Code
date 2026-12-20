@@ -1,16 +1,24 @@
+import { useGT } from "gt-react";
 import { useEffect, useEffectEvent } from "react";
 
+import { getClientSettings } from "../../hooks/useSettings";
+import { readOpenBotDesktopBridge } from "../../openbotDesktopBridge";
+import { readAloudController } from "../../speech/readAloud";
 import { useOpenBotEnvironments } from "../../state/botProjects";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { openBotDialog } from "../BotDialog";
 import { openChannelDialog } from "../channels/ChannelDialog";
+import { toastReadAloudError } from "../chat/ReadAloudButton";
 import { openBotDashboard } from "../sidebar/BotDashboard";
 import {
   openOpenBotWorkspaceModal,
   type OpenBotWorkspaceModal,
 } from "../sidebar/OpenBotWorkspaceModalsHost";
+import { toastManager } from "../ui/toast";
 import { useDockPreference, useIslandPreference } from "./bots/preferences";
 import { openScreenAsk } from "./bots/screenAskStore";
+
+const SELECTION_SPEECH_ID = "openbot:selection-speech";
 
 const WORKSPACE_ACTION_PREFIX = "openbot.workspace.";
 
@@ -30,6 +38,7 @@ const WORKSPACE_TOOLS = new Set<OpenBotWorkspaceModal>([
 ]);
 
 export function OpenBotDesktopMenuBridge() {
+  const gt = useGT();
   const environments = useOpenBotEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [island, updateIsland] = useIslandPreference();
@@ -72,6 +81,22 @@ export function OpenBotDesktopMenuBridge() {
       }
       return;
     }
+    if (action === "openbot.previous-agent") {
+      window.dispatchEvent(
+        new CustomEvent("bud:openbot-switch-agent", { detail: { direction: -1 } }),
+      );
+      return;
+    }
+    if (action === "openbot.next-agent") {
+      window.dispatchEvent(
+        new CustomEvent("bud:openbot-switch-agent", { detail: { direction: 1 } }),
+      );
+      return;
+    }
+    if (action === "openbot.toggle-dictation") {
+      window.dispatchEvent(new CustomEvent("bud:toggle-dictation"));
+      return;
+    }
     if (action === "openbot.workspace.dashboard") {
       openBotDashboard("cards");
       return;
@@ -84,6 +109,36 @@ export function OpenBotDesktopMenuBridge() {
     }
   });
 
+  const handleSelectionSpeechTrigger = useEffectEvent(
+    async (payload: { readonly text: string; readonly fromFocusedApp: boolean }) => {
+      const current = readAloudController.getSnapshot();
+      if (
+        current.id === SELECTION_SPEECH_ID &&
+        current.status !== "idle" &&
+        current.status !== "error"
+      ) {
+        readAloudController.stop();
+        return;
+      }
+      const inAppSelection = payload.fromFocusedApp
+        ? (window.getSelection()?.toString().trim() ?? "")
+        : "";
+      const text = payload.text.trim() || inAppSelection;
+      if (!text) {
+        toastManager.add({
+          type: "info",
+          title: gt`No selected text found to read aloud`,
+        });
+        return;
+      }
+      const readAloud = getClientSettings().readAloud;
+      const effectiveSettings =
+        readAloud.provider === "off" ? { ...readAloud, provider: "system" as const } : readAloud;
+      await readAloudController.start(SELECTION_SPEECH_ID, text, effectiveSettings);
+      toastReadAloudError(SELECTION_SPEECH_ID, gt`Could not read selected text aloud`);
+    },
+  );
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to native Electron application menu actions for OpenBot shortcuts.
   useEffect(() => {
     const onMenuAction = window.desktopBridge?.onMenuAction;
@@ -92,6 +147,15 @@ export function OpenBotDesktopMenuBridge() {
       if (action.startsWith("openbot.")) {
         handleAction(action);
       }
+    });
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to Electron global selection read-aloud shortcut triggers.
+  useEffect(() => {
+    const selectionSpeech = readOpenBotDesktopBridge()?.selectionSpeech;
+    if (!selectionSpeech) return;
+    return selectionSpeech.onTrigger((payload) => {
+      void handleSelectionSpeechTrigger(payload);
     });
   }, []);
 
